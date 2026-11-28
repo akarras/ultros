@@ -343,7 +343,15 @@ async fn world_item_listings(
     // the event's own fields are), so name them here: without them a failure
     // that hits one item every time (a corrupt retainer/buyer `name` row that
     // fails UTF-8 decoding) cannot be traced back to the row.
-    .inspect_err(|e| tracing::error!(error = ?e, %world, item_id, "Error getting listings"))?;
+    .inspect_err(|e| {
+        // A saturated pool is load, not a bad row: the response is a 503 and
+        // the same URL succeeds on retry, so it stays out of the tracker.
+        if ultros_db::is_pool_timeout(e) {
+            tracing::warn!(error = ?e, %world, item_id, "Error getting listings");
+        } else {
+            tracing::error!(error = ?e, %world, item_id, "Error getting listings");
+        }
+    })?;
     let currently_shown = CurrentlyShownItem {
         listings: listings
             .into_iter()

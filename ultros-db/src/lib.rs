@@ -17,6 +17,7 @@ pub mod lists;
 pub mod market_sweep;
 pub mod notification_outbox;
 pub mod plugin;
+pub mod pool_timeout;
 pub mod recent_sales;
 pub mod recently_updated;
 pub mod retainers;
@@ -25,6 +26,7 @@ pub mod wakeup;
 pub mod world_data;
 
 pub use alerts::{NewAlertEvent, NewMarketTriggerAlert};
+pub use pool_timeout::{db_err_is_pool_timeout, is_pool_timeout};
 pub use sea_orm::ActiveValue;
 pub use sea_orm::error::DbErr as SeaDbErr;
 
