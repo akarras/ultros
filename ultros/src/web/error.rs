@@ -121,6 +121,9 @@ fn reports_to_tracker(
         // A disconnected Discord bot is a transient state, not a bug in this
         // process — the same carve-out `WebError` makes for analyzer warm-up.
         ApiError::ServiceUnavailable(_) => false,
+        // A saturated Postgres pool is load weather too: the request is fine
+        // and succeeds on retry. Logged at `warn!` by the caller instead.
+        e if e.is_db_pool_timeout() => false,
         ApiError::Discord {
             kind: DiscordFailure::Transient,
             ..
@@ -205,6 +208,24 @@ macro_rules! define_error_enum {
                 >,
             ),
             $($extra)*
+        }
+    };
+}
+
+/// Whether a shared-variant error is the Postgres pool giving up on acquire
+/// — see [`ultros_db::pool_timeout`]. Both enums carry the database error
+/// either typed (`DbError`) or erased into `anyhow` (`AnyhowError`, which is
+/// how most `UltrosDb` methods return it), so both shapes are checked.
+macro_rules! impl_db_pool_timeout {
+    ($name:ident) => {
+        impl $name {
+            pub(crate) fn is_db_pool_timeout(&self) -> bool {
+                match self {
+                    $name::DbError(e) => ultros_db::db_err_is_pool_timeout(e),
+                    $name::AnyhowError(e) => ultros_db::is_pool_timeout(e),
+                    _ => false,
+                }
+            }
         }
     };
 }
@@ -324,6 +345,7 @@ impl ApiError {
             ApiError::CharacterClaimError(ClaimError::Lodestone(
                 ProfileError::CharacterNotFound(_),
             )) => StatusCode::NOT_FOUND,
+            e if e.is_db_pool_timeout() => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::AnyhowError(e) => match e.downcast_ref::<ListError>() {
                 Some(ListError::Forbidden(_)) => StatusCode::FORBIDDEN,
                 Some(ListError::NotFound | ListError::InviteNotFound) => StatusCode::NOT_FOUND,
@@ -558,6 +580,9 @@ define_error_enum!(WebError {
     TemporarilyUnavailable,
 });
 
+impl_db_pool_timeout!(ApiError);
+impl_db_pool_timeout!(WebError);
+
 /// The title error reporting groups this error under.
 ///
 /// `tracing`'s *message* is the grouping key — structured fields are not — so a
@@ -585,6 +610,9 @@ impl WebError {
             WebError::NotFound => StatusCode::NOT_FOUND,
             WebError::BadRequest => StatusCode::BAD_REQUEST,
             WebError::TemporarilyUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            // The pool was saturated, not this request: 503 tells the SSR
+            // fetcher, Cloudflare and crawlers alike to come back later.
+            e if e.is_db_pool_timeout() => StatusCode::SERVICE_UNAVAILABLE,
             // Analyzer warm-up isn't a server bug — it's a transient state at
             // startup. 503 lets clients retry instead of treating it as fatal.
             WebError::AnalyzerError(AnalyzerError::Uninitialized) => {
@@ -605,11 +633,13 @@ impl WebError {
         // of `tracing::error!` so the `sentry_tracing` layer doesn't capture
         // them as GlitchTip issues (see issues 5033/5034 for the analyzer
         // warm-up case).
-        let is_expected_transient = matches!(
-            self,
-            WebError::AnalyzerError(AnalyzerError::Uninitialized)
-                | WebError::TemporarilyUnavailable
-        );
+        let is_pool_timeout = self.is_db_pool_timeout();
+        let is_expected_transient = is_pool_timeout
+            || matches!(
+                self,
+                WebError::AnalyzerError(AnalyzerError::Uninitialized)
+                    | WebError::TemporarilyUnavailable
+            );
 
         let message = if status.is_server_error() && !is_expected_transient {
             "Internal server error".to_string()
@@ -624,6 +654,10 @@ impl WebError {
         let title = report_title(self);
         if status.is_server_error() && !is_expected_transient {
             tracing::error!(error = %self, %status, "{title}");
+        } else if is_pool_timeout {
+            // Still visible in logs and as a breadcrumb on whatever *does*
+            // get reported, just not one GlitchTip event per queued request.
+            tracing::warn!(error = %self, %status, "Database pool saturated");
         } else {
             tracing::debug!(error = %self, %status, "{title}");
         }
@@ -689,6 +723,40 @@ mod tests {
                 "no-store"
             );
         }
+    }
+
+    /// A saturated Postgres pool (GlitchTip's "Error getting listings" /
+    /// "Returning web error" bursts) is a retryable 503 on both surfaces, and
+    /// stays out of the tracker. Any other database failure is still a 500.
+    #[test]
+    fn db_pool_timeouts_are_retryable_503s_not_reported_500s() {
+        let timeout = || SeaDbErr::ConnectionAcquire(sea_orm::error::ConnAcquireErr::Timeout);
+
+        for web in [
+            WebError::from(anyhow::Error::from(timeout())),
+            WebError::DbError(timeout()),
+        ] {
+            assert!(web.is_db_pool_timeout());
+            assert_eq!(web.as_status_code(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(web.response().status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+
+        let latch = AtomicBool::new(false);
+        for api in [
+            ApiError::from(anyhow::Error::from(timeout())),
+            ApiError::DbError(timeout()),
+        ] {
+            assert_eq!(api.as_status_code(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!reports_to_tracker(
+                &api,
+                StatusCode::SERVICE_UNAVAILABLE,
+                &latch
+            ));
+        }
+
+        let other = WebError::from(anyhow::Error::from(SeaDbErr::Custom("boom".into())));
+        assert!(!other.is_db_pool_timeout());
+        assert_eq!(other.as_status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[test]
