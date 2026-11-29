@@ -33,6 +33,70 @@ pub enum BackfillStep {
     Raced,
 }
 
+/// Tuning for [`UltrosDb::seed_recent_sales_single_pass`].
+#[derive(Clone, Copy, Debug)]
+pub struct SeedOptions {
+    /// Session `work_mem` for the ranking sort, in MiB. Each parallel worker
+    /// gets its own, so the peak is roughly `(parallel_workers + 1) * work_mem`.
+    pub work_mem_mb: u32,
+    /// Session `max_parallel_workers_per_gather` for the ranking scan.
+    pub parallel_workers: u32,
+    /// `lock_timeout` for each per-world trim. Kept below PostgreSQL's default
+    /// `deadlock_timeout` (1 s) so a trim that collides with a live writer's
+    /// board lock gives up first, instead of the writer's sale transaction.
+    pub trim_lock_timeout: Duration,
+    /// Attempts per world before the seed stops (progress is kept; rerun).
+    pub trim_attempts: u32,
+    /// Boards compared against `sale_history` before the projection is marked
+    /// complete. Zero skips the check.
+    pub verify_sample: u32,
+}
+
+impl Default for SeedOptions {
+    fn default() -> Self {
+        Self {
+            work_mem_mb: 256,
+            parallel_workers: 4,
+            trim_lock_timeout: Duration::from_millis(500),
+            trim_attempts: 10,
+            verify_sample: 300,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SeedOutcome {
+    AlreadyComplete,
+    Seeded {
+        /// Rows the ranking selected (RANK can over-select on timestamp ties).
+        ranked_rows: i64,
+        /// Ranked rows not already written by the live writer.
+        inserted_rows: u64,
+        /// Rows removed to bring every board back to the retention limit.
+        trimmed_rows: u64,
+        worlds: usize,
+        verified_boards: i64,
+    },
+}
+
+#[derive(Debug, FromQueryResult)]
+struct SeedCount {
+    n: i64,
+}
+
+#[derive(Debug, FromQueryResult)]
+struct SeedWorld {
+    world_id: i32,
+}
+
+#[derive(Debug, FromQueryResult)]
+struct SeedVerification {
+    boards: i64,
+    missing: i64,
+    extra: i64,
+}
+
 #[derive(Clone, Copy, Debug, FromQueryResult)]
 struct Board {
     sold_item_id: i32,
@@ -377,6 +441,244 @@ impl UltrosDb {
             })
             .unwrap_or(BackfillStep::Complete))
     }
+
+    /// Seed the whole projection in one sequential pass over `sale_history`.
+    ///
+    /// [`Self::backfill_recent_sales_step`] seeks each board through the
+    /// `(sold_item_id, world_id, sold_date DESC)` index once per quality. For
+    /// an item that can never be HQ (shards, crystals, materia) the `hq=true`
+    /// seek finds no row and walks the board's entire history, so a production
+    /// table (~2B rows) takes days of random reads. This runs the same ranking
+    /// the analyzer's legacy boot query uses, once, as a parallel sequential
+    /// scan, then merges it in and trims each board to the retention limit.
+    ///
+    /// Safe alongside live writers (all of which must already maintain the
+    /// projection): sales committed before the ranking snapshot are in it, and
+    /// sales committed after it were projected by their own transaction. The
+    /// merge never overwrites a live row; the trim keeps exactly what
+    /// `merge_on` keeps — `ROW_NUMBER() OVER (sold_date DESC, pg_id DESC)` up to
+    /// the limit. Interleaving can only over-retain, which the trim removes.
+    pub async fn seed_recent_sales_single_pass(&self, options: SeedOptions) -> Result<SeedOutcome> {
+        ensure!(
+            (1..=4096).contains(&options.work_mem_mb),
+            "work_mem must be 1..=4096 MiB"
+        );
+        ensure!(
+            options.parallel_workers <= 64,
+            "parallel workers must be 0..=64"
+        );
+        ensure!(options.trim_attempts >= 1, "trim attempts must be positive");
+        let lock_millis = options.trim_lock_timeout.as_millis();
+        ensure!(
+            (1..=300_000).contains(&lock_millis),
+            "trim lock timeout must be 1..=300000 ms"
+        );
+        let status = status_on(&self.db).await?;
+        ensure!(
+            status.retention == RECENT_SALE_LIMIT as i32,
+            "backfill retention differs from this build; migrate the projection before continuing"
+        );
+        if status.complete {
+            return Ok(SeedOutcome::AlreadyComplete);
+        }
+        let limit = RECENT_SALE_LIMIT;
+
+        // Phase 1: rank and merge. One transaction, so the seed table (TEMP,
+        // dropped at commit) never outlives a failed run.
+        let tx = self.db.begin().await?;
+        let locked = tx
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT pg_try_advisory_xact_lock(hashtext('ultros.recent_sale_seed')) AS locked",
+            ))
+            .await?
+            .map(|row| row.try_get::<bool>("", "locked"))
+            .transpose()?
+            .unwrap_or(false);
+        ensure!(locked, "another recent-sales seed is already running");
+        tx.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT set_config('statement_timeout','0',true),set_config('work_mem',$1,true),set_config('max_parallel_workers_per_gather',$2,true)",
+            [
+                format!("{}MB", options.work_mem_mb).into(),
+                options.parallel_workers.to_string().into(),
+            ],
+        ))
+        .await?;
+        // `CREATE TABLE … AS` keeps the scan parallel; `INSERT … SELECT` would not.
+        tx.execute_unprepared(&format!(
+            "CREATE TEMP TABLE recent_sale_seed ON COMMIT DROP AS
+             SELECT world_id,sold_item_id,hq,id AS pg_id,price_per_item,sold_date FROM (
+               SELECT h.*,RANK() OVER(PARTITION BY sold_item_id,hq,world_id ORDER BY sold_date DESC) AS position
+               FROM sale_history h) history
+             WHERE position<={limit}"
+        ))
+        .await?;
+        let ranked_rows = SeedCount::find_by_statement(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT count(*) AS n FROM recent_sale_seed",
+        ))
+        .one(&tx)
+        .await?
+        .map_or(0, |c| c.n);
+        let inserted_rows = tx
+            .execute_unprepared(
+                "INSERT INTO recent_sale_history(world_id,sold_item_id,hq,pg_id,price_per_item,sold_date)
+                 SELECT world_id,sold_item_id,hq,pg_id,price_per_item,sold_date FROM recent_sale_seed
+                 ON CONFLICT(world_id,sold_item_id,hq,pg_id) DO NOTHING",
+            )
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+
+        // Phase 2: trim, one short transaction per world.
+        let worlds = SeedWorld::find_by_statement(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT DISTINCT world_id FROM recent_sale_history ORDER BY world_id",
+        ))
+        .all(&self.db)
+        .await?;
+        let mut trimmed_rows = 0;
+        for world in &worlds {
+            trimmed_rows += self
+                .trim_recent_sales_world(world.world_id, options)
+                .await?;
+        }
+
+        // Phase 3: verify before claiming completeness.
+        let over = SeedCount::find_by_statement(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT count(*) AS n FROM (SELECT 1 FROM recent_sale_history GROUP BY world_id,sold_item_id,hq HAVING count(*)>$1) boards",
+            [(limit as i64).into()],
+        ))
+        .one(&self.db)
+        .await?
+        .map_or(0, |c| c.n);
+        ensure!(
+            over == 0,
+            "{over} boards still exceed the retention limit after trimming; rerun to finish"
+        );
+        let verified_boards = if options.verify_sample > 0 {
+            let check = self
+                .verify_recent_sales_sample(options.verify_sample)
+                .await?;
+            ensure!(
+                check.missing == 0 && check.extra == 0,
+                "projection sample disagrees with sale_history ({} boards: {} missing, {} extra); left incomplete",
+                check.boards,
+                check.missing,
+                check.extra
+            );
+            check.boards
+        } else {
+            0
+        };
+
+        // Phase 4: compare-and-set completion, like the per-board path.
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                r#"
+            UPDATE recent_sales_backfill_state SET complete=TRUE,
+                cursor_item=(SELECT max(sold_item_id) FROM recent_sale_history),
+                cursor_world=(SELECT max(world_id) FROM recent_sale_history)
+            WHERE id=1 AND complete=FALSE AND retention=$1
+        "#,
+                [status.retention.into()],
+            ))
+            .await?;
+        Ok(SeedOutcome::Seeded {
+            ranked_rows,
+            inserted_rows,
+            trimmed_rows,
+            worlds: worlds.len(),
+            verified_boards,
+        })
+    }
+
+    async fn trim_recent_sales_world(&self, world_id: i32, options: SeedOptions) -> Result<u64> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let result = async {
+                let tx = self.db.begin().await?;
+                tx.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout','0',true)",
+                    [format!("{}ms", options.trim_lock_timeout.as_millis()).into()],
+                ))
+                .await?;
+                let deleted = tx
+                    .execute_raw(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        r#"
+                    DELETE FROM recent_sale_history p USING (
+                        SELECT sold_item_id,hq,pg_id,ROW_NUMBER() OVER(
+                            PARTITION BY sold_item_id,hq ORDER BY sold_date DESC,pg_id DESC
+                        ) AS position
+                        FROM recent_sale_history WHERE world_id=$1
+                    ) expired WHERE p.world_id=$1 AND p.sold_item_id=expired.sold_item_id
+                      AND p.hq=expired.hq AND p.pg_id=expired.pg_id AND expired.position>$2
+                "#,
+                        [world_id.into(), (RECENT_SALE_LIMIT as i32).into()],
+                    ))
+                    .await?
+                    .rows_affected();
+                tx.commit().await?;
+                Ok::<_, DbErr>(deleted)
+            }
+            .await;
+            match result {
+                Ok(deleted) => return Ok(deleted),
+                Err(error) if attempt < options.trim_attempts => {
+                    tracing::debug!(world_id, attempt, ?error, "recent-sales trim retry");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(error) => {
+                    return Err(anyhow::Error::from(error).context(format!(
+                        "trimming world {world_id} failed after {attempt} attempts"
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Compare a random sample of projected boards with the newest
+    /// `RECENT_SALE_LIMIT` sales the board index returns for them. One
+    /// statement, so both sides read the same snapshot.
+    async fn verify_recent_sales_sample(&self, sample: u32) -> Result<SeedVerification> {
+        let tx = self.db.begin().await?;
+        tx.execute_unprepared("SELECT set_config('statement_timeout','0',true)")
+            .await?;
+        let check = SeedVerification::find_by_statement(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            r#"
+            WITH boards AS (
+                SELECT world_id,sold_item_id,hq FROM (
+                    SELECT DISTINCT world_id,sold_item_id,hq FROM recent_sale_history
+                ) b ORDER BY random() LIMIT $1
+            ), truth AS (
+                SELECT b.world_id,b.sold_item_id,b.hq,s.id FROM boards b CROSS JOIN LATERAL (
+                    SELECT id FROM sale_history h
+                    WHERE h.sold_item_id=b.sold_item_id AND h.world_id=b.world_id AND h.hq=b.hq
+                    ORDER BY sold_date DESC,id DESC LIMIT $2
+                ) s
+            ), projected AS (
+                SELECT p.world_id,p.sold_item_id,p.hq,p.pg_id AS id
+                FROM recent_sale_history p JOIN boards b USING (world_id,sold_item_id,hq)
+            )
+            SELECT (SELECT count(*) FROM boards) AS boards,
+                   (SELECT count(*) FROM (SELECT * FROM truth EXCEPT SELECT * FROM projected) m) AS missing,
+                   (SELECT count(*) FROM (SELECT * FROM projected EXCEPT SELECT * FROM truth) e) AS extra
+        "#,
+            [(sample as i64).into(), (RECENT_SALE_LIMIT as i32).into()],
+        ))
+        .one(&tx)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("verification returned no row"))?;
+        tx.commit().await?;
+        Ok(check)
+    }
 }
 
 #[cfg(test)]
@@ -405,6 +707,139 @@ mod tests {
         RecentSale::find_by_statement(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT * FROM recent_sale_history WHERE world_id=30001 AND sold_item_id=$1 ORDER BY hq,sold_date DESC,pg_id DESC",[item.into()]))
             .all(&db.db).await.unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly opted-in disposable PostgreSQL database"]
+    async fn projection_single_pass_seed_keeps_live_rows_and_trims_ties_postgres() {
+        let db = test_db::connect().await;
+        test_db::seed_market(&db).await;
+        db.db.execute_unprepared("DELETE FROM recent_sale_history;
+            DELETE FROM sale_history WHERE world_id=30001;
+            UPDATE recent_sales_backfill_state SET cursor_item=NULL,cursor_world=NULL,complete=FALSE;").await.unwrap();
+        let buyer = unknown_final_fantasy_character::ActiveModel {
+            name: Set(format!(
+                "Projection seed {}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )),
+            ..Default::default()
+        }
+        .insert(&db.db)
+        .await
+        .unwrap();
+        let old = chrono::NaiveDate::from_ymd_opt(1999, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let sale = |item: i32, hq: bool, price: i32| sale_history::ActiveModel {
+            sold_item_id: Set(item),
+            world_id: Set(30001),
+            hq: Set(hq),
+            price_per_item: Set(price),
+            quantity: Set(1),
+            buying_character_id: Set(buyer.id),
+            sold_date: Set(old),
+            ..Default::default()
+        };
+        // Pre-projection history (bypasses the writer): ten-way timestamp ties
+        // in both qualities, a two-sale board and a never-HQ board.
+        let historical = sale_history::Entity::insert_many(
+            [false, true]
+                .into_iter()
+                .flat_map(|hq| (0..10).map(move |p| sale(42, hq, 100 + p))),
+        )
+        .exec_with_returning(&db.db)
+        .await
+        .unwrap();
+        sale_history::Entity::insert_many((0..2).map(|p| sale(43, false, 500 + p)))
+            .exec(&db.db)
+            .await
+            .unwrap();
+        sale_history::Entity::insert_many((0..3).map(|p| sale(44, false, 700 + p)))
+            .exec(&db.db)
+            .await
+            .unwrap();
+        // A live write before the seed: it is already projected and must survive.
+        let live = db
+            .update_sales(
+                vec![incoming(900, 1_700_000_000)],
+                ItemId(42),
+                WorldId(30001),
+            )
+            .await
+            .unwrap()[0]
+            .0
+            .clone();
+        assert_eq!(projected(&db, 42).await.len(), 1);
+
+        let outcome = db
+            .seed_recent_sales_single_pass(SeedOptions {
+                verify_sample: 50,
+                ..SeedOptions::default()
+            })
+            .await
+            .unwrap();
+        let SeedOutcome::Seeded {
+            ranked_rows,
+            trimmed_rows,
+            verified_boards,
+            ..
+        } = outcome
+        else {
+            panic!("expected a seed, got {outcome:?}");
+        };
+        // RANK keeps every tied row (10 + 10 + 2 + 3 + the live NQ sale on 42,
+        // which outranks the ties); the trim cuts each board to exactly six.
+        assert_eq!(ranked_rows, 26);
+        assert!(trimmed_rows >= 9, "trimmed {trimmed_rows}");
+        assert!(verified_boards >= 1);
+
+        let rows = projected(&db, 42).await;
+        let nq: Vec<_> = rows.iter().filter(|r| !r.hq).map(|r| r.pg_id).collect();
+        let hq: Vec<_> = rows.iter().filter(|r| r.hq).map(|r| r.pg_id).collect();
+        let ids = |want_hq: bool, take: usize| {
+            let mut ids: Vec<_> = historical
+                .iter()
+                .filter(|r| r.hq == want_hq)
+                .map(|r| r.id)
+                .collect();
+            ids.sort_unstable_by_key(|id| std::cmp::Reverse(*id));
+            ids.truncate(take);
+            ids
+        };
+        let mut expected_nq = vec![live.id];
+        expected_nq.extend(ids(false, RECENT_SALE_LIMIT - 1));
+        assert_eq!(nq, expected_nq);
+        assert_eq!(hq, ids(true, RECENT_SALE_LIMIT));
+        assert_eq!(projected(&db, 43).await.len(), 2);
+        let never_hq = projected(&db, 44).await;
+        assert_eq!(never_hq.len(), 3);
+        assert!(never_hq.iter().all(|r| !r.hq));
+
+        assert!(db.recent_sales_backfill_status().await.unwrap().complete);
+        assert!(
+            !db.recent_sales_statement(6)
+                .await
+                .unwrap()
+                .sql
+                .contains("FROM sale_history ")
+        );
+        assert_eq!(
+            db.seed_recent_sales_single_pass(SeedOptions::default())
+                .await
+                .unwrap(),
+            SeedOutcome::AlreadyComplete
+        );
+        // The per-board path agrees the projection is complete.
+        assert_eq!(
+            db.backfill_recent_sales_step(Duration::from_secs(5))
+                .await
+                .unwrap(),
+            BackfillStep::Complete
+        );
     }
 
     #[tokio::test]
