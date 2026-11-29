@@ -27,20 +27,56 @@ that the projection needs seeding. Existing analyzer disk snapshots still work.
    backfill can leave sales behind the cursor unprojected. Include any other
    importer that writes source sales directly in this requirement.
 2. Build the maintenance tool: `cargo build --release -p ultros-db --bin recent_sales_backfill`.
+   It needs no game-data packs. Build it against the same glibc as the host it
+   runs on (for example in a `rust:bookworm` container); a binary built on a
+   newer distribution will not start on an older one.
 3. Export the intended `DATABASE_URL` in the operator environment. The tool does
    not load `.env`, run migrations, initialize the app, or fetch game data.
 4. Inspect progress: `target/release/recent_sales_backfill --status`.
-5. Run a bounded batch, then repeat it as needed:
-   `target/release/recent_sales_backfill --max-boards 1000 --statement-timeout-ms 10000`.
-   Stop when the JSON status reports `"complete":true`. Each run resumes from
-   the last committed `(item, world)` cursor. Interrupting a run is safe.
+5. Seed in one pass: `target/release/recent_sales_backfill --single-pass`.
+   Stop when the JSON status reports `"complete":true`.
+
+### Single pass (initial seed)
+
+`--single-pass` runs the analyzer's own legacy ranking once, as a parallel
+sequential scan, into a temporary table. It merges that table into the projection
+without overwriting live rows, then trims each world back to the six newest
+samples per board with the writer's own ordering (`sold_date DESC, pg_id DESC`).
+Before marking the projection complete, it checks two things: no board holds
+more than six rows, and a random sample of boards (`--verify-sample`, default
+300) matches the newest six sales the board index returns. If either check
+fails, it stops and leaves the projection incomplete.
+
+It is safe while sale writers run. Sales committed before the scan's snapshot
+are in the ranking. Sales committed after it were projected by their own
+transaction. Interleaving can only leave extra rows, which the trim removes.
+Each world's trim uses a short `lock_timeout`, below PostgreSQL's
+`deadlock_timeout`, so on contention the trim retries instead of a writer's
+sale transaction failing. Concurrent seeds are refused by an advisory lock.
+
+Production reference (2026-11): about 2B `sale_history` rows took about 32
+minutes with 6 workers and 256 MiB `work_mem`. The sort spills tens of GiB to
+`pgsql_tmp`, so check free disk first. Run it after the analyzer has finished
+priming. Its legacy boot query is the same full scan, and two at once double
+the I/O. Tune with `--work-mem-mb` and `--parallel-workers`. A failure exits
+with code 2. Rerunning is safe: the merge and the trim are idempotent.
+
+### Per-board batches (small repairs only)
+
+Without `--single-pass`, the tool runs bounded per-board attempts:
+`target/release/recent_sales_backfill --max-boards 1000 --statement-timeout-ms 10000`.
+Each run resumes from the last committed `(item, world)` cursor. Interrupting a
+run is safe. **Do not use this mode for an initial seed.** Each board is
+looked up through the index once per quality. For an item that can never be
+HQ (shards, crystals, materia), the HQ lookup finds no row and walks the
+board's whole history. At production size that adds up to days of random
+reads: in 2026-11 it advanced about 40 boards in six minutes before timing out.
 
 The command defaults to 1,000 board attempts and ten seconds per SQL statement within each attempt,
 with one pooled connection. A timeout or other failure exits with code 2; rerun
 to resume committed progress. For a particularly large board, raise the timeout
-explicitly (maximum 300,000 ms). A board without one quality may need to inspect
-its whole history to establish that fact. Read the PostgreSQL logs when a board
-repeatedly fails; the CLI avoids printing connection strings or raw DB errors.
+explicitly (maximum 300,000 ms). Read the PostgreSQL logs when a board
+repeatedly fails. Neither mode prints connection strings or raw DB errors.
 
 The existing `(sold_item_id, world_id, sold_date DESC)` index supports cursor
 seeks and per-quality `ORDER BY sold_date DESC,id DESC LIMIT 6` reads. Historical
