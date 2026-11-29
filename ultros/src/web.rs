@@ -14,6 +14,7 @@ pub(crate) mod oauth;
 pub(crate) mod plugin;
 pub(crate) mod price_series_cache;
 pub(crate) mod refresh_jobs;
+mod robots_host;
 pub(crate) mod shutdown;
 pub(crate) mod sitemap;
 pub(crate) mod social_card;
@@ -4487,6 +4488,10 @@ pub(crate) async fn start_web(
         .layer(SetResponseHeaderLayer::if_not_present(
             axum::http::header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("frame-ancestors 'none'"),
+        ))
+        // beta./www. reach this same container; keep them out of indexes.
+        .layer(axum::middleware::from_fn(
+            robots_host::noindex_non_canonical_host,
         ))
         .layer(app_commit_header_layer());
 
