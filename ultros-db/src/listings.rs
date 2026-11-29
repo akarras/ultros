@@ -808,9 +808,8 @@ impl UltrosDb {
             .all(&self.db)
             .await?;
 
-        let retainers = retainer::Entity::find()
-            .filter(retainer::Column::Id.is_in(listings.iter().map(|l| l.retainer_id).unique()))
-            .all(&self.db)
+        let retainers = self
+            .retainers_by_ids(listings.iter().map(|l| l.retainer_id))
             .await?
             .into_iter()
             .map(|r| (r.id, r))
@@ -841,9 +840,8 @@ impl UltrosDb {
             .all(&self.db)
             .await?;
 
-        let retainers = retainer::Entity::find()
-            .filter(retainer::Column::Id.is_in(listings.iter().map(|l| l.retainer_id).unique()))
-            .all(&self.db)
+        let retainers = self
+            .retainers_by_ids(listings.iter().map(|l| l.retainer_id))
             .await?
             .into_iter()
             .map(|r| (r.id, r))
