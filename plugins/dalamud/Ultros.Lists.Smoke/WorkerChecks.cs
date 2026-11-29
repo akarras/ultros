@@ -132,18 +132,23 @@ internal static class WorkerChecks
         var worker=fixture.Worker;
         Require(worker.Pair("Default setup"),"Default pairing was not queued.");
         await Until(()=>worker.View.HumanCode is not null);
-        string[] expected=["notifications:read","notifications:ack","notifications:mark-read","lists:read","lists:write","retainers:read","retainers:register","retainers:upload"];
+        string[] expected=["notifications:read","notifications:ack","notifications:mark-read","lists:read","lists:write","retainers:read","retainers:register","retainers:upload","gil:read","gil:write"];
         Require(fixture.Handler.PairingScopes.Single().Order().SequenceEqual(expected.Order()),"A default connection still needs extra feature opt-ins.");
         Require(worker.CancelPairing(),"Pairing cancellation was not queued.");
         await Until(()=>worker.View.HumanCode is null);
-        Require(worker.Pair("Read-only setup",false,false,false,false),"Custom pairing was not queued.");
+        Require(worker.Pair("Read-only setup",false,false,false,false,false,false),"Custom pairing was not queued.");
         await Until(()=>worker.View.HumanCode is not null);
         Require(fixture.Handler.PairingScopes.Last().Order().SequenceEqual(new[]{"notifications:read","notifications:ack","notifications:mark-read","lists:read"}.Order()),"Customized permissions silently restored optional scopes.");
         worker.CancelPairing();await Until(()=>worker.View.HumanCode is null);
-        Require(worker.Pair("Upload only",false,false,true,false),"Upload-only pairing was not queued.");
+        Require(worker.Pair("Upload only",false,false,true,false,false,false),"Upload-only pairing was not queued.");
         await Until(()=>worker.View.HumanCode is not null);
         var uploadScopes=fixture.Handler.PairingScopes.Last();
-        Require(uploadScopes.Contains("retainers:read")&&uploadScopes.Contains("retainers:upload")&&!uploadScopes.Contains("retainers:register"),"Upload permissions lost their read dependency or added registration.");
+        Require(uploadScopes.Contains("retainers:read")&&uploadScopes.Contains("retainers:upload")&&!uploadScopes.Contains("retainers:register")&&!uploadScopes.Contains("gil:read"),"Upload permissions lost their read dependency or added registration.");
+        worker.CancelPairing();await Until(()=>worker.View.HumanCode is null);
+        Require(worker.Pair("Gil sync only",false,false,false,false,false,true),"Gil-write pairing was not queued.");
+        await Until(()=>worker.View.HumanCode is not null);
+        var gilScopes=fixture.Handler.PairingScopes.Last();
+        Require(gilScopes.Contains("gil:read")&&gilScopes.Contains("gil:write")&&!gilScopes.Contains("retainers:read"),"Gil sync lost its gil:read dependency or pulled in unrelated scopes.");
         worker.CancelPairing();await Until(()=>worker.View.HumanCode is null);
 
         var observation=new ObservedCharacter("111","Fixture",63,[new("222","Retainer",1)]);

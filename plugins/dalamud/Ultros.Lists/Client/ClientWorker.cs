@@ -15,7 +15,8 @@ public sealed record ClientView(bool Connected, string Status, string StorageMod
     GameDelivery[] Inbox, MarketView? Market, SaleRow[] Sales, CartEstimate? Estimate, string[] Scopes, string PriceRegion = "", string NotificationTransport = "Polling", string RosterStatus = "", bool Registering = false, string? ApprovalUrl = null,
     Guid? CartInstance = null, long RecoveryRevision = 0, string[]? ReadNotificationIds = null,
     RetainerSnapshot[]? RetainerSnapshots = null, bool RefreshingRetainers = false, string ListTransport = "Periodic refresh", bool RetainerPreferences = false,
-    bool Estimating = false, IReadOnlyDictionary<string, DateTimeOffset>? NotificationReceivedAt = null)
+    bool Estimating = false, IReadOnlyDictionary<string, DateTimeOffset>? NotificationReceivedAt = null,
+    GilOverview? GilSummary = null, bool GilTrackingSupported = false, bool RefreshingGil = false, string GilStatus = "", int PendingGilUploads = 0)
 {
     public override string ToString() => $"ClientView {{ Connected = {Connected}, pairing credentials redacted }}";
 }
@@ -38,6 +39,12 @@ public sealed class ClientWorker : IDisposable
     private RetainerSnapshot[]? retainerSnapshots;
     private bool refreshingRetainers;
     private bool retainerPreferences;
+    private GilOverview? gilSummary;
+    private GilOutbox? gilOutbox;
+    private bool gilTrackingSupported;
+    private bool refreshingGil;
+    private string gilStatus = "";
+    private DateTimeOffset nextGilFlush;
     private NotificationHistory? history;
     private readonly HashSet<string> queuedToasts = [];
     private MarketView? market;
@@ -79,7 +86,7 @@ public sealed class ClientWorker : IDisposable
         running=Task.Run(Run);
     }
     private bool Offer(Func<Task> action) => commands.Writer.TryWrite(action);
-    public bool Pair(string label, bool editLists=true, bool register=true, bool upload=true, bool readRetainers=true)
+    public bool Pair(string label, bool editLists=true, bool register=true, bool upload=true, bool readRetainers=true, bool readGil=true, bool writeGil=true)
     {
         CancelQueuedInventory();
         return Offer(async () => {
@@ -88,7 +95,21 @@ public sealed class ClientWorker : IDisposable
         if(!readRetainers&&!register&&!upload)scopes.Remove("retainers:read");
         if(!register)scopes.Remove("retainers:register");
         if(!upload)scopes.Remove("retainers:upload");
+        if(!readGil&&!writeGil)scopes.Remove("gil:read");
+        if(!writeGil)scopes.Remove("gil:write");
         await connection!.BeginPairing(label,scopes.ToArray(),stop.Token);
+        });
+    }
+    public bool AuthorizeGil()
+    {
+        CancelQueuedInventory();
+        return Offer(async () => {
+            var session=connection?.Session;
+            var label=session?.Label is { Length: > 0 } existing ? existing : "My game client";
+            var scopes=new List<string>(session?.Scopes is { Length: > 0 } current ? current : Protocol.DefaultScopes);
+            if(!scopes.Contains("gil:read"))scopes.Add("gil:read");
+            if(!scopes.Contains("gil:write"))scopes.Add("gil:write");
+            await connection!.BeginPairing(label,scopes.ToArray(),stop.Token);
         });
     }
     public bool CancelPairing()=>Offer(()=>{connection!.CancelPairing();return Task.CompletedTask;});
@@ -99,6 +120,7 @@ public sealed class ClientWorker : IDisposable
         await StopListFeed();
         await connection!.Disconnect();lists=[];characters=[];history=null;loadedDevice=null;estimate=null;nextEstimate=DateTimeOffset.MaxValue;rosterStatus="";
         ClearRetainerState();
+        ClearGilState();
         while(toasts.TryDequeue(out _)){}queuedToasts.Clear();CancelQueuedCaptures();
         status="Disconnected. Saved cart work remains bound to its original account and server.";
     });}
@@ -470,6 +492,99 @@ public sealed class ClientWorker : IDisposable
         delivery=null;return false;
     }
     private void ClearRetainerState(){retainerSnapshots=null;}
+    private void ClearGilState(){gilSummary=null;gilOutbox=null;gilTrackingSupported=false;refreshingGil=false;gilStatus="";nextGilFlush=DateTimeOffset.MinValue;}
+    public bool EnqueueGilObservation(GilObservationOutput output)
+    {
+        var expected=View.Session;
+        if(!View.Connected||expected is null||!expected.Scopes.Contains("gil:write"))return false;
+        return Offer(()=>{
+            if(!SameNotificationSession(expected)||!connection!.HasScope("gil:write")||gilOutbox is null)return Task.CompletedTask;
+            var known=gilSummary?.Characters.FirstOrDefault(c=>c.Name==output.CharacterName&&c.HomeWorld==output.HomeWorld);
+            if(known is { GilEnabled: false }) {
+                gilStatus="Gil sync is paused for this character.";
+                return Task.CompletedTask;
+            }
+            gilOutbox.Enqueue(output,known?.GilEpoch);
+            nextGilFlush=DateTimeOffset.MinValue;
+            return Task.CompletedTask;
+        });
+    }
+    public bool RefreshGil()
+    {
+        var expected=View.Session;
+        return Offer(async()=>{
+            if(expected is null||!SameNotificationSession(expected)||!connection!.HasScope("gil:read"))return;
+            refreshingGil=true;Publish();
+            try {
+                await ReadGilSummary();
+                status=gilStatus=gilTrackingSupported?"Gil totals refreshed.":"Gil tracking is not yet enabled on this server.";
+            }
+            finally{refreshingGil=false;}
+        });
+    }
+    public bool SetGilConsent(string characterId,bool enabled,bool deleteHistory=false)
+    {
+        var expected=View.Session;
+        return Offer(async()=>{
+            if(expected is null||!SameNotificationSession(expected)||!connection!.HasScope("gil:write"))return;
+            var target=gilSummary?.Characters.FirstOrDefault(c=>c.Id==characterId);
+            gilSummary=await connection.Send<GilOverview>(HttpMethod.Post,$"/api/v1/plugin/gil/characters/{PositiveId(characterId)}/consent",
+                new{enabled,delete_history=deleteHistory},stop.Token);
+            if((!enabled||deleteHistory)&&target is not null&&gilOutbox is not null)
+                gilOutbox.DropByNameAndWorld(target.Name,target.HomeWorld);
+            status=gilStatus=deleteHistory
+                ? "Deleted synced gil history and paused gil sync for this character."
+                : enabled?"Gil sync enabled for this character.":"Gil sync paused for this character.";
+        });
+    }
+    private async Task ReadGilSummary()
+    {
+        gilTrackingSupported=await connection!.GilTracking(stop.Token);
+        if(!gilTrackingSupported)return;
+        gilSummary=await connection.Send<GilOverview>(HttpMethod.Get,"/api/v1/plugin/gil/summary",null,stop.Token);
+    }
+    private async Task FlushGilOutbox()
+    {
+        if(!SessionReady()||!connection!.HasScope("gil:write")||gilOutbox is not { PendingCount: > 0 }||DateTimeOffset.UtcNow<nextGilFlush)return;
+        if(!gilTrackingSupported) {
+            gilTrackingSupported=await connection.GilTracking(stop.Token);
+            if(!gilTrackingSupported){nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(60);return;}
+        }
+        var batch=gilOutbox.PeekNextBatch();
+        if(batch is null)return;
+        try {
+            var receipt=await connection.Send<GilSyncReceipt>(HttpMethod.Post,"/api/v1/plugin/gil/sync",batch,stop.Token);
+            gilOutbox.Acknowledge(batch,receipt.GilEpoch);
+            gilStatus=$"Gil synced ({DateTimeOffset.Now:t}).";
+            if(connection.HasScope("gil:read")) {
+                try{await ReadGilSummary();}catch(Exception)when(!stop.IsCancellationRequested){}
+            }
+            nextGilFlush=gilOutbox.PendingCount>0?DateTimeOffset.UtcNow.AddSeconds(1):DateTimeOffset.MinValue;
+        }
+        catch(OperationCanceledException)when(stop.IsCancellationRequested){throw;}
+        catch(ApiFailure e)when(e.Status is 401 or 426){throw;}
+        catch(ApiFailure e)when(e.Status==409) {
+            gilOutbox.DropCharacter(batch.CharacterContentId);
+            gilStatus=e.Code=="gil_consent_paused"?"Gil sync is paused for this character.":"Gil sync consent changed; cleared stale queued events.";
+            if(connection.HasScope("gil:read")) {
+                try{await ReadGilSummary();}catch(Exception)when(!stop.IsCancellationRequested){}
+            }
+            nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(5);
+        }
+        catch(ApiFailure e)when(e.Status==403) {
+            gilOutbox.ClearAll();
+            gilStatus="Gil sync permission is not approved on this connection.";
+            nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(60);
+        }
+        catch(ApiFailure e) {
+            gilStatus=e.Message;
+            nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(Math.Max(15,e.RetryAfter));
+        }
+        catch(Exception e) {
+            gilStatus=SafeError(e);
+            nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(15);
+        }
+    }
     public bool RefreshRetainers()
     {
         var expected=View.Session;
@@ -533,6 +648,7 @@ public sealed class ClientWorker : IDisposable
             if(ListSelection.Default(lists,remembered,connection.Session!.AccountId) is { } initial)await OpenList(initial);
         }
         if(connection.HasScope("retainers:read"))await ReadRetainers();
+        if(connection.HasScope("gil:read"))await ReadGilSummary();
         nextLists=DateTimeOffset.UtcNow.AddSeconds(60);
     }
     private void LoadInbox()
@@ -546,6 +662,10 @@ public sealed class ClientWorker : IDisposable
         var path=Path.Combine(dir,session.Id+".json");
         try{history=new NotificationHistory(path);}
         catch(JsonException){status="Local notification history could not be read. The original file has been preserved.";return;}
+        var gilDir=Path.Combine(connection.Directory,"accounts",session.AccountId);
+        Directory.CreateDirectory(gilDir);
+        try{gilOutbox=new GilOutbox(Path.Combine(gilDir,"gil-outbox.json"));}
+        catch(Exception){gilOutbox=null;gilStatus="Local gil sync queue could not be read. The original file has been preserved.";}
         foreach(var item in history.Entries.Where(d=>d.ExpiresAt>DateTimeOffset.UtcNow&&!history.WasShown(d.Id))){toasts.Enqueue(item);queuedToasts.Add(item.Id);}
     }
     private async Task PollNotifications()
@@ -647,7 +767,8 @@ public sealed class ClientWorker : IDisposable
             connection?.Session,ready&&connection!.HasScope("lists:read")?lists:[],visibleCart?.Id,visibleCart?.Document.View,CanEdit(),ready&&connection!.HasScope("retainers:read")?characters:[],ready?history?.Entries??[]:[],market,sales,ready?estimate:null,connection?.Session?.Scopes??[],priceRegion,Volatile.Read(ref feedReady)!=0?"Live notifications (SSE)":"Polling fallback",ready?rosterStatus:"",registering,connection?.ApprovalUrl,
             visibleCart?.InstanceId,visibleCart?.RecoveryRevision??0,ready?history?.ReadIds:[],
             ready&&connection!.HasScope("retainers:read")?retainerSnapshots:null,ready&&refreshingRetainers,
-            liveLists?"Live updates":"Periodic refresh",ready&&retainerPreferences,ready&&estimating,ready?history?.ReceivedTimes:null));
+            liveLists?"Live updates":"Periodic refresh",ready&&retainerPreferences,ready&&estimating,ready?history?.ReceivedTimes:null,
+            ready&&connection!.HasScope("gil:read")?gilSummary:null,ready&&gilTrackingSupported,ready&&refreshingGil,ready?gilStatus:"",ready?gilOutbox?.PendingCount??0:0));
     }
     private async Task<Connection> AcquireConnection()
     {
@@ -672,7 +793,7 @@ public sealed class ClientWorker : IDisposable
                 {
                     try{await command();}
                     catch(OperationCanceledException)when(stop.IsCancellationRequested){throw;}
-                    catch(ApiFailure e){status=e.Message;if(e.Status==401){characters=[];lists=[];ClearRetainerState();}}
+                    catch(ApiFailure e){status=e.Message;if(e.Status==401){characters=[];lists=[];ClearRetainerState();ClearGilState();}}
                     catch(Exception e){status=SafeError(e);}
                     Publish();
                 }
@@ -689,9 +810,10 @@ public sealed class ClientWorker : IDisposable
                             // A failed save can delay the transition. Stop displaying
                             // the previous device's queued messages during that pause.
                             while(toasts.TryDequeue(out _)){}queuedToasts.Clear();
-                            CloseCart();lists=[];characters=[];estimate=null;nextEstimate=DateTimeOffset.MaxValue;rosterStatus="";ClearRetainerState();LoadInbox();nextLists=nextNotifications=nextCart=DateTimeOffset.MinValue;
+                            CloseCart();lists=[];characters=[];estimate=null;nextEstimate=DateTimeOffset.MaxValue;rosterStatus="";ClearRetainerState();ClearGilState();LoadInbox();nextLists=nextNotifications=nextCart=DateTimeOffset.MinValue;
                         }
                         if(DateTimeOffset.UtcNow>=nextLists)await RefreshAccount();
+                        if(connection.HasScope("gil:write"))await FlushGilOutbox();
                         if(connection.HasScope("notifications:read"))await UpdateFeed();
                         await UpdateListFeed();
                         if(DateTimeOffset.UtcNow>=nextNotifications&&connection.HasScope("notifications:read"))await PollNotifications();

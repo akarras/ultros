@@ -76,7 +76,7 @@ async fn request<T: serde::de::DeserializeOwned + Send + 'static>(
                     (_,Some("invalid_or_expired_code"))=>"That code is incorrect or has expired. Check the code in your game, or start a new connection there.",
                     (_,Some("invalid_or_expired_link"))=>"This connection link is invalid or has expired. Start a new connection in game, or enter its short code.",
                     (403,_)| (400,Some("expired_token"))=>"This connection request has expired or your account changed. Start again and compare the code in your game.",
-                    (_,Some("invalid_approved_scopes"))=>"Choose at least one permission. Editing lists needs list reading; saving or uploading retainers needs retainer reading.",
+                    (_,Some("invalid_approved_scopes"))=>"Choose at least one permission. Editing lists needs list reading; saving or uploading retainers needs retainer reading; syncing gil needs gil reading.",
                     _=>"The request could not be completed. Start again to retry.",
                 }.into());
             }

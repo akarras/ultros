@@ -11,7 +11,7 @@ using UltrosPlugin.Ui;
 var output = args.FirstOrDefault() ?? Path.Combine("artifacts", "dalamud", "ui");
 Directory.CreateDirectory(output);
 var now = DateTimeOffset.UtcNow;
-string[] scopes = ["lists:read", "lists:write", "retainers:read", "retainers:register", "retainers:upload", "notifications:read", "notifications:ack", "notifications:mark-read"];
+string[] scopes = ["lists:read", "lists:write", "retainers:read", "retainers:register", "retainers:upload", "gil:read", "gil:write", "notifications:read", "notifications:ack", "notifications:mark-read"];
 var session = new DeviceSession("preview-device", "My game client", "123456789012345678", "chewbert", scopes, now, now, now.AddDays(1), 1);
 var deliveries = new[]
 {
@@ -110,6 +110,26 @@ var disabledView = retainerView with
 {
     Characters = [retainerView.Characters[0] with { Retainers = [.. retainerView.Characters[0].Retainers, new("2", "Silver Wren", 1, true, 1, now, false, 2, 1, false, true)] }],
 };
+var gilSummary = new GilOverview(true, 62_450_000, 12_450_000, 50_000_000, 1_250_000, 4_800_000, 14_200_000,
+[
+    new("1", "Mira Example", 63, 100, true, 0, 8_450_000, 42_000_000, 50_450_000,
+        [new("1", "Copper Finch", 42_000_000, now)], 10_200_000, 12_000_000, 1_800_000, now),
+    new("2", "Alt Example", 73, null, true, 0, 4_000_000, 8_000_000, 12_000_000,
+        [new("2", "Silver Wren", 8_000_000, now)], 4_000_000, 4_500_000, 500_000, now),
+]);
+var gilView = view with
+{
+    GilSummary = gilSummary,
+    GilTrackingSupported = true,
+    GilStatus = "Gil synced.",
+};
+var gilLocalChar = new GilLocalCharacter("char-1", "Mira Example", 63, 8_450_000, 42_000_000, 49_200_000,
+    now.UtcDateTime.ToString("yyyy-MM-dd"), now, [new("ret-1", "Copper Finch", 42_000_000)]);
+var gilLocalView = new GilLocalView(gilLocalChar, [gilLocalChar], 50_450_000, 1_250_000, 1_250_000,
+[
+    new("ev-1", now.AddMinutes(-5), "char-1", "Mira Example", 63, GilCategory.RetainerSale, 0, 1_500_000, "Copper Finch"),
+    new("ev-2", now.AddMinutes(-12), "char-1", "Mira Example", 63, GilCategory.MarketPurchase, -250_000, 0, null, 5056, true, 1),
+]);
 foreach (var width in new[] { 960, 650 })
 {
     Render("account", width, Page.Account, view);
@@ -124,6 +144,7 @@ foreach (var width in new[] { 960, 650 })
     Render("retainers", width, Page.Retainers, retainerView);
     Render("retainers-with-disabled", width, Page.Retainers, disabledView);
     Render("retainer-management", width, Page.Retainers, disabledView);
+    Render("gil", width, Page.Gil, gilView);
     Render("bell-missing", width, Page.Retainers, retainerView);
     Render("bell-menu", width, Page.Retainers, retainerView);
     Render("bell-refreshing", width, Page.Retainers, retainerView with { Registering = true });
@@ -139,6 +160,7 @@ Render("lists-route-large-font", 650, Page.Lists, view, 22);
 Render("lists-craft-large-font", 650, Page.Lists, craftView, 22);
 Render("retainers-large-font", 650, Page.Retainers, retainerView, 22);
 Render("retainer-management-large-font", 650, Page.Retainers, disabledView, 22);
+Render("gil-large-font", 650, Page.Gil, gilView, 22);
 Console.WriteLine($"Native ImGui previews rendered to {Path.GetFullPath(output)}");
 
 static string FixtureItemName(int id) => id switch
@@ -205,6 +227,7 @@ unsafe void Render(string name, int width, Page selected, ClientView state, floa
 
         var history = new NotificationPanel();
         var retainers = new RetainerListingsPanel { ItemName = FixtureItemName, WorldName = FixtureWorldName, Marketable = _ => true };
+        var gilPanel = new GilPanel { ItemName = FixtureItemName, WorldName = FixtureWorldName };
         var bell = new BellRetainerPanel();
         var log = Path.GetFullPath(Path.Combine(output, $"{name}-{width}.txt"));
         File.WriteAllText(log, "");
@@ -248,6 +271,10 @@ unsafe void Render(string name, int width, Page selected, ClientView state, floa
                 UiKit.Heading("Retainers", "Your uploaded listings, grouped by character and retainer.");
                 retainers.Draw(state);
             }
+            else if (selected == Page.Gil)
+            {
+                gilPanel.Draw(state, gilLocalView, "Tracking pocket and retainer gil (syncing to Ultros).", null);
+            }
             else history.Draw(state);
             UiKit.EndContent(state.Status);
             ImGui.End();
@@ -260,6 +287,8 @@ unsafe void Render(string name, int width, Page selected, ClientView state, floa
             if (drawn.Contains(secret, StringComparison.Ordinal)) throw new Exception($"Private identity or pairing code visible in {name}.");
         if (state.Connected && selected == Page.Account && drawn.Contains("Connect to Ultros", StringComparison.Ordinal))
             throw new Exception("A connected account still shows setup instructions.");
+        if (name == "gil" && (!drawn.Contains("62,450,000", StringComparison.Ordinal) || !drawn.Contains("Mira Example", StringComparison.Ordinal) || !drawn.Contains("Retainer Sale", StringComparison.Ordinal)))
+            throw new Exception("Gil view did not render synced totals, character breakdown, or categorized events.");
         if (name == "market" && (!drawn.Contains("Gilgamesh", StringComparison.Ordinal) || !drawn.Contains("Adamantoise", StringComparison.Ordinal) || drawn.Contains("World ID", StringComparison.Ordinal)))
             throw new Exception("Market view did not resolve world names.");
         if (name == "lists" && (!drawn.Contains("Shopping Route (2)", StringComparison.Ordinal) || !drawn.Contains("377,260 gil", StringComparison.Ordinal)))

@@ -6,6 +6,7 @@ mod ffxiv_character;
 pub mod floor_history;
 pub mod freshness;
 pub mod game_history;
+pub mod gil;
 pub mod icon_size;
 pub mod item_stats;
 pub mod list;

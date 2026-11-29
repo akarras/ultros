@@ -66,6 +66,7 @@ mod m20261027_000001_retainer_preferences;
 mod m20261120_000001_clickhouse_sale_outbox;
 mod m20261121_000001_auth_revocations;
 mod m20261123_000001_guild_post_import_sync_claim;
+mod m20261129_000001_plugin_gil_tracking;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
@@ -136,6 +137,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261120_000001_clickhouse_sale_outbox::Migration),
             Box::new(m20261121_000001_auth_revocations::Migration),
             Box::new(m20261123_000001_guild_post_import_sync_claim::Migration),
+            Box::new(m20261129_000001_plugin_gil_tracking::Migration),
         ]
     }
 }

@@ -6,6 +6,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::sync::Arc;
+use ultros_api_types::gil::{GilConsentUpdate, GilOverview, GilSyncBatch, GilSyncReceipt};
 use ultros_api_types::list::{List, ListPermission, ListWithPermission};
 use ultros_api_types::plugin::*;
 use ultros_db::UltrosDb;
@@ -25,6 +26,14 @@ pub(super) fn router() -> Router<super::WebState> {
             get(super::list_stream::stream),
         )
         .layer(DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES));
+    let gil = Router::new()
+        .route("/api/v1/plugin/gil/summary", get(gil_summary))
+        .route("/api/v1/plugin/gil/sync", post(gil_sync))
+        .route(
+            "/api/v1/plugin/gil/characters/{id}/consent",
+            post(gil_consent),
+        )
+        .layer(DefaultBodyLimit::max(256 * 1024));
     Router::new()
         .route("/api/v1/plugin/characters", get(characters))
         .route("/api/v1/plugin/lists/{id}/estimate", get(estimate))
@@ -48,6 +57,7 @@ pub(super) fn router() -> Router<super::WebState> {
         .route("/api/v1/plugin/notifications/read", post(mark_read))
         .route("/api/v1/plugin/notifications/test", post(test_notification))
         .layer(DefaultBodyLimit::max(32 * 1024))
+        .merge(gil)
         .merge(lists)
 }
 
@@ -286,6 +296,35 @@ async fn retainer_prices(
     db.plugin_rate_limit(&format!("retainer-prices:{}", user.session.id), 30, 60)
         .await?;
     Ok(Json(db.plugin_retainer_prices(&user, id).await?))
+}
+async fn gil_summary(
+    State(db): State<UltrosDb>,
+    PluginUser(user): PluginUser,
+) -> Result<Json<GilOverview>, PluginApiError> {
+    Ok(Json(db.plugin_gil_overview(&user).await?))
+}
+async fn gil_sync(
+    State(db): State<UltrosDb>,
+    Extension(config): Extension<Arc<PluginConfig>>,
+    PluginUser(user): PluginUser,
+    Json(request): Json<GilSyncBatch>,
+) -> Result<Json<GilSyncReceipt>, PluginApiError> {
+    db.plugin_rate_limit(&format!("gil-sync:{}", user.session.id), 60, 60)
+        .await?;
+    Ok(Json(
+        db.sync_plugin_gil(&user, &config.keys, &request).await?,
+    ))
+}
+async fn gil_consent(
+    State(db): State<UltrosDb>,
+    PluginUser(user): PluginUser,
+    Path(id): Path<i64>,
+    Json(request): Json<GilConsentUpdate>,
+) -> Result<Json<GilOverview>, PluginApiError> {
+    if id <= 0 {
+        return Err(ultros_db::plugin::PluginError::Invalid("invalid_character").into());
+    }
+    Ok(Json(db.set_plugin_gil_consent(&user, id, &request).await?))
 }
 async fn notifications(
     State(db): State<UltrosDb>,

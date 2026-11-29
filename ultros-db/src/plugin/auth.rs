@@ -661,6 +661,8 @@ impl UltrosDb {
             "DELETE FROM plugin_rate_limit WHERE window_at<now()-interval '1 day'",
             "DELETE FROM plugin_operation WHERE created_at<now()-interval '30 days'",
             "DELETE FROM plugin_snapshot WHERE received_at<now()-interval '30 days'",
+            "DELETE FROM plugin_gil_snapshot WHERE observed_at<now()-interval '365 days'",
+            "DELETE FROM plugin_gil_event WHERE observed_at<now()-interval '365 days'",
             "DELETE FROM plugin_delivery WHERE coalesce(acknowledged_at,cancelled_at,expires_at)<now()-interval '7 days'",
             "DELETE FROM plugin_security_event WHERE created_at<now()-interval '90 days'",
             "DELETE FROM plugin_grant WHERE expires_at<now()-interval '7 days' OR revoked_at<now()-interval '7 days'",

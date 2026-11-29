@@ -30,6 +30,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GameRecipeCatalog recipeCatalog;
     private readonly RetainerCapture capture;
     private readonly InventoryAcquisition inventoryProgress;
+    private readonly GilCapture gilCapture;
     private readonly MainWindow window;
     private readonly GameNotifications gameNotifications;
     private readonly ItemShortcuts itemShortcuts;
@@ -49,7 +50,8 @@ public sealed class Plugin : IDalamudPlugin
         worker=new ClientWorker(Path.Combine(Interface.GetPluginConfigDirectory(),"connected"),endpoint,config.Profile,recipeCatalog);
         capture=new RetainerCapture(worker,config);
         inventoryProgress=new InventoryAcquisition(worker,capture,config);
-        window=new MainWindow(worker,capture,inventoryProgress,config,recipeCatalog);
+        gilCapture=new GilCapture(worker,capture,config);
+        window=new MainWindow(worker,capture,inventoryProgress,gilCapture,config,recipeCatalog);
         gameNotifications=new GameNotifications(worker,config,capture);
         itemShortcuts=new ItemShortcuts(worker,window,endpoint,config,recipeCatalog);
         bellShortcut=new BellRetainerShortcut(worker,capture,window,config);
@@ -86,7 +88,7 @@ public sealed class Plugin : IDalamudPlugin
         Interface.UiBuilder.OpenMainUi -= Toggle;
         Interface.UiBuilder.OpenConfigUi -= Toggle;
         Commands.RemoveHandler("/ultros");if(UltrosEndpoint.LocalhostAvailable)Commands.RemoveHandler("/ultroslab");
-        bellShortcut.Dispose();itemShortcuts.Dispose();gameNotifications.Dispose();inventoryProgress.Dispose();capture.Dispose();worker.Dispose();openLab=null;testNotifications=null;
+        bellShortcut.Dispose();itemShortcuts.Dispose();gameNotifications.Dispose();gilCapture.Dispose();inventoryProgress.Dispose();capture.Dispose();worker.Dispose();openLab=null;testNotifications=null;
         windows.RemoveAllWindows();
         lab?.Dispose();
         Native.Shutdown();

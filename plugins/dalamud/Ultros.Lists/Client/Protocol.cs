@@ -11,7 +11,7 @@ internal static class Protocol
         MaxDepth = 64,
     };
     internal static readonly string[] NotificationScopes = ["notifications:read", "notifications:ack", "notifications:mark-read"];
-    internal static readonly string[] DefaultScopes = [.. NotificationScopes, "lists:read", "lists:write", "retainers:read", "retainers:register", "retainers:upload"];
+    internal static readonly string[] DefaultScopes = [.. NotificationScopes, "lists:read", "lists:write", "retainers:read", "retainers:register", "retainers:upload", "gil:read", "gil:write"];
 }
 
 internal sealed class PairingChallenge
@@ -71,3 +71,59 @@ public sealed record ListAccess(RemoteList List, string Permission, string? Owne
 public sealed record MarketRow(int WorldId, string Retainer, bool Hq, int Quantity, long UnitPrice);
 public sealed record MarketView(int ItemId, string Scope, MarketRow[] Listings, string Status, DateTimeOffset? FetchedAt = null);
 public sealed record SaleRow(bool Hq, int Quantity, long UnitPrice, string SoldAt, int WorldId = 0);
+
+public static class GilCategory
+{
+    public const string RetainerSale = "retainer_sale";
+    public const string MarketPurchase = "market_purchase";
+    public const string VendorBuy = "vendor_buy";
+    public const string VendorSell = "vendor_sell";
+    public const string Teleport = "teleport";
+    public const string Repair = "repair";
+    public const string Meld = "meld";
+    public const string QuestDuty = "quest_duty";
+    public const string Trade = "trade";
+    public const string Mail = "mail";
+    public const string RetainerTransfer = "retainer_transfer";
+    public const string FcChest = "fc_chest";
+    public const string Other = "other";
+
+    public static bool IsTransfer(string category) => category is RetainerTransfer or FcChest;
+
+    public static string Label(string category) => category switch
+    {
+        RetainerSale => "Retainer Sale",
+        MarketPurchase => "Market Purchase",
+        VendorBuy => "Vendor Buy",
+        VendorSell => "Vendor Sell",
+        Teleport => "Teleport",
+        Repair => "Repair",
+        Meld => "Materia Meld",
+        QuestDuty => "Quest / Duty",
+        Trade => "Trade",
+        Mail => "Moogle Mail",
+        RetainerTransfer => "Retainer Transfer",
+        FcChest => "FC Chest",
+        _ => "Other",
+    };
+}
+
+public sealed record ObservedRetainerGil(string ContentId, string Name, long Gil);
+public sealed record GilSnapshotUpload(string SnapshotId, DateTimeOffset ObservedAt, long PocketGil,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ObservedRetainerGil[]? Retainers = null);
+public sealed record GilEventUpload(string EventId, DateTimeOffset ObservedAt, string Category, long PocketDelta, long RetainerDelta,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RetainerName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ItemId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Hq = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Quantity = null);
+public sealed record GilSyncBatch(string OperationId, string CharacterContentId, string CharacterName, int HomeWorld,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? GilEpoch,
+    GilSnapshotUpload[] Snapshots, GilEventUpload[] Events);
+public sealed record GilSyncReceipt(string CharacterId, long GilEpoch, int AcceptedSnapshots, int AcceptedEvents,
+    long PocketGil, long RetainerGil, long TotalGil);
+public sealed record GilRetainerSummary(string Id, string Name, long Gil, DateTimeOffset ObservedAt);
+public sealed record GilCharacterSummary(string Id, string Name, int HomeWorld, int? ClaimedCharacterId,
+    bool GilEnabled, long GilEpoch, long PocketGil, long RetainerGil, long TotalGil,
+    GilRetainerSummary[] Retainers, long PeriodNet, long PeriodEarned, long PeriodSpent, DateTimeOffset? LastObservedAt);
+public sealed record GilOverview(bool HasData, long TotalGil, long PocketGil, long RetainerGil,
+    long Net24h, long Net7d, long Net30d, GilCharacterSummary[] Characters);

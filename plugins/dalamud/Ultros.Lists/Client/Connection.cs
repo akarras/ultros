@@ -255,6 +255,8 @@ internal sealed class Connection : IDisposable
     private DateTimeOffset listCapabilitiesCheckAt;
     private bool? retainerPreferencesSupported;
     private DateTimeOffset retainerCapabilitiesCheckAt;
+    private bool? gilTrackingSupported;
+    private DateTimeOffset gilCapabilitiesCheckAt;
     internal async Task<bool> RetainerPreferences(CancellationToken cancellation)
     {
         if(retainerPreferencesSupported is null||DateTimeOffset.UtcNow>=retainerCapabilitiesCheckAt) {
@@ -264,6 +266,16 @@ internal sealed class Connection : IDisposable
             retainerCapabilitiesCheckAt=DateTimeOffset.UtcNow.AddSeconds(retainerPreferencesSupported==true?300:60);
         }
         return retainerPreferencesSupported==true;
+    }
+    internal async Task<bool> GilTracking(CancellationToken cancellation)
+    {
+        if(gilTrackingSupported is null||DateTimeOffset.UtcNow>=gilCapabilitiesCheckAt) {
+            using var capabilities=await Public<JsonDocument>("/api/v1/plugin/capabilities",cancellation).ConfigureAwait(false);
+            gilTrackingSupported=capabilities.RootElement.TryGetProperty("features",out var features)
+                &&features.EnumerateArray().Any(feature=>feature.GetString()=="gil-tracking");
+            gilCapabilitiesCheckAt=DateTimeOffset.UtcNow.AddSeconds(gilTrackingSupported==true?300:60);
+        }
+        return gilTrackingSupported==true;
     }
     internal async Task<ListFeed?> SubscribeList(int list,Action wake,CancellationToken cancellation)
     {
