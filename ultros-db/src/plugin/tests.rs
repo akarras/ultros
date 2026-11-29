@@ -1701,7 +1701,7 @@ async fn plugin_gil_sync_consent_fencing_and_rollups() {
                 observed_at: now - chrono::Duration::minutes(5),
                 pocket_gil: 1_000_000,
                 retainers: Some(vec![ultros_api_types::gil::ObservedRetainerGil {
-                    content_id: "ret9991".into(),
+                    content_id: "99991".into(),
                     name: "Vault".into(),
                     gil: 20_000_000,
                 }]),
@@ -1711,7 +1711,7 @@ async fn plugin_gil_sync_consent_fencing_and_rollups() {
                 observed_at: now,
                 pocket_gil: 1_000_000,
                 retainers: Some(vec![ultros_api_types::gil::ObservedRetainerGil {
-                    content_id: "ret9991".into(),
+                    content_id: "99991".into(),
                     name: "Vault".into(),
                     gil: 21_500_000,
                 }]),

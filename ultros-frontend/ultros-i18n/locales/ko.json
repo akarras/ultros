@@ -3210,5 +3210,8 @@
     "gil_cat_mail": "모그리 편지",
     "gil_cat_retainer_transfer": "집사 이동",
     "gil_cat_fc_chest": "자유부대 금고",
-    "gil_cat_other": "기타"
+    "gil_cat_other": "기타",
+    "gil_transfer_to_pocket": "집사 → 소지금 ({{amount}})",
+    "gil_transfer_to_retainer": "소지금 → 집사 ({{amount}})",
+    "gil_timeframe_aria": "기간"
 }

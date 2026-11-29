@@ -273,6 +273,16 @@ internal static class GilTrackingChecks
             await OnWorker(() => { });
             Require(worker.View.PendingGilUploads == 0 && handler.SyncBatches.Count == 1,
                 "Paused character still queued a gil upload.");
+
+            // A permanently invalid batch (e.g. PC clock far ahead) is dropped instead of
+            // being retried forever and wedging the outbox.
+            handler.SyncStatus = HttpStatusCode.BadRequest;
+            handler.SyncError = "invalid_gil_timestamp";
+            var obs3 = new GilObservationOutput("char-2", "Warrior Two", 63,
+                new GilSnapshotUpload("snapbad0123456789ab", now, 1_000), []);
+            Require(worker.EnqueueGilObservation(obs3), "Second character observation was not queued.");
+            await Until(() => handler.SyncBatches.Count == 2 && worker.View.PendingGilUploads == 0
+                && worker.View.GilStatus.Contains("invalid_gil_timestamp", StringComparison.Ordinal));
         }
         finally
         {

@@ -395,7 +395,7 @@ fn render_dashboard_body(
         <div class="space-y-6" data-testid="gil-dashboard">
             // Controls bar
             <div class="panel p-4 rounded-xl flex flex-wrap items-center justify-between gap-3">
-                <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Timeframe">
+                <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label=move || t_string!(i18n, gil_timeframe_aria)>
                     {GilTimeframe::ALL.iter().copied().map(|tf| {
                         let active = move || range.get() == tf;
                         view! {
@@ -1043,12 +1043,19 @@ fn render_ledger_row(i18n: I18nContext<Locale, I18nKeys>, ev: GilLedgerEvent) ->
     let transfer_note =
         (ev.category == GilCategory::RetainerTransfer && ev.net_delta == 0).then(|| {
             if ev.pocket_delta > 0 {
-                format!("Retainer → Pocket ({})", format_gil_i64(ev.pocket_delta))
-            } else {
-                format!(
-                    "Pocket → Retainer ({})",
-                    format_gil_i64(ev.pocket_delta.abs())
+                t_string!(
+                    i18n,
+                    gil_transfer_to_pocket,
+                    amount = format_gil_i64(ev.pocket_delta)
                 )
+                .to_string()
+            } else {
+                t_string!(
+                    i18n,
+                    gil_transfer_to_retainer,
+                    amount = format_gil_i64(ev.pocket_delta.abs())
+                )
+                .to_string()
             }
         });
 

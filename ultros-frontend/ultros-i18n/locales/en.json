@@ -3210,5 +3210,8 @@
     "gil_cat_mail": "Moogle Mail",
     "gil_cat_retainer_transfer": "Retainer Transfer",
     "gil_cat_fc_chest": "FC Chest",
-    "gil_cat_other": "Other"
+    "gil_cat_other": "Other",
+    "gil_transfer_to_pocket": "Retainer → Pocket ({{amount}})",
+    "gil_transfer_to_retainer": "Pocket → Retainer ({{amount}})",
+    "gil_timeframe_aria": "Timeframe"
 }

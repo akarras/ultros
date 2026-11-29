@@ -576,6 +576,14 @@ public sealed class ClientWorker : IDisposable
             gilStatus="Gil sync permission is not approved on this connection.";
             nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(60);
         }
+        catch(ApiFailure e)when(e.Status==400&&e.Code.StartsWith("invalid_gil",StringComparison.Ordinal)) {
+            // The server will never accept this batch (clock skew, entries older than the
+            // retention window, ...). Retrying it forever would wedge every character queued
+            // behind it, so drop this character's queue and keep flushing the rest.
+            gilOutbox.DropCharacter(batch.CharacterContentId);
+            gilStatus=$"Gil sync rejected queued data ({e.Code}); check your PC clock. Cleared this character's queue.";
+            nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(5);
+        }
         catch(ApiFailure e) {
             gilStatus=e.Message;
             nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(Math.Max(15,e.RetryAfter));

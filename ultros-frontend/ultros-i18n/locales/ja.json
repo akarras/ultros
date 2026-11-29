@@ -3210,5 +3210,8 @@
     "gil_cat_mail": "モグレター",
     "gil_cat_retainer_transfer": "リテイナー移動",
     "gil_cat_fc_chest": "FCチェスト",
-    "gil_cat_other": "その他"
+    "gil_cat_other": "その他",
+    "gil_transfer_to_pocket": "リテイナー → 所持金 ({{amount}})",
+    "gil_transfer_to_retainer": "所持金 → リテイナー ({{amount}})",
+    "gil_timeframe_aria": "期間"
 }

@@ -3210,5 +3210,8 @@
     "gil_cat_mail": "Courrier Mog",
     "gil_cat_retainer_transfer": "Transfert servant",
     "gil_cat_fc_chest": "Coffre CL",
-    "gil_cat_other": "Autre"
+    "gil_cat_other": "Autre",
+    "gil_transfer_to_pocket": "Servant → Poche ({{amount}})",
+    "gil_transfer_to_retainer": "Poche → Servant ({{amount}})",
+    "gil_timeframe_aria": "Période"
 }
