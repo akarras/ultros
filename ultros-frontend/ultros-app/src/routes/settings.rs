@@ -239,7 +239,7 @@ fn AdChoice() -> impl IntoView {
     let i18n = use_i18n();
 
     view! {
-        <div class="panel p-6 rounded-xl">
+        <section id="ad-settings" class="panel p-6 rounded-xl scroll-mt-4">
             <h3 class="text-2xl font-bold text-[color:var(--brand-fg)] mb-4">{t!(i18n, ad_settings)}</h3>
             <div class="grid md:grid-cols-3 gap-6">
                 <div class="col-span-2 space-y-2">
@@ -276,7 +276,7 @@ fn AdChoice() -> impl IntoView {
                     lazy=true
                 />
             </div>
-        </div>
+        </section>
     }.into_any()
 }
 

@@ -1,4 +1,6 @@
-use crate::components::ad::{DesktopAdRail, LaptopBottomAnchorAd};
+use crate::components::ad::{
+    AdBlockNotice, DesktopAdRail, LaptopBottomAnchorAd, provide_ad_block_state,
+};
 use crate::components::app_link::provide_router_available;
 use crate::components::mobile_bar::MobileBar;
 use crate::components::search_overlay::SearchOverlay;
@@ -20,6 +22,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
     // `use_location_or_default` degrade instead of panicking under a disposed
     // owner. See `components::app_link`.
     provide_router_available();
+    provide_ad_block_state();
     crate::last_view::track_last_view();
     let i18n = crate::i18n::use_i18n();
     let main = NodeRef::<leptos::html::Main>::new();
@@ -117,6 +120,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
             <Show when=allow_ads>
                 <div class="app-shell-ad-rail"><DesktopAdRail /></div>
                 <LaptopBottomAnchorAd />
+                <AdBlockNotice />
             </Show>
 
             <SearchOverlay />

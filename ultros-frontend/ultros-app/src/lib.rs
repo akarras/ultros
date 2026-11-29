@@ -997,15 +997,71 @@ mod translation_boundary_tests {
                 "{html}"
             );
             assert!(html.contains("ad-banner-ins"), "{html}");
+            assert!(html.contains("ad-badge-trigger"), "{html}");
+            assert!(html.contains("aria-haspopup=\"dialog\""), "{html}");
+            assert!(html.contains("aria-expanded=\"false\""), "{html}");
             assert!(
-                !html.contains("href=\"/settings\""),
-                "ad wrapper should not advertise disabling ads underneath every creative: {html}"
+                !html.contains("href=\"/settings"),
+                "ad wrapper should keep the settings disclaimer inside its closed badge popover: {html}"
             );
 
             let rail_html = view! { <DesktopAdRail /> }.to_html();
             assert!(rail_html.contains("sticky top-4"), "{rail_html}");
             assert!(!rail_html.contains("top-24"), "{rail_html}");
             assert!(rail_html.contains("ad-rail-ins"), "{rail_html}");
+        });
+    }
+
+    #[test]
+    fn ad_block_notice_renders_only_when_detected_and_ads_enabled() {
+        use crate::components::ad::{AdBlockNotice, provide_ad_block_state};
+        let _ = any_spawner::Executor::init_futures_executor();
+
+        let owner = Owner::new();
+        owner.with(|| {
+            provide_context(leptos_i18n::context::init_i18n_context::<
+                ultros_i18n::i18n::Locale,
+            >());
+            provide_context(axum::http::Request::new(()).into_parts().0);
+            provide_context(crate::global_state::cookies::Cookies::new());
+            let ad_block = provide_ad_block_state();
+
+            let initial_html = view! { <AdBlockNotice /> }.to_html();
+            assert!(
+                !initial_html.contains("ad-block-notice"),
+                "notice must stay hidden until an ad blocker is detected: {initial_html}"
+            );
+
+            ad_block.mark_detected();
+            let detected_html = view! { <AdBlockNotice /> }.to_html();
+            assert!(detected_html.contains("ad-block-notice"), "{detected_html}");
+            assert!(
+                detected_html.contains("Using an ad blocker?"),
+                "{detected_html}"
+            );
+            assert!(detected_html.contains("Turn off ads"), "{detected_html}");
+            assert!(detected_html.contains("Dismiss"), "{detected_html}");
+        });
+
+        let opted_out_owner = Owner::new();
+        opted_out_owner.with(|| {
+            provide_context(leptos_i18n::context::init_i18n_context::<
+                ultros_i18n::i18n::Locale,
+            >());
+            let req = axum::http::Request::builder()
+                .header("Cookie", "HIDE_ADS=true")
+                .body(())
+                .unwrap();
+            provide_context(req.into_parts().0);
+            provide_context(crate::global_state::cookies::Cookies::new());
+            let ad_block = provide_ad_block_state();
+            ad_block.mark_detected();
+
+            let opted_out_html = view! { <AdBlockNotice /> }.to_html();
+            assert!(
+                !opted_out_html.contains("ad-block-notice"),
+                "notice must stay hidden when HIDE_ADS=true cookie is set: {opted_out_html}"
+            );
         });
     }
 

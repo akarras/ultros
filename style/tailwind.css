@@ -1936,6 +1936,188 @@ a:not(.nav-link):not(.side-nav-item):not(.menu-item):not(
     }
 }
 
+/* Clickable "Advertisements" badge + opt-out/support disclaimer popover.
+   Width stays <= 280px (below the 300px minimum slot width) so left-aligning
+   against the badge never overflows the 300px desktop rail or narrow phones. */
+.ad-badge-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+}
+.ad-badge-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.125rem 0.375rem;
+    border-radius: 0.25rem;
+    border: 1px solid var(--color-outline);
+    background: color-mix(in srgb, var(--brand-ring) 10%, transparent);
+    color: var(--color-text-muted);
+    font-size: 11px;
+    line-height: 1.25;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    cursor: pointer;
+    transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+.ad-badge-trigger:hover,
+.ad-badge-trigger[aria-expanded="true"] {
+    color: var(--color-text);
+    border-color: var(--brand-ring);
+    background: color-mix(in srgb, var(--brand-ring) 18%, transparent);
+}
+.ad-badge-trigger:focus-visible {
+    outline: 2px solid var(--brand-ring);
+    outline-offset: 2px;
+}
+.ad-disclaimer-popover {
+    position: absolute;
+    top: calc(100% + 0.35rem);
+    left: 0;
+    z-index: 29;
+    width: min(17.5rem, calc(100vw - 2rem));
+    padding: 0.75rem;
+    border: 1px solid var(--color-outline);
+    border-radius: 0.6rem;
+    background-color: var(--color-background-elevated);
+    color: var(--color-text);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    text-align: left;
+}
+.app-bottom-anchor-ad .ad-disclaimer-popover {
+    top: auto;
+    bottom: calc(100% + 0.35rem);
+    box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.35);
+}
+.ad-disclaimer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.ad-disclaimer-title {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--color-text-muted);
+}
+.ad-disclaimer-close {
+    width: 1.5rem;
+    height: 1.5rem;
+    margin: -0.25rem -0.25rem -0.25rem 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.375rem;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--color-text-muted);
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+}
+.ad-disclaimer-close:hover {
+    color: var(--color-text);
+    background: color-mix(in srgb, var(--brand-ring) 14%, transparent);
+}
+.ad-disclaimer-close:focus-visible {
+    outline: 2px solid var(--brand-ring);
+    outline-offset: 1px;
+}
+.ad-disclaimer-body {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--color-text);
+}
+.ad-disclaimer-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    align-self: flex-start;
+    padding: 0.2rem 0.4rem;
+    margin: -0.1rem -0.4rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--brand-fg);
+    text-decoration: none;
+}
+.ad-disclaimer-link:hover {
+    text-decoration: underline;
+}
+.ad-disclaimer-link:focus-visible {
+    outline: 2px solid var(--brand-ring);
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+}
+
+/* Polite, dismissible ad-blocker notice. Sits above the mobile bottom bar on
+   narrow screens and in the bottom-right corner on desktop, below drawers and
+   modals (z-index 40 < 45/50/60/80). */
+.ad-block-notice {
+    position: fixed;
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: calc(4.25rem + env(safe-area-inset-bottom) + 0.75rem);
+    z-index: 40;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--color-outline);
+    border-radius: 0.75rem;
+    background-color: var(--color-background-elevated);
+    color: var(--color-text);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+@media (min-width: 1024px) {
+    .ad-block-notice {
+        left: auto;
+        right: 1rem;
+        bottom: 1rem;
+        width: min(23rem, calc(100vw - 2rem));
+    }
+}
+.ad-block-notice-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.ad-block-notice-title-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: var(--brand-fg);
+}
+.ad-block-notice-title {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--color-text);
+}
+.ad-block-notice-body {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--color-text-muted);
+}
+.ad-block-notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.125rem;
+}
+.ad-block-notice-btn {
+    font-size: 0.8125rem;
+    padding: 0.375rem 0.75rem;
+}
+
 /* Dismissible sticky 728x90 bottom leaderboard shown only on laptop/medium
    desktop viewports (1024px–1535px, or 1024px–1351px when sidebar is collapsed)
    where neither MobileBar nor DesktopAdRail is rendered. */

@@ -33,6 +33,7 @@ wasm-bindgen = { version = "0.2" }
 web-sys = { version = "0.3", features = [
     "AbortController",
     "AbortSignal",
+    "CssStyleDeclaration",
     "DomRect",
     "Window",
     "Document",
