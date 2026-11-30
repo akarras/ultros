@@ -1,0 +1,6 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Prices come back within a minute after an update",
+  "blurb": "After a site update, cheapest prices on lists, the flip finder and price columns could say they were still warming up for about an hour. They now return within about a minute."
+}

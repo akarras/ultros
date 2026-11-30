@@ -451,6 +451,7 @@ pub fn Profile() -> impl IntoView {
                 </div>
 
                 <HomeWorldPicker />
+                <crate::routes::gil::ProfileGilSummaryCard />
                 <AdChoice />
 
                 // Characters Section

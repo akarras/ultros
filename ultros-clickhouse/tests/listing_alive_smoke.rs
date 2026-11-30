@@ -518,6 +518,22 @@ async fn alive_set_matches_the_scripted_fixture() {
         .collect();
     assert!(leaked.is_empty(), "{leaked:?}");
 
+    // The home page's Market Pulse total reads the same rows through the
+    // validating row decoder. Its readiness columns come from scalar
+    // subqueries, which ClickHouse types `Nullable` unless the query unwraps
+    // them — a decode error there silently renders "0 active listings".
+    // Readiness depends on whether this run planted (and already cleared)
+    // the seed marker, so only the decode and the total are asserted.
+    let expected: u64 = dc.iter().map(|r| u64::from(r.alive_count)).sum();
+    let counted = match queries::active_listing_count(&ch, &[WORLD, OTHER_WORLD])
+        .await
+        .expect("active_listing_count decodes")
+    {
+        queries::ActiveListingCount::Ready(n)
+        | queries::ActiveListingCount::NotReady { count: n } => n,
+    };
+    assert_eq!(counted, expected);
+
     // Simulate event TTL removing every replayable row. Prior nonzero
     // snapshots must become zero, even though there is no event left from
     // which the refresher could otherwise discover their keys.

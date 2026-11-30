@@ -1,0 +1,7 @@
+{
+  "category": "features",
+  "importance": "high",
+  "title": "Private gil tracking across characters in Dalamud and on your profile",
+  "blurb": "Track pocket and retainer gil with a categorized transaction ledger in the Dalamud plugin, authorize syncing to your private Ultros profile, and view cross-character balance charts, daily profit/loss, and category breakdowns at /profile/gil.",
+  "link": "/profile/gil"
+}

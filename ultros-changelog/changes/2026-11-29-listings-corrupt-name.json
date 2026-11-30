@@ -1,0 +1,6 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Market listings load for every item again",
+  "blurb": "A single damaged retainer or buyer name could stop listings and sale history from loading on every item that seller had touched. Those item pages load normally now."
+}

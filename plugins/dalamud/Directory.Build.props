@@ -1,8 +1,8 @@
 <Project>
   <PropertyGroup>
     <!-- One checked-in version for every managed assembly and release package. -->
-    <UltrosPluginVersion>1.7.0.3</UltrosPluginVersion>
-    <UltrosPluginReleaseNotes>Added the Live Crafting Copilot for Schema v2 crafting lists: interactive Craft checklist (Step order and By job grouping, Craft vs. Buy intermediate toggles, On-hand stock, ingredient readiness, and target/sub-craft completion buttons), one-click Sync bag stock from your character's loaded inventory, automatic live progression for in-game synths and material pickups, and recipe search / right-click Add recipe shortcuts alongside consolidated Shopping Route estimates.</UltrosPluginReleaseNotes>
+    <UltrosPluginVersion>1.8.0.1</UltrosPluginVersion>
+    <UltrosPluginReleaseNotes>Added private Gil Tracking across characters: tracks pocket and summoning-bell retainer gil with a categorized transaction ledger (market purchases, retainer sales, vendors, teleports, repairs, melds, duties, trades, mail, FC chest, and retainer transfers), a new in-game Gil tab with local offline tracking, dedicated browser-approved gil:read/gil:write scopes with per-character pause/delete controls, and a private Gil Tracker dashboard on your Ultros profile (/profile/gil).</UltrosPluginReleaseNotes>
     <Version>$(UltrosPluginVersion)</Version>
     <AssemblyVersion>$(UltrosPluginVersion)</AssemblyVersion>
     <FileVersion>$(UltrosPluginVersion)</FileVersion>

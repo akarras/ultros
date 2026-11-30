@@ -1599,3 +1599,167 @@ async fn discordless_workers_preserve_discord_attempts_postgres() {
         db.finish_notification_job(job, true, false).await.unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires ULTROS_PLUGIN_TEST_DATABASE_URL pointing at a disposable loopback database"]
+async fn plugin_gil_sync_consent_fencing_and_rollups() {
+    let url = std::env::var("ULTROS_PLUGIN_TEST_DATABASE_URL")
+        .expect("explicit disposable PostgreSQL URL required");
+    assert!(disposable_plugin_database(&url));
+    let conn = Database::connect(ConnectOptions::new(url)).await.unwrap();
+    Migrator::up(&conn, None).await.unwrap();
+    let db = UltrosDb::from_connection(conn);
+    let keys = PluginKeys::new(&[11; 32], &[12; 32], "http://127.0.0.1:8080").unwrap();
+    let owner = 900_000_000_000_099_i64;
+    exec(
+        &db.db,
+        "INSERT INTO discord_user(id,username) VALUES($1,'gil_tester') ON CONFLICT DO NOTHING",
+        vec![owner.into()],
+    )
+    .await
+    .unwrap();
+    exec(
+        &db.db,
+        "INSERT INTO region(id,name) VALUES(1,'North-America') ON CONFLICT DO NOTHING",
+        vec![],
+    )
+    .await
+    .unwrap();
+    exec(
+        &db.db,
+        "INSERT INTO datacenter(id,name,region_id) VALUES(1,'Aether',1) ON CONFLICT DO NOTHING",
+        vec![],
+    )
+    .await
+    .unwrap();
+    exec(
+        &db.db,
+        "INSERT INTO world(id,name,datacenter_id) VALUES(63,'Gilgamesh',1) ON CONFLICT DO NOTHING",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let _ = db.delete_all_user_gil_history(owner).await;
+
+    let read_only = pair(&db, &keys, owner, vec!["gil:read".into()], "127.0.0.1").await;
+    let ro_principal = db
+        .authenticate_plugin(&read_only.access_token)
+        .await
+        .unwrap();
+    let now = chrono::Utc::now();
+    let batch1 = ultros_api_types::gil::GilSyncBatch {
+        operation_id: "gilop0000000000000001".into(),
+        character_content_id: "99990001".into(),
+        character_name: "Gil Main".into(),
+        home_world: 63,
+        gil_epoch: None,
+        snapshots: vec![ultros_api_types::gil::GilSnapshotUpload {
+            snapshot_id: "gilsnap0000000000001".into(),
+            observed_at: now - chrono::Duration::minutes(10),
+            pocket_gil: 1_000_000,
+            retainers: None,
+        }],
+        events: vec![],
+    };
+    assert!(matches!(
+        db.sync_plugin_gil(&ro_principal, &keys, &batch1).await,
+        Err(PluginError::Forbidden)
+    ));
+
+    let rw = pair(
+        &db,
+        &keys,
+        owner,
+        vec!["gil:read".into(), "gil:write".into()],
+        "127.0.0.1",
+    )
+    .await;
+    let principal = db.authenticate_plugin(&rw.access_token).await.unwrap();
+
+    // First sync auto-enrolls character and deduplicates retries.
+    let receipt = db
+        .sync_plugin_gil(&principal, &keys, &batch1)
+        .await
+        .unwrap();
+    assert_eq!(receipt.total_gil, 1_000_000);
+    let replay = db
+        .sync_plugin_gil(&principal, &keys, &batch1)
+        .await
+        .unwrap();
+    assert_eq!(replay, receipt);
+
+    // First summoning bell discovery backfills retainer baseline so discovery isn't fake earnings.
+    let batch2 = ultros_api_types::gil::GilSyncBatch {
+        operation_id: "gilop0000000000000002".into(),
+        character_content_id: "99990001".into(),
+        character_name: "Gil Main".into(),
+        home_world: 63,
+        gil_epoch: Some(receipt.gil_epoch),
+        snapshots: vec![
+            ultros_api_types::gil::GilSnapshotUpload {
+                snapshot_id: "gilsnap0000000000002".into(),
+                observed_at: now - chrono::Duration::minutes(5),
+                pocket_gil: 1_000_000,
+                retainers: Some(vec![ultros_api_types::gil::ObservedRetainerGil {
+                    content_id: "99991".into(),
+                    name: "Vault".into(),
+                    gil: 20_000_000,
+                }]),
+            },
+            ultros_api_types::gil::GilSnapshotUpload {
+                snapshot_id: "gilsnap0000000000003".into(),
+                observed_at: now,
+                pocket_gil: 1_000_000,
+                retainers: Some(vec![ultros_api_types::gil::ObservedRetainerGil {
+                    content_id: "99991".into(),
+                    name: "Vault".into(),
+                    gil: 21_500_000,
+                }]),
+            },
+        ],
+        events: vec![ultros_api_types::gil::GilEventUpload {
+            event_id: "gilevnt0000000000001".into(),
+            observed_at: now,
+            category: ultros_api_types::gil::GilCategory::RetainerSale,
+            pocket_delta: 0,
+            retainer_delta: 1_500_000,
+            retainer_name: Some("Vault".into()),
+            item_id: None,
+            hq: None,
+            quantity: None,
+        }],
+    };
+    let receipt2 = db
+        .sync_plugin_gil(&principal, &keys, &batch2)
+        .await
+        .unwrap();
+    assert_eq!(receipt2.total_gil, 22_500_000);
+
+    let overview = db.user_gil_overview(owner).await.unwrap();
+    assert!(overview.has_data);
+    assert_eq!(overview.total_gil, 22_500_000);
+    assert_eq!(overview.net_24h, 1_500_000);
+
+    // Pause and delete history fences stale batches.
+    let char_id: i64 = receipt.character_id.parse().unwrap();
+    let after_del = db
+        .set_plugin_gil_consent(
+            &principal,
+            char_id,
+            &ultros_api_types::gil::GilConsentUpdate {
+                enabled: false,
+                delete_history: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!after_del.has_data);
+    let stale = ultros_api_types::gil::GilSyncBatch {
+        operation_id: "gilop0000000000000003".into(),
+        ..batch2
+    };
+    assert!(matches!(
+        db.sync_plugin_gil(&principal, &keys, &stale).await,
+        Err(PluginError::Conflict("gil_consent_paused"))
+    ));
+}

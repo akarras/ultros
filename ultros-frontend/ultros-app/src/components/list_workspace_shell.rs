@@ -159,12 +159,17 @@ pub fn ListWorkspaceShell(
             <Show when=move || show_controls.get()>
                 <ListWorkspaceModes mode set_mode show_craft craft_badge />
                 <div class="flex items-start gap-3" data-testid=price_row_testid>
-                    <div class="flex min-w-0 flex-1 flex-wrap items-end gap-3">
+                    // Top-aligned so each label sits on the same line and the
+                    // controls line up; anything a control stacks underneath
+                    // (Exclude, a travel warning) hangs below instead of
+                    // pushing its control up. Unlabelled controls get `pt-6`
+                    // (one text-sm label + gap) to sit on the control line.
+                    <div class="flex min-w-0 flex-1 flex-wrap items-start gap-3">
                     <Show when=move || can_set_scope.get()>
                         <div class="list-price-scope min-w-0 max-w-full space-y-1"><p class="text-sm text-[color:var(--color-text-muted)]">{t!(i18n, lists_price_scope)}</p><WorldPicker current_world=scope set_current_world=SignalSetter::map(move |value| set_scope.run(value)) /></div>
                     </Show>
                     <ListTravelPanel state=travel />
-                    {refresh.clone().map(|refresh| refresh.run())}
+                    {refresh.clone().map(|refresh| view! { <div class="pt-6">{refresh.run()}</div> })}
                     </div>
                     <div class="shrink-0 pt-6" class:hidden=move || mode.get() == WorkspaceMode::Shop>{history.clone().run()}</div>
                 </div>

@@ -607,6 +607,12 @@ fn evaluate_active_listing_count(row: ActiveListingCountRow) -> ActiveListingCou
 ///
 /// Replaces `market_pulse`'s live Postgres `COUNT(*)` over `active_listing`
 /// (which scanned millions of churning rows and drove a ~9.75s p95 tail).
+///
+/// Every readiness column is a scalar subquery, and ClickHouse types a scalar
+/// subquery in a SELECT list as `Nullable(T)`. The client validates the row
+/// schema, so each one is unwrapped with `ifNull(…, 0)` — otherwise every call
+/// fails to decode and the home page renders "0 active listings". A `0` here
+/// reads as "unseeded / never refreshed", which is what an empty marker means.
 pub async fn active_listing_count(
     ch: &ClickHouseClient,
     world_ids: &[i32],
@@ -620,11 +626,11 @@ pub async fn active_listing_count(
     let query_with_marker = format!(
         "SELECT
              toUInt64(sum(alive_count)) AS total,
-             toUInt8((SELECT count() > 0 FROM {seed_table})) AS is_seeded,
-             toInt64(toUnixTimestamp((SELECT max(seeded_at) FROM {seed_table}))) AS seeded_at_unix,
+             toUInt8(ifNull((SELECT count() > 0 FROM {seed_table}), 0)) AS is_seeded,
+             toInt64(ifNull(toUnixTimestamp((SELECT max(seeded_at) FROM {seed_table})), 0)) AS seeded_at_unix,
              greatest(
-                 toInt64(toUnixTimestamp((SELECT max(refreshed_at) FROM {refresh_table}))),
-                 toInt64(toUnixTimestamp((SELECT max(computed_at) FROM listing_alive)))
+                 toInt64(ifNull(toUnixTimestamp((SELECT max(refreshed_at) FROM {refresh_table})), 0)),
+                 toInt64(ifNull(toUnixTimestamp((SELECT max(computed_at) FROM listing_alive)), 0))
              ) AS last_refresh_unix,
              toInt64(toUnixTimestamp(now())) AS now_unix
          FROM listing_alive FINAL
@@ -645,9 +651,9 @@ pub async fn active_listing_count(
             let fallback_query = format!(
                 "SELECT
                      toUInt64(sum(alive_count)) AS total,
-                     toUInt8((SELECT count() > 0 FROM {seed_table})) AS is_seeded,
-                     toInt64(toUnixTimestamp((SELECT max(seeded_at) FROM {seed_table}))) AS seeded_at_unix,
-                     toInt64(toUnixTimestamp((SELECT max(computed_at) FROM listing_alive))) AS last_refresh_unix,
+                     toUInt8(ifNull((SELECT count() > 0 FROM {seed_table}), 0)) AS is_seeded,
+                     toInt64(ifNull(toUnixTimestamp((SELECT max(seeded_at) FROM {seed_table})), 0)) AS seeded_at_unix,
+                     toInt64(ifNull(toUnixTimestamp((SELECT max(computed_at) FROM listing_alive)), 0)) AS last_refresh_unix,
                      toInt64(toUnixTimestamp(now())) AS now_unix
                  FROM listing_alive FINAL
                  WHERE world_id IN ({worlds})"

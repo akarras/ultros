@@ -14,6 +14,7 @@ pub mod list_doc;
 pub mod list_projection_check;
 pub mod listings;
 pub mod lists;
+pub mod lossy_names;
 pub mod market_sweep;
 pub mod notification_outbox;
 pub mod plugin;

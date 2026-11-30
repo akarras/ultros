@@ -3,12 +3,12 @@ using Ultros.Client;
 
 namespace UltrosPlugin.Ui;
 
-internal sealed record ConnectionOptions(string Label,bool EditLists,bool Register,bool Upload,bool ReadRetainers);
+internal sealed record ConnectionOptions(string Label,bool EditLists,bool Register,bool Upload,bool ReadRetainers,bool ReadGil=true,bool WriteGil=true);
 internal sealed class AccountPanel
 {
     private readonly AccountPrivacy privacy=new();
     private string label="My game client";
-    private bool editLists=true,register=true,upload=true,readRetainers=true,revealCode;
+    private bool editLists=true,register=true,upload=true,readRetainers=true,readGil=true,writeGil=true,revealCode;
     private string? pendingCode;
     internal Action<ConnectionOptions> Connect { get; init; }=_=>{};
     internal Action Disconnect { get; init; }=()=>{};
@@ -52,7 +52,7 @@ internal sealed class AccountPanel
             {
                 ImGui.TableSetupColumn("Feature",ImGuiTableColumnFlags.WidthStretch,1);
                 ImGui.TableSetupColumn("Access",ImGuiTableColumnFlags.WidthFixed,90*UiKit.Scale);
-                foreach(var (scope,title) in new[]{("lists:write","Edit and sync lists"),("retainers:read","View your retainer listings"),("retainers:register","Save observed retainers"),("retainers:upload","Upload selling prices"),("notifications:read","Receive game alerts")})
+                foreach(var (scope,title) in new[]{("lists:write","Edit and sync lists"),("retainers:read","View your retainer listings"),("retainers:register","Save observed retainers"),("retainers:upload","Upload selling prices"),("gil:read","Read tracked gil history"),("gil:write","Sync gil balances and transactions"),("notifications:read","Receive game alerts")})
                 {
                     ImGui.TableNextRow();ImGui.TableNextColumn();ImGui.TextUnformatted(title);
                     ImGui.TableNextColumn();UiKit.Muted(v.Scopes.Contains(scope)?"Allowed":"Not approved");
@@ -93,7 +93,9 @@ internal sealed class AccountPanel
             if(ImGui.Checkbox("View retainer listings",ref readRetainers)&&!readRetainers)register=upload=false;
             if(ImGui.Checkbox("Save observed retainers",ref register)&&register)readRetainers=true;
             if(ImGui.Checkbox("Upload private selling prices",ref upload)&&upload)readRetainers=true;
+            if(ImGui.Checkbox("Read tracked gil history",ref readGil)&&!readGil)writeGil=false;
+            if(ImGui.Checkbox("Sync gil balances and transactions",ref writeGil)&&writeGil)readGil=true;
         }
-        if(ImGui.Button(connected?"Review permissions in browser":"Connect to Ultros"))Connect(new(label,editLists,register,upload,readRetainers));
+        if(ImGui.Button(connected?"Review permissions in browser":"Connect to Ultros"))Connect(new(label,editLists,register,upload,readRetainers,readGil,writeGil));
     }
 }

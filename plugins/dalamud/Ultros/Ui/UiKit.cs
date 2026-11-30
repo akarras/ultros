@@ -3,7 +3,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace UltrosPlugin.Ui;
 
-internal enum Page { Market, Lists, Retainers, Notifications, Account, Settings }
+internal enum Page { Market, Lists, Retainers, Gil, Notifications, Account, Settings }
 
 internal readonly record struct KpiCard(string Label, string Value, string? Subtext = null, Vector4? Accent = null);
 
@@ -212,6 +212,7 @@ internal static class UiKit
                     (Page.Market, "Market###tab-market"),
                     (Page.Lists, "Lists###tab-lists"),
                     (Page.Retainers, "Retainers###tab-retainers"),
+                    (Page.Gil, "Gil###tab-gil"),
                     (Page.Notifications, notifLabel),
                     (Page.Settings, "Settings###tab-settings"),
                 })

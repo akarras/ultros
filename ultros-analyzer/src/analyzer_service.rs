@@ -512,19 +512,21 @@ fn flip_profit_and_roi(est_sale_price: i32, cost: i32) -> Option<(i32, f32)> {
     Some((profit, roi))
 }
 
-/// Oldest snapshot we're willing to boot from instead of reloading Postgres.
+/// Oldest snapshot we're willing to restore.
 ///
-/// Restoring a snapshot skips the database load entirely (see `run_worker`), so
-/// whatever prices it holds become "live" the moment `initiated` flips — with no
-/// visible symptom, because the analyzer answers normally, just with old
-/// numbers. Snapshots are written every 15 minutes and on shutdown, so any gap
-/// past a couple of hours means the process was down and the market has moved on.
+/// Restoring does **not** skip the database: `run_worker` always rebuilds the
+/// cheapest map from `active_listing` and reloads sale history from Postgres
+/// before serving either (cheapest first, then history; see `cheapest_ready`
+/// and `initiated`). The age cap bounds how far a restored snapshot can differ
+/// from what those reloads replace. Snapshots are written every 10 minutes and
+/// on shutdown, so a gap past a couple of hours means the process was down.
 ///
-/// Three hours keeps a fast restart cheap (the common case: a deploy, a crash
-/// loop, an OOM restart — all far under an hour) while capping how wrong the
-/// served data can be. The fallback costs a full `cheapest_listings` +
-/// `last_n_sales` stream. Once its recent-sales projection is seeded, the latter
-/// reads only that compact table; until then it retains the legacy history scan.
+/// Boot cost is the reloads, not the snapshot: a `cheapest_listings` group-by
+/// over `active_listing` (~30 s in production) and the history load. The
+/// history load reads the compact `recent_sale_history` projection once it is
+/// seeded (seconds). Until then it falls back to ranking all of `sale_history`,
+/// which took about an hour in production. Seed it with
+/// `recent_sales_backfill --single-pass`.
 const MAX_SNAPSHOT_AGE: Duration = Duration::hours(3);
 
 /// Cadence for background periodic snapshots. Frequent enough that graceful
@@ -681,7 +683,13 @@ pub struct AnalyzerService {
     recent_sale_history: Arc<BTreeMap<i32, RwLock<SaleHistory>>>,
     /// Cheapest items get stored as any anyselector. Currently exists for WorldID/RegionID, but not datacenter.
     cheapest_items: Arc<BTreeMap<AnySelector, RwLock<CheapestListings>>>,
+    /// Both maps are loaded: sale history and cheapest listings. Gates every
+    /// read that touches sale history, and snapshot writes.
     initiated: Arc<AtomicBool>,
+    /// The cheapest-listing map is loaded and live. Set before `initiated`,
+    /// because the map comes from `active_listing` and does not depend on the
+    /// sale-history load.
+    cheapest_ready: Arc<AtomicBool>,
     /// Set while a bus-lag rebuild of [`Self::cheapest_items`] is running.
     ///
     /// Lag arrives in bursts — one overloaded moment yields many consecutive
@@ -713,6 +721,7 @@ impl std::fmt::Debug for AnalyzerService {
             .field("recent_sale_history", &self.recent_sale_history)
             .field("cheapest_items", &self.cheapest_items)
             .field("initiated", &self.initiated)
+            .field("cheapest_ready", &self.cheapest_ready)
             .field("floor_writer", &"<Writer>")
             .field("ch_client", &"<ClickHouseClient>")
             .finish()
@@ -760,6 +769,7 @@ impl AnalyzerService {
             recent_sale_history,
             cheapest_items,
             initiated: Arc::default(),
+            cheapest_ready: Arc::default(),
             cheapest_resync_in_flight: Arc::default(),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -1324,60 +1334,25 @@ impl AnalyzerService {
         world_cache: Arc<WorldCache>,
         token: CancellationToken,
     ) {
-        let restored_snapshot_ts = self.try_restore_from_snapshot().await;
-        let mut history_ready = false;
-        let mut loaded_pg_ids = std::collections::HashSet::new();
+        let restored_snapshot = self.try_restore_from_snapshot().await.is_some();
+        // Cheapest listings come from `active_listing` alone, so they go live
+        // as soon as they are rebuilt — before the (potentially much slower)
+        // sale-history load. Rebuild on every boot, including when a snapshot
+        // restored. While the projection was unseeded, the history load was a
+        // full ranking of `sale_history` (~1 h in production), and `/cheapest`
+        // waited behind it for no reason.
         loop {
-            if !history_ready {
-                // Drain events broadcast before our Postgres query starts so
-                // already-committed sales are not replayed after the query.
-                drain_pending_history(&mut event_receivers.history);
-            }
-            let load = async {
-                if !history_ready {
-                    // Always reload authoritative sale history with `pg_id`s on
-                    // boot (from the compact `recent_sale_history` projection
-                    // when complete, or from `sale_history` otherwise). This
-                    // guarantees zero lost sales across skipped shutdown
-                    // snapshots, crashes, or pre-backfill deploys while
-                    // populating `loaded_pg_ids` for idempotent live handoff.
-                    let (projection_complete, stream) = ultros_db
-                        .last_n_sales_with_ids(SALE_HISTORY_SIZE as i32)
-                        .await?;
-                    self.projection_complete
-                        .store(projection_complete, Ordering::Release);
-                    let (history, pg_ids, loaded) = rebuild::load_history_with_ids(
-                        self.recent_sale_history.keys().copied(),
-                        stream,
-                    )
-                    .await?;
-                    for (world, history) in history {
-                        *self.recent_sale_history[&world].write().await = history;
-                    }
-                    loaded_pg_ids = pg_ids;
-                    info!(
-                        loaded_sales = loaded,
-                        projection_complete,
-                        restored_snapshot = restored_snapshot_ts.is_some(),
-                        "loaded authoritative analyzer sale history"
-                    );
-                    history_ready = true;
-                }
-                // Rebuild on every boot, including when a snapshot restored.
-                metrics::counter!("ultros_analyzer_cheapest_resync_total", "trigger" => "boot")
-                    .increment(1);
-                self.rebuild_cheapest_from_db(&ultros_db, &world_cache)
-                    .await
-            };
+            metrics::counter!("ultros_analyzer_cheapest_resync_total", "trigger" => "boot")
+                .increment(1);
             let result = tokio::select! {
                 _ = token.cancelled() => return,
-                result = load => result,
+                result = self.rebuild_cheapest_from_db(&ultros_db, &world_cache) => result,
             };
             match result {
                 Ok(()) => break,
                 Err(error) => error!(
                     ?error,
-                    "analyzer initial load failed; retrying before serving data"
+                    "analyzer cheapest-listing load failed; retrying before serving cheapest"
                 ),
             }
             tokio::select! {
@@ -1385,13 +1360,31 @@ impl AnalyzerService {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
             }
         }
-        self.initiated.store(true, Ordering::Relaxed);
-        info!("worker primed, now using live data");
-        let second_worker_instance = self.clone();
+        self.cheapest_ready.store(true, Ordering::Release);
+        info!("cheapest listings primed; serving them while sale history loads");
+
+        // Sale history loads and then streams in its own task, so the listings
+        // consumer below keeps the now-live cheapest map current meanwhile.
         let history_token = token.child_token();
         let history_shutdown = history_token.clone();
-        let mut boot_dedup = BootSaleDedup::new(loaded_pg_ids, BOOT_SALE_DEDUP_WINDOW);
+        let history_service = self.clone();
+        let history_db = ultros_db.clone();
+        let mut history_rx = event_receivers.history;
         let history_worker = tokio::spawn(async move {
+            let Some(loaded_pg_ids) = history_service
+                .load_history_until_ready(
+                    &history_db,
+                    &mut history_rx,
+                    restored_snapshot,
+                    &history_token,
+                )
+                .await
+            else {
+                return;
+            };
+            history_service.initiated.store(true, Ordering::Release);
+            info!("worker primed, now using live data");
+            let mut boot_dedup = BootSaleDedup::new(loaded_pg_ids, BOOT_SALE_DEDUP_WINDOW);
             let dedup_expiry = tokio::time::sleep_until(boot_dedup.expires_at);
             tokio::pin!(dedup_expiry);
             loop {
@@ -1404,7 +1397,7 @@ impl AnalyzerService {
                         // live sales arrive after the handoff window.
                         boot_dedup.clear();
                     }
-                    history = event_receivers.history.recv() => {
+                    history = history_rx.recv() => {
                         match handle_bus_recv("history", history) {
                             BusRecv::Msg(history) => match history {
                                 crate::event::EventType::Remove(_) => {}
@@ -1414,7 +1407,7 @@ impl AnalyzerService {
                                         if boot_dedup.should_skip(sale.id, now) {
                                             continue;
                                         }
-                                        second_worker_instance.add_sale(sale).await;
+                                        history_service.add_sale(sale).await;
                                     }
                                 }
                                 crate::event::EventType::Update(_) => {}
@@ -1493,6 +1486,65 @@ impl AnalyzerService {
         history_shutdown.cancel();
         if let Err(error) = history_worker.await {
             error!(?error, "sale history worker failed during shutdown");
+        }
+    }
+
+    /// Reload authoritative sale history (with `pg_id`s) until it succeeds.
+    /// Returns `None` only when `token` is cancelled first.
+    ///
+    /// Always runs, snapshot or not. It reads the compact
+    /// `recent_sale_history` projection when that is complete, or `sale_history`
+    /// otherwise. This guarantees zero lost sales across skipped shutdown
+    /// snapshots, crashes, or pre-backfill deploys, while populating the
+    /// `pg_id`s used for idempotent live handoff.
+    async fn load_history_until_ready(
+        &self,
+        ultros_db: &UltrosDb,
+        history_rx: &mut crate::event::EventBus<ultros_api_types::websocket::SaleEventData>,
+        restored_snapshot: bool,
+        token: &CancellationToken,
+    ) -> Option<std::collections::HashSet<i32>> {
+        loop {
+            // Drain events broadcast before our Postgres query starts so
+            // already-committed sales are not replayed after the query.
+            drain_pending_history(history_rx);
+            let load = async {
+                let (projection_complete, stream) = ultros_db
+                    .last_n_sales_with_ids(SALE_HISTORY_SIZE as i32)
+                    .await?;
+                self.projection_complete
+                    .store(projection_complete, Ordering::Release);
+                let (history, pg_ids, loaded) = rebuild::load_history_with_ids(
+                    self.recent_sale_history.keys().copied(),
+                    stream,
+                )
+                .await?;
+                for (world, history) in history {
+                    *self.recent_sale_history[&world].write().await = history;
+                }
+                info!(
+                    loaded_sales = loaded,
+                    projection_complete,
+                    restored_snapshot,
+                    "loaded authoritative analyzer sale history"
+                );
+                anyhow::Ok(pg_ids)
+            };
+            let result = tokio::select! {
+                _ = token.cancelled() => return None,
+                result = load => result,
+            };
+            match result {
+                Ok(pg_ids) => return Some(pg_ids),
+                Err(error) => error!(
+                    ?error,
+                    "analyzer sale-history load failed; retrying before serving sale data"
+                ),
+            }
+            tokio::select! {
+                _ = token.cancelled() => return None,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+            }
         }
     }
 
@@ -2482,7 +2534,7 @@ impl AnalyzerService {
     where
         T: FnOnce(&CheapestListings) -> O,
     {
-        if self.initiated.load(Ordering::Relaxed) {
+        if self.cheapest_ready.load(Ordering::Acquire) {
             let read = self
                 .cheapest_items
                 .get(selector)
@@ -2770,6 +2822,7 @@ mod test {
                 (AnySelector::Region(1), RwLock::new(cheapest)),
             ])),
             initiated: Arc::new(AtomicBool::new(true)),
+            cheapest_ready: Arc::new(AtomicBool::new(true)),
             cheapest_resync_in_flight: Arc::new(AtomicBool::new(false)),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -3637,6 +3690,7 @@ mod tests {
             recent_sale_history: Arc::new(recent_sale_history),
             cheapest_items: Arc::new(cheapest_items),
             initiated: Arc::new(AtomicBool::new(false)),
+            cheapest_ready: Arc::new(AtomicBool::new(false)),
             cheapest_resync_in_flight: Arc::default(),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -3693,6 +3747,7 @@ mod tests {
             recent_sale_history: new_recent_sale_history.clone(),
             cheapest_items: new_cheapest_items.clone(),
             initiated: Arc::new(AtomicBool::new(false)),
+            cheapest_ready: Arc::new(AtomicBool::new(false)),
             cheapest_resync_in_flight: Arc::default(),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -3733,6 +3788,7 @@ mod tests {
             recent_sale_history: new_recent_sale_history.clone(),
             cheapest_items: dc_cheapest_items.clone(),
             initiated: Arc::new(AtomicBool::new(true)),
+            cheapest_ready: Arc::new(AtomicBool::new(true)),
             cheapest_resync_in_flight: Arc::default(),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -3756,6 +3812,7 @@ mod tests {
             recent_sale_history: new_recent_sale_history.clone(),
             cheapest_items: restore_dc_cheapest_items.clone(),
             initiated: Arc::new(AtomicBool::new(false)),
+            cheapest_ready: Arc::new(AtomicBool::new(false)),
             cheapest_resync_in_flight: Arc::default(),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -3815,6 +3872,7 @@ mod tests {
                 .collect(),
             ),
             initiated: Arc::new(AtomicBool::new(false)),
+            cheapest_ready: Arc::new(AtomicBool::new(false)),
             cheapest_resync_in_flight: Arc::default(),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -4094,6 +4152,7 @@ mod tests {
                 (AnySelector::Region(1), RwLock::new(region_cheapest)),
             ])),
             initiated: Arc::new(AtomicBool::new(true)),
+            cheapest_ready: Arc::new(AtomicBool::new(true)),
             cheapest_resync_in_flight: Arc::new(AtomicBool::new(false)),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
@@ -4101,6 +4160,50 @@ mod tests {
             floor_writer: ultros_clickhouse::writer::Writer::disabled(),
             ch_client,
         }
+    }
+
+    /// Boot order: the cheapest map is live once rebuilt, while everything that
+    /// reads sale history keeps reporting warm-up until that load finishes.
+    #[tokio::test]
+    async fn cheapest_serves_before_sale_history_is_loaded() {
+        let (ch, _server) = spawn_mock_clickhouse(vec![]).await;
+        let analyzer = populated_analyzer(ch);
+        analyzer.initiated.store(false, Ordering::Release);
+        analyzer.cheapest_ready.store(false, Ordering::Release);
+        let count = |listings: &CheapestListings| listings.item_map.len();
+
+        assert!(matches!(
+            analyzer
+                .read_cheapest_items(&AnySelector::World(54), count)
+                .await,
+            Err(AnalyzerError::Uninitialized)
+        ));
+
+        // Cheapest rebuilt, sale history still loading.
+        analyzer.cheapest_ready.store(true, Ordering::Release);
+        assert_eq!(
+            analyzer
+                .read_cheapest_items(&AnySelector::World(54), count)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(matches!(
+            analyzer
+                .read_sale_history(&AnySelector::World(54), |_| ())
+                .await,
+            Err(AnalyzerError::Uninitialized)
+        ));
+        assert!(analyzer.get_trends(54).await.is_none());
+
+        // Sale history loaded too.
+        analyzer.initiated.store(true, Ordering::Release);
+        assert!(
+            analyzer
+                .read_sale_history(&AnySelector::World(54), |_| ())
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -4367,6 +4470,7 @@ mod tests {
                 RwLock::default(),
             )])),
             initiated: Arc::new(AtomicBool::new(false)),
+            cheapest_ready: Arc::new(AtomicBool::new(false)),
             cheapest_resync_in_flight: Arc::default(),
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),

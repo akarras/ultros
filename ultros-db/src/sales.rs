@@ -12,7 +12,6 @@ use anyhow::Result;
 use chrono::{Duration, NaiveDateTime, Utc};
 
 use futures::Stream;
-use itertools::Itertools;
 use metrics::histogram;
 use migration::{
     DbErr,
@@ -252,12 +251,8 @@ impl UltrosDb {
         }
         sales.sort_unstable_by_key(|sale| std::cmp::Reverse(sale.sold_date));
 
-        let buyers = unknown_final_fantasy_character::Entity::find()
-            .filter(
-                unknown_final_fantasy_character::Column::Id
-                    .is_in(sales.iter().map(|s| s.buying_character_id).unique()),
-            )
-            .all(&self.db)
+        let buyers = self
+            .buyers_by_ids(sales.iter().map(|s| s.buying_character_id))
             .await?
             .into_iter()
             .map(|c| (c.id, c))
