@@ -165,8 +165,8 @@ xiv-gen = { path = "./xiv-gen", features = [
 ] }
 icondata = "0.7"
 icondata_core = "0.1"
-leptos_i18n = { version = "0.6.3", features = ["cookie"] }
-leptos_i18n_build = "0.6.3"
+leptos_i18n = { version = "0.6.4", features = ["cookie"] }
+leptos_i18n_build = "0.6.4"
 cfg-if = "1.0.5"
 gloo-net = { version = "0.8.0", features = ["http", "websocket"] }
 dotenvy = "0.15.7"
@@ -183,7 +183,7 @@ clickhouse = { version = "0.15.3", features = [
 # for TLS and real error messages on failure (web-push collapses isahc errors to
 # `WebPushError::Unspecified` and discards the cause).
 web-push = { version = "0.11.0", default-features = false }
-utoipa = "5"
+utoipa = "6"
 
 [patch.crates-io]
 ironworks = { git = "https://github.com/ackwell/ironworks", rev = "3d5db8ff" }
