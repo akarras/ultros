@@ -1294,6 +1294,85 @@ const cases = [
     },
     expectDrop: false,
   },
+  // A module body cut off mid-source: its import() rejects while parsing.
+  // Reproduced in Chrome by importing a truncated wasm-bindgen entry module.
+  // GlitchTip #8176-#8266.
+  {
+    name: "Frameless 'SyntaxError: Unexpected end of input' rejection (truncated module) is dropped",
+    ua: CURRENT_CHROME,
+    event: {
+      exception: {
+        values: [
+          {
+            type: "SyntaxError",
+            value: "Unexpected end of input",
+            mechanism: {
+              type: "auto.browser.global_handlers.onunhandledrejection",
+              handled: false,
+            },
+          },
+        ],
+      },
+    },
+    expectDrop: true,
+  },
+  {
+    name: "'Unexpected end of input' with a stack frame is preserved",
+    ua: CURRENT_CHROME,
+    event: {
+      exception: {
+        values: [
+          {
+            type: "SyntaxError",
+            value: "Unexpected end of input",
+            mechanism: {
+              type: "auto.browser.global_handlers.onunhandledrejection",
+              handled: false,
+            },
+            stacktrace: {
+              frames: [{ filename: "https://ultros.app/retainers/listings/1", function: "?" }],
+            },
+          },
+        ],
+      },
+    },
+    expectDrop: false,
+  },
+  {
+    name: "'Unexpected end of input' reaching onerror is preserved",
+    ua: CURRENT_CHROME,
+    event: {
+      exception: {
+        values: [
+          {
+            type: "SyntaxError",
+            value: "Unexpected end of input",
+            mechanism: { type: "auto.browser.global_handlers.onerror", handled: false },
+          },
+        ],
+      },
+    },
+    expectDrop: false,
+  },
+  {
+    name: "Frameless 'Unexpected end of JSON input' rejection is preserved",
+    ua: CURRENT_CHROME,
+    event: {
+      exception: {
+        values: [
+          {
+            type: "SyntaxError",
+            value: "Unexpected end of JSON input",
+            mechanism: {
+              type: "auto.browser.global_handlers.onunhandledrejection",
+              handled: false,
+            },
+          },
+        ],
+      },
+    },
+    expectDrop: false,
+  },
   {
     name: "Frameless 'TypeError: Failed to fetch' rejection from a real browser is preserved",
     ua: CURRENT_CHROME,
