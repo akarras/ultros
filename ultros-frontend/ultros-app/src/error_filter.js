@@ -150,9 +150,18 @@
 //      - `SyntaxError: The requested module './snippets/ultros-…' does not
 //        provide an export named '…'`: ultros.js linking an emptied snippet
 //        (#8165). The served snippet does export it.
-//      Both are reproduced by importing an empty module. Scoped to an unhandled
-//      rejection with no frame inside the pkg bundle, so a genuine failure in
-//      our code still reports.
+//      - `SyntaxError: Unexpected end of input`: the module body was cut off
+//        mid-source, so its `import()` rejects while parsing. #8176-#8266: 91
+//        count=1 issues in 12 hours, all Chrome 154/Windows, en-US with an
+//        Asia/Saigon clock, a different IP on every event, each on a different
+//        /retainers/listings/<id> page. Chrome words a JSON parse failure
+//        differently ("Unexpected end of JSON input"), so this value is only a
+//        truncated script. Required to be frameless, which a parse-time
+//        rejection always is.
+//      The first two are reproduced by importing an empty module, the third by
+//      importing a truncated one. Scoped to an unhandled rejection with no
+//      frame inside the pkg bundle, so a genuine failure in our code still
+//      reports.
 //  12. A frameless unhandled rejection whose reason is an `AbortError`
 //      DOMException. That is a fetch (or other abortable API) cancelled by its
 //      owner, with nobody listening for the rejection. Ultros's own cancellable
@@ -993,6 +1002,8 @@
   // Category 11: one of our bundle modules arrived with its body replaced. See
   // the header. `mod` is the hydration bootstrap's own variable name.
   var ULTROS_STUBBED_ENTRY_VALUE = "mod.default is not a function";
+  // V8's message for a script that ends mid-statement (not a JSON body).
+  var ULTROS_TRUNCATED_MODULE_VALUE = "Unexpected end of input";
   var ULTROS_STUBBED_SNIPPET_RE =
     /^The requested module '\.\/snippets\/ultros-[^']*' does not provide an export named '[^']+'$/;
 
@@ -1003,10 +1014,13 @@
       var entry = ex.type === "TypeError" && ex.value === ULTROS_STUBBED_ENTRY_VALUE;
       var snippet =
         ex.type === "SyntaxError" && ULTROS_STUBBED_SNIPPET_RE.test(ex.value);
-      if (!entry && !snippet) return false;
+      var truncated =
+        ex.type === "SyntaxError" && ex.value === ULTROS_TRUNCATED_MODULE_VALUE;
+      if (!entry && !snippet && !truncated) return false;
       var mech = (ex.mechanism && ex.mechanism.type) || "";
       if (mech.indexOf("onunhandledrejection") === -1) return false;
       var frames = (ex.stacktrace && ex.stacktrace.frames) || [];
+      if (truncated && frames.length !== 0) return false;
       for (var i = 0; i < frames.length; i++) {
         var f = frames[i] || {};
         if (
