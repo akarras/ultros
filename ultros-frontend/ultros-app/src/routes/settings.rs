@@ -237,9 +237,21 @@ fn AdChoice() -> impl IntoView {
     let ad_choice = use_context::<Cookies>().unwrap();
     let (cookie, set_cookie) = ad_choice.use_cookie_typed::<_, bool>("HIDE_ADS");
     let i18n = use_i18n();
+    // The ad badge links here as `/settings#ad-settings`. A full page load
+    // jumps to the anchor natively, but a client-side navigation does not,
+    // so scroll once the section has mounted. Effects never run during SSR.
+    let section = NodeRef::<leptos::html::Section>::new();
+    Effect::new(move |_| {
+        let Some(el) = section.get() else {
+            return;
+        };
+        if window().location().hash().ok().as_deref() == Some("#ad-settings") {
+            el.scroll_into_view();
+        }
+    });
 
     view! {
-        <div class="panel p-6 rounded-xl">
+        <section id="ad-settings" node_ref=section class="panel p-6 rounded-xl scroll-mt-4">
             <h3 class="text-2xl font-bold text-[color:var(--brand-fg)] mb-4">{t!(i18n, ad_settings)}</h3>
             <div class="grid md:grid-cols-3 gap-6">
                 <div class="col-span-2 space-y-2">
@@ -276,7 +288,7 @@ fn AdChoice() -> impl IntoView {
                     lazy=true
                 />
             </div>
-        </div>
+        </section>
     }.into_any()
 }
 
