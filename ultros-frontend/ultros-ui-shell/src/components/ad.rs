@@ -81,8 +81,12 @@ pub fn should_refresh_ad(
 }
 
 /// Shared reactive state recording whether an ad blocker prevented ads from
-/// loading during this session (network/DNS block, cosmetic hide, or no-op
-/// surrogate script).
+/// loading during this session (network/DNS block or cosmetic hide).
+///
+/// There is deliberately no "AdSense loaded but left `<ins>` empty" check:
+/// AdSense legitimately leaves slots unprocessed for seconds (slow fills,
+/// lazy loading, unknown hosts), so that heuristic collapsed real ads and
+/// nagged visitors who were not blocking anything.
 ///
 /// Provided once at `AppShell` root via [`provide_ad_block_state`] so any
 /// mounted `<Ad>` slot can report blocking and `<AdBlockNotice />` can surface
@@ -153,9 +157,6 @@ mod adsense {
     /// Set on the loader tag when it fails to load (ad blocker, offline) so
     /// ads mounted after the error can hide themselves immediately.
     const FAILED_ATTR: &str = "data-load-failed";
-    /// Set on the loader tag once its `load` event fires so surrogate checks
-    /// never race a slow network download.
-    const LOADED_ATTR: &str = "data-loaded";
     const ANCHOR_DISMISSED_KEY: &str = "ultros_anchor_ad_dismissed";
     const HIDDEN_PREF_LOGGED_KEY: &str = "ultros_ad_hidden_pref_logged";
     const ADBLOCK_DISMISSED_KEY: &str = "ultros_adblock_notice_dismissed";
@@ -163,9 +164,6 @@ mod adsense {
     /// Short post-mount wait before checking whether a cosmetic blocker forced
     /// `display: none` onto `.ad` or `<ins class="adsbygoogle">`.
     const COSMETIC_CHECK_DELAY_MS: u32 = 600;
-    /// Grace window after `adsbygoogle.js` finishes loading to confirm real
-    /// AdSense populated `<ins>` (either an `<iframe>` or `data-ad-status`).
-    const SURROGATE_CHECK_DELAY_MS: u32 = 3500;
 
     pub fn now_ms() -> f64 {
         js_sys::Date::now()
@@ -349,110 +347,6 @@ mod adsense {
         });
     }
 
-    type LoadListenerHandle = (web_sys::Element, Closure<dyn FnMut()>);
-
-    /// Component-scoped cleanup guard for the post-load surrogate check.
-    ///
-    /// Keeps the pending timer and the optional script `load` listener in
-    /// separate slots so arming the timer inside the `load` callback never
-    /// drops the running closure.
-    #[derive(Clone, Copy)]
-    pub struct SurrogateCheckGuard {
-        timeout: StoredValue<Option<Timeout>, LocalStorage>,
-        load_listener: StoredValue<Option<LoadListenerHandle>, LocalStorage>,
-    }
-
-    impl SurrogateCheckGuard {
-        pub fn new() -> Self {
-            let timeout = StoredValue::new_local(None::<Timeout>);
-            let load_listener = StoredValue::new_local(None::<LoadListenerHandle>);
-            on_cleanup(move || {
-                timeout.set_value(None);
-                load_listener.update_value(|slot| {
-                    if let Some((el, cb)) = slot.take() {
-                        let _ = el.remove_event_listener_with_callback(
-                            "load",
-                            cb.as_ref().unchecked_ref(),
-                        );
-                    }
-                });
-            });
-            Self {
-                timeout,
-                load_listener,
-            }
-        }
-
-        /// After `request_fill`, wait until `adsbygoogle.js` finishes loading
-        /// and verify that real AdSense populated `<ins>` with an `<iframe>`
-        /// or a `data-ad-status` attribute. Surrogate scripts (like uBlock
-        /// Origin's stub) fire `load` cleanly while leaving `<ins>` empty.
-        pub fn schedule(
-            self,
-            node: NodeRef<Ins>,
-            unfilled: RwSignal<bool>,
-            ad_block: Option<AdBlockState>,
-            placement: &'static str,
-            ad_slot: &'static str,
-        ) {
-            let Some(script) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.get_element_by_id(LOADER_ID))
-            else {
-                return;
-            };
-            if script.has_attribute(FAILED_ATTR) {
-                return;
-            }
-            let arm_timer = move || {
-                let handle = Timeout::new(SURROGATE_CHECK_DELAY_MS, move || {
-                    if !is_online() || unfilled.try_get_untracked().unwrap_or(true) {
-                        return;
-                    }
-                    let Some(el) = node.get_untracked() else {
-                        return;
-                    };
-                    if !is_rendered_visible(&node) {
-                        return;
-                    }
-                    let elem: &web_sys::Element = el.unchecked_ref();
-                    let has_status = elem.get_attribute("data-ad-status").is_some();
-                    let has_iframe = elem.query_selector("iframe").ok().flatten().is_some();
-                    if !has_status && !has_iframe {
-                        let _ = unfilled.try_set(true);
-                        track_ad_event("ad_blocked", placement, ad_slot);
-                        if let Some(state) = ad_block {
-                            state.mark_detected();
-                        }
-                    }
-                });
-                let _ = self.timeout.try_set_value(Some(handle));
-            };
-
-            if script.has_attribute(LOADED_ATTR) {
-                arm_timer();
-            } else {
-                self.load_listener.update_value(|slot| {
-                    if let Some((el, cb)) = slot.take() {
-                        let _ = el.remove_event_listener_with_callback(
-                            "load",
-                            cb.as_ref().unchecked_ref(),
-                        );
-                    }
-                });
-                let cb = Closure::<dyn FnMut()>::new(move || {
-                    arm_timer();
-                });
-                if script
-                    .add_event_listener_with_callback("load", cb.as_ref().unchecked_ref())
-                    .is_ok()
-                {
-                    let _ = self.load_listener.try_set_value(Some((script, cb)));
-                }
-            }
-        }
-    }
-
     /// Observe `node` with a 300px vertical prefetch margin and flip
     /// `in_viewport` once it nears the viewport, disconnecting immediately on
     /// first intersection and on component cleanup.
@@ -538,15 +432,6 @@ mod adsense {
             let _ = script.set_attribute("async", "");
             let _ = script.set_attribute("crossorigin", "anonymous");
             let _ = script.set_attribute("src", ADSENSE_LOADER_URL);
-            let on_load = Closure::<dyn FnMut()>::new({
-                let script = script.clone();
-                move || {
-                    let _ = script.set_attribute(LOADED_ATTR, "");
-                }
-            });
-            let _ =
-                script.add_event_listener_with_callback("load", on_load.as_ref().unchecked_ref());
-            on_load.forget();
             let on_error = Closure::<dyn FnMut()>::new({
                 let script = script.clone();
                 move || {
@@ -657,22 +542,6 @@ mod adsense {
         _ad_slot: &'static str,
     ) {
     }
-    #[derive(Clone, Copy)]
-    pub struct SurrogateCheckGuard;
-    impl SurrogateCheckGuard {
-        pub fn new() -> Self {
-            Self
-        }
-        pub fn schedule(
-            self,
-            _node: NodeRef<Ins>,
-            _unfilled: RwSignal<bool>,
-            _ad_block: Option<AdBlockState>,
-            _placement: &'static str,
-            _ad_slot: &'static str,
-        ) {
-        }
-    }
     pub fn observe_near_viewport(_node: NodeRef<Ins>, _in_viewport: RwSignal<bool>) {}
     pub fn ensure_loader(_unfilled: RwSignal<bool>, _ad_block: Option<AdBlockState>) {}
     pub fn request_fill(_unfilled: RwSignal<bool>) {}
@@ -698,7 +567,6 @@ fn AdUnit(
     let in_viewport = RwSignal::new(!lazy);
     let UseElementSizeReturn { width, height } = use_element_size(node);
     let has_layout_size = Signal::derive(move || width.get() > 0.0 && height.get() > 0.0);
-    let surrogate_guard = adsense::SurrogateCheckGuard::new();
 
     if lazy {
         adsense::observe_near_viewport(node, in_viewport);
@@ -747,7 +615,6 @@ fn AdUnit(
         on_requested.run(());
         adsense::ensure_loader(unfilled, ad_block);
         adsense::request_fill(unfilled);
-        surrogate_guard.schedule(node, unfilled, ad_block, placement, ad_slot);
     });
 
     view! {
