@@ -1,0 +1,6 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Active listings count is back on the home page",
+  "blurb": "The Market Pulse strip on the home page showed 0 active listings for every world, data center and region. It shows the real count again."
+}
