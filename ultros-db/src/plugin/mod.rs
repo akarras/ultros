@@ -2,6 +2,7 @@
 //! ever converted into the website's Discord principal.
 pub(crate) mod auth;
 pub(crate) mod crypto;
+mod gil;
 mod notifications;
 mod prices;
 #[cfg(test)]

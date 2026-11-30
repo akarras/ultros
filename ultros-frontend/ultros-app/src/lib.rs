@@ -59,6 +59,7 @@ use crate::{
         currency_exchange::{CurrencyExchange, CurrencySelection, ExchangeItem},
         edit_retainers::*,
         fc_crafting_analyzer::*,
+        gil::GilDashboard,
         group_detail::GroupDetail,
         groups::*,
         guest_lists::GuestListRoute,
@@ -844,6 +845,7 @@ pub fn AppInner(cookies: Cookies) -> impl IntoView {
                             ssr=SsrMode::InOrder
                         />
                         <Route path=path!("profile") view=Profile />
+                        <Route path=path!("profile/gil") view=GilDashboard />
                         <Route path=path!("privacy") view=PrivacyPolicy />
                         <Route path=path!("cookie-policy") view=CookiePolicy />
                         <Route path=path!("about") view=About />

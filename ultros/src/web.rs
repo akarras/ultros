@@ -1918,6 +1918,107 @@ async fn user_game_retainers(
     ))
 }
 
+#[derive(Deserialize)]
+struct UserGilDashboardQuery {
+    #[serde(default)]
+    range: Option<String>,
+    #[serde(default)]
+    character_id: Option<i64>,
+    #[serde(default)]
+    include_transfers: Option<bool>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+fn map_gil_error(error: ultros_db::plugin::PluginError) -> ApiError {
+    use ultros_db::plugin::PluginError;
+    match error {
+        PluginError::Unauthorized | PluginError::Forbidden | PluginError::Denied => {
+            ApiError::Forbidden("Not authorized to manage this gil history")
+        }
+        PluginError::Invalid(_) | PluginError::Conflict(_) => {
+            ApiError::BadRequest("Invalid gil request")
+        }
+        _ => ApiError::ServiceUnavailable("Gil history service unavailable"),
+    }
+}
+
+async fn user_gil_overview(
+    State(db): State<UltrosDb>,
+    user: AuthDiscordUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let overview = db
+        .user_gil_overview(user.id as i64)
+        .await
+        .map_err(map_gil_error)?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(overview),
+    ))
+}
+
+async fn user_gil_dashboard(
+    State(db): State<UltrosDb>,
+    user: AuthDiscordUser,
+    Query(query): Query<UserGilDashboardQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let range = query
+        .range
+        .as_deref()
+        .and_then(ultros_api_types::gil::GilTimeframe::parse_str)
+        .unwrap_or_default();
+    let dashboard = db
+        .user_gil_dashboard(
+            user.id as i64,
+            range,
+            query.character_id.filter(|id| *id > 0),
+            query.include_transfers.unwrap_or(false),
+            query.limit.unwrap_or(100),
+            query.offset.unwrap_or(0),
+        )
+        .await
+        .map_err(map_gil_error)?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(dashboard),
+    ))
+}
+
+async fn user_gil_consent(
+    State(db): State<UltrosDb>,
+    user: AuthDiscordUser,
+    Path(id): Path<i64>,
+    Json(update): Json<ultros_api_types::gil::GilConsentUpdate>,
+) -> Result<impl IntoResponse, ApiError> {
+    if id <= 0 {
+        return Err(ApiError::BadRequest("Invalid character id"));
+    }
+    let overview = db
+        .set_user_gil_consent(user.id as i64, id, &update)
+        .await
+        .map_err(map_gil_error)?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(overview),
+    ))
+}
+
+async fn user_gil_delete_all(
+    State(db): State<UltrosDb>,
+    user: AuthDiscordUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let overview = db
+        .delete_all_user_gil_history(user.id as i64)
+        .await
+        .map_err(map_gil_error)?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(overview),
+    ))
+}
+
 pub(crate) async fn user_retainer_listings(
     State(db): State<UltrosDb>,
     user: AuthDiscordUser,
@@ -4265,6 +4366,13 @@ fn api_router() -> Router<WebState> {
             get(user_retainer_listings_v2),
         )
         .route("/api/v1/user/retainer/in-game", get(user_game_retainers))
+        .route("/api/v1/user/gil/overview", get(user_gil_overview))
+        .route("/api/v1/user/gil/dashboard", get(user_gil_dashboard))
+        .route(
+            "/api/v1/user/gil/characters/{id}/consent",
+            post(user_gil_consent),
+        )
+        .route("/api/v1/user/gil", delete(user_gil_delete_all))
         .route("/api/v1/retainer/reorder", post(reorder_retainer))
         .route(
             "/api/v1/retainer/{id}/character",

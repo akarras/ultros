@@ -16,7 +16,7 @@ internal static class HttpChecks
         using var connection=new Connection(root,endpoint,"one");
         try
         {
-            await connection.BeginPairing("Managed HTTP integration",[..Protocol.NotificationScopes,"lists:read","lists:write","retainers:read","retainers:register","retainers:upload"],cancellation.Token);
+            await connection.BeginPairing("Managed HTTP integration",[..Protocol.DefaultScopes],cancellation.Token);
             var start=new ProcessStartInfo("node"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
             start.ArgumentList.Add(Path.GetFullPath("integration/dalamud-approve.cjs"));
             using var browser=Process.Start(start)??throw new Exception("Browser approval helper did not start.");
@@ -71,6 +71,15 @@ internal static class HttpChecks
                 new{enabled=false,delete_snapshots=true},cancellation.Token);
             prices=await connection.Send<RetainerPriceLookup>(HttpMethod.Get,$"/api/v1/plugin/retainers/{retainer.Id}/prices",null,cancellation.Token);
             Require(prices.Source=="universalis"&&prices.Listings.Length==0,"Managed price lookup retained a deleted capture.");
+            var gilBatch=new GilSyncBatch(Guid.NewGuid().ToString("N"),observed.ContentId,observed.Name,63,null,
+                [new GilSnapshotUpload(Guid.NewGuid().ToString("N"),DateTimeOffset.UtcNow,1_250_000,[new ObservedRetainerGil(observed.Retainers[0].ContentId,observed.Retainers[0].Name,5_000_000)])],
+                [new GilEventUpload(Guid.NewGuid().ToString("N"),DateTimeOffset.UtcNow,GilCategory.RetainerSale,0,250_000,observed.Retainers[0].Name)]);
+            var gilReceipt=await connection.Send<GilSyncReceipt>(HttpMethod.Post,"/api/v1/plugin/gil/sync",gilBatch,cancellation.Token);
+            Require(gilReceipt.TotalGil==6_250_000,"Gil sync receipt total mismatch.");
+            var gilOverview=await connection.Send<GilOverview>(HttpMethod.Get,"/api/v1/plugin/gil/summary",null,cancellation.Token);
+            Require(gilOverview.HasData&&gilOverview.TotalGil>=6_250_000,"Gil summary did not reflect synced balance.");
+            var clearedGil=await connection.Send<GilOverview>(HttpMethod.Post,$"/api/v1/plugin/gil/characters/{gilReceipt.CharacterId}/consent",new{enabled=false,delete_history=true},cancellation.Token);
+            Require(!clearedGil.Characters.Any(c=>c.Id==gilReceipt.CharacterId&&c.LastObservedAt is not null),"Gil history delete did not clear synced character.");
             var operation=Guid.NewGuid().ToString("N");
             using var notifications=new SemaphoreSlim(0);
             using var feed=await connection.SubscribeNotifications(()=>notifications.Release(),cancellation.Token)

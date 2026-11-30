@@ -251,6 +251,8 @@ fn permission_description(i18n: I18nContext<Locale, I18nKeys>, scope: &str) -> &
         "retainers:read" => t_string!(i18n, plugin_scope_retainers_read_desc),
         "retainers:register" => t_string!(i18n, plugin_scope_retainers_register_desc),
         "retainers:upload" => t_string!(i18n, plugin_scope_retainers_upload_desc),
+        "gil:read" => t_string!(i18n, plugin_scope_gil_read_desc),
+        "gil:write" => t_string!(i18n, plugin_scope_gil_write_desc),
         _ => "",
     }
 }
@@ -263,6 +265,8 @@ fn permission_label(i18n: I18nContext<Locale, I18nKeys>, scope: &str) -> &'stati
         "retainers:read" => t_string!(i18n, plugin_scope_retainers_read_label),
         "retainers:register" => t_string!(i18n, plugin_scope_retainers_register_label),
         "retainers:upload" => t_string!(i18n, plugin_scope_retainers_upload_label),
+        "gil:read" => t_string!(i18n, plugin_scope_gil_read_label),
+        "gil:write" => t_string!(i18n, plugin_scope_gil_write_label),
         _ => t_string!(i18n, plugin_scope_unknown_label),
     }
 }
@@ -273,6 +277,7 @@ fn toggle_permission(permissions: &mut Vec<String>, scope: &str, enabled: bool) 
     let dependency = match scope {
         "lists:write" => Some("lists:read"),
         "retainers:register" | "retainers:upload" => Some("retainers:read"),
+        "gil:write" => Some("gil:read"),
         _ => None,
     };
     permissions.retain(|value| value != scope);
@@ -288,6 +293,8 @@ fn toggle_permission(permissions: &mut Vec<String>, scope: &str, enabled: bool) 
     } else if scope == "retainers:read" {
         permissions
             .retain(|value| !matches!(value.as_str(), "retainers:register" | "retainers:upload"));
+    } else if scope == "gil:read" {
+        permissions.retain(|value| value != "gil:write");
     }
 }
 
@@ -475,6 +482,10 @@ mod tests {
             1
         );
         toggle_permission(&mut permissions, "retainers:read", false);
+        assert!(permissions.is_empty());
+        toggle_permission(&mut permissions, "gil:write", true);
+        assert!(permissions.iter().any(|scope| scope == "gil:read"));
+        toggle_permission(&mut permissions, "gil:read", false);
         assert!(permissions.is_empty());
     }
 }

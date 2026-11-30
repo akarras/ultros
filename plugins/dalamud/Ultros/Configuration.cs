@@ -10,6 +10,8 @@ internal sealed class Configuration : IPluginConfiguration
     public bool CaptureEnabled { get; set; } = true;
     public string? CaptureGameBuild { get; set; }
     public bool InventoryProgressEnabled { get; set; }
+    public bool GilTrackingEnabled { get; set; } = true;
+    public string? GilTrackingGameBuild { get; set; }
     public bool ItemContextMenuEnabled { get; set; } = true;
     public bool BellShortcutEnabled { get; set; } = true;
     public string? InventoryProgressGameBuild { get; set; }

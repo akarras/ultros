@@ -15,6 +15,8 @@ pub const SCOPES: &[(&str, &str)] = &[
     ("retainers:read", "Read private characters and retainers"),
     ("retainers:register", "Register characters and retainers"),
     ("retainers:upload", "Upload private retainer listings"),
+    ("gil:read", "Read tracked character gil balances and ledger"),
+    ("gil:write", "Sync character gil balances and transactions"),
 ];
 
 pub fn valid_scopes(scopes: &[String]) -> bool {
@@ -29,6 +31,7 @@ pub fn valid_scopes(scopes: &[String]) -> bool {
             ("lists:write", "lists:read"),
             ("retainers:register", "retainers:read"),
             ("retainers:upload", "retainers:read"),
+            ("gil:write", "gil:read"),
             ("notifications:read", "notifications:ack"),
             ("notifications:ack", "notifications:mark-read"),
             ("notifications:mark-read", "notifications:read"),
@@ -341,10 +344,13 @@ mod tests {
     #[test]
     fn grants_are_allowlisted_and_dependencies_are_explicit() {
         assert!(valid_scopes(&["lists:read".into(), "lists:write".into()]));
+        assert!(valid_scopes(&["gil:read".into()]));
+        assert!(valid_scopes(&["gil:read".into(), "gil:write".into()]));
         for invalid in [
             vec![],
             vec!["admin"],
             vec!["lists:write"],
+            vec!["gil:write"],
             vec!["notifications:read"],
             vec!["lists:read", "lists:read"],
         ] {

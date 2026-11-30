@@ -15,6 +15,7 @@ use ultros_api_types::{
     },
     cheapest_listings::{CheapestListings, CheapestListingsColumnar, CheapestListingsMap},
     floor_history::{FloorHistoryBatch, FloorHistoryRequest},
+    gil::{GilConsentUpdate, GilDashboardResponse, GilOverview, GilTimeframe},
     item_stats::ItemStatsResponse,
     list::{
         CreateInvite, CreateList, List, ListActivity, ListInvite, ListItem, ListSharedGroup,
@@ -713,6 +714,45 @@ pub async fn unclaim_retainer(owned_retainer_id: i32) -> AppResult<()> {
 /// Gets the characters for this user
 pub async fn get_characters() -> AppResult<Vec<FfxivCharacter>> {
     fetch_api("/api/v1/characters").await
+}
+
+pub async fn get_gil_overview() -> AppResult<GilOverview> {
+    fetch_api("/api/v1/user/gil/overview").await
+}
+
+pub async fn get_gil_dashboard(
+    range: GilTimeframe,
+    character_id: Option<i64>,
+    include_transfers: bool,
+    limit: i64,
+    offset: i64,
+) -> AppResult<GilDashboardResponse> {
+    let mut url = format!(
+        "/api/v1/user/gil/dashboard?range={}&include_transfers={}&limit={}&offset={}",
+        range.as_str(),
+        include_transfers,
+        limit,
+        offset
+    );
+    if let Some(cid) = character_id {
+        url.push_str(&format!("&character_id={cid}"));
+    }
+    fetch_api(&url).await
+}
+
+pub async fn update_gil_character_consent(
+    character_id: i64,
+    update: GilConsentUpdate,
+) -> AppResult<GilOverview> {
+    post_api(
+        &format!("/api/v1/user/gil/characters/{character_id}/consent"),
+        update,
+    )
+    .await
+}
+
+pub async fn delete_all_gil_history() -> AppResult<GilOverview> {
+    delete_api("/api/v1/user/gil").await
 }
 
 /// Claims the given character for the logged-in user.

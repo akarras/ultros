@@ -12,6 +12,31 @@ pub fn short_number(value: i32) -> String {
     }
 }
 
+/// Format a 64-bit signed gil total or delta for chart axes (`1.25B`, `12.5M`,
+/// `450K`, `-2.1M`, `0`). Handles multi-character totals above `i32::MAX`.
+pub fn short_gil_i64(value: i64, signed: bool) -> String {
+    if value == 0 {
+        return "0".to_string();
+    }
+    let prefix = if value < 0 {
+        "-"
+    } else if signed {
+        "+"
+    } else {
+        ""
+    };
+    let abs = value.unsigned_abs() as f64;
+    if abs >= 1_000_000_000.0 {
+        format!("{prefix}{:.2}B", abs / 1_000_000_000.0)
+    } else if abs >= 1_000_000.0 {
+        format!("{prefix}{:.1}M", abs / 1_000_000.0)
+    } else if abs >= 1_000.0 {
+        format!("{prefix}{:.0}K", abs / 1_000.0)
+    } else {
+        format!("{prefix}{}", value.unsigned_abs())
+    }
+}
+
 /// Format a percent-change axis value: signed, one decimal only when it
 /// carries information (`+12.3%`, `-5%`, `0%`).
 pub fn format_percent(value: f64) -> String {

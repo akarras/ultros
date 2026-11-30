@@ -103,6 +103,23 @@ pub fn SideNav() -> impl IntoView {
     let (homeworld, _set_homeworld) = use_home_world();
     let whats_new = use_whats_new_indicator();
     let plugin_available = ultros_frontend_core::plugin_browser::use_setup_available();
+    let (dalamud_labs, _) = crate::global_state::labs::use_dalamud_labs();
+    let gil_nav_visible = Resource::new_blocking(
+        move || dalamud_labs.get(),
+        |labs| async move {
+            let signed_in = crate::api::get_login().await.is_ok();
+            if !signed_in {
+                return false;
+            }
+            if labs {
+                return true;
+            }
+            crate::api::get_gil_overview()
+                .await
+                .map(|o| o.has_data)
+                .unwrap_or(false)
+        },
+    );
 
     // Build world-aware URLs from the current home world, falling back to
     // the world-less route when none is set.
@@ -256,6 +273,17 @@ pub fn SideNav() -> impl IntoView {
                 >
                     {t!(i18n, retainers)}
                 </SideNavItem>
+                <Suspense fallback=|| ()>
+                    <Show when=move || gil_nav_visible.get().unwrap_or(false)>
+                        <SideNavItem
+                            href="/profile/gil".to_string()
+                            section="profile"
+                            icon=i::FaCoinsSolid
+                        >
+                            {t!(i18n, gil_nav)}
+                        </SideNavItem>
+                    </Show>
+                </Suspense>
             </nav>
 
             // Informational links (Discord bot, help, changelog) live in the

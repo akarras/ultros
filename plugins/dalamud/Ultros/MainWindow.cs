@@ -14,31 +14,34 @@ internal sealed class MainWindow : Window
     private readonly ClientWorker worker;
     private readonly RetainerCapture capture;
     private readonly InventoryAcquisition inventoryProgress;
+    private readonly GilCapture gilCapture;
     private readonly Configuration config;
     private readonly AccountPanel account;
     private readonly MarketPanel market;
     private readonly ListsPanel lists;
     private readonly NotificationPanel notifications;
     private readonly RetainerListingsPanel retainerListings;
+    private readonly GilPanel gilPanel;
     private Page page = Page.Account;
     private bool firstDraw = true;
     private bool localhost;
     private string localOrigin, profile;
-    private bool openItem, openLists, openRetainers, manageRetainers;
+    private bool openItem, openLists, openRetainers, openAccount, manageRetainers;
     private string uiStatus = "";
     private string? browserError;
 
-    internal MainWindow(ClientWorker worker, RetainerCapture capture, InventoryAcquisition inventoryProgress, Configuration config, GameRecipeCatalog recipeCatalog)
+    internal MainWindow(ClientWorker worker, RetainerCapture capture, InventoryAcquisition inventoryProgress, GilCapture gilCapture, Configuration config, GameRecipeCatalog recipeCatalog)
         : base($"Ultros v{ClientBuild.Version.ToString(4)}###UltrosConnected")
     {
         this.worker = worker;
         this.capture = capture;
         this.inventoryProgress = inventoryProgress;
+        this.gilCapture = gilCapture;
         this.config = config;
 
         account = new AccountPanel
         {
-            Connect = o => Submit(worker.Pair(o.Label, o.EditLists, o.Register, o.Upload, o.ReadRetainers)),
+            Connect = o => Submit(worker.Pair(o.Label, o.EditLists, o.Register, o.Upload, o.ReadRetainers, o.ReadGil, o.WriteGil)),
             Disconnect = () => Submit(worker.Disconnect()),
             CancelPairing = () => Submit(worker.CancelPairing()),
             Refresh = () => Submit(worker.Refresh()),
@@ -102,6 +105,28 @@ internal sealed class MainWindow : Window
             ItemIcon = ItemIcon,
             OpenItem = id => ShowItem(id),
             SetEnabled = (id, enabled) => Submit(worker.SetRetainerEnabled(id, enabled)),
+        };
+        gilPanel = new GilPanel
+        {
+            ItemName = ItemName,
+            WorldName = WorldName,
+            ItemIcon = ItemIcon,
+            OpenItem = id => ShowItem(id),
+            Refresh = () => Submit(worker.RefreshGil()),
+            AuthorizeGil = () =>
+            {
+                if (worker.AuthorizeGil())
+                {
+                    openAccount = true;
+                    uiStatus = "Opened a gil sync permission request. Click Open approval page in Account to finish authorizing in your browser.";
+                }
+                else
+                {
+                    uiStatus = "The worker queue is full; retry shortly.";
+                }
+            },
+            SetConsent = (id, enabled, deleteHistory) => Submit(worker.SetGilConsent(id, enabled, deleteHistory)),
+            OpenUrl = Open,
         };
 
         localhost = config.Localhost;
@@ -202,12 +227,13 @@ internal sealed class MainWindow : Window
     {
         if (Interlocked.Exchange(ref browserError, null) is { } browserFailure) uiStatus = browserFailure;
         var v = worker.View;
-        var activatePage = firstDraw || openItem || openLists || openRetainers;
+        var activatePage = firstDraw || openItem || openLists || openRetainers || openAccount;
         market.SyncScope(v);
         if (firstDraw) { page = v.Connected ? Page.Market : Page.Account; firstDraw = false; }
         if (openItem) { page = Page.Market; openItem = false; }
         if (openLists) { page = Page.Lists; openLists = false; }
         if (openRetainers) { page = Page.Retainers; openRetainers = false; }
+        if (openAccount) { page = Page.Account; openAccount = false; }
 
         var unread = v.Inbox.Count(d => v.ReadNotificationIds?.Contains(d.Id) != true);
         UiKit.BeginStyle();
@@ -233,6 +259,9 @@ internal sealed class MainWindow : Window
                     case Page.Retainers:
                         UiKit.Heading("Retainers", "Your uploaded listings, grouped by character and retainer.");
                         Characters(v);
+                        break;
+                    case Page.Gil:
+                        gilPanel.Draw(v, gilCapture.LocalView, gilCapture.Status, GilBuildBanner());
                         break;
                     case Page.Notifications:
                         notifications.Draw(v);
@@ -268,6 +297,30 @@ internal sealed class MainWindow : Window
                 worker.CancelQueuedInventory();
                 Plugin.Interface.SavePluginConfig(config);
                 uiStatus = "Inventory progress enabled for the current game build.";
+            });
+    }
+
+    private (string Title, string Message, string ActionLabel, Action OnAction)? GilBuildBanner()
+    {
+        if (!capture.Compatible)
+        {
+            return (
+                "Plugin update needed for Dalamud client structs",
+                capture.CompatibilityStatus + " Update Ultros in /xlplugins, then reload.",
+                "Dismiss",
+                () => { });
+        }
+        if (!config.GilTrackingEnabled || capture.GameBuild is null || config.GilTrackingGameBuild == capture.GameBuild)
+            return null;
+        return (
+            "Gil tracking paused after a game update",
+            $"FFXIV updated to build {capture.GameBuild}. Confirm once to resume local and synced gil tracking.",
+            "Resume gil tracking for this build",
+            () =>
+            {
+                config.GilTrackingGameBuild = capture.GameBuild;
+                Plugin.Interface.SavePluginConfig(config);
+                uiStatus = "Gil tracking enabled for the current game build.";
             });
     }
 
@@ -461,6 +514,24 @@ internal sealed class MainWindow : Window
         UiKit.Hint(inventoryProgress.Status);
         if (ImGui.CollapsingHeader("How inventory progress works"))
             ImGui.TextWrapped("New items entering your bags count toward the active writable list. Existing items are the baseline. Transfers from retainers and saddlebags count; moving items within bags and equipment does not. Consuming items does not undo progress.");
+
+        UiKit.Section("Gil tracking");
+        var gilEnabled = config.GilTrackingEnabled;
+        ImGui.BeginDisabled(!canEnable && !gilEnabled);
+        if (ImGui.Checkbox("Track pocket and retainer gil", ref gilEnabled))
+        {
+            config.GilTrackingEnabled = gilEnabled;
+            config.GilTrackingGameBuild = gilEnabled ? capture.GameBuild : config.GilTrackingGameBuild;
+            Plugin.Interface.SavePluginConfig(config);
+        }
+        ImGui.EndDisabled();
+        UiKit.Hint("Tracks pocket gil and summoning-bell retainer gil locally, and syncs to your private Ultros profile when gil sync is authorized.");
+        if (gilEnabled && canEnable && config.GilTrackingGameBuild != capture.GameBuild && ImGui.Button("Enable gil tracking for this game build"))
+        {
+            config.GilTrackingGameBuild = capture.GameBuild;
+            Plugin.Interface.SavePluginConfig(config);
+        }
+        UiKit.Hint(gilCapture.Status);
 
         UiKit.Section("Advanced");
         if (ImGui.CollapsingHeader("Connection profile"))
