@@ -203,3 +203,7 @@ path = "tests/async_source_walk.rs"
 [[test]]
 name = "effect_disposed_first_run"
 path = "tests/effect_disposed_first_run.rs"
+
+[[test]]
+name = "track_disposed_race"
+path = "tests/track_disposed_race.rs"

@@ -115,7 +115,13 @@ impl<T: Source + ToAnySource + DefinedAt> Track for T {
         }
 
         if let Some(subscriber) = Observer::get() {
-            subscriber.add_source(self.to_any_source());
+            // Not `to_any_source()`: the signal can be disposed on another
+            // thread after the check above, and a tracked `try_*` read must
+            // then return `None`, not panic.
+            let Some(source) = self.try_to_any_source() else {
+                return;
+            };
+            subscriber.add_source(source);
             self.add_subscriber(subscriber);
         } else {
             #[cfg(all(debug_assertions, feature = "effects"))]
