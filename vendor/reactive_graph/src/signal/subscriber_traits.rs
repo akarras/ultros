@@ -111,6 +111,20 @@ where
             })
             .unwrap_or_else(unwrap_signal!(self))
     }
+
+    /// One arena lookup, so a disposal on another thread cannot land between
+    /// a liveness check and the lookup that builds the source.
+    fn try_to_any_source(&self) -> Option<AnySource> {
+        self.as_subscriber_set().map(|subs| {
+            let subs = subs.borrow();
+            AnySource(
+                Arc::as_ptr(subs) as usize,
+                Arc::downgrade(subs) as Weak<dyn Source + Send + Sync>,
+                #[cfg(any(debug_assertions, leptos_debuginfo))]
+                self.defined_at().expect("no DefinedAt in debug mode"),
+            )
+        })
+    }
 }
 
 impl ReactiveNode for RwLock<SubscriberSet> {

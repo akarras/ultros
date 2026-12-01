@@ -7,6 +7,20 @@ use std::{panic::Location, sync::Weak};
 pub trait ToAnySource: IsDisposed {
     /// Converts this type to its type-erased equivalent.
     fn to_any_source(&self) -> AnySource;
+
+    /// Like [`to_any_source`](ToAnySource::to_any_source), but returns `None`
+    /// instead of panicking when the source has been disposed.
+    ///
+    /// A separate `is_disposed()` check before `to_any_source()` is not
+    /// enough on a multi-threaded runtime: another thread can dispose the
+    /// source between the two lookups.
+    fn try_to_any_source(&self) -> Option<AnySource> {
+        if self.is_disposed() {
+            None
+        } else {
+            Some(self.to_any_source())
+        }
+    }
 }
 
 /// Describes the behavior of any source of reactivity (like a signal, trigger, or memo.)

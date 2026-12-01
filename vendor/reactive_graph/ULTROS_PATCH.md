@@ -274,6 +274,28 @@ restoration after panic, and cleanup registration on a closed tree.
 Production heap growth must still be checked after deployment; the local
 reproduction proves the retention mechanism, not that it accounts for every byte.
 
+## Tracked reads vs. a concurrent disposal (2026-12-01)
+
+`Track::track` checked `is_disposed()` and then called `to_any_source()`,
+which looks the signal up in the arena a second time and panics if it is gone.
+A root teardown on another thread can land between the two lookups, so a
+*tracked* `try_get` / `try_with` — whose contract is to return `None` for a
+disposed signal — panicked with "you tried to access a reactive value … but
+it has already been disposed". Production hit it from the cookie slice memo
+(`ultros-frontend-core/src/global_state/cookies.rs:184`, already a `try_with`
+after #7388) during a memo recompute on a tokio worker: GlitchTip #7387, panic
+location `src/signal/subscriber_traits.rs:112:29`.
+
+`ToAnySource` gains `try_to_any_source()` (default: the old check-then-convert,
+so the other implementors are unchanged), and the `AsSubscriberSet` blanket
+impl overrides it with a single arena lookup. `track` uses it and returns
+without subscribing if the signal is gone; the following `try_read_untracked`
+then yields `None`. `to_any_source()` itself still panics, as upstream, for
+callers that hold a signal they expect to be alive.
+`tests/track_disposed_race.rs` spins tracked `try_get`s inside a memo while
+the owning root is cleaned up on the main thread; before the fix about 70 of
+2,000 rounds panicked at exactly the production location, after it none do.
+
 ## Upstream status
 
 Not yet reported upstream as of 2026-10-19; the newest published
@@ -302,11 +324,14 @@ the same `try_read`-only `Plain::try_new`. Once it is fixed upstream and
   `ULTROS_PATCH.diff`.
 - Format with the crate's own `rustfmt.toml` (`cargo fmt` inside this
   directory); the root `cargo fmt --all` does not touch it.
-- `ULTROS_PATCH.diff` was last regenerated 2026-11-02 against the
+- `ULTROS_PATCH.diff` was regenerated 2026-11-02 against the
   pristine crates.io `.crate` for 0.2.16 (byte-identical `src/` to the
   monorepo tag outside this patch's files, verified by diffing the two
   trees); regenerate it the same way after any vendored edit so the
-  patch stays re-appliable.
+  patch stays re-appliable. The 2026-12-01 regeneration had no `.crate`
+  at hand: it reconstructed the pristine tree by reverse-applying the
+  previous diff (`git apply -R`), diffed per file in git path order, and
+  checked that the new diff applied to that tree reproduces this one.
 - Run its tests with
   `cargo test --manifest-path vendor/reactive_graph/Cargo.toml --features effects`;
   `scripts/check_tests.sh` runs the unit tests and the `memo_concurrent`,

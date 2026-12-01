@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 315f89a9..1192ee90 100644
+index 315f89a..7d4fac9 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -46,6 +46,13 @@ serde = ["dep:serde"]
@@ -27,7 +27,7 @@ index 315f89a9..1192ee90 100644
  [[test]]
  name = "signal"
  path = "tests/signal.rs"
-@@ -184,3 +195,11 @@ check-cfg = [
+@@ -184,3 +195,15 @@ check-cfg = [
      "cfg(leptos_debuginfo)",
      "cfg(rustc_nightly)",
  ]
@@ -39,8 +39,12 @@ index 315f89a9..1192ee90 100644
 +[[test]]
 +name = "effect_disposed_first_run"
 +path = "tests/effect_disposed_first_run.rs"
++
++[[test]]
++name = "track_disposed_race"
++path = "tests/track_disposed_race.rs"
 diff --git a/src/computed/arc_memo.rs b/src/computed/arc_memo.rs
-index 007b06de..5a69db55 100644
+index 007b06d..5a69db5 100644
 --- a/src/computed/arc_memo.rs
 +++ b/src/computed/arc_memo.rs
 @@ -328,12 +328,57 @@ where
@@ -229,7 +233,7 @@ index 007b06de..5a69db55 100644
 +    }
 +}
 diff --git a/src/computed/async_derived/arc_async_derived.rs b/src/computed/async_derived/arc_async_derived.rs
-index 717f29c7..d87791e8 100644
+index 717f29c..d87791e 100644
 --- a/src/computed/async_derived/arc_async_derived.rs
 +++ b/src/computed/async_derived/arc_async_derived.rs
 @@ -654,9 +654,23 @@ impl<T: 'static> ReadUntracked for ArcAsyncDerived<T> {
@@ -259,7 +263,7 @@ index 717f29c7..d87791e8 100644
                  }
              }
 diff --git a/src/computed/async_derived/mod.rs b/src/computed/async_derived/mod.rs
-index f6e0c12d..0761187f 100644
+index f6e0c12..0761187 100644
 --- a/src/computed/async_derived/mod.rs
 +++ b/src/computed/async_derived/mod.rs
 @@ -142,7 +142,18 @@ pub mod suspense {
@@ -283,7 +287,7 @@ index f6e0c12d..0761187f 100644
      }
 
 diff --git a/src/computed/inner.rs b/src/computed/inner.rs
-index 1bb90573..33857ca1 100644
+index 1bb9057..33857ca 100644
 --- a/src/computed/inner.rs
 +++ b/src/computed/inner.rs
 @@ -8,7 +8,8 @@ use crate::{
@@ -468,7 +472,7 @@ index 1bb90573..33857ca1 100644
              }
              inner(&self.reactivity)
 diff --git a/src/effect/effect.rs b/src/effect/effect.rs
-index f05f34b5..52f21e99 100644
+index f05f34b..52f21e9 100644
 --- a/src/effect/effect.rs
 +++ b/src/effect/effect.rs
 @@ -190,11 +190,18 @@ impl Effect<LocalStorage> {
@@ -557,8 +561,33 @@ index f05f34b5..52f21e99 100644
                          }
                      }
                  }
+diff --git a/src/graph/source.rs b/src/graph/source.rs
+index 1b2e724..cf47d86 100644
+--- a/src/graph/source.rs
++++ b/src/graph/source.rs
+@@ -7,6 +7,20 @@ use std::{panic::Location, sync::Weak};
+ pub trait ToAnySource: IsDisposed {
+     /// Converts this type to its type-erased equivalent.
+     fn to_any_source(&self) -> AnySource;
++
++    /// Like [`to_any_source`](ToAnySource::to_any_source), but returns `None`
++    /// instead of panicking when the source has been disposed.
++    ///
++    /// A separate `is_disposed()` check before `to_any_source()` is not
++    /// enough on a multi-threaded runtime: another thread can dispose the
++    /// source between the two lookups.
++    fn try_to_any_source(&self) -> Option<AnySource> {
++        if self.is_disposed() {
++            None
++        } else {
++            Some(self.to_any_source())
++        }
++    }
+ }
+
+ /// Describes the behavior of any source of reactivity (like a signal, trigger, or memo.)
 diff --git a/src/owner.rs b/src/owner.rs
-index b32ea756..e481c607 100644
+index b32ea75..e481c60 100644
 --- a/src/owner.rs
 +++ b/src/owner.rs
 @@ -12,6 +12,7 @@ use std::{
@@ -893,7 +922,7 @@ index b32ea756..e481c607 100644
          }
 diff --git a/src/owner/activity.rs b/src/owner/activity.rs
 new file mode 100644
-index 00000000..02011937
+index 0000000..0201193
 --- /dev/null
 +++ b/src/owner/activity.rs
 @@ -0,0 +1,126 @@
@@ -1024,7 +1053,7 @@ index 00000000..02011937
 +    }
 +}
 diff --git a/src/owner/arena.rs b/src/owner/arena.rs
-index ae9b25e0..4fbff81c 100644
+index ae9b25e..4fbff81 100644
 --- a/src/owner/arena.rs
 +++ b/src/owner/arena.rs
 @@ -9,9 +9,40 @@ use std::sync::Weak;
@@ -1212,7 +1241,7 @@ index ae9b25e0..4fbff81c 100644
              this.inner.poll_next(cx)
          }
 diff --git a/src/owner/arena_item.rs b/src/owner/arena_item.rs
-index 0c286dd4..5986b9ba 100644
+index 0c286dd..5986b9b 100644
 --- a/src/owner/arena_item.rs
 +++ b/src/owner/arena_item.rs
 @@ -1,10 +1,13 @@
@@ -1262,7 +1291,7 @@ index 0c286dd4..5986b9ba 100644
  }
 
 diff --git a/src/owner/storage.rs b/src/owner/storage.rs
-index 07c67497..d8e1cfd7 100644
+index 07c6749..d8e1cfd 100644
 --- a/src/owner/storage.rs
 +++ b/src/owner/storage.rs
 @@ -1,5 +1,6 @@
@@ -1290,7 +1319,7 @@ index 07c67497..d8e1cfd7 100644
                  Ok(inner) => Some(inner.take()),
                  Err(_) => None,
 diff --git a/src/signal/guards.rs b/src/signal/guards.rs
-index 51628b5d..fda393a3 100644
+index 51628b5..fda393a 100644
 --- a/src/signal/guards.rs
 +++ b/src/signal/guards.rs
 @@ -12,6 +12,7 @@ use std::{
@@ -1355,9 +1384,53 @@ index 51628b5d..fda393a3 100644
      }
  }
 
+diff --git a/src/signal/subscriber_traits.rs b/src/signal/subscriber_traits.rs
+index 49dda42..2e83d4e 100644
+--- a/src/signal/subscriber_traits.rs
++++ b/src/signal/subscriber_traits.rs
+@@ -111,6 +111,20 @@ where
+             })
+             .unwrap_or_else(unwrap_signal!(self))
+     }
++
++    /// One arena lookup, so a disposal on another thread cannot land between
++    /// a liveness check and the lookup that builds the source.
++    fn try_to_any_source(&self) -> Option<AnySource> {
++        self.as_subscriber_set().map(|subs| {
++            let subs = subs.borrow();
++            AnySource(
++                Arc::as_ptr(subs) as usize,
++                Arc::downgrade(subs) as Weak<dyn Source + Send + Sync>,
++                #[cfg(any(debug_assertions, leptos_debuginfo))]
++                self.defined_at().expect("no DefinedAt in debug mode"),
++            )
++        })
++    }
+ }
+
+ impl ReactiveNode for RwLock<SubscriberSet> {
+diff --git a/src/traits.rs b/src/traits.rs
+index b1fc528..09f8653 100644
+--- a/src/traits.rs
++++ b/src/traits.rs
+@@ -115,7 +115,13 @@ impl<T: Source + ToAnySource + DefinedAt> Track for T {
+         }
+
+         if let Some(subscriber) = Observer::get() {
+-            subscriber.add_source(self.to_any_source());
++            // Not `to_any_source()`: the signal can be disposed on another
++            // thread after the check above, and a tracked `try_*` read must
++            // then return `None`, not panic.
++            let Some(source) = self.try_to_any_source() else {
++                return;
++            };
++            subscriber.add_source(source);
+             self.add_subscriber(subscriber);
+         } else {
+             #[cfg(all(debug_assertions, feature = "effects"))]
 diff --git a/tests/async_source_walk.rs b/tests/async_source_walk.rs
 new file mode 100644
-index 00000000..e52350ca
+index 0000000..e52350c
 --- /dev/null
 +++ b/tests/async_source_walk.rs
 @@ -0,0 +1,183 @@
@@ -1546,7 +1619,7 @@ index 00000000..e52350ca
 +shape_test!(all_readers_fresh, true, true, true, false);
 diff --git a/tests/effect_disposed_first_run.rs b/tests/effect_disposed_first_run.rs
 new file mode 100644
-index 00000000..4819949f
+index 0000000..4819949
 --- /dev/null
 +++ b/tests/effect_disposed_first_run.rs
 @@ -0,0 +1,626 @@
@@ -2178,7 +2251,7 @@ index 00000000..4819949f
 +}
 diff --git a/tests/memo_concurrent.rs b/tests/memo_concurrent.rs
 new file mode 100644
-index 00000000..9a9cd73b
+index 0000000..9a9cd73
 --- /dev/null
 +++ b/tests/memo_concurrent.rs
 @@ -0,0 +1,203 @@
@@ -2384,4 +2457,83 @@ index 00000000..9a9cd73b
 +        thread::sleep(Duration::from_millis(5));
 +    }
 +    assert_eq!(worker.join().unwrap(), 7);
++}
+diff --git a/tests/track_disposed_race.rs b/tests/track_disposed_race.rs
+new file mode 100644
+index 0000000..03178df
+--- /dev/null
++++ b/tests/track_disposed_race.rs
+@@ -0,0 +1,73 @@
++//! A tracked read that races the signal's disposal on another thread.
++//!
++//! `Track::track` checked `is_disposed()` and then looked the signal up a
++//! second time in `to_any_source()`. On the multi-threaded SSR runtime the
++//! request root can be torn down between those two arena lookups, and the
++//! second one then panics with "you tried to access a reactive value … but it
++//! has already been disposed" even from `try_get` / `try_with`, whose whole
++//! point is to return `None` for a disposed signal (GlitchTip #7387, latest
++//! shape: `cookies.rs:184:44`, the cookie slice memo's `try_with`, reached
++//! from a memo recompute on a tokio worker).
++
++use reactive_graph::{
++    computed::ArcMemo,
++    owner::Owner,
++    signal::RwSignal,
++    traits::{Get, GetUntracked},
++};
++use std::{
++    panic::{catch_unwind, AssertUnwindSafe},
++    sync::{Arc, Barrier},
++    thread,
++};
++
++const ROUNDS: usize = 2_000;
++
++#[test]
++fn a_tracked_try_get_never_panics_when_the_signal_is_disposed_concurrently() {
++    let start = Arc::new(Barrier::new(2));
++    let mut panics = Vec::new();
++
++    for _ in 0..ROUNDS {
++        let owner = Owner::new();
++        let signal = owner.with(|| RwSignal::new(1u32));
++
++        let reader = {
++            let start = Arc::clone(&start);
++            thread::spawn(move || {
++                // The memo's closure is the observer, so every `try_get` in it
++                // goes through `track` → `to_any_source`.
++                let memo = ArcMemo::new(move |_| {
++                    let mut reads = 0u64;
++                    while signal.try_get().is_some() {
++                        reads += 1;
++                    }
++                    reads
++                });
++                start.wait();
++                catch_unwind(AssertUnwindSafe(|| memo.get_untracked()))
++            })
++        };
++
++        start.wait();
++        owner.cleanup();
++
++        if let Err(payload) = reader.join().expect("reader thread") {
++            let message = payload
++                .downcast_ref::<String>()
++                .cloned()
++                .or_else(|| {
++                    payload.downcast_ref::<&str>().map(|s| s.to_string())
++                })
++                .unwrap_or_default();
++            panics.push(message);
++        }
++    }
++
++    assert!(
++        panics.is_empty(),
++        "{} of {ROUNDS} tracked reads panicked; first: {}",
++        panics.len(),
++        panics.first().cloned().unwrap_or_default()
++    );
 +}

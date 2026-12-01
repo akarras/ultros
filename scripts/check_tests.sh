@@ -55,7 +55,9 @@ cargo test --locked -p game-data-pack --test pack_sanity
 # broken `inner.rs` too.
 # `effect_disposed_first_run` covers the follow-up: a forced teardown must
 # wait for an effect body that is mid-run on another worker.
-cargo test --locked --manifest-path vendor/reactive_graph/Cargo.toml --features effects --lib --test memo_concurrent --test async_source_walk --test effect_disposed_first_run
+# `track_disposed_race` covers a tracked `try_*` read racing the signal's
+# disposal on another thread (`track` used to look the signal up twice).
+cargo test --locked --manifest-path vendor/reactive_graph/Cargo.toml --features effects --lib --test memo_concurrent --test async_source_walk --test effect_disposed_first_run --test track_disposed_race
 
 # Pending SSR resource waiters must release the sandboxed request arena,
 # not merely remove its values. These lifetime tests require sandboxing.
