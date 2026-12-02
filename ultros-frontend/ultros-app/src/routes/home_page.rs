@@ -162,6 +162,11 @@ pub fn HomePage() -> impl IntoView {
     // the strip refreshes when the user changes home world.
     let pulse_world: Signal<Option<String>> =
         Signal::derive(move || homeworld.with(|w| w.as_ref().map(|w| w.name.clone())));
+    // The dashboard/landing switch depends only on *whether* a home world is
+    // set. Memoized so switching from one home world to another keeps the
+    // dashboard widgets alive (their resources refetch on `pulse_world`)
+    // instead of disposing all four mid-fetch and rebuilding them.
+    let has_home_world = Memo::new(move |_| pulse_world.with(Option::is_some));
 
     // Visitors without a home world still get live data: the whole region
     // the server guessed from their connection (`GuessedRegion`, available
@@ -218,7 +223,7 @@ pub fn HomePage() -> impl IntoView {
                     // a short pitch, a search box, and live data for their
                     // region — the product working, rather than a description
                     // of it.
-                    {move || if pulse_world.with(|w| w.is_some()) {
+                    {move || if has_home_world.get() {
                         view! {
                             <section class="command-greeting relative overflow-hidden pt-2 pb-6">
                                 <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 relative z-10">

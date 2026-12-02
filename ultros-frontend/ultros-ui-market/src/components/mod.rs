@@ -1,3 +1,4 @@
+pub(crate) mod disposal_safe;
 pub mod freshness_badge;
 pub mod listing_filters;
 pub mod listing_quality;

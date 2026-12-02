@@ -19,6 +19,7 @@
 //! for a server that predates those fields.
 
 use crate::components::app_link::AppLink;
+use crate::components::disposal_safe::resolved;
 use leptos::prelude::*;
 use leptos_i18n::I18nContext;
 use thousands::Separable;
@@ -151,8 +152,10 @@ pub fn TopOpportunities(world: Signal<Option<String>>) -> impl IntoView {
                 </div>
             }>
                 {move || {
-                    let world_str = world.get().unwrap_or_default();
-                    deals.get().map(|maybe| match maybe {
+                    // Both reads may run after this card was disposed (see
+                    // `disposal_safe`); render nothing rather than trap.
+                    let world_str = world.try_get()?.unwrap_or_default();
+                    resolved(deals).map(|maybe| match maybe {
                         Some(Ok(list)) if !list.is_empty() => {
                             let mut iter = list.into_iter();
                             let featured = iter.next();
