@@ -12,6 +12,7 @@
 use leptos::prelude::*;
 use ultros_api_types::{icon_size::IconSize, sparklines::MoverItem};
 
+use crate::components::disposal_safe::resolved;
 use crate::{
     api::get_movers,
     components::{gil::Gil, item_icon::ItemIcon, sparkline::Sparkline},
@@ -282,7 +283,7 @@ pub fn MarketMovers(world: Signal<Option<String>>) -> impl IntoView {
             }>
                 {move || {
                     let (w, current_tab) = render_inputs(world, tab)?;
-                    movers.try_get().flatten().map(|maybe| {
+                    resolved(movers).map(|maybe| {
                         let world_name = w.unwrap_or_default();
                         // LocalResource here resolves to `Option<MoversResponse>`
                         // (Some on success, None on missing world / fetch error).

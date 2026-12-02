@@ -7,6 +7,7 @@
 
 use leptos::prelude::*;
 
+use crate::components::disposal_safe::resolved;
 use crate::{api::get_market_pulse, error::AppError, i18n::*};
 
 /// Format a number with K/M/B suffix for compact display in KPI cards.
@@ -79,7 +80,7 @@ pub fn MarketPulse(world: Signal<Option<String>>) -> impl IntoView {
                 </div>
             }>
                 {move || {
-                    pulse.get().map(|result| match result.as_ref() {
+                    resolved(pulse).map(|result| match result.as_ref() {
                         Ok(p) => view! {
                             <div class="grid grid-cols-2 sm:grid-cols-4 divide-x divide-[color:var(--line)]">
                                 <KpiCard

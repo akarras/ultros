@@ -10,6 +10,7 @@
 use leptos::prelude::*;
 use ultros_api_types::market_heat::{CategoryHeat, HeatBand};
 
+use crate::components::disposal_safe::resolved;
 use crate::{api::get_market_heat, i18n::*};
 
 /// Map game-defined Category id (1-5) to the i18n key for its name.
@@ -89,7 +90,7 @@ pub fn MarketHeat(world: Signal<Option<String>>) -> impl IntoView {
                 <div class="h-6 bg-[color:color-mix(in_srgb,var(--color-text)_4%,transparent)] animate-pulse rounded" />
             }>
                 {move || {
-                    heat.get().map(|maybe| match maybe {
+                    resolved(heat).map(|maybe| match maybe {
                         Some(resp) => {
                             let mut pieces: Vec<AnyView> = Vec::new();
                             let total = resp.categories.len();
