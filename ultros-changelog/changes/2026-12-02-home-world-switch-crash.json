@@ -1,0 +1,6 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Changing home world no longer breaks the home page",
+  "blurb": "Switching your home world while on the home page could freeze the page until you reloaded. The dashboard now stays up and simply refreshes for your new world."
+}
