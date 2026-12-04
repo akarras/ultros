@@ -18,7 +18,7 @@ use crate::components::crafting_cost::{
     compute_ingredient_cost, vendor_price_map,
 };
 use crate::components::item_actions::ItemActions;
-use crate::components::on_hand_input::{ActiveListBanner, LocalOnHand, OnHandMap};
+use crate::components::on_hand_input::{ActiveListBanner, LocalOnHand, OnHandMap, on_hand_ready};
 use crate::components::term_badge::TermRole;
 use crate::components::virtual_grid::metrics::FilterOp;
 use crate::components::virtual_grid::registry::FilterAlias;
@@ -397,8 +397,13 @@ fn FCCraftingAnalyzerTable(
         exclude_shards_url()
             .unwrap_or_else(|| craft_options.get().unwrap_or_default().exclude_shards)
     };
+    // Priced with nothing on hand until this table has hydrated: the map
+    // is localStorage-only, so reading it earlier prices a different table
+    // than the server rendered (see `on_hand_ready`).
+    let on_hand_ready = on_hand_ready();
     let use_on_hand_enabled = move || {
         use_on_hand_url().unwrap_or_else(|| craft_options.get().unwrap_or_default().use_on_hand)
+            && on_hand_ready.get()
     };
 
     let computed_data = Memo::new(move |_| {
