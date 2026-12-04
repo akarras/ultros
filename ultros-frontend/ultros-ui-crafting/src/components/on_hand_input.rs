@@ -143,6 +143,26 @@ pub fn provide_on_hand_context() {
     provide_context(OnHandMap(sig));
 }
 
+/// Whether a pricing pass may read [`OnHandMap`] yet.
+///
+/// The map is seeded from `localStorage`, which the server cannot see: the
+/// server prices every row with nothing on hand, while the hydrating client
+/// starts from the stored quantities. A pricing pass that reads the map
+/// during hydration therefore computes different costs, so a different row
+/// set (profit/ROI filters) and order (cost/ROI sorts) than the HTML it is
+/// walking, and tachys traps on the first mismatched node (GlitchTip #8281 /
+/// #8283, recipe analyzer with "use on-hand" on).
+///
+/// Call this in the component that renders the priced rows and gate the
+/// on-hand read on it: it is `false` on the server and through that
+/// component's hydration walk, and the effect flips it once the walk is
+/// done, re-running the pricing pass with the real quantities.
+pub fn on_hand_ready() -> ReadSignal<bool> {
+    let (ready, set_ready) = signal(false);
+    Effect::new(move |_| set_ready.set(true));
+    ready
+}
+
 /// Collapsible component wrapper — call `provide_on_hand_context()` at the
 /// app root and use `OnHandProvider` only if you need a wrapping element.
 #[component]
@@ -274,6 +294,18 @@ pub fn ActiveListBanner() -> impl IntoView {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// The first render — the server's, and the hydrating client's walk of
+    /// that HTML — must price with nothing on hand: only the server's empty
+    /// map is visible to both. The effect that opens the gate runs later.
+    #[test]
+    fn on_hand_is_not_ready_during_the_first_render() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let ready = on_hand_ready();
+            assert!(!ready.get_untracked());
+        });
+    }
 
     #[test]
     fn local_on_hand_from_map_basic() {
