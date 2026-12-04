@@ -1,0 +1,6 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Recipe analyzers no longer break with \"use on-hand\" turned on",
+  "blurb": "With on-hand stock saved, the recipe and FC crafting analyzers could stop responding while loading. They now load normally and then update costs with what you have on hand."
+}
