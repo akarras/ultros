@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 description = "Foundation shared by the Ultros server's service crates: the in-process event buses and process-wide switches."
 
 [dependencies]
-metrics = "0.24.5"
+metrics = "0.25.1"
 tokio = { workspace = true }
 tracing = { workspace = true }
 ultros-api-types = { path = "../ultros-api-types" }
