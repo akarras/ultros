@@ -9,7 +9,7 @@ description = "Market-data ingest from Universalis into Postgres and ClickHouse.
 anyhow = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
-metrics = "0.24.5"
+metrics = "0.25.1"
 sea-orm = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { version = "0.7.18" }

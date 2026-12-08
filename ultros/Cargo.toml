@@ -47,9 +47,9 @@ oauth2 = "5.0"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 dotenvy = { workspace = true }
-metrics = "0.24.5"
+metrics = "0.25.1"
 envy = "0.4.2"
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["full"] }
 brotli = "9.1.3"

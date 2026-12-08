@@ -24,7 +24,7 @@ thiserror = { workspace = true }
 ultros-api-types = {path = "../ultros-api-types"}
 ultros-calc = { path = "../ultros-frontend/ultros-calc" }
 ultros-list-doc = { path = "../ultros-list-doc" }
-metrics = "0.24.5"
+metrics = "0.25.1"
 dotenvy = "0.15.7"
 getrandom = "0.4.2"
 sha2 = "0.11.0"

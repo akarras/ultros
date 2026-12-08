@@ -1,4 +1,4 @@
-use colorsys::{ColorTransform, Rgb};
+use colorsys::Rgb;
 use leptos::{either::Either, html::br, prelude::*};
 
 #[derive(Debug, Clone, Default)]
@@ -88,13 +88,11 @@ impl<'a> TextSpan<'a> {
             }
             "UIGlow" => match tag_content {
                 "01" => clone.glow_color = None,
-                _ => clone.glow_color = Some(Box::new(Rgb::from_hex_str(tag_content).unwrap())),
+                _ => clone.glow_color = Some(Box::new(Rgb::from_hex(tag_content).unwrap())),
             },
             "UIForeground" => match tag_content {
                 "01" => clone.foreground_color = None,
-                _ => {
-                    clone.foreground_color = Some(Box::new(Rgb::from_hex_str(tag_content).unwrap()))
-                }
+                _ => clone.foreground_color = Some(Box::new(Rgb::from_hex(tag_content).unwrap())),
             },
             _ => panic!("Unknown item description tag: {tag_name}"),
         }
@@ -108,14 +106,14 @@ impl<'a> TextSpan<'a> {
         }
 
         let styles = [
-            self.foreground_color.clone().map(|mut color| {
-                color.invert();
-                let color = color.to_css_string();
+            self.foreground_color.clone().map(|color| {
+                // colorsys 1.x's `invert` consumes and returns instead of
+                // mutating in place, so take the returned colour.
+                let color = color.invert().to_css_string();
                 format!("color: {color}")
             }),
-            self.glow_color.clone().map(|mut glow_color| {
-                glow_color.invert();
-                let glow_color = glow_color.to_css_string();
+            self.glow_color.clone().map(|glow_color| {
+                let glow_color = glow_color.invert().to_css_string();
                 format!("text-shadow:1px 1px 2px #{glow_color}, 1px 1px 2px #{glow_color}")
             }),
             self.emphasis.then(|| "font-style: italic".to_string()),
