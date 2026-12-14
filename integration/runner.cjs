@@ -158,7 +158,7 @@ const ROUTE_ASSERTS = {
   "/privacy": { titleIncludes: "Privacy Policy", bodyIncludesAny: ["privacy", "Privacy"] },
   "/cookie-policy": { titleIncludes: "Cookie Policy", bodyIncludesAny: ["cookie", "Cookie"] },
   "/api-docs": {
-    titleIncludes: "API Docs",
+    titleIncludes: "API Documentation",
     bodyIncludesAny: ["Ultros Market API", "/api/v1/listings/{world}/{itemid}"],
   },
 };
