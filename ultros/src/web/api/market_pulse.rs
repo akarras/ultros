@@ -16,10 +16,11 @@ use axum::{
     response::Response,
 };
 use ultros_api_types::market_pulse::MarketPulseDto;
-use ultros_clickhouse::{ClickHouseClient, queries::ActiveListingCount};
+use ultros_clickhouse::queries::ActiveListingCount;
 use ultros_db::world_data::world_cache::{AnySelector, WorldCache};
 
 use crate::{
+    analytics::AnalyticsBackend,
     market_client::MarketClient,
     web::{
         cached_encoded_json,
@@ -30,7 +31,7 @@ use crate::{
 };
 
 pub(crate) async fn serve_market_pulse(
-    ch: &ClickHouseClient,
+    analytics: &AnalyticsBackend,
     world_cache: &WorldCache,
     cache: &HomeFeedCache,
     headers: &HeaderMap,
@@ -48,14 +49,12 @@ pub(crate) async fn serve_market_pulse(
     let ttl = Duration::from_secs(30);
     let stale_ttl = Duration::from_secs(300);
     let cache_key = format!("pulse:{}", scope.get_name());
-    let ch = ch.clone();
+    let analytics = analytics.clone();
 
     let loaded = cache
         .get_or_load_swr(cache_key, ttl, stale_ttl, move || async move {
-            // Two fast ClickHouse queries concurrently: KPI rollup +
-            // `listing_alive` sum (no Postgres `COUNT(*)` scan).
-            let pulse_future = ultros_clickhouse::queries::market_pulse(&ch, scope_id, &world_ids);
-            let listings_future = ultros_clickhouse::queries::active_listing_count(&ch, &world_ids);
+            let pulse_future = analytics.market_pulse(scope_id, &world_ids);
+            let listings_future = analytics.active_listing_count(&world_ids);
             let (pulse, active_listings_res) = tokio::join!(pulse_future, listings_future);
 
             let (active_listings, listings_ready) = match active_listings_res {
@@ -171,7 +170,8 @@ mod tests {
         headers: HeaderMap,
         Path(world_name): Path<String>,
     ) -> Result<Response, SharedWebError> {
-        serve_market_pulse(&ch, &world_cache, &cache, &headers, &world_name).await
+        let analytics = crate::analytics::AnalyticsBackend::clickhouse_only(ch);
+        serve_market_pulse(&analytics, &world_cache, &cache, &headers, &world_name).await
     }
     use http_body_util::BodyExt;
     use std::sync::{Arc, Mutex};

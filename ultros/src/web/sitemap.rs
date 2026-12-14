@@ -10,7 +10,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
-use futures::future::try_join_all;
 use hyper::header;
 use itertools::Itertools;
 use jiff::{Timestamp, tz::TimeZone};
@@ -22,7 +21,12 @@ use sitemap_rs::{
     url::{ChangeFrequency, Url},
     url_set::UrlSet,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Mutex, RwLock};
 use ultros_api_types::world_helper::WorldHelper;
 use ultros_db::world_data::world_cache::AnySelector;
 
@@ -241,52 +245,144 @@ pub(crate) async fn generic_pages_sitemap(
     Ok(Xml(url_xml))
 }
 
+/// Age-bucket histogram matching `item_sitemap`'s 6 `ChangeFrequency` ranges
+/// (`0`, `1`, `2..=6`, `7..=30`, `31..=360`, `>360` days), eliminating the
+/// ~150-300 MB `HashMap<i32, Vec<i64>>` allocation across all ~100 worlds.
+#[derive(Debug, Clone, Copy)]
+struct ItemSaleBuckets {
+    first_sale_unix: i64,
+    total: u32,
+    buckets: [u32; 6],
+}
+
+impl ItemSaleBuckets {
+    const REPRESENTATIVE_DAYS: [i64; 6] = [0, 1, 3, 14, 90, 400];
+
+    fn age_bucket(now_unix: i64, sale_unix: i64) -> usize {
+        match ((now_unix - sale_unix) / 86_400).abs() {
+            0 => 0,
+            1 => 1,
+            2..=6 => 2,
+            7..=30 => 3,
+            31..=360 => 4,
+            _ => 5,
+        }
+    }
+
+    fn record(&mut self, now_unix: i64, sale_unix: i64) {
+        self.first_sale_unix = self.first_sale_unix.min(sale_unix);
+        self.total = self.total.saturating_add(1);
+        self.buckets[Self::age_bucket(now_unix, sale_unix)] += 1;
+    }
+
+    fn into_summary(self, item_id: i32, now_unix: i64) -> SitemapItemSaleSummary {
+        let first_sale_unix = (self.total > 0).then_some(self.first_sale_unix);
+        let median_sale_unix = if self.total < 2 {
+            None
+        } else {
+            // Timestamps were ordered oldest first. Age buckets run in
+            // reverse order, so use the younger middle value for even counts.
+            let target = (self.total - 1) / 2;
+            let mut seen = 0u32;
+            let mut chosen_bucket = 5usize;
+            for (idx, &count) in self.buckets.iter().enumerate() {
+                seen += count;
+                if seen > target {
+                    chosen_bucket = idx;
+                    break;
+                }
+            }
+            Some(now_unix - Self::REPRESENTATIVE_DAYS[chosen_bucket] * 86_400)
+        };
+        SitemapItemSaleSummary {
+            item_id,
+            first_sale_unix,
+            median_sale_unix,
+        }
+    }
+}
+
+struct CachedSitemapSales {
+    cached_at: Instant,
+    summaries: Vec<SitemapItemSaleSummary>,
+}
+
+const SITEMAP_SALES_TTL: Duration = Duration::from_secs(15 * 60);
+static SITEMAP_SALES_CACHE: OnceLock<RwLock<Option<CachedSitemapSales>>> = OnceLock::new();
+static SITEMAP_SALES_REFRESH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
 /// Collect compact per-item `(first_sale_unix, median_sale_unix)` summaries
 /// from the in-process [`AnalyzerService`] for `/sitemap/items.xml`.
+///
+/// Folds worlds sequentially inside `read_sale_history` (zero `SaleHistory`
+/// clones!) into fixed-size 36-byte per-item age histograms, and caches the
+/// result for 15 minutes under a singleflight lock so crawler bursts cannot
+/// stack allocations.
 pub(crate) async fn collect_sitemap_item_sales(
     world_cache: &WorldHelper,
     analyzer_service: &AnalyzerService,
 ) -> Result<Vec<SitemapItemSaleSummary>, WebError> {
-    let mut item_id_map: HashMap<i32, Vec<i64>> = HashMap::new();
-    let sales = try_join_all(
-        world_cache
-            .get_inner_data()
-            .regions
-            .iter()
-            .flat_map(move |region| {
-                region.datacenters.iter().flat_map(move |datacenter| {
-                    datacenter.worlds.iter().map(move |world| async move {
-                        analyzer_service
-                            .read_sale_history(&AnySelector::World(world.id), |w| w.clone())
-                            .await
-                    })
-                })
-            }),
-    )
-    .await?;
-    for (item, sales) in sales.into_iter().flat_map(|sale| sale.item_map.into_iter()) {
-        let entry = item_id_map.entry(item.item_id).or_default();
-        for sale in sales {
-            entry.push(sale.sale_date.and_utc().timestamp());
-        }
+    let cache = SITEMAP_SALES_CACHE.get_or_init(|| RwLock::new(None));
+    if let Some(entry) = cache.read().await.as_ref()
+        && entry.cached_at.elapsed() < SITEMAP_SALES_TTL
+    {
+        return Ok(entry.summaries.clone());
     }
-    Ok(item_id_map
-        .into_iter()
-        .map(|(item_id, mut timestamps)| {
-            timestamps.sort_unstable();
-            let first_sale_unix = timestamps.first().copied();
-            let median_sale_unix = if timestamps.len() < 2 {
-                None
-            } else {
-                timestamps.get(timestamps.len() / 2).copied()
-            };
-            SitemapItemSaleSummary {
-                item_id,
-                first_sale_unix,
-                median_sale_unix,
-            }
+
+    let refresh_lock = SITEMAP_SALES_REFRESH_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = refresh_lock.lock().await;
+    if let Some(entry) = cache.read().await.as_ref()
+        && entry.cached_at.elapsed() < SITEMAP_SALES_TTL
+    {
+        return Ok(entry.summaries.clone());
+    }
+
+    let now_unix = Utc::now().timestamp();
+    let mut item_id_map: HashMap<i32, ItemSaleBuckets> = HashMap::new();
+    let world_ids: Vec<i32> = world_cache
+        .get_inner_data()
+        .regions
+        .iter()
+        .flat_map(|region| {
+            region
+                .datacenters
+                .iter()
+                .flat_map(|dc| dc.worlds.iter().map(|w| w.id))
         })
-        .collect())
+        .collect();
+
+    for world_id in world_ids {
+        analyzer_service
+            .read_sale_history(&AnySelector::World(world_id), |history| {
+                for (item, sales) in &history.item_map {
+                    if sales.is_empty() {
+                        continue;
+                    }
+                    let entry =
+                        item_id_map
+                            .entry(item.item_id)
+                            .or_insert_with(|| ItemSaleBuckets {
+                                first_sale_unix: i64::MAX,
+                                total: 0,
+                                buckets: [0; 6],
+                            });
+                    for sale in sales {
+                        entry.record(now_unix, sale.sale_date.and_utc().timestamp());
+                    }
+                }
+            })
+            .await?;
+    }
+
+    let summaries: Vec<SitemapItemSaleSummary> = item_id_map
+        .into_iter()
+        .map(|(item_id, buckets)| buckets.into_summary(item_id, now_unix))
+        .collect();
+    *cache.write().await = Some(CachedSitemapSales {
+        cached_at: Instant::now(),
+        summaries: summaries.clone(),
+    });
+    Ok(summaries)
 }
 
 pub(crate) async fn item_sitemap(
@@ -467,5 +563,68 @@ mod tests {
         let jobsets = ultros_app::job_set_sitemap_paths(data);
         assert!(!jobsets.is_empty());
         assert!(jobsets.iter().all(|p| p.starts_with("/items/jobset/")));
+    }
+
+    #[test]
+    fn sitemap_age_buckets_match_change_frequency_bands() {
+        let now = 1_734_100_000i64;
+        let cases: &[(&[i64], Option<ChangeFrequency>)] = &[
+            (&[now - 60], None),
+            (
+                &[now - 60, now - 86_400 * 20],
+                Some(ChangeFrequency::Always),
+            ),
+            (
+                &[now - 60, now - 120, now - 86_400 * 10],
+                Some(ChangeFrequency::Always),
+            ),
+            (
+                &[now - 86_400, now - 86_400 - 100, now - 86_400 * 30],
+                Some(ChangeFrequency::Daily),
+            ),
+            (
+                &[now - 86_400 * 3, now - 86_400 * 4, now - 86_400 * 5],
+                Some(ChangeFrequency::Weekly),
+            ),
+            (
+                &[now - 86_400 * 10, now - 86_400 * 20],
+                Some(ChangeFrequency::Monthly),
+            ),
+            (
+                &[now - 86_400 * 100, now - 86_400 * 200],
+                Some(ChangeFrequency::Yearly),
+            ),
+            (
+                &[now - 86_400 * 500, now - 86_400 * 600],
+                Some(ChangeFrequency::Never),
+            ),
+        ];
+        for (timestamps, expected_freq) in cases {
+            let mut b = ItemSaleBuckets {
+                first_sale_unix: i64::MAX,
+                total: 0,
+                buckets: [0; 6],
+            };
+            for &ts in *timestamps {
+                b.record(now, ts);
+            }
+            let summary = b.into_summary(42, now);
+            assert_eq!(summary.first_sale_unix, timestamps.iter().copied().min());
+            let freq = summary
+                .median_sale_unix
+                .map(|m| match ((now - m) / 86_400).abs() {
+                    0 => ChangeFrequency::Always,
+                    1 => ChangeFrequency::Daily,
+                    2..=6 => ChangeFrequency::Weekly,
+                    7..=30 => ChangeFrequency::Monthly,
+                    31..=360 => ChangeFrequency::Yearly,
+                    _ => ChangeFrequency::Never,
+                });
+            assert_eq!(
+                freq.map(|f| format!("{f:?}")),
+                expected_freq.map(|f| format!("{f:?}")),
+                "timestamps={timestamps:?}"
+            );
+        }
     }
 }

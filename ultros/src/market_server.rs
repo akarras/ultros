@@ -43,11 +43,12 @@ use crate::{
     roles::Roles,
     web::{
         api::{
-            cheapest_per_world, get_best_deals, get_listing_stats, get_market_pulse, get_movers,
-            get_sale_stats, get_trends, recent_sales,
+            cheapest_per_world, get_best_deals, get_item_stats, get_listing_stats, get_market_heat,
+            get_market_pulse, get_movers, get_sale_stats, get_trends, post_resale_quality,
+            post_sparklines, recent_sales,
         },
         error::WebError,
-        price_series,
+        floor_history, floor_history_batch, price_density, price_series, undercut_pressure,
     },
     web_metrics::start_metrics_server,
 };
@@ -548,6 +549,20 @@ fn router_with_stream_counter(
         .route("/api/v1/sale_stats/{world}", get(get_sale_stats))
         .route("/api/v1/listing_stats/{world}", get(get_listing_stats))
         .route("/api/v1/price_series/{world}/{itemid}", get(price_series))
+        .route("/api/v1/floor_history/{world}/{itemid}", get(floor_history))
+        .route(
+            "/api/v1/undercut_pressure/{world}/{itemid}",
+            get(undercut_pressure),
+        )
+        .route(
+            "/api/v1/floor_history/{world}",
+            post(floor_history_batch).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route("/api/v1/price_density/{world}/{itemid}", get(price_density))
+        .route("/api/v1/item_stats/{world}/{itemid}", get(get_item_stats))
+        .route("/api/v1/sparklines/{world}", post(post_sparklines))
+        .route("/api/v1/resale_quality/{world}", post(post_resale_quality))
+        .route("/api/v1/market_heat/{world}", get(get_market_heat))
         .route("/api/v1/market_pulse/{world}", get(get_market_pulse))
         .route("/api/v1/movers/{world}", get(get_movers))
         .merge(internal_market)
@@ -831,6 +846,137 @@ mod tests {
                 self.record(format!("movers:{world}:{direction:?}:{limit:?}"));
                 Ok(Self::json_response(
                     r#"{"items":[]}"#,
+                    "public, max-age=60, stale-while-revalidate=240, stale-if-error=600",
+                    None,
+                ))
+            })
+        }
+
+        fn item_stats<'a>(
+            &'a self,
+            world: &'a str,
+            item_id: i32,
+        ) -> BoxFuture<'a, Result<Response, WebError>> {
+            Box::pin(async move {
+                self.record(format!("item_stats:{world}:{item_id}"));
+                Ok(Self::json_response(
+                    r#"{"world_id":54,"item_id":1,"variants":[]}"#,
+                    "public, max-age=60, stale-while-revalidate=300, stale-if-error=600",
+                    None,
+                ))
+            })
+        }
+
+        fn item_stats_data<'a>(
+            &'a self,
+            world: &'a str,
+            item_id: i32,
+        ) -> BoxFuture<'a, Result<ultros_api_types::item_stats::ItemStatsResponse, WebError>>
+        {
+            Box::pin(async move {
+                self.record(format!("item_stats_data:{world}:{item_id}"));
+                Ok(ultros_api_types::item_stats::ItemStatsResponse {
+                    world_id: Some(54),
+                    item_id,
+                    variants: vec![],
+                })
+            })
+        }
+
+        fn sparklines<'a>(
+            &'a self,
+            world: &'a str,
+            _req: &'a ultros_api_types::sparklines::SparklinesRequest,
+        ) -> BoxFuture<'a, Result<Response, WebError>> {
+            Box::pin(async move {
+                self.record(format!("sparklines:{world}"));
+                Ok(Self::json_response(
+                    r#"{"world_id":54,"series":[]}"#,
+                    "max-age=60",
+                    None,
+                ))
+            })
+        }
+
+        fn resale_quality<'a>(
+            &'a self,
+            world: &'a str,
+            _req: &'a ultros_api_types::resale_quality::ResaleQualityRequest,
+        ) -> BoxFuture<'a, Result<Response, WebError>> {
+            Box::pin(async move {
+                self.record(format!("resale_quality:{world}"));
+                Ok(Self::json_response(
+                    r#"{"world_id":54,"window_days":30,"rows":[]}"#,
+                    "max-age=60",
+                    None,
+                ))
+            })
+        }
+
+        fn market_heat<'a>(&'a self, world: &'a str) -> BoxFuture<'a, Result<Response, WebError>> {
+            Box::pin(async move {
+                self.record(format!("market_heat:{world}"));
+                Ok(Self::json_response(
+                    r#"{"world_id":54,"categories":[]}"#,
+                    "public, max-age=60, stale-while-revalidate=300, stale-if-error=600",
+                    None,
+                ))
+            })
+        }
+
+        fn floor_history<'a>(
+            &'a self,
+            world: &'a str,
+            item_id: i32,
+            _query: &'a PriceSeriesQuery,
+        ) -> BoxFuture<'a, Result<Response, WebError>> {
+            Box::pin(async move {
+                self.record(format!("floor_history:{world}:{item_id}"));
+                Ok(Self::json_response(
+                    r#"{"from":0,"to":0,"bucket_seconds":3600,"points":[]}"#,
+                    "public, max-age=60, stale-while-revalidate=240, stale-if-error=600",
+                    None,
+                ))
+            })
+        }
+
+        fn undercut_pressure<'a>(
+            &'a self,
+            world: &'a str,
+            item_id: i32,
+            _query: &'a crate::web::PressureQuery,
+        ) -> BoxFuture<'a, Result<Response, WebError>> {
+            Box::pin(async move {
+                self.record(format!("undercut_pressure:{world}:{item_id}"));
+                Ok(Self::json_response(
+                    r#"{"world_id":54,"from":0,"to":0,"bucket_seconds":3600,"buckets":[],"wars":[]}"#,
+                    "public, max-age=60, stale-while-revalidate=240, stale-if-error=600",
+                    None,
+                ))
+            })
+        }
+
+        fn floor_history_batch<'a>(
+            &'a self,
+            world: &'a str,
+            _request: &'a ultros_api_types::floor_history::FloorHistoryRequest,
+        ) -> BoxFuture<'a, Result<Response, WebError>> {
+            Box::pin(async move {
+                self.record(format!("floor_history_batch:{world}"));
+                Ok(Self::json_response(r#"{"series":[]}"#, "no-store", None))
+            })
+        }
+
+        fn price_density<'a>(
+            &'a self,
+            world: &'a str,
+            item_id: i32,
+            _query: &'a crate::web::PriceDensityQuery,
+        ) -> BoxFuture<'a, Result<Response, SharedWebError>> {
+            Box::pin(async move {
+                self.record(format!("price_density:{world}:{item_id}"));
+                Ok(Self::json_response(
+                    r#"{"bucket_seconds":3600,"price_lo":0,"bin_width":1.0,"price_bins":32,"cells":[]}"#,
                     "public, max-age=60, stale-while-revalidate=240, stale-if-error=600",
                     None,
                 ))
@@ -1347,6 +1493,89 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
+
+        // Analytics calls forwarded by stateless web replicas, including
+        // the typed item stats read and POST cache headers.
+        let world = "Sargatanas";
+        let stats = client.item_stats_data(world, 1).await.unwrap();
+        assert_eq!(stats.item_id, 1);
+        assert_eq!(stats.world_id, Some(54));
+        client.market_heat(world).await.unwrap();
+        client
+            .floor_history(
+                world,
+                1,
+                &PriceSeriesQuery {
+                    from: Some(100),
+                    to: Some(200),
+                    hq: Some("hq".into()),
+                    bucket: None,
+                    group: None,
+                },
+            )
+            .await
+            .unwrap();
+        client
+            .undercut_pressure(
+                world,
+                1,
+                &crate::web::PressureQuery {
+                    from: Some(100),
+                    to: Some(200),
+                    bucket: Some(60),
+                    hq: None,
+                },
+            )
+            .await
+            .unwrap();
+        client
+            .price_density(
+                world,
+                1,
+                &crate::web::PriceDensityQuery {
+                    from: Some(100),
+                    to: Some(200),
+                    bucket: Some(60),
+                    hq: None,
+                    price_bins: Some(16),
+                },
+            )
+            .await
+            .unwrap();
+        client
+            .sparklines(
+                world,
+                &ultros_api_types::sparklines::SparklinesRequest {
+                    items: vec![(1, true)],
+                    hours: Some(24),
+                },
+            )
+            .await
+            .unwrap();
+        client
+            .resale_quality(
+                world,
+                &ultros_api_types::resale_quality::ResaleQualityRequest {
+                    items: vec![(1, true)],
+                    window_days: Some(30),
+                },
+            )
+            .await
+            .unwrap();
+        let floors = client
+            .floor_history_batch(
+                world,
+                &ultros_api_types::floor_history::FloorHistoryRequest {
+                    item_ids: vec![1],
+                    from: 100,
+                    to: 200,
+                    hq: None,
+                    interval: ultros_api_types::floor_history::FloorInterval::Hourly,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(floors.headers()[header::CACHE_CONTROL], "no-store");
 
         // 5. Internal endpoints with valid bearer token.
         let summaries = client.sitemap_item_sales().await.unwrap();

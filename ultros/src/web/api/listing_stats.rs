@@ -31,11 +31,12 @@ use axum::{
 use ultros_api_types::listing_stats::{
     BulkListingStats, BulkListingStatsColumnar, ItemListingStats,
 };
-use ultros_clickhouse::{ClickHouseClient, queries::BulkListingAliveRow};
+use ultros_clickhouse::queries::BulkListingAliveRow;
 use ultros_db::world_data::world_cache::{AnySelector, WorldCache};
 
 use super::is_columnar;
 use crate::{
+    analytics::AnalyticsBackend,
     market_client::MarketClient,
     web::{
         error::{ClickHouseQueryError, WebError},
@@ -56,7 +57,7 @@ pub(crate) struct ListingStatsQuery {
 const NO_WINDOW: u16 = 0;
 
 pub(crate) async fn serve_listing_stats(
-    ch: &ClickHouseClient,
+    analytics: &AnalyticsBackend,
     world_cache: &WorldCache,
     cache: &ListingStatsCache,
     headers: &HeaderMap,
@@ -74,7 +75,7 @@ pub(crate) async fn serve_listing_stats(
         .ok_or(WebError::NotFound)?;
 
     let columnar = is_columnar(format);
-    let ch = ch.clone();
+    let analytics = analytics.clone();
 
     let cached = cache
         .get_or_load(
@@ -83,7 +84,7 @@ pub(crate) async fn serve_listing_stats(
                 window_days: window.unwrap_or(NO_WINDOW),
                 columnar,
             },
-            move || async move { load_listing_stats(&ch, world_ids, window, columnar).await },
+            move || async move { load_listing_stats(&analytics, world_ids, window, columnar).await },
         )
         .await?;
     let disposition = cached.disposition.as_str();
@@ -107,12 +108,13 @@ pub(crate) async fn get_listing_stats(
 }
 
 async fn load_listing_stats(
-    ch: &ClickHouseClient,
+    analytics: &AnalyticsBackend,
     world_ids: Vec<i32>,
     window: Option<u16>,
     columnar: bool,
 ) -> Result<Bytes, WebError> {
-    let rows = ultros_clickhouse::queries::bulk_listing_alive(ch, &world_ids)
+    let rows = analytics
+        .bulk_listing_alive(&world_ids)
         .await
         .map_err(|e| ClickHouseQueryError::new("bulk_listing_alive", e))?;
     let mut stats = rows
@@ -122,18 +124,15 @@ async fn load_listing_stats(
         .collect::<std::collections::BTreeMap<_, _>>();
     if let Some(days) = window {
         let now = chrono::Utc::now().timestamp();
-        let (to, mut history) =
-            ultros_clickhouse::listing_snapshots::read(ch, &world_ids, days, now)
-                .await
-                .map_err(|e| match e {
-                    ultros_clickhouse::ClickHouseError::SnapshotUnavailable(_) => {
-                        WebError::TemporarilyUnavailable
-                    }
-                    other => ClickHouseQueryError::new("listing_snapshot", other).into(),
-                })?;
-        let stock = ultros_clickhouse::listing_history::stock(ch, &world_ids, days, now)
+        let (to, mut history, stock) = analytics
+            .listing_snapshot_and_stock(&world_ids, days, now)
             .await
-            .map_err(|e| ClickHouseQueryError::new("listing_stock", e))?;
+            .map_err(|e| match e {
+                ultros_clickhouse::ClickHouseError::SnapshotUnavailable(_) => {
+                    WebError::TemporarilyUnavailable
+                }
+                other => ClickHouseQueryError::new("listing_snapshot", other).into(),
+            })?;
         // Only a successfully committed generation can establish absence. A
         // newly alive key without observations at its snapshot endpoint carries
         // unknown floor coverage, rather than fabricating a current window.

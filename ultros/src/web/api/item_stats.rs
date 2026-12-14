@@ -16,58 +16,57 @@ use axum::{
     Json,
     extract::{Path, State},
     http::header,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use ultros_api_types::{
     item_stats::ItemStatsResponse,
     world_helper::{AnySelector, WorldHelper},
 };
-use ultros_clickhouse::ClickHouseClient;
 
-use crate::web::error::WebError;
+use crate::{analytics::AnalyticsBackend, market_client::MarketClient, web::error::WebError};
 
-pub(crate) async fn get_item_stats(
-    State(ch): State<ClickHouseClient>,
-    State(world_helper): State<Arc<WorldHelper>>,
-    Path((world_name, item_id)): Path<(String, i32)>,
-) -> Result<impl IntoResponse, WebError> {
+pub(crate) async fn load_item_stats_data(
+    analytics: &AnalyticsBackend,
+    world_helper: &WorldHelper,
+    world_name: &str,
+    item_id: i32,
+) -> Result<ItemStatsResponse, WebError> {
     let scope = world_helper
-        .lookup_world_by_name(&world_name)
+        .lookup_world_by_name(world_name)
         .ok_or(WebError::NotFound)?;
-    // The rollup is keyed by world, so a datacenter or region has to fan out
-    // to its member worlds and fold the rows back together. This used to
-    // reject anything but a single world, which 400'd the request the item
-    // view fires on *every* datacenter- and region-scoped page load — the
-    // confidence badge soft-fails to nothing, so the whole chip was silently
-    // dead at those scopes even though the chart beside it (`price_series`)
-    // has always accepted them.
     let world_ids: Vec<i32> = scope.all_worlds().map(|w| w.id).collect();
     if world_ids.is_empty() {
         return Err(WebError::NotFound);
     }
 
-    // Ask CH for both quality variants of every world in one round trip.
-    // Missing variants (one of NQ/HQ doesn't exist, or a world has no sales)
-    // yield zero rows, not an error.
     let requests: Vec<(i32, u8, i32)> = world_ids
         .iter()
         .flat_map(|world_id| [(item_id, 0u8, *world_id), (item_id, 1u8, *world_id)])
         .collect();
-    let scans = ultros_clickhouse::queries::deep_scan_batch(&ch, 30, &requests)
+    let scans = analytics
+        .deep_scan_batch(30, &requests)
         .await
         .map_err(|e| {
-            tracing::warn!(error = ?e, item_id, world_name, "item_stats CH query failed");
+            tracing::warn!(error = ?e, item_id, world_name, "item_stats analytics query failed");
             crate::web::error::ClickHouseQueryError::new("item_stats", e)
         })?;
 
     let variants = ultros_clickhouse::queries::aggregate_item_stats_variants(&scans);
-
-    let mut response = Json(ItemStatsResponse {
+    Ok(ItemStatsResponse {
         world_id: AnySelector::from(&scope).as_world_id(),
         item_id,
         variants,
     })
-    .into_response();
+}
+
+pub(crate) async fn serve_item_stats(
+    analytics: &AnalyticsBackend,
+    world_helper: &WorldHelper,
+    world_name: &str,
+    item_id: i32,
+) -> Result<Response, WebError> {
+    let payload = load_item_stats_data(analytics, world_helper, world_name, item_id).await?;
+    let mut response = Json(payload).into_response();
     // Rollup refreshes every ~5 min worst case (1d window); a 60s browser
     // cache is comfortable and matches the cadence the user sees.
     response.headers_mut().insert(
@@ -75,4 +74,11 @@ pub(crate) async fn get_item_stats(
         super::public_cache_control(60, 300, super::PUBLIC_STALE_IF_ERROR_SECS),
     );
     Ok(response)
+}
+
+pub(crate) async fn get_item_stats(
+    State(market): State<Arc<dyn MarketClient>>,
+    Path((world_name, item_id)): Path<(String, i32)>,
+) -> Result<Response, WebError> {
+    market.item_stats(&world_name, item_id).await
 }

@@ -8,7 +8,6 @@ use axum_extra::extract::cookie::Key;
 use leptos::config::LeptosOptions;
 use tokio_util::sync::CancellationToken;
 use ultros_api_types::world_helper::WorldHelper;
-use ultros_clickhouse::ClickHouseClient;
 use ultros_db::{UltrosDb, world_data::world_cache::WorldCache};
 
 use crate::bot_admin_client::BotAdminClient;
@@ -42,11 +41,6 @@ pub(crate) struct WebState {
     pub(crate) leptos_options: LeptosOptions,
     pub(crate) search_service: SearchService,
     pub(crate) token: CancellationToken,
-    /// ClickHouse client for per-item analytical queries directly served by web.
-    pub(crate) ch_client: ClickHouseClient,
-    /// Absorbs bursts of identical chart requests (`floor_history`,
-    /// `undercut_pressure`, `price_density`). See [`crate::web::price_series_cache`].
-    pub(crate) price_series_cache: crate::web::price_series_cache::PriceSeriesCache,
     /// The local-first list document's server side: merge path, activity
     /// classification, and the legacy-event/relay fanout.
     pub(crate) list_sync: crate::lists::ListSync,
@@ -133,18 +127,6 @@ impl FromRef<WebState> for LeptosOptions {
 impl FromRef<WebState> for SearchService {
     fn from_ref(input: &WebState) -> Self {
         input.search_service.clone()
-    }
-}
-
-impl FromRef<WebState> for ClickHouseClient {
-    fn from_ref(input: &WebState) -> Self {
-        input.ch_client.clone()
-    }
-}
-
-impl FromRef<WebState> for crate::web::price_series_cache::PriceSeriesCache {
-    fn from_ref(input: &WebState) -> Self {
-        input.price_series_cache.clone()
     }
 }
 

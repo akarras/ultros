@@ -24,11 +24,11 @@ use axum::{
 use serde::Deserialize;
 use ultros_api_types::sale_stats::{BulkSaleStats, BulkSaleStatsColumnar, ItemSaleStats};
 use ultros_api_types::trends::ConfidenceBand;
-use ultros_clickhouse::ClickHouseClient;
 use ultros_db::world_data::world_cache::{AnySelector, WorldCache};
 
 use super::is_columnar;
 use crate::{
+    analytics::AnalyticsBackend,
     market_client::MarketClient,
     web::{
         error::{ClickHouseQueryError, WebError},
@@ -49,7 +49,7 @@ pub(crate) struct SaleStatsQuery {
 }
 
 pub(crate) async fn serve_sale_stats(
-    ch: &ClickHouseClient,
+    analytics: &AnalyticsBackend,
     world_cache: &WorldCache,
     cache: &SaleStatsCache,
     headers: &HeaderMap,
@@ -67,18 +67,21 @@ pub(crate) async fn serve_sale_stats(
         return Err(WebError::BadRequest);
     }
     let columnar = is_columnar(format);
-    let ch = ch.clone();
+    let analytics = analytics.clone();
 
-    let cached = cache
-        .get_or_load(
-            CacheKey {
-                selector,
-                window_days,
-                columnar,
-            },
-            move || async move { load_sale_stats(&ch, world_ids, window_days, columnar).await },
-        )
-        .await?;
+    let cached =
+        cache
+            .get_or_load(
+                CacheKey {
+                    selector,
+                    window_days,
+                    columnar,
+                },
+                move || async move {
+                    load_sale_stats(&analytics, world_ids, window_days, columnar).await
+                },
+            )
+            .await?;
     let disposition = cached.disposition.as_str();
     metrics::counter!(
         "ultros_sale_stats_cache_total",
@@ -100,12 +103,13 @@ pub(crate) async fn get_sale_stats(
 }
 
 async fn load_sale_stats(
-    ch: &ClickHouseClient,
+    analytics: &AnalyticsBackend,
     world_ids: Vec<i32>,
     window_days: u16,
     columnar: bool,
 ) -> Result<Bytes, WebError> {
-    let rows = ultros_clickhouse::queries::bulk_sale_stats(ch, &world_ids, window_days)
+    let rows = analytics
+        .bulk_sale_stats(&world_ids, window_days)
         .await
         .map_err(|e| ClickHouseQueryError::new("bulk_sale_stats", e))?;
     // A new deployment creates the table before the elected scheduler has
@@ -119,7 +123,8 @@ async fn load_sale_stats(
     // worlds, so only a single-world scope carries them; datacenter and
     // region scopes report `Unknown`.
     let confidence: HashMap<(i32, bool), ConfidenceBand> = match world_ids.as_slice() {
-        [only] => ultros_clickhouse::queries::bulk_confidence(ch, *only)
+        [only] => analytics
+            .bulk_confidence(*only)
             .await
             .map_err(|e| ClickHouseQueryError::new("bulk_confidence", e))?
             .into_iter()

@@ -83,8 +83,10 @@ pub fn data() -> &'static xiv_gen::Data {
     if let Some(d) = *XIV_DATA.read().unwrap() {
         return d;
     }
-    try_init(embedded_bytes(Language::En)).expect("failed to initialize embedded xiv data");
-    XIV_DATA.read().unwrap().expect("just initialized")
+    // Share the single OnceLock-synchronized English instance with
+    // `data_for(Language::En)` so English is never decoded & leaked twice (or
+    // raced across startup threads).
+    data_for(Language::En)
 }
 
 #[cfg(not(feature = "embed"))]
@@ -214,22 +216,22 @@ pub fn decompress_data(bytes: &[u8]) -> anyhow::Result<xiv_gen::Data> {
         return Ok(xiv_gen::Data::default());
     }
     // The pack is a brotli stream (quality 11, 16 MiB window) written by
-    // game-data-pack; the English archive inflates to ~17 MB. Decode through
-    // the `Read` adapter so the output grows as needed — a fixed output buffer
-    // would truncate silently and rkyv would then report a corrupt archive.
+    // game-data-pack; the English archive inflates to ~17 MB. Stream directly
+    // into an `rkyv::AlignedVec` via a stack chunk buffer so we never hold
+    // both an unaligned `Vec<u8>` and an `AlignedVec` simultaneously.
     use std::io::Read;
-    let mut decoded: Vec<u8> = Vec::new();
-    brotli_decompressor::Decompressor::new(bytes, 64 * 1024)
-        .read_to_end(&mut decoded)
-        .map_err(|e| anyhow!("failed to decompress xiv-gen data: {e}"))?;
-    // rkyv requires the byte buffer to be aligned to `FixedIsize` (4 bytes
-    // under `size_32`). `Vec<u8>` only guarantees byte alignment, so copy into
-    // an `AlignedVec` before deserializing. Without this, `from_bytes` fails
-    // with an "unaligned pointer" context error on allocators that don't
-    // happen to hand back sufficiently aligned `Vec<u8>` storage (notably
-    // Windows).
-    let mut aligned = rkyv::AlignedVec::with_capacity(decoded.len());
-    aligned.extend_from_slice(&decoded);
+    let mut decompressor = brotli_decompressor::Decompressor::new(bytes, 64 * 1024);
+    let mut aligned = rkyv::AlignedVec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = decompressor
+            .read(&mut chunk)
+            .map_err(|e| anyhow!("failed to decompress xiv-gen data: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        aligned.extend_from_slice(&chunk[..n]);
+    }
     // rkyv's deserialization errors don't implement `std::error::Error` in 0.7,
     // so funnel them through anyhow's string-based fallback.
     let data = rkyv::from_bytes::<xiv_gen::Data>(&aligned)
@@ -239,7 +241,7 @@ pub fn decompress_data(bytes: &[u8]) -> anyhow::Result<xiv_gen::Data> {
 
 #[cfg(all(test, feature = "embed"))]
 mod test {
-    use crate::data;
+    use crate::{Language, data, data_for};
 
     #[test]
     fn test_embed() {
@@ -248,6 +250,11 @@ mod test {
             .iter()
             .find(|(_, i)| i.name == "Grade 2 Gemdraught of Mind")
             .unwrap();
+    }
+
+    #[test]
+    fn data_and_data_for_en_share_single_allocation() {
+        assert!(std::ptr::eq(data(), data_for(Language::En)));
     }
 }
 

@@ -1,4 +1,5 @@
 pub(crate) mod alerts;
+pub(crate) mod archives;
 mod best_deals;
 mod changelog;
 mod cheapest_per_world;
@@ -18,18 +19,19 @@ mod resale_quality;
 mod sale_stats;
 mod trends;
 
+pub(crate) use archives::{get_sales_archive_file, get_sales_archive_manifest};
 pub(crate) use best_deals::{BestDealsQuery, ResaleStatsDto, get_best_deals, serve_best_deals};
 pub(crate) use changelog::get_changelog;
 pub(crate) use cheapest_per_world::{
     CheapestCache, CheapestFormat, cheapest_per_world, new_cheapest_cache, serve_cheapest_per_world,
 };
-pub(crate) use item_stats::get_item_stats;
+pub(crate) use item_stats::{get_item_stats, load_item_stats_data, serve_item_stats};
 pub(crate) use listing_stats::{ListingStatsQuery, get_listing_stats, serve_listing_stats};
-pub(crate) use market_heat::get_market_heat;
+pub(crate) use market_heat::{get_market_heat, serve_market_heat};
 pub(crate) use market_pulse::{get_market_pulse, serve_market_pulse};
-pub(crate) use movers::{MoversQuery, get_movers, post_sparklines, serve_movers};
+pub(crate) use movers::{MoversQuery, get_movers, post_sparklines, serve_movers, serve_sparklines};
 pub(crate) use recent_sales::{RecentSalesQuery, recent_sales, serve_recent_sales};
-pub(crate) use resale_quality::post_resale_quality;
+pub(crate) use resale_quality::{post_resale_quality, serve_resale_quality};
 pub(crate) use sale_stats::{SaleStatsQuery, get_sale_stats, serve_sale_stats};
 pub(crate) use trends::{TrendsQuery, get_trends, serve_trends};
 

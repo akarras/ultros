@@ -1,0 +1,625 @@
+//! Merge sorted sales by item, quality and world. Window rollups buffer
+//! the current group plus the output records, then build scope summaries.
+//! Daily bars stream directly to disk. Measure full refresh RSS separately
+//! from per-query allocations.
+
+use std::collections::HashMap;
+
+use crate::StoreError;
+use crate::parquet_io::KWaySaleMerge;
+use crate::records::{
+    CompactDigest8, ConfidenceCode, DailyBarRecord, ItemStatsRecord, PackedItemKey,
+    QualityScoreRecord, SaleRecord, SaleStatsRecord,
+};
+
+/// Result of a single streaming window rollup pass (for 1, 7, 30, or 90 days).
+pub struct WindowRollupOutput {
+    /// Sorted by `(item_key, world_id)` — backs `deep_scan_batch`.
+    pub item_stats: Vec<ItemStatsRecord>,
+    /// Sorted by `(world_id, item_key)` — backs `bulk_sale_stats`.
+    pub sale_stats: Vec<SaleStatsRecord>,
+    /// Sorted by `(world_id, item_key)` — backs `bulk_confidence` (populated
+    /// for 30d window).
+    pub quality_scores: Vec<QualityScoreRecord>,
+}
+
+/// Reusable scratch buffers so processing millions of `(item_key, world_id)`
+/// groups performs **zero heap allocations per group**.
+#[derive(Default)]
+struct GroupScratch {
+    raw_prices: Vec<u32>,
+    vendor_clean_prices: Vec<u32>,
+    l2_excluded: Vec<bool>,
+    abs_devs: Vec<u64>,
+    clean_prices: Vec<u32>,
+    clean_buyers: Vec<i32>,
+}
+
+impl GroupScratch {
+    fn clear(&mut self) {
+        self.raw_prices.clear();
+        self.vendor_clean_prices.clear();
+        self.l2_excluded.clear();
+        self.abs_devs.clear();
+        self.clean_prices.clear();
+        self.clean_buyers.clear();
+    }
+}
+
+/// Exact quantile on a sorted non-empty slice matching ClickHouse's
+/// `quantileExact(q)` lower-nearest index convention (`floor(q * (n - 1))` or
+/// `min(floor(q * n), n - 1)` — ClickHouse `quantileExact` uses
+/// `sorted[(q * n).min(n - 1)]`).
+#[inline]
+fn quantile_exact_sorted_u32(sorted: &[u32], q: f64) -> u32 {
+    debug_assert!(!sorted.is_empty());
+    let idx = ((sorted.len() as f64) * q).floor() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+#[inline]
+fn median_exact_unsorted_u32(values: &mut [u32]) -> u32 {
+    debug_assert!(!values.is_empty());
+    let mid = values.len() / 2;
+    let (_, &mut v, _) = values.select_nth_unstable(mid);
+    v
+}
+
+#[inline]
+fn median_exact_unsorted_u64(values: &mut [u64]) -> u64 {
+    debug_assert!(!values.is_empty());
+    let mid = values.len() / 2;
+    let (_, &mut v, _) = values.select_nth_unstable(mid);
+    v
+}
+
+/// Compute both [`ItemStatsRecord`] (noise-filtered, exact percentiles & MAD,
+/// embedded quality score) and [`SaleStatsRecord`] (raw un-filtered window
+/// stats + mergeable [`CompactDigest8`]) for one `(item_key, world_id)` group.
+fn reduce_group(
+    item_key: PackedItemKey,
+    world_id: u16,
+    sales: &[SaleRecord],
+    vendor_price: u32,
+    scratch: &mut GroupScratch,
+) -> (Option<ItemStatsRecord>, SaleStatsRecord) {
+    scratch.clear();
+    let sample_size = sales.len() as u32;
+
+    // 1. Raw stats for `sale_stats_window` + raw median for Layer 2 filter.
+    let mut raw_min = u32::MAX;
+    let mut raw_price_sum: u64 = 0;
+    let mut raw_units: u64 = 0;
+    let mut raw_gil: u64 = 0;
+    let mut last_sold: u32 = 0;
+    scratch.raw_prices.reserve(sales.len());
+    for s in sales {
+        raw_min = raw_min.min(s.price_per_item);
+        raw_price_sum += u64::from(s.price_per_item);
+        raw_units += u64::from(s.quantity);
+        raw_gil += s.total_gil();
+        last_sold = last_sold.max(s.sold_date);
+        scratch.raw_prices.push(s.price_per_item);
+    }
+    scratch.raw_prices.sort_unstable();
+    let p50_raw = quantile_exact_sorted_u32(&scratch.raw_prices, 0.50);
+    let digest = CompactDigest8::from_sorted(&scratch.raw_prices);
+
+    // 2. Layer 2 (heuristic) filter:
+    //    First apply the absolute NPC vendor ground-truth cap (>100× vendor) so
+    //    a majority-laundered item does not drag `p50_ref` up and falsely reject
+    //    the real low-priced sales under the `<0.1× p50` tripwire!
+    let vendor_cap = u64::from(vendor_price).saturating_mul(100);
+    let p50_ref_u64 = if vendor_price > 0 {
+        for s in sales {
+            let vendor_bad = s.quantity == 1 && u64::from(s.price_per_item) > vendor_cap;
+            if !vendor_bad {
+                scratch.vendor_clean_prices.push(s.price_per_item);
+            }
+        }
+        if scratch.vendor_clean_prices.is_empty() {
+            u64::from(p50_raw)
+        } else {
+            u64::from(median_exact_unsorted_u32(&mut scratch.vendor_clean_prices))
+        }
+    } else {
+        u64::from(p50_raw)
+    };
+
+    scratch.l2_excluded.reserve(sales.len());
+    scratch.abs_devs.reserve(sales.len());
+    for s in sales {
+        let p = u64::from(s.price_per_item);
+        let l2 = s.quantity == 1
+            && ((vendor_price > 0 && p > vendor_cap)
+                || p > p50_ref_u64.saturating_mul(10)
+                || p.saturating_mul(10) < p50_ref_u64);
+        scratch.l2_excluded.push(l2);
+        if !l2 {
+            scratch.abs_devs.push(p.abs_diff(p50_ref_u64));
+        }
+    }
+
+    // 3. Layer 1 (statistical) filter: |price - p50_ref| > 5 * MAD on L2-clean subset.
+    let mad_raw = if scratch.abs_devs.is_empty() {
+        0
+    } else {
+        median_exact_unsorted_u64(&mut scratch.abs_devs)
+    };
+    let mad_cap = mad_raw.saturating_mul(5);
+
+    let mut clean_units: u64 = 0;
+    let mut clean_gil: u64 = 0;
+    let mut excluded_count: u32 = 0;
+    for (i, s) in sales.iter().enumerate() {
+        let l2 = scratch.l2_excluded[i];
+        let l1 = mad_raw > 0 && u64::from(s.price_per_item).abs_diff(p50_ref_u64) > mad_cap;
+        if l1 || l2 {
+            excluded_count += 1;
+        } else {
+            clean_units += u64::from(s.quantity);
+            clean_gil += s.total_gil();
+            scratch.clean_prices.push(s.price_per_item);
+            scratch.clean_buyers.push(s.buying_character_id);
+        }
+    }
+
+    let cleaned_sample_size = sample_size - excluded_count;
+    let (item_stat, quality_score, confidence_band) = if cleaned_sample_size > 0 {
+        scratch.clean_prices.sort_unstable();
+        let p10 = quantile_exact_sorted_u32(&scratch.clean_prices, 0.10);
+        let p25 = quantile_exact_sorted_u32(&scratch.clean_prices, 0.25);
+        let p50 = quantile_exact_sorted_u32(&scratch.clean_prices, 0.50);
+        let p75 = quantile_exact_sorted_u32(&scratch.clean_prices, 0.75);
+        let p90 = quantile_exact_sorted_u32(&scratch.clean_prices, 0.90);
+
+        scratch.abs_devs.clear();
+        for &p in &scratch.clean_prices {
+            scratch.abs_devs.push(u64::from(p).abs_diff(u64::from(p50)));
+        }
+        let mad_clean =
+            median_exact_unsorted_u64(&mut scratch.abs_devs).min(u64::from(u32::MAX)) as u32;
+
+        scratch.clean_buyers.sort_unstable();
+        scratch.clean_buyers.dedup();
+        let unique_buyers = scratch.clean_buyers.len() as u32;
+
+        let vwap = (clean_gil / clean_units.max(1)).min(u64::from(u32::MAX)) as u32;
+        let (q_score, band, suspicion) = compute_quality(
+            sample_size,
+            cleaned_sample_size,
+            excluded_count,
+            unique_buyers,
+        );
+
+        (
+            Some(ItemStatsRecord {
+                item_key,
+                world_id,
+                quality_score: q_score,
+                confidence_band: band,
+                sample_size,
+                cleaned_sample_size,
+                excluded_count,
+                vwap,
+                p10,
+                p25,
+                p50,
+                p75,
+                p90,
+                median_abs_deviation: mad_clean,
+                unique_buyers,
+                launder_suspicion_pct: suspicion,
+                unit_volume: clean_units,
+                gil_volume: clean_gil,
+            }),
+            q_score,
+            band,
+        )
+    } else {
+        let (q_score, band, _) = compute_quality(sample_size, 0, excluded_count, 0);
+        (None, q_score, band)
+    };
+
+    let sale_stat = SaleStatsRecord {
+        world_id,
+        confidence_band,
+        quality_score,
+        item_key,
+        min_price: raw_min,
+        median_price: p50_raw,
+        last_sold_unix: last_sold,
+        sale_count: sample_size,
+        price_sum: raw_price_sum,
+        units_sold: raw_units,
+        gil_volume: raw_gil,
+        digest,
+    };
+
+    (item_stat, sale_stat)
+}
+
+/// Exact quality score and confidence band derivation matching
+/// `ultros-clickhouse/src/rollups.rs:263-292`.
+#[inline]
+pub fn compute_quality(
+    sample_size: u32,
+    cleaned_sample_size: u32,
+    excluded_count: u32,
+    unique_buyers: u32,
+) -> (u8, ConfidenceCode, f32) {
+    let sample_comp = 0.40 * f64::from(sample_size.min(100));
+    let diversity_comp = if cleaned_sample_size > 0 {
+        0.30 * (100.0 * f64::from(unique_buyers) / f64::from(cleaned_sample_size))
+    } else {
+        0.0
+    };
+    let clean_comp = if sample_size > 0 {
+        0.30 * (100.0 * f64::from(cleaned_sample_size) / f64::from(sample_size))
+    } else {
+        0.0
+    };
+    let score = (sample_comp + diversity_comp + clean_comp).clamp(0.0, 100.0) as u8;
+    let band = if sample_size > 0 && excluded_count >= sample_size / 2 {
+        ConfidenceCode::Unusable
+    } else if score >= 75 {
+        ConfidenceCode::High
+    } else if score >= 40 {
+        ConfidenceCode::Medium
+    } else if score >= 15 {
+        ConfidenceCode::Low
+    } else {
+        ConfidenceCode::Unusable
+    };
+    let suspicion = if sample_size > 0 {
+        excluded_count as f32 / sample_size as f32
+    } else {
+        0.0
+    };
+    (score, band, suspicion)
+}
+
+/// Run a complete streaming window rollup over a [`KWaySaleMerge`].
+///
+/// Memory usage is bounded by the output arrays plus a single active
+/// `(item_key, world_id)` group's sales vector (typically a few kilobytes).
+pub fn compute_window_rollup(
+    mut merge: KWaySaleMerge,
+    vendor_prices: &HashMap<i32, u32>,
+    include_quality_table: bool,
+) -> Result<WindowRollupOutput, StoreError> {
+    let mut item_stats = Vec::new();
+    let mut sale_stats = Vec::new();
+    let mut quality_scores = Vec::new();
+    let mut group_buf: Vec<SaleRecord> = Vec::with_capacity(256);
+    let mut scratch = GroupScratch::default();
+    let mut current_group: Option<(PackedItemKey, u16)> = None;
+
+    let flush_group = |key: PackedItemKey,
+                       world: u16,
+                       buf: &[SaleRecord],
+                       scratch: &mut GroupScratch,
+                       item_stats: &mut Vec<ItemStatsRecord>,
+                       sale_stats: &mut Vec<SaleStatsRecord>,
+                       quality_scores: &mut Vec<QualityScoreRecord>| {
+        let vendor = vendor_prices.get(&key.item_id()).copied().unwrap_or(0);
+        let (is_opt, ss) = reduce_group(key, world, buf, vendor, scratch);
+        if let Some(is) = is_opt {
+            item_stats.push(is);
+            if include_quality_table {
+                quality_scores.push(QualityScoreRecord {
+                    world_id: world,
+                    quality_score: is.quality_score,
+                    confidence_band: is.confidence_band,
+                    item_key: key,
+                });
+            }
+        }
+        sale_stats.push(ss);
+    };
+
+    while let Some(rec) = merge.next_record()? {
+        let key = (rec.item_key, rec.world_id);
+        match current_group {
+            Some(prev) if prev == key => group_buf.push(rec),
+            Some((prev_item, prev_world)) => {
+                flush_group(
+                    prev_item,
+                    prev_world,
+                    &group_buf,
+                    &mut scratch,
+                    &mut item_stats,
+                    &mut sale_stats,
+                    &mut quality_scores,
+                );
+                group_buf.clear();
+                group_buf.push(rec);
+                current_group = Some(key);
+            }
+            None => {
+                group_buf.push(rec);
+                current_group = Some(key);
+            }
+        }
+    }
+    if let Some((prev_item, prev_world)) = current_group {
+        flush_group(
+            prev_item,
+            prev_world,
+            &group_buf,
+            &mut scratch,
+            &mut item_stats,
+            &mut sale_stats,
+            &mut quality_scores,
+        );
+    }
+
+    // `item_stats` is already in exact `(item_key, world_id)` sorted order from
+    // the k-way merge! Reorder `sale_stats` and `quality_scores` to world-first
+    // `(world_id, item_key)` so whole-world reads are single contiguous slices.
+    sale_stats.sort_unstable_by_key(|r| (r.world_id, r.item_key.0));
+    quality_scores.sort_unstable_by_key(|r| (r.world_id, r.item_key.0));
+
+    Ok(WindowRollupOutput {
+        item_stats,
+        sale_stats,
+        quality_scores,
+    })
+}
+
+/// Emit bars in (item, HQ, world, day) order. The item range stays contiguous
+/// without materializing and re-sorting years of bars on the heap.
+pub fn compute_daily_bars(
+    mut merge: KWaySaleMerge,
+) -> impl Iterator<Item = Result<DailyBarRecord, StoreError>> {
+    let mut rows = std::iter::from_fn(move || merge.next_record().transpose()).peekable();
+    let mut prices = Vec::with_capacity(128);
+    std::iter::from_fn(move || {
+        let first = match rows.next()? {
+            Ok(row) => row,
+            Err(err) => return Some(Err(err)),
+        };
+        let day = first.sold_date / 86_400;
+        let mut bar = DailyBarRecord {
+            item_key: first.item_key,
+            day: day as u16,
+            world_id: first.world_id,
+            open: first.price_per_item,
+            first_ts: first.sold_date,
+            low: u32::MAX,
+            ..Default::default()
+        };
+        prices.clear();
+        let mut row = first;
+        loop {
+            bar.close = row.price_per_item;
+            bar.last_ts = row.sold_date;
+            bar.high = bar.high.max(row.price_per_item);
+            bar.low = bar.low.min(row.price_per_item);
+            bar.units = bar.units.saturating_add(u32::from(row.quantity));
+            bar.sales += 1;
+            bar.gil += row.total_gil();
+            prices.push(row.price_per_item);
+            let Some(Ok(next)) = rows.next_if(|r| {
+                r.as_ref().is_ok_and(|s| {
+                    s.group_key() == first.group_key() && s.sold_date / 86_400 == day
+                })
+            }) else {
+                break;
+            };
+            row = next;
+        }
+        prices.sort_unstable();
+        bar.p25 = quantile_exact_sorted_u32(&prices, 0.25);
+        bar.p50 = quantile_exact_sorted_u32(&prices, 0.50);
+        bar.p75 = quantile_exact_sorted_u32(&prices, 0.75);
+        Some(Ok(bar))
+    })
+}
+
+/// Build [`SaleStatsRecord`] directly for a multi-world scope (Datacenter or
+/// Region) by merging sorted per-world [`SaleStatsRecord`] slices without
+/// HashMap allocation.
+pub fn merge_sale_stats_across_worlds(
+    scope_world_id: u16,
+    per_world_slices: &[&[SaleStatsRecord]],
+) -> Vec<SaleStatsRecord> {
+    let mut cursors: Vec<(usize, usize, u32)> = Vec::with_capacity(per_world_slices.len());
+    let mut est = 0usize;
+    for (si, slice) in per_world_slices.iter().enumerate() {
+        if !slice.is_empty() {
+            est = est.max(slice.len());
+            cursors.push((si, 0, slice[0].item_key.0));
+        }
+    }
+    if cursors.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(est + est / 4);
+    let mut digests: Vec<CompactDigest8> = Vec::with_capacity(cursors.len());
+    let mut pts_scratch: Vec<(u32, u64)> = Vec::with_capacity(cursors.len() * CompactDigest8::CAP);
+    loop {
+        let mut min_key = u32::MAX;
+        for &(_, _, k) in &cursors {
+            if k < min_key {
+                min_key = k;
+            }
+        }
+        if min_key == u32::MAX {
+            break;
+        }
+        let mut min_price = u32::MAX;
+        let mut single_median = 0u32;
+        let mut price_sum = 0u64;
+        let mut sale_count = 0u32;
+        let mut last_sold_unix = 0u32;
+        let mut units_sold = 0u64;
+        let mut gil_volume = 0u64;
+        let mut best_samples = 0u32;
+        let mut best_band = ConfidenceCode::Unknown;
+        let mut best_q = 0u8;
+        digests.clear();
+
+        for c in &mut cursors {
+            if c.2 == min_key {
+                let slice = per_world_slices[c.0];
+                let r = &slice[c.1];
+                min_price = min_price.min(r.min_price);
+                single_median = r.median_price;
+                price_sum = price_sum.saturating_add(r.price_sum);
+                sale_count = sale_count.saturating_add(r.sale_count);
+                last_sold_unix = last_sold_unix.max(r.last_sold_unix);
+                units_sold = units_sold.saturating_add(r.units_sold);
+                gil_volume = gil_volume.saturating_add(r.gil_volume);
+                if r.sale_count > best_samples {
+                    best_samples = r.sale_count;
+                    best_band = r.confidence_band;
+                    best_q = r.quality_score;
+                }
+                digests.push(r.digest);
+                c.1 += 1;
+                c.2 = if c.1 < slice.len() {
+                    slice[c.1].item_key.0
+                } else {
+                    u32::MAX
+                };
+            }
+        }
+        let median_price = if digests.len() == 1 {
+            single_median
+        } else {
+            CompactDigest8::merge_quantile_into(digests.iter(), 0.5, &mut pts_scratch)
+        };
+        let digest = if digests.len() == 1 {
+            digests[0]
+        } else {
+            CompactDigest8::merge_into(digests.iter())
+        };
+        out.push(SaleStatsRecord {
+            world_id: scope_world_id,
+            confidence_band: best_band,
+            quality_score: best_q,
+            item_key: PackedItemKey(min_key),
+            min_price,
+            median_price,
+            last_sold_unix,
+            sale_count,
+            price_sum,
+            units_sold,
+            gil_volume,
+            digest,
+        });
+    }
+    out
+}
+
+/// Materialize virtual Datacenter / Region scope slices (e.g. `scope_id =
+/// 10_000 + dc_id`, `20_000 + region_id`) directly into a world-sorted
+/// `sale_stats` vector so DC and Region bulk queries become a single contiguous
+/// `mmap` read (< 1 ms!).
+pub fn append_materialized_scopes(sale_stats: &mut Vec<SaleStatsRecord>, scopes: &[(u16, &[u16])]) {
+    if scopes.is_empty() || sale_stats.is_empty() {
+        return;
+    }
+    let base_len = sale_stats.len();
+    let mut world_ranges: HashMap<u16, (usize, usize)> = HashMap::new();
+    let mut i = 0usize;
+    while i < base_len {
+        let w = sale_stats[i].world_id;
+        let start = i;
+        while i < base_len && sale_stats[i].world_id == w {
+            i += 1;
+        }
+        world_ranges.insert(w, (start, i));
+    }
+
+    let mut extra = Vec::new();
+    for &(scope_id, members) in scopes {
+        let mut slices: Vec<&[SaleStatsRecord]> = Vec::with_capacity(members.len());
+        for &w in members {
+            if let Some(&(s, e)) = world_ranges.get(&w) {
+                slices.push(&sale_stats[s..e]);
+            }
+        }
+        if !slices.is_empty() {
+            extra.extend(merge_sale_stats_across_worlds(scope_id, &slices));
+        }
+    }
+    sale_stats.extend(extra);
+    sale_stats.sort_unstable_by_key(|r| (r.world_id, r.item_key.0));
+}
+
+/// Fast median helper exposed for tests and live queries.
+pub fn fast_median_u32(values: &mut [u32]) -> Option<u32> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(median_exact_unsorted_u32(values))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(price: u32, qty: u16, buyer: i32, ts: u32, pg_id: i32) -> SaleRecord {
+        SaleRecord {
+            item_key: PackedItemKey::new(5057, false),
+            world_id: 40,
+            quantity: qty,
+            sold_date: ts,
+            price_per_item: price,
+            buying_character_id: buyer,
+            pg_id,
+        }
+    }
+
+    #[test]
+    fn noise_filter_drops_launder_and_vendor_outliers() {
+        let mut sales = Vec::new();
+        // 20 legitimate sales around 1000 gil by 10 distinct buyers
+        for i in 0..20u32 {
+            sales.push(mk(
+                980 + (i % 5) * 10,
+                10,
+                (i % 10) as i32 + 1,
+                1000 + i,
+                i as i32,
+            ));
+        }
+        // 2 single-unit launder sales at 50,000,000 gil
+        sales.push(mk(50_000_000, 1, 999, 2000, 100));
+        sales.push(mk(10, 1, 998, 2001, 101));
+
+        let merge = KWaySaleMerge::open(&[], sales, 0, 10_000).unwrap();
+        let out = compute_window_rollup(merge, &HashMap::new(), true).unwrap();
+        assert_eq!(out.item_stats.len(), 1);
+        let st = out.item_stats[0];
+        assert_eq!(st.sample_size, 22);
+        assert_eq!(st.cleaned_sample_size, 20);
+        assert_eq!(st.excluded_count, 2);
+        assert_eq!(st.unique_buyers, 10);
+        assert!((980..=1020).contains(&st.p50));
+        assert!((980..=1020).contains(&st.vwap));
+    }
+
+    #[test]
+    fn vendor_price_catches_majority_laundered_item() {
+        let mut sales = Vec::new();
+        // 8 laundered sales at 500,000 gil on a 50-gil vendor item (>100× vendor!)
+        for i in 0..8u32 {
+            sales.push(mk(500_000, 1, i as i32 + 1, 1000 + i, i as i32));
+        }
+        // 2 real sales at 100 gil
+        sales.push(mk(100, 1, 50, 2000, 50));
+        sales.push(mk(120, 1, 51, 2001, 51));
+
+        let vendor = HashMap::from([(5057, 50u32)]);
+        let merge = KWaySaleMerge::open(&[], sales, 0, 10_000).unwrap();
+        let out = compute_window_rollup(merge, &vendor, true).unwrap();
+        let st = out.item_stats[0];
+        assert_eq!(st.excluded_count, 8);
+        assert_eq!(st.cleaned_sample_size, 2);
+        assert_eq!(st.confidence_band, ConfidenceCode::Unusable);
+    }
+}

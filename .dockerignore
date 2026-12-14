@@ -41,6 +41,7 @@ Thumbs.db
 .env.*
 !.env.example
 /analyzer-data/plugin-keys.json
+/data/ultros-store
 
 # Repo-level docs (not needed in the runtime image; build context only)
 /README.md

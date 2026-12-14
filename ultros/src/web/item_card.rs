@@ -17,7 +17,6 @@ use ultros_api_types::{
 };
 use ultros_charts::charts::price_history::{PriceChartOptions, build_price_history_scene};
 use ultros_charts::svg::scene_to_svg;
-use ultros_clickhouse::ClickHouseClient;
 use ultros_db::world_data::world_cache::WorldCache;
 use xiv_gen::Item;
 
@@ -32,7 +31,7 @@ const HISTORY_WINDOW_DAYS: i64 = 30;
 /// back a typed [`WebError::ClickHouse`], which must not be flattened into the
 /// generic anyhow variant before the handler can report it.
 pub(crate) async fn generate_price_history_chart(
-    ch: &ClickHouseClient,
+    analytics: &crate::analytics::AnalyticsBackend,
     world_cache: &WorldCache,
     world_helper: &WorldHelper,
     item: &'static Item,
@@ -41,7 +40,7 @@ pub(crate) async fn generate_price_history_chart(
     let to = chrono::Utc::now();
     let from = to - chrono::Duration::days(HISTORY_WINDOW_DAYS);
     let series = build_price_series(
-        ch,
+        analytics,
         world_cache,
         PriceSeriesArgs {
             world,

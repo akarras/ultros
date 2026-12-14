@@ -18,6 +18,7 @@ members = [
     "ultros-character",
     "ultros-discord",
     "ultros-clickhouse",
+    "ultros-store",
     "migration",
     "universalis",
     "xiv-gen",

@@ -16,6 +16,7 @@ uuid = { version = "1", features = ["v4"] }
 getrandom = "0.4.2"
 tempfile = "3.27.0"
 ultros-clickhouse = { path = "../ultros-clickhouse" }
+ultros-store = { path = "../ultros-store" }
 clickhouse = { workspace = true }
 sea-orm = { workspace = true }
 ipnet = "2.12"

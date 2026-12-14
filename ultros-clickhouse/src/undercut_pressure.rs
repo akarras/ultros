@@ -315,13 +315,7 @@ pub(crate) fn episodes(
 
 /// Everything the item page pane and cards need for one item on one world.
 /// `events` and `floor_rows` must cover `[min(from, now - DAY), max(to, now))`.
-///
-/// `pub(crate)`, not `pub`: `floor_rows` takes `WindowChange`, which is
-/// itself `pub(crate)` (Task 1) — a `pub fn` here would leak a type external
-/// callers couldn't name and fails `private_interfaces` under `-D warnings`.
-/// Task 5's `load()` is the crate's public entry point; it does the two
-/// ClickHouse reads and calls this reducer.
-pub(crate) fn pressure(
+pub fn pressure(
     events: &[UndercutEvent],
     floor_rows: &[WindowChange],
     p: &PressureParams,

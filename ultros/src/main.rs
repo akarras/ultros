@@ -1,5 +1,6 @@
 #![feature(trivial_bounds)]
 #![recursion_limit = "256"]
+mod analytics;
 mod bot_admin_client;
 mod fd_limit;
 pub mod leptos;
@@ -67,10 +68,18 @@ use web::oauth::{AuthUserCache, DiscordAuthConfig, OAuthScope};
 #[cfg(all(not(target_env = "msvc"), feature = "jemalloc"))]
 #[global_allocator]
 static GLOBAL: Jemalloc = Jemalloc;
-#[cfg(feature = "profiling")]
+#[cfg(all(not(target_env = "msvc"), feature = "jemalloc", feature = "profiling"))]
 #[allow(non_upper_case_globals)]
 #[unsafe(export_name = "malloc_conf")]
-pub static malloc_conf: &[u8] = b"prof:true,prof_active:true,lg_prof_sample:19\0";
+pub static malloc_conf: &[u8] = b"prof:true,prof_active:true,lg_prof_sample:19,background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0\0";
+#[cfg(all(
+    not(target_env = "msvc"),
+    feature = "jemalloc",
+    not(feature = "profiling")
+))]
+#[allow(non_upper_case_globals)]
+#[unsafe(export_name = "malloc_conf")]
+pub static malloc_conf: &[u8] = b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0\0";
 
 /// User-Agent sent on every Universalis request (REST + websocket), per their
 /// guidance that scripted consumers identify themselves with version + contact.
@@ -452,7 +461,22 @@ async fn startup_world_data(
     )
     .await
     {
-        Ok((Ok(worlds), Ok(datacenters))) => Some((worlds, datacenters)),
+        Ok((Ok(mut worlds), Ok(datacenters))) => {
+            // Universalis can list worlds (e.g. Cloudtest) without a home
+            // datacenter. Only prime worlds we can insert with a valid FK.
+            // The insert-only refresh leaves any persisted mappings intact.
+            worlds.0.retain(|world| {
+                let mapped = datacenters.0.iter().any(|dc| dc.worlds.contains(&world.id));
+                if !mapped {
+                    warn!(
+                        world_id = world.id.0,
+                        "deferring world without a datacenter"
+                    );
+                }
+                mapped
+            });
+            Some((worlds, datacenters))
+        }
         Ok((worlds, datacenters)) => {
             warn!(
                 ?worlds,
@@ -930,6 +954,16 @@ async fn main() -> Result<()> {
         load_persisted_world_cache(&db, &token).await?
     };
     let world_helper = Arc::new(WorldHelper::new(WorldData::from(world_cache.as_ref())));
+    let analytics = if roles.ingest && roles.market {
+        analytics::AnalyticsBackend::from_env(ch_client.clone(), &world_helper)?
+    } else {
+        analytics::AnalyticsBackend::stateless_web(ch_client.clone())
+    };
+    let native_store_workers = if roles.ingest && roles.market {
+        analytics.spawn_native_workers(db.clone(), receivers.clone(), token.clone())
+    } else {
+        None
+    };
 
     let socket_token = token.child_token();
     let socket_worker = if roles.ingest {
@@ -1123,6 +1157,7 @@ async fn main() -> Result<()> {
             },
         ));
         let BotConfig { discord_token } = bot_config.expect("bot config validated");
+        let analytics_for_discord = analytics.clone();
         let discord = tokio::spawn(start_discord(
             DiscordServices {
                 db: db.clone(),
@@ -1139,11 +1174,14 @@ async fn main() -> Result<()> {
                     .expect("update_service initialized for bot")
                     .clone(),
                 ch_client: ch_client.clone(),
-                price_history_renderer: Arc::new(|ch, cache, worlds, item, world| {
+                price_history_renderer: Arc::new(move |_ch, cache, worlds, item, world| {
+                    let analytics = analytics_for_discord.clone();
                     Box::pin(async move {
-                        web::item_card::generate_price_history_chart(ch, cache, worlds, item, world)
-                            .await
-                            .map_err(|error| Box::new(error) as ultros_discord::Error)
+                        web::item_card::generate_price_history_chart(
+                            &analytics, cache, worlds, item, world,
+                        )
+                        .await
+                        .map_err(|error| Box::new(error) as ultros_discord::Error)
                     })
                 }),
             },
@@ -1185,7 +1223,7 @@ async fn main() -> Result<()> {
                     analyzer_service: analyzer_service.expect("analyzer initialized for market"),
                     world_cache: world_cache.clone(),
                     world_helper: world_helper.clone(),
-                    ch_client: ch_client.clone(),
+                    analytics: analytics.clone(),
                     universalis: universalis_client
                         .expect("universalis client initialized for market"),
                     listing_events: listing_events_writer
@@ -1254,8 +1292,6 @@ async fn main() -> Result<()> {
             leptos_options,
             search_service,
             token: token.clone(),
-            ch_client,
-            price_series_cache,
             list_sync,
         };
         tokio::spawn(web::start_web(web_state, prometheus_handle))
@@ -1398,7 +1434,14 @@ async fn main() -> Result<()> {
                     .await;
             }
         };
-        tokio::join!(drain_listing_events, drain_sale_outbox);
+        let drain_native_store = async {
+            if let Some(handle) = native_store_workers
+                && let Err(error) = stages.run("ultros_store_workers", handle).await
+            {
+                error!(?error, "ultros-store workers shutdown failed");
+            }
+        };
+        tokio::join!(drain_listing_events, drain_sale_outbox, drain_native_store);
     };
     let shutdown_clean = tokio::time::timeout(std::time::Duration::from_secs(30), shutdown)
         .await
@@ -1533,6 +1576,36 @@ mod tests {
             .await;
         assert!(data.is_some());
         assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn startup_defers_only_worlds_missing_a_datacenter() {
+        use universalis::{
+            DataCenterName, DataCenterView, DataCentersView, RegionName, WorldId, WorldName,
+            WorldView, WorldsView,
+        };
+        let worlds = WorldsView(vec![
+            WorldView {
+                id: WorldId(3000),
+                name: WorldName("Cloudtest01".into()),
+            },
+            WorldView {
+                id: WorldId(90),
+                name: WorldName("Aegis".into()),
+            },
+        ]);
+        let datacenters = DataCentersView(vec![DataCenterView {
+            name: DataCenterName("Elemental".into()),
+            region: RegionName("Japan".into()),
+            worlds: vec![WorldId(90)],
+        }]);
+        let (worlds, datacenters) =
+            super::startup_world_data(async { Ok(worlds) }, async { Ok(datacenters) })
+                .await
+                .unwrap();
+        assert_eq!(worlds.0.len(), 1);
+        assert_eq!(worlds.0[0].id, WorldId(90));
+        assert_eq!(datacenters.0[0].worlds, vec![WorldId(90)]);
     }
 
     #[tokio::test]

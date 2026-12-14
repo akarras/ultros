@@ -314,10 +314,19 @@ pub async fn start_discord(
     // refuses the connection outright. It is what delivers member add/update/
     // remove events and what makes the guild member list readable, which is
     // the whole basis of group membership sync.
+    // Disable unbounded `cache.users` (which Serenity never evicts on
+    // `GuildMemberRemove`) and unused `cache.channels` / message caches.
+    // `cache.guilds` stays enabled for the guild-list / guild-name lookups.
+    let mut cache_settings = serenity::Settings::default();
+    cache_settings.max_messages = 0;
+    cache_settings.cache_users = false;
+    cache_settings.cache_channels = false;
+
     let mut client = serenity::Client::builder(
         discord_token,
         serenity::GatewayIntents::non_privileged() | serenity::GatewayIntents::GUILD_MEMBERS,
     )
+    .cache_settings(cache_settings)
     .framework(framework)
     .await
     .unwrap();

@@ -448,17 +448,14 @@ pub(crate) async fn query_item_market(
     )
     .await?;
 
-    // Best-effort ClickHouse deep-scan stats (gracefully omitted if ClickHouse is unavailable).
-    let ch_requests: Vec<(i32, u8, i32)> = world_ids
-        .iter()
-        .flat_map(|w| [(item_id, 0u8, *w), (item_id, 1u8, *w)])
-        .collect();
-    let ch_variants =
-        ultros_clickhouse::queries::deep_scan_batch(&state.ch_client, 30, &ch_requests)
-            .await
-            .ok()
-            .map(|rows| ultros_clickhouse::queries::aggregate_item_stats_variants(&rows))
-            .unwrap_or_default();
+    // Best-effort deep-scan stats via MarketClient (gracefully omitted if unavailable).
+    let ch_variants = state
+        .market_client
+        .item_stats_data(&scope_name, item_id)
+        .await
+        .ok()
+        .map(|resp| resp.variants)
+        .unwrap_or_default();
 
     let mut listing_rows: Vec<PublicListingRow> = listings
         .into_iter()
