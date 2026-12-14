@@ -1,4 +1,6 @@
 pub use sea_orm_migration::prelude::*;
+#[cfg(test)]
+mod listing_index_tests;
 mod m20260910_000001_guest_list_adoption;
 mod m20260912_000001_active_listing_id_seq_negative_range;
 mod m20260915_000001_alert_event_inbox;
@@ -8,6 +10,7 @@ mod m20260923_000002_sale_history_id_seq_wrap;
 mod m20261018_000001_retainer_name_prefix;
 mod m20261023_000001_listing_board_revisions;
 mod m20261023_000002_recent_sale_history;
+mod online_index;
 
 mod m20220101_000001_create_table;
 mod m20220908_111724_create_index;
@@ -67,6 +70,8 @@ mod m20261120_000001_clickhouse_sale_outbox;
 mod m20261121_000001_auth_revocations;
 mod m20261123_000001_guild_post_import_sync_claim;
 mod m20261129_000001_plugin_gil_tracking;
+mod m20261214_000001_drop_unused_active_listing_indexes;
+mod m20261214_000002_notification_event_id_indexes;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
@@ -138,6 +143,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261121_000001_auth_revocations::Migration),
             Box::new(m20261123_000001_guild_post_import_sync_claim::Migration),
             Box::new(m20261129_000001_plugin_gil_tracking::Migration),
+            Box::new(m20261214_000001_drop_unused_active_listing_indexes::Migration),
+            Box::new(m20261214_000002_notification_event_id_indexes::Migration),
         ]
     }
 }

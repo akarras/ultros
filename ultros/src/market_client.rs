@@ -20,28 +20,36 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
-use ultros_api_types::websocket::{ListingEventData, SaleEventData};
-use ultros_api_types::world_helper::WorldHelper;
-use ultros_clickhouse::ClickHouseClient;
+use ultros_api_types::{
+    floor_history::FloorHistoryRequest,
+    item_stats::ItemStatsResponse,
+    resale_quality::ResaleQualityRequest,
+    sparklines::SparklinesRequest,
+    websocket::{ListingEventData, SaleEventData},
+    world_helper::WorldHelper,
+};
 use ultros_db::{UltrosDb, world_data::world_cache::WorldCache};
 use universalis::UniversalisClient;
 use url::Url;
 
 use crate::{
+    analytics::AnalyticsBackend,
     analyzer_service::AnalyzerService,
     event::{EventSenders, EventType},
     web::{
-        PriceSeriesQuery,
+        PressureQuery, PriceDensityQuery, PriceSeriesQuery,
         api::{
-            BestDealsQuery, CheapestCache, TrendsQuery, serve_best_deals, serve_cheapest_per_world,
-            serve_listing_stats, serve_market_pulse, serve_movers, serve_recent_sales,
-            serve_sale_stats, serve_trends,
+            BestDealsQuery, CheapestCache, TrendsQuery, load_item_stats_data, serve_best_deals,
+            serve_cheapest_per_world, serve_item_stats, serve_listing_stats, serve_market_heat,
+            serve_market_pulse, serve_movers, serve_recent_sales, serve_resale_quality,
+            serve_sale_stats, serve_sparklines, serve_trends,
         },
         error::{SharedWebError, WebError},
         home_feed_cache::HomeFeedCache,
         price_series_cache::PriceSeriesCache,
         refresh_jobs::RefreshJobs,
-        run_refresh_world_item_listings, serve_price_series,
+        run_refresh_world_item_listings, serve_floor_history, serve_floor_history_batch,
+        serve_price_density, serve_price_series, serve_undercut_pressure,
         sitemap::collect_sitemap_item_sales,
         stats_cache::{ListingStatsCache, SaleStatsCache},
     },
@@ -148,6 +156,59 @@ pub(crate) trait MarketClient: Send + Sync {
         headers: &'a HeaderMap,
     ) -> BoxFuture<'a, Result<Response, SharedWebError>>;
 
+    fn item_stats<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+    ) -> BoxFuture<'a, Result<Response, WebError>>;
+
+    fn item_stats_data<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+    ) -> BoxFuture<'a, Result<ItemStatsResponse, WebError>>;
+
+    fn sparklines<'a>(
+        &'a self,
+        world: &'a str,
+        req: &'a SparklinesRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>>;
+
+    fn resale_quality<'a>(
+        &'a self,
+        world: &'a str,
+        req: &'a ResaleQualityRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>>;
+
+    fn market_heat<'a>(&'a self, world: &'a str) -> BoxFuture<'a, Result<Response, WebError>>;
+
+    fn floor_history<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        query: &'a PriceSeriesQuery,
+    ) -> BoxFuture<'a, Result<Response, WebError>>;
+
+    fn undercut_pressure<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        query: &'a PressureQuery,
+    ) -> BoxFuture<'a, Result<Response, WebError>>;
+
+    fn floor_history_batch<'a>(
+        &'a self,
+        world: &'a str,
+        request: &'a FloorHistoryRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>>;
+
+    fn price_density<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        query: &'a PriceDensityQuery,
+    ) -> BoxFuture<'a, Result<Response, SharedWebError>>;
+
     fn sitemap_item_sales<'a>(
         &'a self,
     ) -> BoxFuture<'a, Result<Vec<SitemapItemSaleSummary>, WebError>>;
@@ -166,7 +227,7 @@ pub(crate) struct MarketServices {
     pub(crate) analyzer_service: AnalyzerService,
     pub(crate) world_cache: Arc<WorldCache>,
     pub(crate) world_helper: Arc<WorldHelper>,
-    pub(crate) ch_client: ClickHouseClient,
+    pub(crate) analytics: AnalyticsBackend,
     pub(crate) universalis: UniversalisClient,
     pub(crate) listing_events:
         ultros_clickhouse::writer::Writer<ultros_clickhouse::rows::ListingEventRow>,
@@ -272,7 +333,7 @@ impl MarketClient for InProcessMarketClient {
     ) -> BoxFuture<'a, Result<Response, WebError>> {
         Box::pin(async move {
             serve_sale_stats(
-                &self.services.ch_client,
+                &self.services.analytics,
                 &self.services.world_cache,
                 &self.services.sale_stats_cache,
                 headers,
@@ -293,7 +354,7 @@ impl MarketClient for InProcessMarketClient {
     ) -> BoxFuture<'a, Result<Response, WebError>> {
         Box::pin(async move {
             serve_listing_stats(
-                &self.services.ch_client,
+                &self.services.analytics,
                 &self.services.world_cache,
                 &self.services.listing_stats_cache,
                 headers,
@@ -314,7 +375,7 @@ impl MarketClient for InProcessMarketClient {
         Box::pin(async move {
             serve_price_series(
                 &self.services.world_cache,
-                &self.services.ch_client,
+                &self.services.analytics,
                 &self.services.price_series_cache,
                 world,
                 item_id,
@@ -331,7 +392,7 @@ impl MarketClient for InProcessMarketClient {
     ) -> BoxFuture<'a, Result<Response, SharedWebError>> {
         Box::pin(async move {
             serve_market_pulse(
-                &self.services.ch_client,
+                &self.services.analytics,
                 &self.services.world_cache,
                 &self.services.home_feed_cache,
                 headers,
@@ -350,13 +411,157 @@ impl MarketClient for InProcessMarketClient {
     ) -> BoxFuture<'a, Result<Response, SharedWebError>> {
         Box::pin(async move {
             serve_movers(
-                &self.services.ch_client,
+                &self.services.analytics,
                 &self.services.world_helper,
                 &self.services.home_feed_cache,
                 headers,
                 world,
                 direction,
                 limit,
+            )
+            .await
+        })
+    }
+
+    fn item_stats<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            serve_item_stats(
+                &self.services.analytics,
+                &self.services.world_helper,
+                world,
+                item_id,
+            )
+            .await
+        })
+    }
+
+    fn item_stats_data<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+    ) -> BoxFuture<'a, Result<ItemStatsResponse, WebError>> {
+        Box::pin(async move {
+            load_item_stats_data(
+                &self.services.analytics,
+                &self.services.world_helper,
+                world,
+                item_id,
+            )
+            .await
+        })
+    }
+
+    fn sparklines<'a>(
+        &'a self,
+        world: &'a str,
+        req: &'a SparklinesRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            serve_sparklines(
+                &self.services.analytics,
+                &self.services.world_helper,
+                world,
+                req,
+            )
+            .await
+        })
+    }
+
+    fn resale_quality<'a>(
+        &'a self,
+        world: &'a str,
+        req: &'a ResaleQualityRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            serve_resale_quality(
+                &self.services.analytics,
+                &self.services.world_helper,
+                world,
+                req,
+            )
+            .await
+        })
+    }
+
+    fn market_heat<'a>(&'a self, world: &'a str) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            serve_market_heat(&self.services.analytics, &self.services.world_helper, world).await
+        })
+    }
+
+    fn floor_history<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        query: &'a PriceSeriesQuery,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            serve_floor_history(
+                &self.services.world_cache,
+                &self.services.analytics,
+                &self.services.price_series_cache,
+                world,
+                item_id,
+                query,
+            )
+            .await
+        })
+    }
+
+    fn undercut_pressure<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        query: &'a PressureQuery,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            serve_undercut_pressure(
+                &self.services.world_cache,
+                &self.services.analytics,
+                &self.services.price_series_cache,
+                world,
+                item_id,
+                query,
+            )
+            .await
+        })
+    }
+
+    fn floor_history_batch<'a>(
+        &'a self,
+        world: &'a str,
+        request: &'a FloorHistoryRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            serve_floor_history_batch(
+                &self.services.world_cache,
+                &self.services.analytics,
+                &self.services.price_series_cache,
+                world,
+                request,
+            )
+            .await
+        })
+    }
+
+    fn price_density<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        query: &'a PriceDensityQuery,
+    ) -> BoxFuture<'a, Result<Response, SharedWebError>> {
+        Box::pin(async move {
+            serve_price_density(
+                &self.services.world_cache,
+                &self.services.analytics,
+                &self.services.price_series_cache,
+                world,
+                item_id,
+                query,
             )
             .await
         })
@@ -739,6 +944,46 @@ impl HttpMarketClient {
             .body(Body::from(body))
             .map_err(|e| WebError::from(anyhow::Error::from(e)))
     }
+
+    async fn proxy_json_post<T: Serialize>(
+        &self,
+        segments: &[&str],
+        payload: &T,
+    ) -> Result<Response, WebError> {
+        let url = self.endpoint_url(segments, &[])?;
+        let req_bytes =
+            serde_json::to_vec(payload).map_err(|e| WebError::from(anyhow::Error::from(e)))?;
+        let resp = self
+            .client
+            .post(url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(req_bytes)
+            .send()
+            .await
+            .map_err(|error| {
+                warn!(?error, path = ?segments, "ultros-market POST failed");
+                WebError::TemporarilyUnavailable
+            })?;
+        let status = resp.status();
+        if status != StatusCode::OK {
+            return Err(map_upstream_status(status, segments));
+        }
+        let cache_control = resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .cloned()
+            .unwrap_or_else(|| HeaderValue::from_static("no-store"));
+        let body = resp.bytes().await.map_err(|error| {
+            warn!(?error, path = ?segments, "ultros-market POST body read failed");
+            WebError::TemporarilyUnavailable
+        })?;
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CACHE_CONTROL, cache_control)
+            .body(Body::from(body))
+            .map_err(|e| WebError::from(anyhow::Error::from(e)))
+    }
 }
 
 fn is_http_tchar(b: u8) -> bool {
@@ -1035,6 +1280,180 @@ impl MarketClient for HttpMarketClient {
             self.proxy_json_get(&["api", "v1", "movers", world], &query, Some(headers))
                 .await
                 .map_err(SharedWebError::from)
+        })
+    }
+
+    fn item_stats<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            let item_seg = item_id.to_string();
+            self.proxy_json_get(&["api", "v1", "item_stats", world, &item_seg], &[], None)
+                .await
+        })
+    }
+
+    fn item_stats_data<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+    ) -> BoxFuture<'a, Result<ItemStatsResponse, WebError>> {
+        Box::pin(async move {
+            let item_seg = item_id.to_string();
+            let segments = ["api", "v1", "item_stats", world, &item_seg];
+            let url = self.endpoint_url(&segments, &[])?;
+            let resp = self.client.get(url).send().await.map_err(|error| {
+                warn!(
+                    ?error,
+                    world, item_id, "ultros-market item_stats GET failed"
+                );
+                WebError::TemporarilyUnavailable
+            })?;
+            let status = resp.status();
+            if status != StatusCode::OK {
+                return Err(map_upstream_status(status, &segments));
+            }
+            let bytes = resp.bytes().await.map_err(|error| {
+                warn!(?error, "ultros-market item_stats body read failed");
+                WebError::TemporarilyUnavailable
+            })?;
+            serde_json::from_slice(&bytes).map_err(|error| {
+                warn!(?error, "ultros-market item_stats JSON decode failed");
+                WebError::TemporarilyUnavailable
+            })
+        })
+    }
+
+    fn sparklines<'a>(
+        &'a self,
+        world: &'a str,
+        req: &'a SparklinesRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            self.proxy_json_post(&["api", "v1", "sparklines", world], req)
+                .await
+        })
+    }
+
+    fn resale_quality<'a>(
+        &'a self,
+        world: &'a str,
+        req: &'a ResaleQualityRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            self.proxy_json_post(&["api", "v1", "resale_quality", world], req)
+                .await
+        })
+    }
+
+    fn market_heat<'a>(&'a self, world: &'a str) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            self.proxy_json_get(&["api", "v1", "market_heat", world], &[], None)
+                .await
+        })
+    }
+
+    fn floor_history<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        q: &'a PriceSeriesQuery,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            let item_seg = item_id.to_string();
+            let mut query = Vec::new();
+            if let Some(v) = q.from {
+                query.push(("from", v.to_string()));
+            }
+            if let Some(v) = q.to {
+                query.push(("to", v.to_string()));
+            }
+            if let Some(v) = &q.hq {
+                query.push(("hq", v.clone()));
+            }
+            self.proxy_json_get(
+                &["api", "v1", "floor_history", world, &item_seg],
+                &query,
+                None,
+            )
+            .await
+        })
+    }
+
+    fn undercut_pressure<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        q: &'a PressureQuery,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            let item_seg = item_id.to_string();
+            let mut query = Vec::new();
+            if let Some(v) = q.from {
+                query.push(("from", v.to_string()));
+            }
+            if let Some(v) = q.to {
+                query.push(("to", v.to_string()));
+            }
+            if let Some(v) = q.bucket {
+                query.push(("bucket", v.to_string()));
+            }
+            if let Some(v) = &q.hq {
+                query.push(("hq", v.clone()));
+            }
+            self.proxy_json_get(
+                &["api", "v1", "undercut_pressure", world, &item_seg],
+                &query,
+                None,
+            )
+            .await
+        })
+    }
+
+    fn floor_history_batch<'a>(
+        &'a self,
+        world: &'a str,
+        request: &'a FloorHistoryRequest,
+    ) -> BoxFuture<'a, Result<Response, WebError>> {
+        Box::pin(async move {
+            self.proxy_json_post(&["api", "v1", "floor_history", world], request)
+                .await
+        })
+    }
+
+    fn price_density<'a>(
+        &'a self,
+        world: &'a str,
+        item_id: i32,
+        q: &'a PriceDensityQuery,
+    ) -> BoxFuture<'a, Result<Response, SharedWebError>> {
+        Box::pin(async move {
+            let item_seg = item_id.to_string();
+            let mut query = Vec::new();
+            if let Some(v) = q.from {
+                query.push(("from", v.to_string()));
+            }
+            if let Some(v) = q.to {
+                query.push(("to", v.to_string()));
+            }
+            if let Some(v) = q.bucket {
+                query.push(("bucket", v.to_string()));
+            }
+            if let Some(v) = &q.hq {
+                query.push(("hq", v.clone()));
+            }
+            if let Some(v) = q.price_bins {
+                query.push(("price_bins", v.to_string()));
+            }
+            self.proxy_json_get(
+                &["api", "v1", "price_density", world, &item_seg],
+                &query,
+                None,
+            )
+            .await
+            .map_err(SharedWebError::from)
         })
     }
 

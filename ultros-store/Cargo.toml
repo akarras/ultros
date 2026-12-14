@@ -1,0 +1,24 @@
+[package]
+name = "ultros-store"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Pure-Rust Parquet + mmap market analytics and cold archive store for Ultros"
+
+[dependencies]
+arc-swap = "1.9.5"
+arrow-array = { version = "60.2.0", default-features = false }
+arrow-schema = { version = "60.2.0", default-features = false }
+crc32fast = "1.5.6"
+memmap2 = "0.9.12"
+parquet = { version = "60.2.0", default-features = false, features = ["arrow", "zstd"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = { workspace = true }
+tracing = { workspace = true }
+ultros-api-types = { path = "../ultros-api-types" }
+
+chrono.workspace = true
+tempfile = "3"

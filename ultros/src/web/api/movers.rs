@@ -20,12 +20,10 @@ use ultros_api_types::{
     },
     world_helper::{AnySelector, WorldHelper},
 };
-use ultros_clickhouse::{
-    ClickHouseClient,
-    queries::{MoverDirection, MoverScope},
-};
+use ultros_clickhouse::queries::{MoverDirection, MoverScope};
 
 use crate::{
+    analytics::AnalyticsBackend,
     market_client::MarketClient,
     web::{
         cached_encoded_json,
@@ -45,7 +43,7 @@ pub(crate) struct MoversQuery {
 }
 
 pub(crate) async fn serve_movers(
-    ch: &ClickHouseClient,
+    analytics: &AnalyticsBackend,
     world_helper: &WorldHelper,
     cache: &HomeFeedCache,
     headers: &HeaderMap,
@@ -89,23 +87,17 @@ pub(crate) async fn serve_movers(
     let ttl = Duration::from_secs(60);
     let stale_ttl = Duration::from_secs(300);
     let cache_key = format!("movers:{}:{direction_str}:{limit}", scope.get_name());
-    let ch = ch.clone();
+    let analytics = analytics.clone();
 
     let loaded = cache
         .get_or_load_swr(cache_key, ttl, stale_ttl, move || async move {
-            let rows = ultros_clickhouse::queries::top_movers(
-                &ch,
-                scope_id,
-                &world_ids,
-                mover_scope,
-                direction,
-                limit,
-            )
-            .await
-            .map_err(|e| {
-                tracing::warn!(error = ?e, scope_id, "top_movers CH query failed");
-                crate::web::error::ClickHouseQueryError::new("top_movers", e)
-            })?;
+            let rows = analytics
+                .top_movers(scope_id, &world_ids, mover_scope, direction, limit)
+                .await
+                .map_err(|e| {
+                    tracing::warn!(error = ?e, scope_id, "top_movers analytics query failed");
+                    crate::web::error::ClickHouseQueryError::new("top_movers", e)
+                })?;
 
             // For each mover, fetch the 24h sparkline — folded over the same worlds
             // as the ranking — so the response is one round trip from the
@@ -113,12 +105,10 @@ pub(crate) async fn serve_movers(
             // zero-filled sparklines but never cache the degraded body locally or
             // at the CDN.
             let spark_req: Vec<(i32, u8)> = rows.iter().map(|m| (m.item_id, m.hq)).collect();
-            let (sparkline_rows, sparklines_degraded) =
-                match ultros_clickhouse::queries::sparklines_folded(
-                    &ch, scope_id, &world_ids, &spark_req, 24,
-                )
+            let (sparkline_rows, sparklines_degraded) = match analytics
+                .sparklines_folded(scope_id, &world_ids, &spark_req, 24)
                 .await
-                {
+            {
                     Ok(rows) => (rows, false),
                     Err(e) => {
                         tracing::warn!(
@@ -193,15 +183,15 @@ pub(crate) async fn get_movers(
         .await
 }
 
-/// POST /api/v1/sparklines/{world} — bulk sparkline fetch by item id list.
-pub(crate) async fn post_sparklines(
-    State(ch): State<ClickHouseClient>,
-    State(world_helper): State<Arc<WorldHelper>>,
-    Path(world_name): Path<String>,
-    Json(req): Json<SparklinesRequest>,
-) -> Result<impl IntoResponse, WebError> {
+/// Serve `POST /api/v1/sparklines/{world}` directly against [`AnalyticsBackend`].
+pub(crate) async fn serve_sparklines(
+    analytics: &AnalyticsBackend,
+    world_helper: &WorldHelper,
+    world_name: &str,
+    req: &SparklinesRequest,
+) -> Result<Response, WebError> {
     let world = world_helper
-        .lookup_world_by_name(&world_name)
+        .lookup_world_by_name(world_name)
         .ok_or(WebError::NotFound)?;
     let world_id = match AnySelector::from(&world) {
         AnySelector::World(id) => id,
@@ -215,9 +205,6 @@ pub(crate) async fn post_sparklines(
         .into_response());
     }
     if req.items.len() > 200 {
-        // The tuple-IN clause is fine up to ~thousands, but 200 covers
-        // every reasonable page-of-rows use case and keeps the response
-        // payload bounded.
         return Err(WebError::BadRequest);
     }
     let hours = req.hours.unwrap_or(24).clamp(6, 168);
@@ -227,10 +214,11 @@ pub(crate) async fn post_sparklines(
         .map(|(item, hq)| (*item, *hq as u8, world_id))
         .collect();
 
-    let rows = ultros_clickhouse::queries::sparklines_batch(&ch, &scan_req, hours)
+    let rows = analytics
+        .sparklines_batch(&scan_req, hours)
         .await
         .map_err(|e| {
-            tracing::warn!(error = ?e, world_id, "sparklines_batch CH query failed");
+            tracing::warn!(error = ?e, world_id, "sparklines_batch analytics query failed");
             crate::web::error::ClickHouseQueryError::new("sparklines", e)
         })?;
 
@@ -253,6 +241,15 @@ pub(crate) async fn post_sparklines(
     Ok(response)
 }
 
+/// POST /api/v1/sparklines/{world} — bulk sparkline fetch by item id list.
+pub(crate) async fn post_sparklines(
+    State(market): State<Arc<dyn MarketClient>>,
+    Path(world_name): Path<String>,
+    Json(req): Json<SparklinesRequest>,
+) -> Result<Response, WebError> {
+    market.sparklines(&world_name, &req).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MoversQuery, serve_movers};
@@ -271,8 +268,9 @@ mod tests {
         Path(world_name): Path<String>,
         Query(q): Query<MoversQuery>,
     ) -> Result<Response, SharedWebError> {
+        let analytics = crate::analytics::AnalyticsBackend::clickhouse_only(ch);
         serve_movers(
-            &ch,
+            &analytics,
             &world_helper,
             &cache,
             &headers,

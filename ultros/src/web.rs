@@ -75,7 +75,6 @@ use ultros_app::{LocalWorldData, shell_with_ads};
 use ultros_charts::data::buckets::{
     bucket_seconds_for_span, narrow_bucket_for_actual_span, snap_bucket_seconds, widen_bucket,
 };
-use ultros_clickhouse::ClickHouseClient;
 use ultros_clickhouse::queries::PriceSeriesRow;
 use ultros_db::ActiveValue;
 use ultros_db::common_type_conversions::GroupRoleReturn;
@@ -438,15 +437,15 @@ pub(crate) struct PriceSeriesQuery {
 #[into_params(parameter_in = Query)]
 pub(crate) struct PriceDensityQuery {
     /// Start of time window (inclusive, Unix timestamp in seconds). Defaults to 12 years ago.
-    from: Option<i64>,
+    pub(crate) from: Option<i64>,
     /// End of time window (exclusive, Unix timestamp in seconds). Defaults to now.
-    to: Option<i64>,
+    pub(crate) to: Option<i64>,
     /// Desired bucket width in seconds (snapped onto the server ladder; auto-selected if omitted).
-    bucket: Option<i64>,
+    pub(crate) bucket: Option<i64>,
     /// Quality filter: `any` (default), `hq`, or `nq`.
-    hq: Option<String>,
+    pub(crate) hq: Option<String>,
     /// Number of uniform price bins along the Y axis (default 32, clamped to 8..=96).
-    price_bins: Option<u16>,
+    pub(crate) price_bins: Option<u16>,
 }
 
 /// Above this many sales in the window we stop shipping raw rows and the
@@ -622,8 +621,8 @@ fn chart_cache_window(
 
 /// Uniform bin height covering `[lo, hi]` inclusive in `bins` steps, floored
 /// at 1 gil so degenerate windows (every sale at one price) still bin sanely.
-fn density_bin_width(lo: u32, hi: u32, bins: u16) -> f64 {
-    (((hi - lo) as f64 + 1.0) / bins as f64).max(1.0)
+pub(crate) fn density_bin_width(lo: u32, hi: u32, bins: u16) -> f64 {
+    ultros_store::archive::density_bin_width(lo, hi, bins)
 }
 
 /// Request shape for [`build_price_series`], bundled into one struct so the
@@ -654,7 +653,7 @@ pub(crate) struct PriceSeriesArgs<'a> {
 /// resolution, same bucket-widening ladder, same raw-sale cutoff
 /// ([`RAW_SALE_LIMIT`]), same response-domain calculation.
 pub(crate) async fn build_price_series(
-    ch: &ClickHouseClient,
+    analytics: &crate::analytics::AnalyticsBackend,
     world_cache: &WorldCache,
     args: PriceSeriesArgs<'_>,
 ) -> Result<PriceSeries, WebError> {
@@ -692,21 +691,21 @@ pub(crate) async fn build_price_series(
     let mut may_narrow = true;
     let rows = loop {
         let rows = loop {
-            let rows = ultros_clickhouse::queries::price_series(
-                ch,
-                item_id,
-                &world_to_group,
-                group,
-                hq,
-                from,
-                to,
-                bucket_seconds,
-            )
-            .await
-            .map_err(|e| {
-                tracing::warn!(error = ?e, item_id, "price_series CH query failed");
-                crate::web::error::ClickHouseQueryError::new("price_series", e)
-            })?;
+            let rows = analytics
+                .price_series(
+                    item_id,
+                    &world_to_group,
+                    group,
+                    hq,
+                    from,
+                    to,
+                    bucket_seconds,
+                )
+                .await
+                .map_err(|e| {
+                    tracing::warn!(error = ?e, item_id, "price_series analytics query failed");
+                    crate::web::error::ClickHouseQueryError::new("price_series", e)
+                })?;
 
             if rows.len() <= MAX_BUCKETS {
                 break rows;
@@ -750,20 +749,13 @@ pub(crate) async fn build_price_series(
         // disagree with the buckets about what's in the window. This also
         // means `hq` now filters raw sales too, matching the buckets (it
         // previously didn't).
-        let sales = ultros_clickhouse::queries::raw_sales(
-            ch,
-            item_id,
-            &worlds,
-            hq,
-            from,
-            to,
-            RAW_SALE_LIMIT,
-        )
-        .await
-        .map_err(|e| {
-            tracing::warn!(error = ?e, item_id, "price_series raw_sales CH query failed");
-            crate::web::error::ClickHouseQueryError::new("raw_sales", e)
-        })?;
+        let sales = analytics
+            .raw_sales(item_id, &worlds, hq, from, to, RAW_SALE_LIMIT)
+            .await
+            .map_err(|e| {
+                tracing::warn!(error = ?e, item_id, "price_series raw_sales analytics query failed");
+                crate::web::error::ClickHouseQueryError::new("raw_sales", e)
+            })?;
         Some(
             sales
                 .into_iter()
@@ -817,7 +809,7 @@ pub(crate) async fn build_price_series(
 /// [`build_price_series`], shared with the item-card PNG handler.
 pub(crate) async fn serve_price_series(
     world_cache: &Arc<WorldCache>,
-    ch: &ClickHouseClient,
+    analytics: &crate::analytics::AnalyticsBackend,
     cache: &crate::web::price_series_cache::PriceSeriesCache,
     world: &str,
     item_id: i32,
@@ -885,12 +877,12 @@ pub(crate) async fn serve_price_series(
         hq: hq.as_str(),
         bins: 0,
     };
-    let ch = ch.clone();
+    let analytics = analytics.clone();
     let world_cache = world_cache.clone();
     let body = cache
         .get_or_load(cache_key, ttl, move || async move {
             let payload = build_price_series(
-                &ch,
+                &analytics,
                 &world_cache,
                 PriceSeriesArgs {
                     world: &world_owned,
@@ -919,12 +911,13 @@ pub(crate) async fn price_series(
 }
 
 /// Last-observed cheapest listing, sampled across every world in scope.
-async fn floor_history(
-    State(world_cache): State<Arc<WorldCache>>,
-    State(ch): State<ClickHouseClient>,
-    State(cache): State<crate::web::price_series_cache::PriceSeriesCache>,
-    Path((world, item_id)): Path<(String, i32)>,
-    axum::extract::Query(query): axum::extract::Query<PriceSeriesQuery>,
+pub(crate) async fn serve_floor_history(
+    world_cache: &Arc<WorldCache>,
+    analytics: &crate::analytics::AnalyticsBackend,
+    cache: &crate::web::price_series_cache::PriceSeriesCache,
+    world: &str,
+    item_id: i32,
+    query: &PriceSeriesQuery,
 ) -> Result<axum::response::Response, WebError> {
     let now = chrono::Utc::now().timestamp();
     let to = query.to.unwrap_or(now).min(now);
@@ -941,7 +934,7 @@ async fn floor_history(
     let ttl = std::time::Duration::from_secs(60);
     let key = crate::web::price_series_cache::CacheKey {
         item_id,
-        scope: world.clone(),
+        scope: world.to_string(),
         from,
         to: if query.to.is_some() {
             to
@@ -958,11 +951,12 @@ async fn floor_history(
     if let Some(hit) = cache.get(&key) {
         return Ok(cached_json(hit, ttl));
     }
-    let selected = world_cache.lookup_value_by_name(&world)?;
+    let selected = world_cache.lookup_value_by_name(world)?;
     let worlds = world_cache
         .get_all_worlds_in(&selected)
         .ok_or_else(|| Error::msg("Unable to get worlds"))?;
-    let payload = ultros_clickhouse::floor_history::history(&ch, item_id, &worlds, hq, from, to)
+    let payload = analytics
+        .floor_history(item_id, &worlds, hq, from, to)
         .await
         .map_err(|e| crate::web::error::ClickHouseQueryError::new("floor_history", e))?;
     let body = serde_json::to_string(&payload).map_err(anyhow::Error::from)?;
@@ -970,17 +964,25 @@ async fn floor_history(
     Ok(cached_json(body, ttl))
 }
 
+pub(crate) async fn floor_history(
+    State(market): State<Arc<dyn crate::market_client::MarketClient>>,
+    Path((world, item_id)): Path<(String, i32)>,
+    axum::extract::Query(query): axum::extract::Query<PriceSeriesQuery>,
+) -> Result<axum::response::Response, WebError> {
+    market.floor_history(&world, item_id, &query).await
+}
+
 #[derive(serde::Deserialize, Debug, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct PressureQuery {
     /// Start of time window (Unix timestamp in seconds). Defaults to 0 (clamped to world floor anchor).
-    from: Option<i64>,
+    pub(crate) from: Option<i64>,
     /// End of time window (Unix timestamp in seconds). Defaults to now.
-    to: Option<i64>,
+    pub(crate) to: Option<i64>,
     /// Desired bucket width in seconds (snapped onto chart bucket ladder; default 3600).
-    bucket: Option<i64>,
+    pub(crate) bucket: Option<i64>,
     /// Quality filter: `any` (default), `hq`, or `nq`.
-    hq: Option<String>,
+    pub(crate) hq: Option<String>,
 }
 
 /// Most buckets one pressure response may carry.
@@ -1002,12 +1004,13 @@ fn fit_pressure_bucket(from: i64, to: i64, requested: i64) -> i64 {
 
 /// Undercut pressure for one item on one world. Undercuts only compete
 /// within a world, so datacenter and region scopes are rejected.
-async fn undercut_pressure(
-    State(world_cache): State<Arc<WorldCache>>,
-    State(ch): State<ClickHouseClient>,
-    State(cache): State<crate::web::price_series_cache::PriceSeriesCache>,
-    Path((world, item_id)): Path<(String, i32)>,
-    axum::extract::Query(query): axum::extract::Query<PressureQuery>,
+pub(crate) async fn serve_undercut_pressure(
+    world_cache: &Arc<WorldCache>,
+    analytics: &crate::analytics::AnalyticsBackend,
+    cache: &crate::web::price_series_cache::PriceSeriesCache,
+    world: &str,
+    item_id: i32,
+    query: &PressureQuery,
 ) -> Result<axum::response::Response, WebError> {
     static QUERIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let now = chrono::Utc::now().timestamp();
@@ -1021,7 +1024,7 @@ async fn undercut_pressure(
         Some("nq") => HqFilter::Nq,
         _ => HqFilter::Any,
     };
-    let selected = world_cache.lookup_value_by_name(&world)?;
+    let selected = world_cache.lookup_value_by_name(world)?;
     let AnySelector::World(world_id) = AnySelector::from(&selected) else {
         return Err(WebError::BadRequest);
     };
@@ -1029,7 +1032,7 @@ async fn undercut_pressure(
     let ttl = std::time::Duration::from_secs(60);
     let key = crate::web::price_series_cache::CacheKey {
         item_id,
-        scope: world.clone(),
+        scope: world.to_string(),
         from,
         to: if query.to.is_some() {
             to
@@ -1046,37 +1049,34 @@ async fn undercut_pressure(
     if let Some(hit) = cache.get(&key) {
         return Ok(cached_json(hit, ttl));
     }
-    // One 15 s budget covers queueing for a slot and the load itself: a burst
-    // waits its turn rather than failing fast. The permit is held until the
-    // response is built.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     let _permit = tokio::time::timeout_at(deadline, QUERIES.acquire())
         .await
         .map_err(|_| WebError::TemporarilyUnavailable)?
         .map_err(|_| WebError::TemporarilyUnavailable)?;
     let work = async {
-        let anchor = ultros_clickhouse::floor_history::anchors(&ch, &[world_id])
+        let anchor = analytics
+            .floor_anchors(&[world_id])
             .await?
             .get(&world_id)
             .copied();
-        // Nothing before the anchor is known; start the buckets there.
         let from = anchor.map_or(from, |a| from.max(a)).min(to - 1);
         let bucket_seconds = fit_pressure_bucket(from, to, requested_bucket);
-        ultros_clickhouse::undercut_pressure::load(
-            &ch,
-            item_id,
-            world_id,
-            hq,
-            ultros_clickhouse::undercut_pressure::PressureParams {
+        analytics
+            .undercut_pressure(
+                item_id,
                 world_id,
-                from,
-                to,
-                bucket_seconds,
-                now,
-                anchor,
-            },
-        )
-        .await
+                hq,
+                ultros_clickhouse::undercut_pressure::PressureParams {
+                    world_id,
+                    from,
+                    to,
+                    bucket_seconds,
+                    now,
+                    anchor,
+                },
+            )
+            .await
     };
     let payload = tokio::time::timeout_at(deadline, work)
         .await
@@ -1087,27 +1087,35 @@ async fn undercut_pressure(
     Ok(cached_json(body, ttl))
 }
 
+pub(crate) async fn undercut_pressure(
+    State(market): State<Arc<dyn crate::market_client::MarketClient>>,
+    Path((world, item_id)): Path<(String, i32)>,
+    axum::extract::Query(query): axum::extract::Query<PressureQuery>,
+) -> Result<axum::response::Response, WebError> {
+    market.undercut_pressure(&world, item_id, &query).await
+}
+
 /// Bounded multi-item extension of the chart history API, with exact floor
 /// bounds and explicit unknown samples. Cache namespace includes cadence/quality.
-async fn floor_history_batch(
-    State(world_cache): State<Arc<WorldCache>>,
-    State(ch): State<ClickHouseClient>,
-    State(cache): State<crate::web::price_series_cache::PriceSeriesCache>,
-    Path(world): Path<String>,
-    axum::Json(request): axum::Json<ultros_api_types::floor_history::FloorHistoryRequest>,
+pub(crate) async fn serve_floor_history_batch(
+    world_cache: &Arc<WorldCache>,
+    analytics: &crate::analytics::AnalyticsBackend,
+    cache: &crate::web::price_series_cache::PriceSeriesCache,
+    world: &str,
+    request: &ultros_api_types::floor_history::FloorHistoryRequest,
 ) -> Result<axum::response::Response, WebError> {
     use ultros_api_types::floor_history::{FloorHistoryBatch, ItemFloorHistory};
     if !request.valid() || request.to > chrono::Utc::now().timestamp() {
         return Err(WebError::BadRequest);
     }
-    let selected = world_cache.lookup_value_by_name(&world)?;
+    let selected = world_cache.lookup_value_by_name(world)?;
     let worlds = world_cache
         .get_all_worlds_in(&selected)
         .ok_or(WebError::NotFound)?;
     let ttl = std::time::Duration::from_secs(60);
     let key = |item_id, hq| crate::web::price_series_cache::CacheKey {
         item_id,
-        scope: world.clone(),
+        scope: world.to_string(),
         from: request.from,
         to: request.to,
         default_from: false,
@@ -1147,7 +1155,7 @@ async fn floor_history_batch(
             .map_err(|_| WebError::TemporarilyUnavailable)?;
         let batch = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            ultros_clickhouse::floor_history::batch(&ch, &worlds, &request),
+            analytics.floor_history_batch(&worlds, request),
         )
         .await
         .map_err(|_| WebError::TemporarilyUnavailable)?
@@ -1165,13 +1173,19 @@ async fn floor_history_batch(
         serde_json::to_string(&payload).map_err(anyhow::Error::from)?,
         ttl,
     );
-    // HTTP caches key by URL, not by this POST's items/range. Only the
-    // explicit body-aware in-process cache above may reuse batch responses.
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
     );
     Ok(response)
+}
+
+pub(crate) async fn floor_history_batch(
+    State(market): State<Arc<dyn crate::market_client::MarketClient>>,
+    Path(world): Path<String>,
+    axum::Json(request): axum::Json<ultros_api_types::floor_history::FloorHistoryRequest>,
+) -> Result<axum::response::Response, WebError> {
+    market.floor_history_batch(&world, &request).await
 }
 
 /// JSON response carrying a `Cache-Control` matching the in-process TTL, so
@@ -1294,12 +1308,13 @@ async fn game_history(
 ///
 /// Named `price_density` like the query function it wraps; calls into
 /// `ultros_clickhouse::queries` are fully qualified to disambiguate.
-async fn price_density(
-    State(world_cache): State<Arc<WorldCache>>,
-    State(ch): State<ClickHouseClient>,
-    State(cache): State<crate::web::price_series_cache::PriceSeriesCache>,
-    Path((world, item_id)): Path<(String, i32)>,
-    axum::extract::Query(query): axum::extract::Query<PriceDensityQuery>,
+pub(crate) async fn serve_price_density(
+    world_cache: &Arc<WorldCache>,
+    analytics: &crate::analytics::AnalyticsBackend,
+    cache: &crate::web::price_series_cache::PriceSeriesCache,
+    world: &str,
+    item_id: i32,
+    query: &PriceDensityQuery,
 ) -> Result<axum::response::Response, error::SharedWebError> {
     let hq = match query.hq.as_deref() {
         Some("hq") => HqFilter::Hq,
@@ -1325,9 +1340,6 @@ async fn price_density(
 
     let span_secs = (to - from).num_seconds().max(1);
     let mut bucket_seconds = resolve_bucket_seconds(query.bucket, span_secs);
-    // Unlike price_series there is no post-query widening loop: the grid's
-    // time-axis bucket count is exactly span / width, known up front, so
-    // widen arithmetically until it fits under MAX_BUCKETS.
     while span_secs / bucket_seconds > MAX_BUCKETS as i64 {
         match widen_bucket(bucket_seconds) {
             Some(wider) => bucket_seconds = wider,
@@ -1335,8 +1347,6 @@ async fn price_density(
         }
     }
 
-    // Quantize an open-ended `to` for the cache key only — same rationale, and
-    // same data-loss trap, as price_series.
     let ttl_secs = cache_ttl_secs(query.to.is_some(), bucket_seconds);
     let ttl = std::time::Duration::from_secs(ttl_secs);
     let (cache_from, cache_to) = chart_cache_window(
@@ -1347,9 +1357,10 @@ async fn price_density(
         ttl_secs as i64,
     );
 
+    let world_owned = world.to_string();
     let cache_key = crate::web::price_series_cache::CacheKey {
         item_id,
-        scope: world.clone(),
+        scope: world_owned.clone(),
         from: cache_from,
         to: cache_to,
         default_from: query.from.is_none(),
@@ -1359,23 +1370,24 @@ async fn price_density(
         hq: hq.as_str(),
         bins,
     };
+    let world_cache = world_cache.clone();
+    let analytics = analytics.clone();
     let body = cache
         .get_or_load(cache_key, ttl, move || async move {
-            let selected_value = world_cache.lookup_value_by_name(&world)?;
+            let selected_value = world_cache.lookup_value_by_name(&world_owned)?;
             let worlds = world_cache
                 .get_all_worlds_in(&selected_value)
                 .ok_or_else(|| Error::msg("Unable to get worlds"))?;
 
-            let extent = ultros_clickhouse::queries::price_min_max(
-                &ch, item_id, &worlds, hq, from, to,
-            )
-            .await
-            .map_err(|e| {
-                tracing::warn!(error = ?e, item_id, "price_density min_max CH query failed");
-                crate::web::error::ClickHouseQueryError::new("price_min_max", e)
-            })?;
+            let result = analytics
+                .price_density_combined(item_id, &worlds, hq, from, to, bucket_seconds, bins)
+                .await
+                .map_err(|e| {
+                    tracing::warn!(error = ?e, item_id, "price_density analytics query failed");
+                    crate::web::error::ClickHouseQueryError::new("price_density", e)
+                })?;
 
-            let payload = match extent {
+            let payload = match result {
                 None => ultros_api_types::price_density::PriceDensity {
                     bucket_seconds,
                     from: from.naive_utc(),
@@ -1385,48 +1397,36 @@ async fn price_density(
                     price_bins: bins,
                     cells: Vec::new(),
                 },
-                Some((lo, hi)) => {
-                    let bin_width = density_bin_width(lo, hi, bins);
-                    let rows = ultros_clickhouse::queries::price_density(
-                        &ch,
-                        item_id,
-                        &worlds,
-                        hq,
-                        from,
-                        to,
-                        bucket_seconds,
-                        lo,
-                        bin_width,
-                        bins,
-                    )
-                    .await
-                    .map_err(|e| {
-                        tracing::warn!(error = ?e, item_id, "price_density CH query failed");
-                        crate::web::error::ClickHouseQueryError::new("price_density", e)
-                    })?;
-                    ultros_api_types::price_density::PriceDensity {
-                        bucket_seconds,
-                        from: from.naive_utc(),
-                        to: to.naive_utc(),
-                        price_lo: lo as i32,
-                        bin_width,
-                        price_bins: bins,
-                        cells: rows
-                            .into_iter()
-                            .map(|r| ultros_api_types::price_density::DensityCell {
-                                ts: r.bucket.naive_utc(),
-                                bin: r.price_bin,
-                                n: u32::try_from(r.n).unwrap_or(u32::MAX),
-                            })
-                            .collect(),
-                    }
-                }
+                Some((lo, bin_width, rows)) => ultros_api_types::price_density::PriceDensity {
+                    bucket_seconds,
+                    from: from.naive_utc(),
+                    to: to.naive_utc(),
+                    price_lo: lo as i32,
+                    bin_width,
+                    price_bins: bins,
+                    cells: rows
+                        .into_iter()
+                        .map(|r| ultros_api_types::price_density::DensityCell {
+                            ts: r.bucket.naive_utc(),
+                            bin: r.price_bin,
+                            n: u32::try_from(r.n).unwrap_or(u32::MAX),
+                        })
+                        .collect(),
+                },
             };
 
             serde_json::to_string(&payload).map_err(|e| WebError::from(anyhow::Error::from(e)))
         })
         .await?;
     Ok(cached_json(body, ttl))
+}
+
+pub(crate) async fn price_density(
+    State(market): State<Arc<dyn crate::market_client::MarketClient>>,
+    Path((world, item_id)): Path<(String, i32)>,
+    axum::extract::Query(query): axum::extract::Query<PriceDensityQuery>,
+) -> Result<axum::response::Response, error::SharedWebError> {
+    market.price_density(&world, item_id, &query).await
 }
 
 /// How loudly `TraceLayer`'s `on_failure` should report a failed response.
@@ -4254,6 +4254,14 @@ fn api_router() -> Router<WebState> {
             post(floor_history_batch).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
         )
         .route("/api/v1/price_density/{world}/{itemid}", get(price_density))
+        .route(
+            "/api/v1/archives/sales",
+            get(api::get_sales_archive_manifest),
+        )
+        .route(
+            "/api/v1/archives/sales/{filename}",
+            get(api::get_sales_archive_file),
+        )
         .route("/api/v1/game-history", get(game_history))
         .route(
             "/api/v1/bulkListings/{world}/{itemids}",

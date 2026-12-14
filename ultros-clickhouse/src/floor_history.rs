@@ -95,10 +95,48 @@ pub async fn history(
     })
 }
 
+/// Pure reducer turning preloaded floor transitions into a sampled [`FloorHistory`].
+pub fn reduce_history(
+    first: Option<i64>,
+    rows: &[WindowChange],
+    requested_from: i64,
+    to: i64,
+) -> FloorHistory {
+    let empty = || FloorHistory {
+        from: requested_from,
+        to,
+        bucket_seconds: 3600,
+        points: vec![],
+    };
+    let Some(first) = first else {
+        return empty();
+    };
+    if requested_from >= to {
+        return empty();
+    }
+    let from = requested_from.max(first);
+    let step = ((to - from + 479) / 480).max(60);
+    let changes = rows
+        .iter()
+        .map(|r| Change {
+            timestamp: r.timestamp,
+            world_id: r.world_id,
+            hq: r.hq,
+            price: r.price,
+        })
+        .collect();
+    FloorHistory {
+        from,
+        to,
+        bucket_seconds: step,
+        points: sample(changes, from, to, step),
+    }
+}
+
 /// Exact transitions shared by window bounds and bounded multi-item history.
 /// Hard limits throw instead of returning a truncated successful history.
 #[derive(Clone, Debug, Row, Deserialize)]
-pub(crate) struct WindowChange {
+pub struct WindowChange {
     pub item_id: i32,
     pub hq: u8,
     pub world_id: i32,
@@ -348,7 +386,6 @@ pub async fn batch(
     worlds: &[i32],
     request: &ultros_api_types::floor_history::FloorHistoryRequest,
 ) -> Result<ultros_api_types::floor_history::FloorHistoryBatch, ClickHouseError> {
-    use ultros_api_types::floor_history::{FloorHistoryBatch, ItemFloorHistory};
     if !request.valid() {
         return Err(ClickHouseError::Backfill(
             "invalid floor history request".into(),
@@ -356,6 +393,18 @@ pub async fn batch(
     }
     let rows = window_changes(ch, &request.item_ids, worlds, request.from, request.to).await?;
     let anchors = anchors(ch, worlds).await?;
+    Ok(reduce_batch(&rows, &anchors, worlds, request))
+}
+
+/// Pure reducer turning preloaded floor transitions and world anchors into a
+/// [`FloorHistoryBatch`] (shared by ClickHouse and `ultros-store`).
+pub fn reduce_batch(
+    rows: &[WindowChange],
+    anchors: &FloorAnchors,
+    worlds: &[i32],
+    request: &ultros_api_types::floor_history::FloorHistoryRequest,
+) -> ultros_api_types::floor_history::FloorHistoryBatch {
+    use ultros_api_types::floor_history::{FloorHistoryBatch, ItemFloorHistory};
     let mut series = Vec::new();
     for item_id in request
         .item_ids
@@ -372,7 +421,7 @@ pub async fn batch(
                 .filter(|r| r.item_id == item_id && (r.hq != 0) == hq)
                 .cloned()
                 .collect::<Vec<_>>();
-            let rows = seeded(&rows, worlds, &anchors);
+            let rows = seeded(&rows, worlds, anchors);
             let bounds = bounds(&rows, worlds, request.from, request.to);
             let mut points = sample(
                 rows.iter()
@@ -421,7 +470,7 @@ pub async fn batch(
             });
         }
     }
-    Ok(FloorHistoryBatch { series })
+    FloorHistoryBatch { series }
 }
 
 #[cfg(test)]

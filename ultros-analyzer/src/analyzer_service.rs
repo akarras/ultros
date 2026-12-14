@@ -1334,7 +1334,26 @@ impl AnalyzerService {
         world_cache: Arc<WorldCache>,
         token: CancellationToken,
     ) {
-        let restored_snapshot = self.try_restore_from_snapshot().await.is_some();
+        // Skip hydrating the gzipped disk snapshot on boot by default: neither
+        // `cheapest_items` (`cheapest_ready = false`) nor `recent_sale_history`
+        // (`initiated = false`) is served until Postgres finishes rebuilding
+        // them below, so eagerly loading the snapshot into RAM only doubled
+        // boot peak RSS (~+1.0 GiB) with unread data. Opt in via
+        // `ULTROS_RESTORE_ANALYZER_SNAPSHOT=true` if a disk floor-diff fallback
+        // is explicitly desired when ClickHouse is unreachable at boot.
+        let restore_enabled = std::env::var("ULTROS_RESTORE_ANALYZER_SNAPSHOT")
+            .ok()
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            });
+        let restored_snapshot = if restore_enabled {
+            self.try_restore_from_snapshot().await.is_some()
+        } else {
+            false
+        };
         // Cheapest listings come from `active_listing` alone, so they go live
         // as soon as they are rebuilt — before the (potentially much slower)
         // sale-history load. Rebuild on every boot, including when a snapshot
