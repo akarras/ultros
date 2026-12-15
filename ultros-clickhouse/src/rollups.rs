@@ -510,6 +510,12 @@ pub async fn refresh_listing_alive(ch: &ClickHouseClient) -> Result<u64, ClickHo
 }
 
 fn build_listing_alive_refresh_sql() -> String {
+    // Stream the identity replay in listing_events sort order. ClickHouse
+    // can finalize a board (item_id, hq, world_id) as soon as the prefix
+    // changes. A single tuple argMax also keeps the winning row together.
+    // The outer aggregate still has millions of boards and the prior stock
+    // rows to merge. Spill it at 1 GiB, leave headroom for merging, and
+    // bound read/insert buffers. These settings apply only to this replay.
     format!(
         r#"
         INSERT INTO listing_alive
@@ -530,12 +536,12 @@ fn build_listing_alive_refresh_sql() -> String {
                 world_id,
                 item_id,
                 hq,
-                last_kind != 'removed' AS is_alive,
-                last_quantity,
-                last_retainer_id,
-                last_reviewed_at,
-                toUInt32(greatest(0, toInt64(now()) - toInt64(last_reviewed_at))) AS age_secs,
-                last_price
+                latest.1 != 'removed' AS is_alive,
+                latest.2 AS last_quantity,
+                latest.3 AS last_retainer_id,
+                latest.4 AS last_reviewed_at,
+                toUInt32(greatest(0, toInt64(now()) - toInt64(latest.4))) AS age_secs,
+                latest.5 AS last_price
             FROM
             (
                 SELECT
@@ -543,11 +549,7 @@ fn build_listing_alive_refresh_sql() -> String {
                     item_id,
                     hq,
                     if(listing_id != '', listing_id, toString(pg_listing_id)) AS listing_key,
-                    argMax(kind, ord) AS last_kind,
-                    argMax(quantity, ord) AS last_quantity,
-                    argMax(retainer_id, ord) AS last_retainer_id,
-                    argMax(reviewed_at, ord) AS last_reviewed_at,
-                    argMax(price_per_unit, ord) AS last_price
+                    argMax((kind, quantity, retainer_id, reviewed_at, price_per_unit), ord) AS latest
                 FROM
                 (
                     SELECT
@@ -562,7 +564,7 @@ fn build_listing_alive_refresh_sql() -> String {
                         WHERE source = 'snapshot'
                     )
                 )
-                GROUP BY world_id, item_id, hq, listing_key
+                GROUP BY item_id, hq, world_id, listing_key
             )
             UNION ALL
             SELECT
@@ -579,6 +581,16 @@ fn build_listing_alive_refresh_sql() -> String {
             WHERE alive_count > 0
         )
         GROUP BY world_id, item_id, hq
+        SETTINGS
+            optimize_aggregation_in_order = 1,
+            aggregation_in_order_max_block_bytes = 4194304,
+            max_threads = 6,
+            max_insert_threads = 1,
+            max_block_size = 16384,
+            max_bytes_before_external_group_by = 1073741824,
+            aggregation_memory_efficient_merge_threads = 2,
+            min_insert_block_size_rows = 262144,
+            min_insert_block_size_bytes = 67108864
         "#
     )
 }
@@ -876,8 +888,14 @@ mod tests {
             )
         );
         assert!(sql.contains("(event_time, pg_listing_id, kind) AS ord"));
-        assert!(sql.contains("argMax(kind, ord) AS last_kind"));
-        assert!(sql.contains("last_kind != 'removed' AS is_alive"));
+        assert!(sql.contains(
+            "argMax((kind, quantity, retainer_id, reviewed_at, price_per_unit), ord) AS latest"
+        ));
+        assert!(sql.contains("latest.1 != 'removed' AS is_alive"));
+        assert!(sql.contains("GROUP BY item_id, hq, world_id, listing_key"));
+        assert!(sql.contains("optimize_aggregation_in_order = 1"));
+        assert!(sql.contains("max_bytes_before_external_group_by = 1073741824"));
+        assert!(!sql.contains("max_memory_usage"));
         assert!(sql.contains("quantileTDigestStateIf(0.5)(age_secs, is_alive) AS age_quantile"));
         // `-StateIf`, never `-IfState`: the latter's state type is
         // `quantileTDigestIf`, which the column would refuse.

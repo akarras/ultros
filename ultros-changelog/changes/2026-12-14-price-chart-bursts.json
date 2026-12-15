@@ -1,0 +1,6 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "More reliable price charts",
+  "blurb": "Price charts are less likely to fail when several items load at once."
+}
