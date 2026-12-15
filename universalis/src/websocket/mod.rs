@@ -10,7 +10,6 @@ use async_tungstenite::tungstenite::client::IntoClientRequest;
 use async_tungstenite::tungstenite::http::HeaderValue;
 use async_tungstenite::tungstenite::http::header::USER_AGENT;
 
-use bson::Document;
 use futures::future::Either;
 
 use futures::{Stream, StreamExt};
@@ -61,6 +60,19 @@ enum SocketTx {
 #[derive(Debug)]
 pub enum SocketRx {
     Event(Result<WSMessage, crate::Error>),
+    /// No frame from the next connection precedes this boundary.
+    Disconnected,
+}
+
+/// Decode and enqueue on the single socket reader. Spawning a task for each
+/// frame can reorder a remove/add pair and bypass the bounded channel when
+/// consumers fall behind. Decode failures occupy their own place in the FIFO.
+async fn forward_frame(
+    sender: &Sender<SocketRx>,
+    frame: &[u8],
+) -> Result<(), tokio::sync::mpsc::error::SendError<SocketRx>> {
+    let event = bson::deserialize_from_slice::<WSMessage>(frame).map_err(crate::Error::from);
+    sender.send(SocketRx::Event(event)).await
 }
 
 /// Websocket Client for Universalis's real time event API.
@@ -68,8 +80,7 @@ pub enum SocketRx {
 ///
 /// See the websocket example for an example on how to use.
 ///
-/// Internally, this worker will spawn a task that then uses channels to communicate with the external user,
-/// ensuring that the websocket is always read from.
+/// A bounded queue backpressures the reader when the consumer falls behind.
 ///
 pub struct WebsocketClient {
     socket_sender: Sender<SocketTx>,
@@ -182,10 +193,9 @@ impl WebsocketClient {
         tokio::spawn(async move {
             loop {
                 info!("Sending ping to keep the socket alive");
-                sender
-                    .send(SocketTx::Ping)
-                    .await
-                    .expect("Unable to push message to message queue");
+                if sender.send(SocketTx::Ping).await.is_err() {
+                    break;
+                }
                 tokio::time::sleep(PING_INTERVAL).await;
             }
         });
@@ -199,11 +209,13 @@ impl WebsocketClient {
             // silent, so the check below runs on a fixed cadence.
             let mut last_frame_at = Instant::now();
             loop {
+                if listing_sender.is_closed() {
+                    break;
+                }
                 if let Some(ws) = websocket {
                     if ws.is_terminated() {
                         websocket = None;
                         warn!("websocket terminated, restarting");
-                        continue;
                     } else if last_frame_at.elapsed() > liveness_timeout {
                         warn!(
                             silent_for_secs = last_frame_at.elapsed().as_secs(),
@@ -222,9 +234,13 @@ impl WebsocketClient {
                         // waiting on the vanished peer.
                         drop(ws);
                         websocket = None;
-                        continue;
                     } else {
                         websocket = Some(ws);
+                    }
+                    if websocket.is_none()
+                        && listing_sender.send(SocketRx::Disconnected).await.is_err()
+                    {
+                        break;
                     }
                 }
                 let websocket = if let Some(websocket) = &mut websocket {
@@ -315,18 +331,9 @@ impl WebsocketClient {
                                 );
                             }
                             Message::Binary(b) => {
-                                let sender = listing_sender.clone();
-                                tokio::spawn(async move {
-                                    let b = bson::deserialize_from_slice::<WSMessage>(b.as_ref()).map_err(|e| {
-                                    if let Ok(document) = bson::deserialize_from_slice::<Document>(b.as_ref()) {
-                                        error!("valid bson document but not valid struct {document:?}");
-                                    }
-                                    e.into()
-                                });
-                                    if let Err(e) = sender.send(SocketRx::Event(b)).await {
-                                        error!("Error sending websocket data {e:?}");
-                                    }
-                                });
+                                if forward_frame(&listing_sender, &b).await.is_err() {
+                                    break;
+                                }
                             }
                             Message::Ping(p) => {
                                 info!("responding to ping with payload: {p:?}");
@@ -388,5 +395,86 @@ impl Stream for WebsocketClient {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.listing_receiver.poll_recv(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ItemId;
+    use bson::doc;
+
+    #[test]
+    fn item_update_wire_format_and_subscription() {
+        let subscription = WebSocketSubscriptionUpdate::new(
+            SubscribeMode::Subscribe,
+            Channel::new(
+                EventChannel::ItemUpdate,
+                Some(WorldFilter::new(WorldId(99))),
+            ),
+        );
+        assert_eq!(
+            bson::serialize_to_document(&subscription).unwrap(),
+            doc! { "event": "subscribe", "channel": "item/update{world=99}" }
+        );
+
+        let base = doc! {
+            "event": "item/update", "world": 99, "item": 5355,
+            "lastUploadTime": 1_797_317_977_208_i64,
+        };
+        for fields in [
+            doc! { "listingsCount": 8, "unitsForSale": 67, "minPrice": 140,
+            "minPriceNQ": 140, "minPriceHQ": 0, "lastSaleTime": 1_797_268_465_i64 },
+            doc! { "listingsCount": 0, "unitsForSale": 0, "minPrice": 0,
+            "minPriceNQ": 0, "minPriceHQ": 0 },
+            doc! { "lastSaleTime": 1_797_268_465_i64 },
+            doc! {},
+        ] {
+            let mut document = base.clone();
+            document.extend(fields);
+            let bytes = bson::serialize_to_vec(&document).unwrap();
+            let message: WSMessage = bson::deserialize_from_slice(&bytes).unwrap();
+            assert_eq!(EventChannel::from(&message), EventChannel::ItemUpdate);
+            assert_eq!(WorldId::from(&message), WorldId(99));
+            assert_eq!(ItemId::from(&message), ItemId(5355));
+            assert_eq!(bson::serialize_to_document(&message).unwrap(), document);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_slot_queue_preserves_order_and_backpressures_even_on_bad_bson() {
+        let (tx, mut rx) = channel(1);
+        let frame = |event| {
+            bson::serialize_to_vec(&doc! {
+                "event": event, "item": 5355, "world": 99, "listings": [],
+                "lastUploadTime": 1_797_317_977_208_i64,
+            })
+            .unwrap()
+        };
+        let produce = async {
+            forward_frame(&tx, &frame("listings/remove")).await.unwrap();
+            forward_frame(&tx, &frame("item/update")).await.unwrap();
+            forward_frame(&tx, &[0]).await.unwrap();
+            forward_frame(&tx, &frame("listings/add")).await.unwrap();
+        };
+        tokio::pin!(produce);
+        for expected in [
+            Some(EventChannel::ListingsRemove),
+            Some(EventChannel::ItemUpdate),
+            None,
+        ] {
+            assert!(futures::poll!(&mut produce).is_pending());
+            let SocketRx::Event(event) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(event.as_ref().ok().map(EventChannel::from), expected);
+        }
+        produce.await;
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SocketRx::Event(Ok(WSMessage::ListingsAdd { .. })))
+        ));
+        drop(rx);
+        assert!(forward_frame(&tx, &frame("listings/add")).await.is_err());
     }
 }
