@@ -104,6 +104,19 @@ impl UltrosDb {
         item_id: ItemId,
         world_id: WorldId,
     ) -> Result<Vec<(SaleHistory, UnknownCharacter)>> {
+        self.update_sales_with_receipt(sales, item_id, world_id, None)
+            .await
+    }
+
+    /// Only the live websocket has an actual receipt timestamp. In particular
+    /// a catch-up insert must never be used as evidence of a matching removal.
+    pub async fn update_sales_with_receipt(
+        &self,
+        sales: Vec<SaleView>,
+        item_id: ItemId,
+        world_id: WorldId,
+        received_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Vec<(SaleHistory, UnknownCharacter)>> {
         let instant = Instant::now();
         // Resolve names before claiming a transaction connection. This avoids
         // waiting for a second pooled connection while holding the board lock.
@@ -113,6 +126,9 @@ impl UltrosDb {
         let recorded_sales = self
             .insert_unrecorded_sales(sales, item_id, world_id, buyers, &transaction)
             .await?;
+        if let Some(at) = received_at {
+            crate::native_market::receipts(&transaction, &recorded_sales, at).await?;
+        }
         // Only claim the item as ingested once the sales have actually landed.
         // `listing_last_updated` is the marker the catch-up service diffs against
         // Universalis' recently-updated feed, so bumping it ahead of a write that

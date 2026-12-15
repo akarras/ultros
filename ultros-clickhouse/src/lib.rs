@@ -13,6 +13,7 @@
 //! remains the hot path for snappy tools (Flip Finder, Vendor Resale, Recipe
 //! Analyzer, FC Crafting). CH backs the deeper trend/historical math.
 
+pub mod backend;
 pub mod backfill;
 pub mod floor_history;
 pub mod listing_history;
@@ -197,6 +198,8 @@ fn has_error_code(text: &str, code: u32) -> bool {
 #[derive(Clone)]
 pub struct ClickHouseClient {
     inner: Arc<Client>,
+    #[cfg(feature = "rehearsal")]
+    as_of: Option<u32>,
     snapshot_queue: Arc<listing_snapshots::Queue>,
 }
 
@@ -206,6 +209,8 @@ impl ClickHouseClient {
     pub fn from_client(client: Client) -> Self {
         Self {
             inner: Arc::new(client),
+            #[cfg(feature = "rehearsal")]
+            as_of: None,
             snapshot_queue: Arc::default(),
         }
     }
@@ -229,6 +234,31 @@ impl ClickHouseClient {
             .with_user(user)
             .with_password(password);
         Self::from_client(inner)
+    }
+
+    /// Freeze the SQL clock only on a dedicated, isolated comparison client.
+    /// This method is absent from normal server builds.
+    #[cfg(feature = "rehearsal")]
+    pub fn at_snapshot(mut self, at: u32) -> Self {
+        self.as_of = Some(at);
+        self
+    }
+
+    pub(crate) fn timed_query(&self, sql: &str) -> clickhouse::query::Query {
+        #[cfg(feature = "rehearsal")]
+        if let Some(at) = self.as_of {
+            // A restored source may already contain sales beyond the replay clock.
+            // Explicit half-open chart ranges and listing-window bounds stay untouched.
+            let mut frozen = sql.replace("now()", &format!("toDateTime({at}, 'UTC')"));
+            if sql.trim_start().starts_with("INSERT INTO") && sql.contains("FROM sales FINAL") {
+                frozen = frozen.replace(
+                    "WHERE sold_date ",
+                    &format!("WHERE sold_date <= toDateTime({at}, 'UTC') AND sold_date "),
+                );
+            }
+            return self.inner.query(&frozen);
+        }
+        self.inner.query(sql)
     }
 
     /// Access the underlying `clickhouse::Client`. Use for queries/inserts that

@@ -52,6 +52,10 @@ impl WorldKpi5MinRing {
             .entry(sale.world_id)
             .or_insert_with(|| Box::new([KpiBucket::default(); KPI_SLOTS]));
         let cell = &mut ring[slot];
+        if cell.bucket_start_unix > bucket_start {
+            // Backlog delivery can arrive more than one rotation late.
+            return;
+        }
         if cell.bucket_start_unix != bucket_start {
             *cell = KpiBucket {
                 bucket_start_unix: bucket_start,

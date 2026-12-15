@@ -16,6 +16,8 @@ pub mod listings;
 pub mod lists;
 pub mod lossy_names;
 pub mod market_sweep;
+pub mod native_market;
+pub mod native_outbox;
 pub mod notification_outbox;
 pub mod plugin;
 pub mod pool_timeout;

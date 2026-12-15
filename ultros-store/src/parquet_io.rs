@@ -10,7 +10,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::fs::{self, File};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 
 use arrow_array::{Int32Array, RecordBatch, UInt8Array, UInt16Array, UInt32Array};
 use arrow_schema::{DataType, Field, Schema};
@@ -72,48 +72,130 @@ pub fn undercut_parquet_schema() -> Arc<Schema> {
 /// matching 65,536-row group while preserving high ZSTD compression.
 pub const DEFAULT_DATA_PAGE_ROWS: usize = 1_024;
 
-/// Keep only the newest metadata per file path. The daily file is replaced
-/// every flush, so retaining all earlier lengths grows without bound.
-#[derive(Default)]
+/// Keep one generation per file and cap the *decoded* metadata, including
+/// all page indexes. Large closed years use row-group statistics only. Reading
+/// all eight column indexes on the first zoomed query costs more than decoding
+/// its few 65k-row candidate groups.
+const INDEX_FILE_LIMIT: u64 = 128 * 1024 * 1024;
+const META_BUDGET: usize = 128 * 1024 * 1024;
+
 pub struct ParquetMetaCache {
-    entries: RwLock<HashMap<PathBuf, CachedMetadata>>,
+    entries: Mutex<MetadataEntries>,
+    budget: usize,
+}
+
+impl Default for ParquetMetaCache {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
+            budget: META_BUDGET,
+        }
+    }
+}
+
+#[derive(Default)]
+struct MetadataEntries {
+    files: HashMap<PathBuf, CachedMetadata>,
+    bytes: usize,
 }
 
 struct CachedMetadata {
     len: u64,
     modified: std::time::SystemTime,
+    used: std::time::Instant,
+    bytes: usize,
     reader: ArrowReaderMetadata,
 }
 
+impl MetadataEntries {
+    fn remove(&mut self, path: &Path) {
+        if let Some(old) = self.files.remove(path) {
+            self.bytes -= old.bytes;
+        }
+    }
+}
+
 impl ParquetMetaCache {
+    pub(crate) fn forget(&self, path: &Path) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(path);
+    }
+
     pub fn load(&self, path: &Path, file: &File) -> Result<ArrowReaderMetadata, StoreError> {
         let metadata = file.metadata()?;
         let len = metadata.len();
         let modified = metadata.modified()?;
-        if let Some(cached) = self
-            .entries
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(path)
-            && (cached.len, cached.modified) == (len, modified)
         {
-            return Ok(cached.reader.clone());
+            let mut cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.files.get_mut(path)
+                && (entry.len, entry.modified) == (len, modified)
+            {
+                entry.used = std::time::Instant::now();
+                return Ok(entry.reader.clone());
+            }
         }
-        let opts = ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Optional);
+        // No lock held during I/O. Live writers explicitly invalidate the
+        // replaced path under the WAL fence even on coarse-mtime filesystems.
+        let opts = if len <= INDEX_FILE_LIMIT {
+            ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Optional)
+        } else {
+            ArrowReaderOptions::new()
+        };
         let reader = ArrowReaderMetadata::load(file, opts)?;
-        self.entries
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
+        let bytes = reader.metadata().memory_size() + std::mem::size_of::<CachedMetadata>();
+        if bytes <= self.budget {
+            let mut cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            cache.remove(path);
+            while cache.bytes > self.budget - bytes {
+                let Some(oldest) = cache
+                    .files
+                    .iter()
+                    .min_by_key(|(_, v)| v.used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                cache.remove(&oldest);
+            }
+            cache.bytes += bytes;
+            cache.files.insert(
                 path.to_path_buf(),
                 CachedMetadata {
                     len,
                     modified,
                     reader: reader.clone(),
+                    bytes,
+                    used: std::time::Instant::now(),
                 },
             );
+        }
         Ok(reader)
     }
+}
+
+/// A footer-only read, once per partition generation. Labels are not
+/// evidence of coverage (older/manual files can span several UTC days).
+/// If any group lacks usable statistics, include the file conservatively.
+pub(crate) fn sale_time_bounds(path: &Path) -> Result<(u32, u32), StoreError> {
+    let file = File::open(path)?;
+    let reader = ArrowReaderMetadata::load(&file, ArrowReaderOptions::new())?;
+    let mut bounds = (u32::MAX, 0u32);
+    for rg in reader.metadata().row_groups() {
+        let Some(Statistics::Int32(s)) = rg.columns().get(3).and_then(|c| c.statistics()) else {
+            return Ok((0, u32::MAX));
+        };
+        let (Some(&lo), Some(&hi)) = (s.min_opt(), s.max_opt()) else {
+            return Ok((0, u32::MAX));
+        };
+        if lo < 0 || hi < lo {
+            return Ok((0, u32::MAX));
+        }
+        bounds.0 = bounds.0.min(lo as u32);
+        bounds.1 = bounds.1.max(hi as u32);
+    }
+    Ok(bounds)
 }
 
 fn writer_props(zstd_level: i32, row_group_rows: usize) -> Result<WriterProperties, StoreError> {
@@ -356,14 +438,14 @@ fn build_item_page_selection(
 
 fn find_matching_sale_row_groups(
     meta: &parquet::file::metadata::ParquetMetaData,
-    item_id: i32,
+    item_id: Option<i32>,
     from_ts: u32,
     to_ts: u32,
 ) -> Vec<usize> {
     let mut matching_rgs = Vec::new();
     for (rg_idx, rg) in meta.row_groups().iter().enumerate() {
-        let item_matches = match rg.column(0).statistics() {
-            Some(Statistics::Int32(s)) => {
+        let item_matches = match (item_id, rg.column(0).statistics()) {
+            (Some(item_id), Some(Statistics::Int32(s))) => {
                 s.min_opt().is_none_or(|&min| item_id >= min)
                     && s.max_opt().is_none_or(|&max| item_id <= max)
             }
@@ -408,7 +490,7 @@ pub fn query_sales_parquet_cached(
         )?,
     };
     let meta = reader_meta.metadata();
-    let matching_rgs = find_matching_sale_row_groups(meta, item_id, from_ts, to_ts);
+    let matching_rgs = find_matching_sale_row_groups(meta, Some(item_id), from_ts, to_ts);
     if matching_rgs.is_empty() {
         return Ok(());
     }
@@ -524,7 +606,7 @@ pub fn query_sales_prices_parquet_cached(
         )?,
     };
     let meta = reader_meta.metadata();
-    let matching_rgs = find_matching_sale_row_groups(meta, item_id, from_ts, to_ts);
+    let matching_rgs = find_matching_sale_row_groups(meta, Some(item_id), from_ts, to_ts);
     if matching_rgs.is_empty() {
         return Ok(());
     }
@@ -810,7 +892,7 @@ struct SaleParquetCursor {
 }
 
 impl SaleParquetCursor {
-    fn open(path: &Path, from_ts: u32, to_ts: u32) -> Result<Self, StoreError> {
+    fn open(path: &Path, from_ts: u32, to_ts: u32) -> Result<Option<Self>, StoreError> {
         let file = File::open(path)?;
         let builder = ParquetRecordBatchReaderBuilder::try_new(file)?.with_batch_size(8192);
         if builder.schema().fields() != sale_parquet_schema().fields() {
@@ -819,7 +901,14 @@ impl SaleParquetCursor {
                 path.display()
             )));
         }
-        let reader = builder.build()?;
+        // Window refreshes receive the full archive list. Read only footers
+        // for cold years and release their file handles before the merge.
+        // Files may contain late sales, so never infer coverage from filenames.
+        let groups = find_matching_sale_row_groups(builder.metadata(), None, from_ts, to_ts);
+        if groups.is_empty() {
+            return Ok(None);
+        }
+        let reader = builder.with_row_groups(groups).build()?;
         let mut cursor = Self {
             reader,
             buf: Vec::with_capacity(8192),
@@ -828,7 +917,7 @@ impl SaleParquetCursor {
             to_ts,
         };
         cursor.refill()?;
-        Ok(cursor)
+        Ok((!cursor.buf.is_empty()).then_some(cursor))
     }
 
     fn refill(&mut self) -> Result<(), StoreError> {
@@ -968,7 +1057,8 @@ impl PartialOrd for HeapItem {
 pub struct KWaySaleMerge {
     sources: Vec<MergeSource>,
     heap: BinaryHeap<Reverse<HeapItem>>,
-    last_emitted_key: Option<(u32, u16, u32, i32)>,
+    last_emitted: Option<SaleRecord>,
+    reject_conflicts: bool,
 }
 
 impl KWaySaleMerge {
@@ -980,9 +1070,9 @@ impl KWaySaleMerge {
     ) -> Result<Self, StoreError> {
         let mut sources = Vec::with_capacity(parquet_paths.len() + 1);
         for p in parquet_paths {
-            sources.push(MergeSource::Parquet(SaleParquetCursor::open(
-                p, from_ts, to_ts,
-            )?));
+            if let Some(cursor) = SaleParquetCursor::open(p, from_ts, to_ts)? {
+                sources.push(MergeSource::Parquet(cursor));
+            }
         }
         wal_records.retain(|r| r.sold_date >= from_ts && r.sold_date < to_ts);
         if !wal_records.is_empty() {
@@ -1005,8 +1095,14 @@ impl KWaySaleMerge {
         Ok(Self {
             sources,
             heap,
-            last_emitted_key: None,
+            last_emitted: None,
+            reject_conflicts: false,
         })
+    }
+
+    pub(crate) fn reject_conflicts(mut self) -> Self {
+        self.reject_conflicts = true;
+        self
     }
 
     pub fn next_record(&mut self) -> Result<Option<SaleRecord>, StoreError> {
@@ -1018,10 +1114,18 @@ impl KWaySaleMerge {
                     record: next_rec,
                 }));
             }
-            if self.last_emitted_key == Some(top.key) {
+            if let Some(last) = self.last_emitted
+                && last.sort_key() == top.key
+            {
+                if self.reject_conflicts && last != top.record {
+                    return Err(StoreError::CorruptTable(format!(
+                        "conflicting sale {:?}",
+                        top.key
+                    )));
+                }
                 continue;
             }
-            self.last_emitted_key = Some(top.key);
+            self.last_emitted = Some(top.record);
             return Ok(Some(top.record));
         }
         Ok(None)
@@ -1042,6 +1146,63 @@ mod tests {
             buying_character_id: 7,
             pg_id,
         }
+    }
+
+    #[test]
+    fn metadata_cache_evicts_lru_and_refuses_oversized_entries() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("one.parquet");
+        let other = dir.path().join("two.parquet");
+        let third = dir.path().join("three.parquet");
+        write_sales_parquet(&path, &mut [sale(1, false, 40, 10, 1, 300)], 1)?;
+        fs::copy(&path, &other)?;
+        fs::copy(&path, &third)?;
+        let mut cache = ParquetMetaCache::default();
+        cache.load(&path, &File::open(&path)?)?;
+        let bytes = cache.entries.lock().unwrap().bytes;
+        assert!(bytes > 0);
+        cache.budget = 2 * bytes;
+        for p in [&other, &path, &third] {
+            cache.load(p, &File::open(p)?)?;
+        }
+        {
+            let c = cache.entries.lock().unwrap();
+            assert!(c.bytes <= cache.budget);
+            assert!(c.files.contains_key(&path) && c.files.contains_key(&third));
+            assert!(!c.files.contains_key(&other));
+        }
+        cache.forget(&path);
+        cache.forget(&third);
+        cache.budget = 1;
+        let reader = cache.load(&other, &File::open(&other)?)?;
+        assert_eq!(reader.metadata().num_row_groups(), 1);
+        assert_eq!(cache.entries.lock().unwrap().bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn window_merges_skip_cold_years_and_keep_late_sales_at_the_lower_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let cold = dir.path().join("sales-2023.parquet");
+        let mixed = dir.path().join("sales-2024.parquet");
+        let rows = [
+            sale(1, false, 40, 10, 1, 300),
+            sale(1, false, 40, 19, 2, 300),
+            sale(2, true, 63, 20, -1, 700),
+            sale(2, true, 63, 30, 3, 700),
+            sale(3, false, 40, 31, 4, 600),
+        ];
+        write_presorted_sales_parquet(&cold, &rows[..2], 1, 2).unwrap();
+        write_presorted_sales_parquet(&mixed, &rows, 1, 2).unwrap();
+        assert!(SaleParquetCursor::open(&cold, 20, 30).unwrap().is_none());
+        let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(&mixed).unwrap()).unwrap();
+        assert_eq!(
+            find_matching_sale_row_groups(reader.metadata(), None, 20, 30),
+            [1]
+        );
+        let mut merge = KWaySaleMerge::open(&[cold, mixed], vec![rows[2]], 20, 30).unwrap();
+        assert_eq!(merge.next_record().unwrap(), Some(rows[2]));
+        assert_eq!(merge.next_record().unwrap(), None);
     }
 
     #[test]

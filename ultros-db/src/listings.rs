@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 use tracing::instrument;
-use ultros_api_types::{ActiveListing, retainer::Retainer};
+use ultros_api_types::{ActiveListing, market_event::ListingSource, retainer::Retainer};
 use universalis::{ItemId, ListingView, WorldId};
 
 use crate::{
@@ -686,6 +686,7 @@ impl UltrosDb {
             .all(&transaction)
             .await?;
 
+        let before = crate::native_market::BoardPrices::capture(&existing_items);
         let to_add = listings_to_upsert(listings, existing_items);
         let written = self
             .write_listing_batch(to_add, item_id, world_id, &retainers, &transaction)
@@ -711,6 +712,8 @@ impl UltrosDb {
             })
             .collect();
 
+        crate::native_market::listings(&transaction, &changes, ListingSource::Websocket, before)
+            .await?;
         // Stamp the catch-up marker even when every listing in the payload was one
         // we already held: the event still reflects a real Universalis upload at
         // this moment, so our board is as current as the stream can make it. The
@@ -743,6 +746,7 @@ impl UltrosDb {
             .find_also_related(retainer::Entity)
             .all(&transaction)
             .await?;
+        let before = crate::native_market::BoardPrices::capture(&listings);
         let db_listings: Vec<(active_listing::Model, retainer::Model)> = listings
             .into_iter()
             .flat_map(|(listing, retainer)| retainer.map(|r| (listing, r)))
@@ -776,13 +780,15 @@ impl UltrosDb {
         // not record "this item was ingested" — if a concurrent update_listings
         // failed, an unconditional stamp would hide the gap from catch-up forever
         // (the PR #986 bug class).
-        self.commit_listing_board(transaction, world_id, item_id, true)
-            .await?;
         let observed_at = chrono::Utc::now();
-        let changes = items
+        let changes: Vec<_> = items
             .iter()
             .map(|row| ListingChange::removed(row.clone(), observed_at))
             .collect();
+        crate::native_market::listings(&transaction, &changes, ListingSource::Websocket, before)
+            .await?;
+        self.commit_listing_board(transaction, world_id, item_id, true)
+            .await?;
         let removed = items
             .into_iter()
             .flat_map(|i| retainers.get(&i.retainer_id).map(|r| (i.into(), r.clone())))
@@ -950,6 +956,22 @@ impl UltrosDb {
         world_id: WorldId,
         version: BoardVersion,
     ) -> Result<ListingWrite> {
+        self.update_listings_from(listings, item_id, world_id, version, ListingSource::Catchup)
+            .await
+    }
+
+    pub async fn update_listings_from(
+        &self,
+        listings: Vec<ListingView>,
+        item_id: ItemId,
+        world_id: WorldId,
+        version: BoardVersion,
+        source: ListingSource,
+    ) -> Result<ListingWrite> {
+        anyhow::ensure!(
+            matches!(source, ListingSource::Catchup | ListingSource::Manual),
+            "invalid full-board source"
+        );
         let _budget = self.ingest_budget.acquire().await?;
         use active_listing::*;
         let instant = Instant::now();
@@ -969,6 +991,7 @@ impl UltrosDb {
             .find_also_related(retainer::Entity)
             .all(&transaction)
             .await?;
+        let before = crate::native_market::BoardPrices::capture(&existing_items);
         let BoardDiff { added, mut removed } = diff_board_with_identity(listings, existing_items);
         let written = self
             .write_listing_batch(added, item_id, world_id, &retainers, &transaction)
@@ -1023,6 +1046,7 @@ impl UltrosDb {
                 ],
             ))
             .await?;
+        crate::native_market::listings(&transaction, &changes, source, before).await?;
         // Publish board state, review evidence, and the catch-up marker together.
         self.commit_listing_board(transaction, world_id, item_id, true)
             .await?;
@@ -1102,6 +1126,20 @@ impl UltrosDb {
         Ok(active_listing::Entity::find().stream(&self.db).await?)
     }
 
+    /// Only the numeric inputs to the native aggregate. In particular do not
+    /// transfer listing identity, creator or materia JSON for every board row.
+    pub async fn stream_listing_observations(
+        &self,
+    ) -> Result<impl Stream<Item = Result<ListingObservation, DbErr>> + '_, DbErr> {
+        ListingObservation::find_by_statement(Statement::from_string(
+            DbBackend::Postgres,
+            r#"SELECT item_id, hq, world_id, retainer_id, price_per_unit, quantity, "timestamp"
+               FROM active_listing"#,
+        ))
+        .stream(&self.db)
+        .await
+    }
+
     pub async fn cheapest_listings(
         &self,
     ) -> Result<impl Stream<Item = Result<ListingSummary, DbErr>> + '_, DbErr> {
@@ -1115,6 +1153,17 @@ impl UltrosDb {
         .stream(&self.db)
         .await
     }
+}
+
+#[derive(Debug, FromQueryResult)]
+pub struct ListingObservation {
+    pub item_id: i32,
+    pub hq: bool,
+    pub world_id: i32,
+    pub retainer_id: i32,
+    pub price_per_unit: i32,
+    pub quantity: i32,
+    pub timestamp: chrono::NaiveDateTime,
 }
 
 #[derive(Debug, FromQueryResult)]

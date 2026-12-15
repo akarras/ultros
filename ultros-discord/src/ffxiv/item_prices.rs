@@ -127,14 +127,8 @@ async fn history(
         .world_helper
         .lookup_world_by_name(&world)
         .ok_or(anyhow!("Unable to find world"))?;
-    let png = (data.price_history_renderer)(
-        &data.ch_client,
-        &data.world_cache,
-        &data.world_helper,
-        item_en,
-        &world,
-    )
-    .await?;
+    let png = (data.price_history_renderer)(&data.world_cache, &data.world_helper, item_en, &world)
+        .await?;
     let attachment = CreateAttachment::bytes(png, "chart.png");
     ctx.send(
         poise::CreateReply::default()

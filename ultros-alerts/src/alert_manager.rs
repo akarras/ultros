@@ -8,7 +8,7 @@ use ultros_api_types::{
     websocket::{ListEventData, ListingEventData, SaleEventData},
     world_helper::WorldHelper,
 };
-use ultros_clickhouse::ClickHouseClient;
+use ultros_clickhouse::backend::MarketReads;
 use ultros_db::{
     UltrosDb,
     entity::{alert, alert_retainer_undercut},
@@ -19,7 +19,7 @@ use crate::event::{EventBus, EventProducer, EventType, NotificationEvent};
 
 use super::list_update_alert_tracker::ListUpdateAlertListener;
 use super::market_trigger_tracker::{MarketTriggerListener, MarketTriggerServices};
-use super::median_cache::{ClickHouseBaselineSource, MedianCache};
+use super::median_cache::{AnalyticsBaselineSource, MedianCache};
 use super::price_alert_tracker::{PriceAlertListener, PriceAlertServices};
 use super::sold_alert::RetainerSaleListener;
 use super::undercut_alert::{RetainerAlertListener, RetainerAlertServices, RetainerAlertTx};
@@ -34,7 +34,7 @@ pub struct AlertManagerServices {
     pub world_helper: Arc<WorldHelper>,
     pub notifications: EventProducer<NotificationEvent>,
     /// Source of the 30-day medians below-median alerts compare against.
-    pub ch_client: ClickHouseClient,
+    pub analytics: Arc<dyn MarketReads>,
     /// Fires when the Postgres `LISTEN/NOTIFY` bridge reconnects so the manager
     /// reconciles its retainer undercut listeners against Postgres.
     pub wakeup_resync: tokio::sync::broadcast::Receiver<()>,
@@ -80,7 +80,7 @@ impl AlertManager {
             world_cache,
             world_helper,
             notifications,
-            ch_client,
+            analytics,
             mut wakeup_resync,
         } = services;
         // start all alerts we know about from the db, then use the alert busses to monitor for new alerts being spawned
@@ -114,10 +114,18 @@ impl AlertManager {
             }
             Err(e) => error!("Error creating all alerts {e:?}"),
         }
-        let medians = Arc::new(MedianCache::new(Arc::new(ClickHouseBaselineSource::new(
-            ch_client,
+        let comparison = analytics.alert_comparison();
+        let mut medians = MedianCache::new(Arc::new(AnalyticsBaselineSource::new(
+            analytics,
             world_helper.clone(),
-        ))));
+        )));
+        if let Some((reader, rate)) = comparison {
+            medians.enable_comparison(
+                Arc::new(AnalyticsBaselineSource::new(reader, world_helper.clone())),
+                rate,
+            );
+        }
+        let medians = Arc::new(medians);
         match MarketTriggerListener::start(
             ultros_db.clone(),
             listings.resubscribe(),

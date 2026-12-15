@@ -511,16 +511,30 @@ async fn handle_added(ctx: &Ctx, added: &ListingEventData) {
         if let Some(rules) = guard.median_by_item.get_mut(&added.item_id) {
             for r in rules.iter_mut() {
                 let key = (r.rule.item_id, r.rule.world_selector);
-                let Some(baselines) = ctx.services.medians.get(&key, now) else {
+                let Some((baselines, candidate)) = ctx.services.medians.pair(&key, now) else {
                     continue;
                 };
                 // One fire per event: report the cheapest matching listing.
-                let best = added
-                    .listings
-                    .iter()
-                    .map(|(l, _)| l)
-                    .filter(|l| below_median_matches(&r.rule, l, &baselines, worlds, now))
-                    .min_by_key(|l| l.price_per_unit);
+                let choose = |values: &QualityBaselines| {
+                    added
+                        .listings
+                        .iter()
+                        .map(|(l, _)| l)
+                        .filter(|l| below_median_matches(&r.rule, l, values, worlds, now))
+                        .min_by_key(|l| l.price_per_unit)
+                };
+                let best = choose(&baselines);
+                if let Some(candidate) = candidate {
+                    let decision = match (best, choose(&candidate)) {
+                        (None, None) => "both_silent",
+                        (Some(_), None) => "primary_only",
+                        (None, Some(_)) => "native_only",
+                        (Some(a), Some(b)) if a.id != b.id => "different_listing",
+                        (Some(_), Some(_)) => "both_fire",
+                    };
+                    metrics::counter!("ultros_analytics_shadow_alerts_total","status"=>decision)
+                        .increment(1);
+                }
                 if let Some(listing) = best {
                     median_fires.push(MedianFire {
                         alert_id: r.alert_id,

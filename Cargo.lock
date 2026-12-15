@@ -10804,6 +10804,7 @@ dependencies = [
  "chrono",
  "futures",
  "http 0.2.12",
+ "metrics",
  "openssl",
  "poise",
  "reqwest 0.12.28",
@@ -11093,7 +11094,6 @@ dependencies = [
  "ultros-analyzer",
  "ultros-api-types",
  "ultros-character",
- "ultros-clickhouse",
  "ultros-db",
  "ultros-group-sync",
  "ultros-ingest",
@@ -11295,6 +11295,7 @@ dependencies = [
  "arrow-schema",
  "chrono",
  "crc32fast",
+ "lru",
  "memmap2",
  "parquet",
  "serde",
@@ -11304,6 +11305,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "ultros-api-types",
+ "zstd",
 ]
 
 [[package]]
