@@ -281,12 +281,15 @@ pub fn compute_quality(
     (score, band, suspicion)
 }
 
-/// Reduce each sorted group once. Keep the scratch allocations for the next group.
+/// Emit raw world stats with their sorted prices before reusing the scratch
+/// space for the clean item window. The final flag marks the last world for
+/// this (item, quality), when all of its scope medians can be finalized.
 pub(crate) fn window_groups(
     mut merge: KWaySaleMerge,
     vendor_prices: &HashMap<i32, u32>,
     exclusive_item_cutoff: Option<u32>,
-) -> impl Iterator<Item = Result<(Option<ItemStatsRecord>, SaleStatsRecord), StoreError>> {
+    mut on_world: impl FnMut(SaleStatsRecord, &[u32], bool) -> Result<(), StoreError>,
+) -> impl Iterator<Item = Result<ItemStatsRecord, StoreError>> {
     let mut buf = Vec::with_capacity(256);
     let mut scratch = GroupScratch::default();
     let mut pending = None;
@@ -318,6 +321,10 @@ pub(crate) fn window_groups(
             .unwrap_or(0);
         let (mut item, sale) =
             reduce_group(first.item_key, first.world_id, &buf, vendor, &mut scratch);
+        let last = pending.is_none_or(|row| row.item_key != first.item_key);
+        if let Err(error) = on_world(sale, &scratch.raw_prices, last) {
+            return Some(Err(error));
+        }
         // sale_stats_window uses >=, while item_stats_window excludes
         // the exact lower second. Only split a group at that boundary.
         if Some(first.sold_date) == exclusive_item_cutoff {
@@ -335,8 +342,9 @@ pub(crate) fn window_groups(
                 })
                 .flatten();
         }
-        Some(Ok((item, sale)))
+        Some(Ok(item))
     })
+    .filter_map(Result::transpose)
 }
 
 impl From<ItemStatsRecord> for QualityScoreRecord {
@@ -359,15 +367,16 @@ pub fn compute_window_rollup(
     let mut item_stats = Vec::new();
     let mut sale_stats = Vec::new();
     let mut quality_scores = Vec::<QualityScoreRecord>::new();
-    for group in window_groups(merge, vendor_prices, None) {
-        let (item, sale) = group?;
-        if let Some(row) = item {
-            item_stats.push(row);
-            if include_quality_table {
-                quality_scores.push(row.into());
-            }
-        }
+    let groups = window_groups(merge, vendor_prices, None, |sale, _, _| {
         sale_stats.push(sale);
+        Ok(())
+    });
+    for item in groups {
+        let row = item?;
+        item_stats.push(row);
+        if include_quality_table {
+            quality_scores.push(row.into());
+        }
     }
 
     // `item_stats` is already in exact `(item_key, world_id)` sorted order from
@@ -433,9 +442,46 @@ pub fn compute_daily_bars(
     })
 }
 
+/// Additive fields and confidence selection are the same for a materialized
+/// scope and an ad hoc merge. The caller chooses how to compute the median
+/// based on whether it still has the original observations.
+pub(crate) struct WorldTotals {
+    pub row: SaleStatsRecord,
+    largest_sample: u32,
+}
+
+impl WorldTotals {
+    pub fn new(world_id: u16) -> Self {
+        Self {
+            row: SaleStatsRecord {
+                world_id,
+                min_price: u32::MAX,
+                ..Default::default()
+            },
+            largest_sample: 0,
+        }
+    }
+
+    pub fn add(&mut self, world: &SaleStatsRecord) {
+        let row = &mut self.row;
+        row.item_key = world.item_key;
+        row.min_price = row.min_price.min(world.min_price);
+        row.price_sum = row.price_sum.saturating_add(world.price_sum);
+        row.sale_count = row.sale_count.saturating_add(world.sale_count);
+        row.last_sold_unix = row.last_sold_unix.max(world.last_sold_unix);
+        row.units_sold = row.units_sold.saturating_add(world.units_sold);
+        row.gil_volume = row.gil_volume.saturating_add(world.gil_volume);
+        if world.sale_count > self.largest_sample {
+            self.largest_sample = world.sale_count;
+            row.confidence_band = world.confidence_band;
+            row.quality_score = world.quality_score;
+        }
+    }
+}
+
 /// Build [`SaleStatsRecord`] directly for a multi-world scope (Datacenter or
-/// Region) by merging sorted per-world [`SaleStatsRecord`] slices without
-/// HashMap allocation.
+/// Region) by merging sorted per-world [`SaleStatsRecord`] slices. Medians
+/// from multiple worlds are estimates because the original prices are gone.
 pub fn merge_sale_stats_across_worlds(
     scope_world_id: u16,
     per_world_slices: &[&[SaleStatsRecord]],
@@ -464,34 +510,16 @@ pub fn merge_sale_stats_across_worlds(
         if min_key == u32::MAX {
             break;
         }
-        let mut min_price = u32::MAX;
+        let mut totals = WorldTotals::new(scope_world_id);
         let mut single_median = 0u32;
-        let mut price_sum = 0u64;
-        let mut sale_count = 0u32;
-        let mut last_sold_unix = 0u32;
-        let mut units_sold = 0u64;
-        let mut gil_volume = 0u64;
-        let mut best_samples = 0u32;
-        let mut best_band = ConfidenceCode::Unknown;
-        let mut best_q = 0u8;
         digests.clear();
 
         for c in &mut cursors {
             if c.2 == min_key {
                 let slice = per_world_slices[c.0];
                 let r = &slice[c.1];
-                min_price = min_price.min(r.min_price);
+                totals.add(r);
                 single_median = r.median_price;
-                price_sum = price_sum.saturating_add(r.price_sum);
-                sale_count = sale_count.saturating_add(r.sale_count);
-                last_sold_unix = last_sold_unix.max(r.last_sold_unix);
-                units_sold = units_sold.saturating_add(r.units_sold);
-                gil_volume = gil_volume.saturating_add(r.gil_volume);
-                if r.sale_count > best_samples {
-                    best_samples = r.sale_count;
-                    best_band = r.confidence_band;
-                    best_q = r.quality_score;
-                }
                 digests.push(r.digest);
                 c.1 += 1;
                 c.2 = if c.1 < slice.len() {
@@ -511,28 +539,16 @@ pub fn merge_sale_stats_across_worlds(
         } else {
             CompactDigest8::merge_into(digests.iter())
         };
-        out.push(SaleStatsRecord {
-            world_id: scope_world_id,
-            confidence_band: best_band,
-            quality_score: best_q,
-            item_key: PackedItemKey(min_key),
-            min_price,
-            median_price,
-            last_sold_unix,
-            sale_count,
-            price_sum,
-            units_sold,
-            gil_volume,
-            digest,
-        });
+        totals.row.median_price = median_price;
+        totals.row.digest = digest;
+        out.push(totals.row);
     }
     out
 }
 
-/// Materialize virtual Datacenter / Region scope slices (e.g. `scope_id =
-/// 10_000 + dc_id`, `20_000 + region_id`) directly into a world-sorted
-/// `sale_stats` vector so DC and Region bulk queries become a single contiguous
-/// `mmap` read (< 1 ms!).
+/// Append estimated scopes to an already reduced, world-sorted vector.
+/// Use `UltrosStore::refresh_window_rollup_with_scopes` to publish exact
+/// medians while the original prices are still available.
 pub fn append_materialized_scopes(sale_stats: &mut Vec<SaleStatsRecord>, scopes: &[(u16, &[u16])]) {
     if scopes.is_empty() || sale_stats.is_empty() {
         return;

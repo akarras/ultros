@@ -55,9 +55,10 @@ use ultros_store::{
 use ultros_store::records::{CompactDigest8, ListingAliveRecord, SaleRecord};
 
 /// Virtual scope ID offsets used when pre-materializing Datacenter and Region
-/// slices inside `ultros-store` `sale_stats` `.ustore` tables.
-pub(crate) const SCOPE_DC_OFFSET: u16 = 10_000;
-pub(crate) const SCOPE_REGION_OFFSET: u16 = 20_000;
+/// slices inside `ultros-store` `sale_stats` tables. The high bit distinguishes
+/// exact scopes from old digest-based slices until the first refresh.
+pub(crate) const SCOPE_DC_OFFSET: u16 = 0x8000 | 10_000;
+pub(crate) const SCOPE_REGION_OFFSET: u16 = 0x8000 | 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnalyticsMode {
@@ -268,16 +269,6 @@ impl AnalyticsBackend {
         }
     }
 
-    fn lookup_materialized_scope(&self, worlds_u16: &[u16]) -> Option<u16> {
-        if worlds_u16.len() <= 1 {
-            return None;
-        }
-        let mut sorted = worlds_u16.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        self.scope_index.get(&sorted).copied()
-    }
-
     // -------------------------------------------------------------------------
     // Core Query Surface
     // -------------------------------------------------------------------------
@@ -403,24 +394,22 @@ impl AnalyticsBackend {
         window_days: u16,
     ) -> Result<Vec<BulkSaleStatsRow>, ClickHouseError> {
         let store = self.require_window(window_days)?;
-        let worlds = Self::to_u16_worlds(world_ids);
-        // Prefer the pre-materialized DC/region slice when available.
-        let rows = if let Some(scope_id) = self.lookup_materialized_scope(&worlds) {
-            let scoped = store
-                .bulk_sale_stats(&[scope_id], window_days)
-                .map_err(Self::map_store_err)?;
-            if !scoped.is_empty() {
-                scoped
-            } else {
-                store
-                    .bulk_sale_stats(&worlds, window_days)
-                    .map_err(Self::map_store_err)?
-            }
-        } else {
-            store
-                .bulk_sale_stats(&worlds, window_days)
-                .map_err(Self::map_store_err)?
+        if world_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let worlds = observations::scope(world_ids)?;
+        // Only a single published slice has the original price ranks. An
+        // empty slice signals the normal temporary-unavailable path in the API.
+        let id = match worlds.as_slice() {
+            [world] => *world,
+            _ => *self
+                .scope_index
+                .get(&worlds)
+                .ok_or_else(|| observations::unavailable("unknown sale stats scope"))?,
         };
+        let rows = store
+            .bulk_sale_stats(&[id], window_days)
+            .map_err(Self::map_store_err)?;
         Ok(rows
             .into_iter()
             .map(|r| BulkSaleStatsRow {
@@ -1688,6 +1677,63 @@ mod tests {
             AnalyticsMode::from_env_value(Some("native")).unwrap(),
             AnalyticsMode::Native
         );
+    }
+
+    #[test]
+    fn native_sale_stats_wait_for_the_exact_scope_after_an_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UltrosStore::open(StoreConfig::new(dir.path())).unwrap();
+        let now = Utc::now().timestamp() as u32;
+        store.activate_sales(1).unwrap();
+        store.sales_progress(Some(i64::from(now)));
+        let sales: Vec<_> = (0..18)
+            .map(|i| SaleRecord {
+                pg_id: i + 1,
+                world_id: if i == 17 { 73 } else { 40 },
+                item_key: PackedItemKey::new(42, false),
+                quantity: 1,
+                price_per_item: if i < 9 { 10 } else { 1_000 },
+                sold_date: now - 60,
+                buying_character_id: i + 1,
+            })
+            .collect();
+        store.append_sales(&sales).unwrap();
+        let mut backend = AnalyticsBackend::stateless_web(ClickHouseClient::from_env());
+        backend.store = Some(store.clone());
+        let id = SCOPE_DC_OFFSET + 1;
+        backend.scope_index = Arc::new(HashMap::from([(vec![40, 73], id)]));
+        let publish = |scope| {
+            store
+                .refresh_window_rollup_with_scopes(
+                    30,
+                    SaleFiles::Live,
+                    &HashMap::new(),
+                    &[(scope, vec![40, 73])],
+                    now,
+                )
+                .unwrap()
+        };
+        publish(10_001);
+        assert!(
+            backend
+                .native_bulk_sale_stats(&[40, 73], 30)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            backend.native_bulk_sale_stats(&[40], 30).unwrap()[0].num_sold,
+            17
+        );
+        for worlds in [[40, 74], [40, -1]] {
+            assert!(matches!(
+                backend.native_bulk_sale_stats(&worlds, 30),
+                Err(ClickHouseError::SnapshotUnavailable(_))
+            ));
+        }
+        publish(id);
+        let rows = backend.native_bulk_sale_stats(&[73, 40, 73], 30).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].num_sold, rows[0].median_price), (18, 10));
     }
 
     #[tokio::test]

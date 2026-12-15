@@ -77,7 +77,11 @@ Export retained ClickHouse event history before it expires. The current PostgreS
 
 ## 4. Compare results and measure the VPS budget
 
-Use the same frozen inputs, as-of time, vendor data and world mappings for both backends. Shadow mode currently compares selected row counts inline. Add bounded sampling and compare values by stable key, with no customer identifiers in metric labels. Keep serving ClickHouse results while measuring shadow overhead.
+Use the same frozen inputs, as-of time, vendor data and world mappings for both backends. Keep serving ClickHouse results while measuring shadow overhead. Check the sampled comparisons by stable key, with no customer identifiers in metric labels.
+
+For `bulk_sale_stats`, let the worker refresh each window with the configured datacenters and regions before switching reads. Older scope IDs contain digest estimates and are ignored. Single-world rows remain usable while a missing combined scope gives a temporary unavailable response. A world-only import cannot seed these combined rows.
+
+Investigate median differences by sorting the raw unit prices for the same item, HQ flag and worlds at the same inclusive cutoff. Count each sale once, regardless of stack size. The native result is the observation at zero-based index `(count - 1) / 2` using integer division. Clean deep scans use a different filter and rank. ClickHouse merges t-digests for raw sales, so keep recording differences above the shadow tolerance of one gil or 1% of the ClickHouse value, whichever is larger. Verify zero and missing results separately and review the effect of any exceptions before cutover.
 
 - Require exact keys, counts, quantities, floor prices, OHLC values and bucket boundaries. Compare missing versus zero explicitly. Document acceptable quantile error per endpoint and measure changes to ranking, confidence and alerts.
 - Replay hot and cold traffic for worlds, datacenters and regions. Include charts, density, deep scans, listing windows and bot requests. Measure p50, p95, p99, errors and freshness against the same ClickHouse workload.

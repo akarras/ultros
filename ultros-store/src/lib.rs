@@ -46,11 +46,10 @@ use crate::parquet_io::{
     query_undercuts_parquet, write_sales_parquet_stream, write_undercut_parquet,
 };
 use crate::records::{
-    CompactDigest8, ConfidenceCode, DailyBarRecord, FloorChangeRecord, ItemStatsRecord,
-    ListingAliveRecord, PackedItemKey, QualityScoreRecord, SaleRecord, SaleStatsRecord,
-    UndercutRecord,
+    CompactDigest8, DailyBarRecord, FloorChangeRecord, ItemStatsRecord, ListingAliveRecord,
+    PackedItemKey, QualityScoreRecord, SaleRecord, SaleStatsRecord, UndercutRecord,
 };
-use crate::rollups::compute_daily_bars;
+use crate::rollups::{WorldTotals, compute_daily_bars};
 use crate::wal::{WalWriter, replay_wal};
 
 pub const SUPPORTED_WINDOWS: [u16; 4] = [1, 7, 30, 90];
@@ -553,8 +552,8 @@ impl UltrosStore {
         Ok(out)
     }
 
-    /// Contiguous world-slice `mmap` read (replaces ClickHouse `bulk_sale_stats`
-    /// — 70 ms p50 / 429 ms p95 / 1,390 ms p99 / 1.20 GiB RAM!).
+    /// A single world or materialized scope has its own median. An ad hoc
+    /// combination of world rows can only estimate it from their digests.
     pub fn bulk_sale_stats(
         &self,
         world_ids: &[u16],
@@ -599,33 +598,15 @@ impl UltrosStore {
             if min_key == u32::MAX {
                 break;
             }
-            let mut min_price = u32::MAX;
+            let mut totals = WorldTotals::new(0);
             let mut single_median = 0u32;
-            let mut price_sum = 0u64;
-            let mut sale_count = 0u32;
-            let mut last_sold_unix = 0u32;
-            let mut units_sold = 0u64;
-            let mut gil_volume = 0u64;
-            let mut best_samples = 0u32;
-            let mut best_band = ConfidenceCode::Unknown;
-            let mut best_q = 0u8;
             digests.clear();
 
             for c in &mut cursors {
                 if c.2 == min_key {
                     let r = table.get(c.0);
-                    min_price = min_price.min(r.min_price);
+                    totals.add(&r);
                     single_median = r.median_price;
-                    price_sum = price_sum.saturating_add(r.price_sum);
-                    sale_count = sale_count.saturating_add(r.sale_count);
-                    last_sold_unix = last_sold_unix.max(r.last_sold_unix);
-                    units_sold = units_sold.saturating_add(r.units_sold);
-                    gil_volume = gil_volume.saturating_add(r.gil_volume);
-                    if r.sale_count > best_samples {
-                        best_samples = r.sale_count;
-                        best_band = r.confidence_band;
-                        best_q = r.quality_score;
-                    }
                     digests.push(r.digest);
                     c.0 += 1;
                     c.2 = if c.0 < c.1 {
@@ -635,29 +616,14 @@ impl UltrosStore {
                     };
                 }
             }
-            let median_price = if digests.len() == 1 {
-                single_median
+            if digests.len() == 1 {
+                totals.row.median_price = single_median;
+                totals.row.digest = digests[0];
             } else {
-                CompactDigest8::merge_quantile_into(digests.iter(), 0.5, &mut pts_scratch)
-            };
-            out.push(SaleStatsRecord {
-                world_id: 0,
-                confidence_band: best_band,
-                quality_score: best_q,
-                item_key: PackedItemKey(min_key),
-                min_price,
-                median_price,
-                last_sold_unix,
-                sale_count,
-                price_sum,
-                units_sold,
-                gil_volume,
-                digest: if digests.len() == 1 {
-                    digests[0]
-                } else {
-                    CompactDigest8::default()
-                },
-            });
+                totals.row.median_price =
+                    CompactDigest8::merge_quantile_into(digests.iter(), 0.5, &mut pts_scratch);
+            }
+            out.push(totals.row);
         }
         Ok(out)
     }

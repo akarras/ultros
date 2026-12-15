@@ -1,11 +1,12 @@
 //! Build the item-first table in merge order. Transpose the other two tables
-//! using one temporary stream per world. Only one item's reduced rows and
-//! the I/O buffers need to be resident even for the 90-day window.
+//! using one temporary stream per world. Keep one item's prices at a time
+//! so overlapping datacenters and regions can share the same sorted runs.
 use super::*;
 use crate::records::FixedRecord;
-use crate::rollups::{append_materialized_scopes, window_groups};
+use crate::rollups::window_groups;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::marker::PhantomData;
+use std::ops::Range;
 
 struct Transpose<'a, T> {
     dir: &'a Path,
@@ -57,6 +58,86 @@ impl<'a, T: FixedRecord> Transpose<'a, T> {
     }
 }
 
+/// Select the lower middle price from nonempty, sorted world runs. Counting
+/// prices at or below a candidate avoids copying or re-sorting every sale
+/// for each scope. Both equal prices and even populations keep their rank.
+fn scope_median(runs: &[&[u32]]) -> u32 {
+    if let [run] = runs {
+        return run[(run.len() - 1) / 2];
+    }
+    let mut lo = u32::MAX;
+    let mut hi = 0;
+    let mut count = 0;
+    for run in runs {
+        lo = lo.min(run[0]);
+        hi = hi.max(run[run.len() - 1]);
+        count += run.len();
+    }
+    let rank = (count - 1) / 2;
+    while lo < hi {
+        let mid = lo.midpoint(hi);
+        let below: usize = runs
+            .iter()
+            .map(|run| run.partition_point(|&p| p <= mid))
+            .sum();
+        if below > rank {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+#[derive(Default)]
+struct ScopePrices {
+    prices: Vec<u32>,
+    worlds: HashMap<u16, (SaleStatsRecord, Range<usize>)>,
+}
+
+impl ScopePrices {
+    fn add(&mut self, row: SaleStatsRecord, sorted: &[u32]) {
+        let start = self.prices.len();
+        self.prices.extend_from_slice(sorted);
+        self.worlds
+            .insert(row.world_id, (row, start..self.prices.len()));
+    }
+
+    fn finish_item(
+        &mut self,
+        scopes: &[(u16, Vec<u16>)],
+        out: &mut Transpose<'_, SaleStatsRecord>,
+    ) -> Result<(), StoreError> {
+        let mut runs = Vec::new();
+        let mut digests = Vec::new();
+        for (id, members) in scopes {
+            runs.clear();
+            digests.clear();
+            let mut totals = WorldTotals::new(*id);
+            for world in members {
+                if let Some((row, range)) = self.worlds.get(world) {
+                    totals.add(row);
+                    runs.push(&self.prices[range.clone()]);
+                    digests.push(row.digest);
+                }
+            }
+            if runs.is_empty() {
+                continue;
+            }
+            totals.row.median_price = scope_median(&runs);
+            totals.row.digest = if digests.len() == 1 {
+                digests[0]
+            } else {
+                CompactDigest8::merge_into(&digests)
+            };
+            out.push(*id, &totals.row)?;
+        }
+        self.prices.clear();
+        self.worlds.clear();
+        Ok(())
+    }
+}
+
 impl UltrosStore {
     pub(crate) fn publish_window(
         &self,
@@ -70,43 +151,27 @@ impl UltrosStore {
         let sales = self.sale_stats_table(days)?;
         let mut by_world = Transpose::<SaleStatsRecord>::new(self.root_dir());
         let mut quality = Transpose::<QualityScoreRecord>::new(self.root_dir());
-        let refs: Vec<_> = scopes.iter().map(|(id, ws)| (*id, ws.as_slice())).collect();
-        let mut group = Vec::<SaleStatsRecord>::new();
-        let mut flush = |group: &mut Vec<SaleStatsRecord>| -> Result<(), StoreError> {
-            append_materialized_scopes(group, &refs);
-            for row in group.drain(..) {
-                by_world.push(row.world_id, &row)?;
+        let mut grouped = ScopePrices::default();
+        let cutoff = u32::try_from(computed - i64::from(days) * 86400).ok();
+        let source = window_groups(merge, vendor, cutoff, |sale, prices, last| {
+            by_world.push(sale.world_id, &sale)?;
+            if !scopes.is_empty() {
+                grouped.add(sale, prices);
+                if last {
+                    grouped.finish_item(scopes, &mut by_world)?;
+                }
             }
             Ok(())
-        };
-        let cutoff = u32::try_from(computed - i64::from(days) * 86400).ok();
-        let mut source = window_groups(merge, vendor, cutoff);
-        let rows = std::iter::from_fn(|| {
-            loop {
-                let Some(next) = source.next() else {
-                    return flush(&mut group).err().map(Err);
-                };
-                let (item, sale) = match next {
-                    Ok(pair) => pair,
-                    Err(e) => return Some(Err(e)),
-                };
-                if group.first().is_some_and(|r| r.item_key != sale.item_key)
-                    && let Err(e) = flush(&mut group)
-                {
-                    return Some(Err(e));
-                }
-                group.push(sale);
-                if let Some(item) = item {
-                    if days == 30
-                        && let Err(e) = quality.push(item.world_id, &item.into())
-                    {
-                        return Some(Err(e));
-                    }
-                    return Some(Ok(item));
-                }
+        });
+        let rows = source.map(|item| {
+            let item = item?;
+            if days == 30 {
+                quality.push(item.world_id, &item.into())?;
             }
+            Ok(item)
         });
         let item_count = items.publish_stream(rows, computed)?.len();
+        drop(grouped);
         let sale_count = sales.publish_stream(by_world.rows()?, computed)?.len();
         if days == 30 {
             self.quality_scores
@@ -119,6 +184,76 @@ impl UltrosStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rollups::append_materialized_scopes;
+
+    #[test]
+    fn scope_median_matches_sorted_rank_across_price_extremes() {
+        let runs: &[&[u32]] = &[
+            &[0, 0, 1, 5, 7, u32::MAX],
+            &[1, 5, 5, 5, 6],
+            &[u32::MAX - 1, u32::MAX],
+            &[u32::MAX],
+        ];
+        for start in 0..runs.len() {
+            for end in start + 1..=runs.len() {
+                let group = &runs[start..end];
+                let mut prices = group.concat();
+                prices.sort_unstable();
+                assert_eq!(scope_median(group), prices[(prices.len() - 1) / 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn scope_medians_use_individual_prices_before_filtering_or_compression()
+    -> Result<(), StoreError> {
+        let root = tempfile::tempdir()?;
+        let store = UltrosStore::open(StoreConfig::new(root.path()))?;
+        let mut rows = Vec::new();
+        let mut add = |world_id, price_per_item, hq, sold_date| {
+            rows.push(SaleRecord {
+                item_key: PackedItemKey::new(42, hq),
+                world_id,
+                price_per_item,
+                quantity: if price_per_item == 10 { 99 } else { 1 },
+                buying_character_id: 1,
+                pg_id: rows.len() as i32,
+                sold_date,
+            });
+        };
+        // The raw window includes the first second. A compressed bin can
+        // straddle the jump from 10 to 1000 and invent a price in between.
+        for i in 0..17 {
+            add(1, if i < 9 { 10 } else { 1000 }, false, 1000);
+        }
+        add(2, 1000, false, 1001);
+        add(3, 1000, false, 1001);
+        add(1, 4000, true, 1001);
+        add(2, 3000, true, 1001);
+        add(4, 1, false, 1001);
+        store.append_sales(&rows)?;
+        let scopes = [
+            (10001, vec![2, 1]),
+            (20001, vec![1, 2, 3]),
+            (10002, vec![3, 5]),
+        ];
+        store.refresh_window_rollup_with_scopes(
+            1,
+            SaleFiles::Live,
+            &HashMap::from([(42, 1)]),
+            &scopes,
+            87_400,
+        )?;
+        let dc = store.bulk_sale_stats(&[10001], 1)?;
+        assert_eq!((dc[0].sale_count, dc[0].median_price), (18, 10));
+        assert_eq!((dc[1].sale_count, dc[1].median_price), (2, 3000));
+        let region = store.bulk_sale_stats(&[20001], 1)?;
+        assert_eq!((region[0].sale_count, region[0].median_price), (19, 1000));
+        assert_eq!(region[1].median_price, 3000);
+        assert_eq!(store.bulk_sale_stats(&[10002], 1)?[0].median_price, 1000);
+        Ok(())
+    }
+
     #[test]
     fn sale_boundary_has_distinct_raw_and_clean_semantics() -> Result<(), StoreError> {
         let root = tempfile::tempdir()?;
@@ -180,6 +315,19 @@ mod tests {
                 &mut expected.sale_stats,
                 &[(10001, &[3, 1]), (20001, &[1, 2, 3])],
             );
+            // The reference merge has only compressed world rows. Rank the
+            // source prices independently for the two materialized medians.
+            for row in &mut expected.sale_stats {
+                if let Some((_, members)) = scopes.iter().find(|(id, _)| *id == row.world_id) {
+                    let mut prices: Vec<_> = rows
+                        .iter()
+                        .filter(|s| s.item_key == row.item_key && members.contains(&s.world_id))
+                        .map(|s| s.price_per_item)
+                        .collect();
+                    prices.sort_unstable();
+                    row.median_price = prices[(prices.len() - 1) / 2];
+                }
+            }
             let counts = store.refresh_window_rollup_with_scopes(
                 30,
                 SaleFiles::Live,
