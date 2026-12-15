@@ -12,6 +12,7 @@ pub mod item_stats;
 pub mod list;
 pub mod listing_stats;
 mod listings;
+pub mod market_event;
 pub mod market_heat;
 pub mod market_pulse;
 pub mod plugin;

@@ -144,6 +144,7 @@ leptos_meta = { workspace = true, features = ["ssr"] }
 any_spawner = { version = "0.3", features = ["tokio"] }
 
 [features]
+native-rehearsal = ["ultros-clickhouse/rehearsal"]
 profiling = ["dep:tikv-jemallocator", "dep:jemalloc_pprof"]
 jemalloc = ["dep:tikv-jemallocator"]
 # Exposes /test/login for E2E tests. Compile-time gated so prod binaries

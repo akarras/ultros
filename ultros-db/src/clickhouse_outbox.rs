@@ -112,7 +112,8 @@ fn build_enqueue_sql(chunk: &[(SaleHistory, UnknownCharacter)]) -> (String, Vec<
     let sql = format!(
         "INSERT INTO clickhouse_sale_outbox \
          (pg_id,sold_date,item_id,hq,world_id,price_per_item,quantity,buying_character_id,buyer_name) \
-         VALUES {tuples}"
+         SELECT * FROM (VALUES {tuples}) v \
+         WHERE NOT EXISTS (SELECT FROM native_sale_subscription WHERE NOT clickhouse_sales)"
     );
     (sql, values)
 }
@@ -128,6 +129,18 @@ fn build_ack_sql(chunk: &[i64]) -> (String, Vec<Value>) {
 }
 
 impl UltrosDb {
+    /// Includes quarantined entries. A retired drainer cannot recover them.
+    pub async fn has_clickhouse_backlog(&self) -> Result<bool> {
+        Ok(self
+            .db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT id FROM clickhouse_sale_outbox LIMIT 1",
+            ))
+            .await?
+            .is_some())
+    }
+
     /// Fetch up to `limit` oldest committed non-quarantined rows from
     /// `clickhouse_sale_outbox`.
     ///

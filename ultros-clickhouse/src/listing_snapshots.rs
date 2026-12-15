@@ -43,13 +43,13 @@ fn unavailable(reason: &str) -> ClickHouseError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    worlds: Vec<i32>,
-    days: u16,
+pub struct Key {
+    pub worlds: Vec<i32>,
+    pub days: u16,
 }
 
 impl Key {
-    fn new(worlds: &[i32], days: u16) -> Result<Self, ClickHouseError> {
+    pub fn new(worlds: &[i32], days: u16) -> Result<Self, ClickHouseError> {
         let mut worlds = worlds.to_vec();
         worlds.sort_unstable();
         worlds.dedup();
@@ -80,13 +80,13 @@ struct Job {
 /// Shared by clones of one app client. A single worker bounds expensive work;
 /// the finite queue prevents arbitrary cold keys creating detached tasks.
 #[derive(Default)]
-pub(crate) struct Queue {
+pub struct Queue {
     jobs: Mutex<HashMap<Key, Job>>,
     notify: Notify,
 }
 
 impl Queue {
-    fn request(&self, key: Key) {
+    pub fn request(&self, key: Key) {
         let now = Instant::now();
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         jobs.retain(|_, job| now.duration_since(job.requested) < ACTIVE_FOR);
@@ -115,7 +115,24 @@ impl Queue {
             .map(|(key, _)| key.clone())
     }
 
-    fn finish(&self, key: &Key, success: bool) {
+    /// One generation at a time, for either backend's independent worker.
+    pub async fn wait_next(&self, token: &CancellationToken) -> Option<Key> {
+        loop {
+            if token.is_cancelled() {
+                return None;
+            }
+            if let Some(key) = self.next() {
+                return Some(key);
+            }
+            tokio::select! {
+                _ = token.cancelled() => return None,
+                _ = self.notify.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+        }
+    }
+
+    pub fn finish(&self, key: &Key, success: bool) {
         if let Some(job) = self
             .jobs
             .lock()

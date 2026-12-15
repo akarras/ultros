@@ -23,6 +23,7 @@ const FRAME_HEADER_BYTES: usize = 8;
 pub struct WalWriter<T: FixedRecord> {
     path: PathBuf,
     file: File,
+    failed: bool,
     scratch: Vec<u8>,
     _marker: PhantomData<T>,
 }
@@ -36,6 +37,7 @@ impl<T: FixedRecord> WalWriter<T> {
         Ok(Self {
             path: path.to_path_buf(),
             file,
+            failed: false,
             scratch: Vec::with_capacity(64 * 1024),
             _marker: PhantomData,
         })
@@ -59,17 +61,48 @@ impl<T: FixedRecord> WalWriter<T> {
         let crc = crc32fast::hash(&self.scratch[FRAME_HEADER_BYTES..]);
         self.scratch[0..4].copy_from_slice(&count.to_le_bytes());
         self.scratch[4..8].copy_from_slice(&crc.to_le_bytes());
-        self.file.write_all(&self.scratch)?;
-        self.file.flush()?;
-        if fsync {
-            self.file.sync_data()?;
+        self.ensure_writable()?;
+        let offset = self.file.metadata()?.len();
+        let write = (|| -> std::io::Result<()> {
+            self.file.write_all(&self.scratch)?;
+            self.file.flush()?;
+            if fsync {
+                self.file.sync_data()?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = write {
+            // A retry must never land behind an incomplete frame. If we
+            // cannot restore the old boundary, require replay on reopen.
+            self.failed = true;
+            let file = OpenOptions::new().write(true).open(&self.path)?;
+            file.set_len(offset)?;
+            file.sync_all()?;
+            self.failed = false;
+            return Err(error.into());
         }
+        Ok(())
+    }
+
+    fn ensure_writable(&self) -> Result<(), StoreError> {
+        if self.failed {
+            return Err(StoreError::CorruptTable(
+                "WAL rollback failed, reopen store".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), StoreError> {
+        self.ensure_writable()?;
+        self.file.sync_all()?;
         Ok(())
     }
 
     /// Truncate the WAL to 0 bytes after its contents have been compacted into
     /// an immutable Parquet file.
     pub fn reset(&mut self) -> Result<(), StoreError> {
+        self.ensure_writable()?;
         // On Windows, a handle opened with `OpenOptions::append(true)` only
         // receives `FILE_APPEND_DATA` (not `FILE_WRITE_DATA`), so `set_len(0)`
         // fails with `ERROR_ACCESS_DENIED`. Reopening with `.write(true).truncate(true)`
@@ -158,6 +191,27 @@ pub fn replay_wal<T: FixedRecord>(path: &Path) -> Result<Vec<T>, StoreError> {
 mod tests {
     use super::*;
     use crate::records::{PackedItemKey, SaleRecord};
+
+    #[test]
+    fn failed_write_preserves_the_previous_frame_and_allows_retry() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("sales.wal");
+        let first = SaleRecord {
+            pg_id: -1,
+            ..SaleRecord::default()
+        };
+        let next = SaleRecord { pg_id: -2, ..first };
+        let mut wal = WalWriter::open(&path)?;
+        wal.append_batch(&[first], true)?;
+        // Cause a real I/O error independent of filesystem permissions.
+        wal.file = File::open(&path)?;
+        assert!(wal.append_batch(&[next], true).is_err());
+        assert_eq!(replay_wal::<SaleRecord>(&path)?, [first]);
+        wal.file = OpenOptions::new().append(true).open(&path)?;
+        wal.append_batch(&[next], true)?;
+        assert_eq!(replay_wal::<SaleRecord>(&path)?, [first, next]);
+        Ok(())
+    }
 
     #[test]
     fn wal_roundtrip_and_torn_tail_recovery() {

@@ -6,6 +6,8 @@ mod fd_limit;
 pub mod leptos;
 mod market_client;
 mod market_server;
+mod native_market;
+mod native_sales;
 mod pkg_archive;
 #[cfg(feature = "profiling")]
 pub mod profiling;
@@ -414,7 +416,15 @@ async fn run_socket_listener(
                         }
                     },
                     WSMessage::SalesAdd { item, world, sales } => {
-                        match db.update_sales(sales.clone(), item, world).await {
+                        match db
+                            .update_sales_with_receipt(
+                                sales.clone(),
+                                item,
+                                world,
+                                Some(received_at),
+                            )
+                            .await
+                        {
                             Ok(added_sales) => {
                                 for (sale, _) in &added_sales {
                                     sale_receipts.send(
@@ -838,6 +848,11 @@ async fn main() -> Result<()> {
     // `start_web` (which only *serves* the handle on /metrics) ever runs.
     let prometheus_handle = web_metrics::setup_metrics_recorder();
     let roles = roles::Roles::from_env()?;
+    let analytics_settings = analytics::Settings::from_env(roles)?;
+    info!(
+        ?analytics_settings,
+        "analytics routing and delivery settings"
+    );
     let remote_market_url = roles.validate(std::env::var(roles::MARKET_URL_ENV).ok().as_deref())?;
     let market_token = roles.validate_internal_token(roles::market_token_from_env().as_deref())?;
     // Validate role-specific env config upfront so misconfigured containers
@@ -873,6 +888,7 @@ async fn main() -> Result<()> {
     // opening Universalis / Discord sockets so overlapping replacements stay
     // cleanly in standby until the outgoing worker finishes draining.
     let require_worker_lease = ((roles.ingest || roles.bot) && !roles.web)
+        || (roles.ingest && roles.market && analytics_settings.native_ingest)
         || env_flag_enabled(
             worker_lease::EXCLUSIVE_WORKER_LEASE_ENV,
             std::env::var(worker_lease::EXCLUSIVE_WORKER_LEASE_ENV)
@@ -909,6 +925,9 @@ async fn main() -> Result<()> {
     let db = db.with_recipe_catalog(Arc::new(XivRecipeCatalog));
     let (senders, receivers) = create_event_busses();
     let list_sync = lists::ListSync::new(db.clone(), senders.clone());
+    if roles.ingest || roles.market {
+        analytics_settings.check_delivery(&db).await?;
+    }
     let ch_client = ultros_clickhouse::ClickHouseClient::from_env();
 
     let universalis_client =
@@ -917,13 +936,13 @@ async fn main() -> Result<()> {
     // ClickHouse writers & schedulers belong to `ingest` (and `listing_events`
     // / `floor_changes` also serve `market` for analyzer floor tracking and
     // manual market refreshes).
-    let listing_snapshot_worker = roles.ingest.then(|| {
+    let listing_snapshot_worker = (roles.ingest && analytics_settings.ch_rollups).then(|| {
         tokio::spawn(ultros_clickhouse::listing_snapshots::run(
             ch_client.clone(),
             token.clone(),
         ))
     });
-    let sale_outbox = roles.ingest.then(|| {
+    let sale_outbox = (roles.ingest && analytics_settings.ch_writers).then(|| {
         ultros_clickhouse::sale_outbox::SaleOutboxDrainer::spawn_recovering(
             ch_client.clone(),
             db.clone(),
@@ -931,18 +950,20 @@ async fn main() -> Result<()> {
         )
     });
     let listing_events_writer = (roles.ingest || roles.market).then(|| {
+        if !analytics_settings.ch_writers { return ultros_clickhouse::writer::Writer::disabled(); }
         ultros_clickhouse::writer::Writer::<ultros_clickhouse::rows::ListingEventRow>::spawn_recovering(
             ch_client.clone(),
             CancellationToken::new(),
         )
     });
-    let floor_writer = (roles.ingest || roles.market).then(|| {
+    let floor_writer = ((roles.ingest || roles.market) && analytics_settings.ch_writers).then(|| {
         ultros_clickhouse::writer::Writer::<ultros_clickhouse::rows::FloorChangeRow>::spawn_recovering(
             ch_client.clone(),
             CancellationToken::new(),
         )
     });
     let sale_receipts = roles.ingest.then(|| {
+        if !analytics_settings.ch_writers { return ultros_clickhouse::writer::Writer::disabled(); }
         ultros_clickhouse::writer::Writer::<ultros_clickhouse::rows::SaleReceiptRow>::spawn_recovering(
             ch_client.clone(),
             CancellationToken::new(),
@@ -978,12 +999,14 @@ async fn main() -> Result<()> {
     };
     let world_helper = Arc::new(WorldHelper::new(WorldData::from(world_cache.as_ref())));
     let analytics = if roles.ingest && roles.market {
-        analytics::AnalyticsBackend::from_env(ch_client.clone(), &world_helper)?
+        analytics::AnalyticsBackend::from_env(ch_client.clone(), &world_helper, analytics_settings)?
     } else {
         analytics::AnalyticsBackend::stateless_web(ch_client.clone())
     };
     let native_store_workers = if roles.ingest && roles.market {
-        analytics.spawn_native_workers(db.clone(), receivers.clone(), token.clone())
+        analytics
+            .spawn_native_workers(db.clone(), token.clone())
+            .await?
     } else {
         None
     };
@@ -1035,7 +1058,7 @@ async fn main() -> Result<()> {
         None
     };
 
-    let rollup_scheduler_handle = if roles.ingest {
+    let rollup_scheduler_handle = if roles.ingest && analytics_settings.ch_rollups {
         // A Postgres advisory lock elects one worker to refresh rollups.
         Some(spawn_rollup_scheduler(
             ch_client.clone(),
@@ -1055,11 +1078,8 @@ async fn main() -> Result<()> {
             db.clone(),
             receivers.clone(),
             world_cache.clone(),
-            floor_writer
-                .as_ref()
-                .expect("floor_writer initialized for market")
-                .clone(),
-            ch_client.clone(),
+            analytics.floor_sinks(&db, floor_writer.as_ref()),
+            Arc::new(analytics.clone()),
             token.clone(),
         )
         .await;
@@ -1175,7 +1195,7 @@ async fn main() -> Result<()> {
                 world_cache: world_cache.clone(),
                 world_helper: world_helper.clone(),
                 notifications: senders.notifications.clone(),
-                ch_client: ch_client.clone(),
+                analytics: Arc::new(analytics.clone()),
                 wakeup_resync: receivers.wakeup_resync.resubscribe(),
             },
         ));
@@ -1196,8 +1216,7 @@ async fn main() -> Result<()> {
                     .as_ref()
                     .expect("update_service initialized for bot")
                     .clone(),
-                ch_client: ch_client.clone(),
-                price_history_renderer: Arc::new(move |_ch, cache, worlds, item, world| {
+                price_history_renderer: Arc::new(move |cache, worlds, item, world| {
                     let analytics = analytics_for_discord.clone();
                     Box::pin(async move {
                         web::item_card::generate_price_history_chart(

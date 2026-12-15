@@ -2,6 +2,9 @@
 //! seeder for `ultros-store`.
 //!
 //! Subcommands:
+//!   postgres-sql --year <YYYY>
+//!   import-postgres --store-dir <DIR> --year <YYYY> < psql-output
+//!   reconcile-postgres --store-dir <DIR> --year <YYYY> < psql-output
 //!   export-sql    --year <YYYY>
 //!   import-parquet --store-dir <DIR> --year <YYYY> <INPUT.parquet...>
 //!   build-rollups --store-dir <DIR> [--now <UNIX>]
@@ -12,16 +15,31 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use ultros_store::archive::{import_external_parquet_to_year_archive, read_manifest, sha256_file};
+use ultros_store::archive::{
+    import_external_parquet_to_year_archive, postgres, read_manifest, verify_entry,
+};
 use ultros_store::{SUPPORTED_WINDOWS, StoreConfig, UltrosStore};
 
 fn usage() {
     eprintln!(
         "Usage:
+  ultros-store-import postgres-sql --year <YYYY> | psql -Xq > sales.tsv
+  ultros-store-import snapshot-sql --year <YYYY> | psql -Xq > frozen.tsv
+  ultros-store-import postgres-live-sql --year <YYYY> | psql -Xq > bound.tsv
+  ultros-store-import merge-snapshot --store-dir <DIR> --year <YYYY> < snapshot.tsv
+  ultros-store-import reconcile-snapshot --store-dir <DIR> --year <YYYY> < frozen.tsv
+  ultros-store-import import-postgres --store-dir <DIR> --year <YYYY> [--zstd-level <1..19>] < sales.tsv
+  ultros-store-import reconcile-postgres --store-dir <DIR> --year <YYYY> < sales.tsv
   ultros-store-import export-sql --year <YYYY>
   ultros-store-import import-parquet --store-dir <DIR> --year <YYYY> [--zstd-level <1..19>] <INPUT.parquet...>
-  ultros-store-import build-rollups --store-dir <DIR> [--now <UNIX>]
+  ultros-store-import import-events --store-dir <DIR> --input <EXPORT_DIR>
+  ultros-store-import verify-events --store-dir <DIR>
+  ultros-store-import export-delta --store-dir <DIR> --boundary <BOUNDARY.json> --output <NEW_DIR>
+  ultros-store-import verify-delta --input <DIR>
+  ultros-store-import backup --store-dir <DIR> --output <NEW_DIR>
+  ultros-store-import verify-backup --input <DIR>
+  ultros-store-import restore --input <DIR> --store-dir <NEW_DIR>
+  ultros-store-import build-rollups --store-dir <DIR> [--now <UNIX>] [--skip-daily]
   ultros-store-import verify --store-dir <DIR>"
     );
 }
@@ -34,9 +52,15 @@ fn main() -> ExitCode {
     };
     let rest = &args[1..];
     let res = match cmd {
-        "export-sql" => cmd_export_sql(rest),
-        "import-parquet" => cmd_import_parquet(rest),
+        "export-sql" | "postgres-sql" | "snapshot-sql" | "postgres-live-sql" => {
+            cmd_export_sql(cmd, rest)
+        }
+        "import-parquet" | "import-postgres" | "reconcile-postgres" | "merge-snapshot"
+        | "reconcile-snapshot" => cmd_archive(cmd, rest),
         "build-rollups" => cmd_build_rollups(rest),
+        "import-events" | "verify-events" => cmd_events(cmd, rest),
+        "export-delta" | "verify-delta" => cmd_delta(cmd, rest),
+        "backup" | "restore" | "verify-backup" => cmd_backup(cmd, rest),
         "verify" => cmd_verify(rest),
         "-h" | "--help" | "help" => {
             usage();
@@ -53,7 +77,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn cmd_export_sql(args: &[String]) -> Result<(), String> {
+fn cmd_export_sql(cmd: &str, args: &[String]) -> Result<(), String> {
     let mut year: Option<i32> = None;
     let mut i = 0;
     while i < args.len() {
@@ -72,6 +96,17 @@ fn cmd_export_sql(args: &[String]) -> Result<(), String> {
         i += 1;
     }
     let y = year.ok_or("missing --year <YYYY>")?;
+    if matches!(cmd, "snapshot-sql" | "postgres-live-sql") {
+        print!(
+            "{}",
+            postgres::snapshot_sql(y, cmd == "postgres-live-sql").map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if cmd == "postgres-sql" {
+        print!("{}", postgres::export_sql(y).map_err(|e| e.to_string())?);
+        return Ok(());
+    }
     if !(1970..=2105).contains(&y) {
         return Err("export requires a complete year in the ClickHouse DateTime range".into());
     }
@@ -106,7 +141,7 @@ WHERE sold_date >= TIMESTAMP '{y}-01-01 00:00:00'
     Ok(())
 }
 
-fn cmd_import_parquet(args: &[String]) -> Result<(), String> {
+fn cmd_archive(cmd: &str, args: &[String]) -> Result<(), String> {
     let mut store_dir: Option<PathBuf> = None;
     let mut year: Option<i32> = None;
     let mut zstd_level: i32 = 3;
@@ -129,7 +164,7 @@ fn cmd_import_parquet(args: &[String]) -> Result<(), String> {
                         .map_err(|e| format!("invalid --year: {e}"))?,
                 );
             }
-            "--zstd-level" => {
+            "--zstd-level" if !cmd.starts_with("reconcile-") => {
                 i += 1;
                 zstd_level = args
                     .get(i)
@@ -137,19 +172,48 @@ fn cmd_import_parquet(args: &[String]) -> Result<(), String> {
                     .parse::<i32>()
                     .map_err(|e| format!("invalid --zstd-level: {e}"))?;
             }
-            path => inputs.push(PathBuf::from(path)),
+            path if cmd == "import-parquet" => inputs.push(PathBuf::from(path)),
+            other => {
+                return Err(format!(
+                    "unexpected arg '{other}', expected psql output on stdin"
+                ));
+            }
         }
         i += 1;
     }
     let dir = store_dir.ok_or("missing --store-dir <DIR>")?;
     let y = year.ok_or("missing --year <YYYY>")?;
-    if inputs.is_empty() {
-        return Err("provide at least one input .parquet path".into());
-    }
+    // Every offline publication must observe the live writer lock as well
+    // as the per-archive import lock. Snapshot commands acquire it internally.
+    let _guard = if matches!(cmd, "import-postgres" | "import-parquet") {
+        Some(UltrosStore::open(StoreConfig::new(&dir)).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let archive_dir = dir.join("parquet/sales/archive");
     let t0 = Instant::now();
-    let entry = import_external_parquet_to_year_archive(&archive_dir, y, &inputs, zstd_level)
-        .map_err(|e| e.to_string())?;
+    let entry = match cmd {
+        "merge-snapshot" | "reconcile-snapshot" => {
+            let input = std::io::stdin().lock();
+            let rows = if cmd == "merge-snapshot" {
+                postgres::merge_snapshot(&dir, y, input, zstd_level)
+            } else {
+                postgres::reconcile_snapshot(&dir, y, input)
+            }
+            .map_err(|e| e.to_string())?;
+            println!("OK {cmd} {y} | {rows} PostgreSQL sales");
+            return Ok(());
+        }
+        "reconcile-postgres" => {
+            let rows = postgres::reconcile(&archive_dir, y, std::io::stdin().lock())
+                .map_err(|e| e.to_string())?;
+            println!("OK {y} | {rows} sales matched PostgreSQL across all eight archive fields");
+            return Ok(());
+        }
+        "import-postgres" => postgres::import(&archive_dir, y, std::io::stdin().lock(), zstd_level),
+        _ => import_external_parquet_to_year_archive(&archive_dir, y, &inputs, zstd_level),
+    }
+    .map_err(|e| e.to_string())?;
     let bpr = if entry.row_count > 0 {
         entry.bytes as f64 / entry.row_count as f64
     } else {
@@ -167,9 +231,97 @@ fn cmd_import_parquet(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_backup(cmd: &str, args: &[String]) -> Result<(), String> {
+    use std::path::Path;
+    use ultros_store::backup;
+    let bytes = match (cmd, args) {
+        ("backup", [a, src, b, dest]) if a == "--store-dir" && b == "--output" => {
+            backup::backup(Path::new(src), Path::new(dest))
+        }
+        ("restore", [a, src, b, dest]) if a == "--input" && b == "--store-dir" => {
+            backup::restore(Path::new(src), Path::new(dest))
+        }
+        ("verify-backup", [a, src]) if a == "--input" => backup::verify(Path::new(src)),
+        _ => return Err("invalid private backup arguments, see --help".into()),
+    }
+    .map_err(|e| e.to_string())?;
+    println!("OK {cmd} | verified {bytes} bytes");
+    Ok(())
+}
+
+fn cmd_delta(cmd: &str, args: &[String]) -> Result<(), String> {
+    let rows = match (cmd, args) {
+        ("verify-delta", [flag, input]) if flag == "--input" => {
+            ultros_store::events::verify_delta(std::path::Path::new(input))
+        }
+        ("export-delta", [a, root, b, boundary, c, output])
+            if a == "--store-dir" && b == "--boundary" && c == "--output" =>
+        {
+            let root = PathBuf::from(root);
+            if !root.join("native-sale-store-id").is_file() || !root.join("events").is_dir() {
+                return Err("missing bound market store".into());
+            }
+            UltrosStore::open(StoreConfig::new(root))
+                .map_err(|e| e.to_string())?
+                .export_delta(std::path::Path::new(boundary), std::path::Path::new(output))
+        }
+        _ => return Err("invalid delta arguments, see --help".into()),
+    }
+    .map_err(|e| e.to_string())?;
+    println!("Verified {rows} private rollback deliveries");
+    Ok(())
+}
+
+fn cmd_events(cmd: &str, args: &[String]) -> Result<(), String> {
+    let mut root = None;
+    let mut input = None;
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, value] if flag == "--store-dir" && root.is_none() => {
+                root = Some(PathBuf::from(value))
+            }
+            [flag, value] if flag == "--input" && cmd == "import-events" && input.is_none() => {
+                input = Some(PathBuf::from(value))
+            }
+            _ => return Err("invalid market history arguments".into()),
+        }
+    }
+    let root = root.ok_or("missing --store-dir <DIR>")?;
+    if cmd == "verify-events" && !root.join("events").is_dir() {
+        return Err("missing event archive".into());
+    }
+    let store = UltrosStore::open(StoreConfig::new(root)).map_err(|e| e.to_string())?;
+    if cmd == "import-events" {
+        let source = input.ok_or("missing --input <EXPORT_DIR>")?;
+        let count = store
+            .import_market_history(&source)
+            .map_err(|e| e.to_string())?;
+        println!("Historical rows {count}");
+    }
+    let snapshot = store.event_snapshot();
+    let count = snapshot.verify().map_err(|e| e.to_string())?;
+    if count == 0 {
+        return Err("empty event archive".into());
+    }
+    println!(
+        "Verified {count} observations, history {:?}, {} recorded gaps",
+        snapshot.history,
+        snapshot.gaps.len()
+    );
+    println!("stream,world,rows,first_second,last_second");
+    for ((stream, world), span) in snapshot.coverage {
+        println!(
+            "{stream},{world},{},{},{}",
+            span.rows, span.first, span.last
+        );
+    }
+    Ok(())
+}
+
 fn cmd_build_rollups(args: &[String]) -> Result<(), String> {
     let mut store_dir: Option<PathBuf> = None;
     let mut now_unix: Option<u32> = None;
+    let mut skip_daily = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -179,6 +331,7 @@ fn cmd_build_rollups(args: &[String]) -> Result<(), String> {
                     args.get(i).ok_or("--store-dir requires a path")?,
                 ));
             }
+            "--skip-daily" => skip_daily = true,
             "--now" => {
                 i += 1;
                 now_unix = Some(
@@ -208,14 +361,16 @@ fn cmd_build_rollups(args: &[String]) -> Result<(), String> {
             dir.display()
         ));
     }
-    let t0 = Instant::now();
-    let daily_bars = store
-        .refresh_daily_bars(&all_files, i64::from(now))
-        .map_err(|e| e.to_string())?;
-    println!(
-        "Built sales_daily ({daily_bars} bars) in {:.2}s",
-        t0.elapsed().as_secs_f64()
-    );
+    if !skip_daily {
+        let t0 = Instant::now();
+        let daily_bars = store
+            .refresh_daily_bars(&all_files, i64::from(now))
+            .map_err(|e| e.to_string())?;
+        println!(
+            "Built sales_daily ({daily_bars} bars) in {:.2}s",
+            t0.elapsed().as_secs_f64()
+        );
+    }
     let vendor_prices: HashMap<i32, u32> = HashMap::new();
     for window_days in SUPPORTED_WINDOWS {
         let tw = Instant::now();
@@ -254,51 +409,15 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     let mut total_rows = 0u64;
     let mut total_bytes = 0u64;
     for entry in &manifest.entries {
-        if entry.filename != format!("sales-{}.parquet", entry.year)
-            || !ultros_store::archive::is_valid_archive_filename(&entry.filename)
-            || entry.row_count == 0
-        {
-            return Err(format!("invalid archive entry for {}", entry.year));
-        }
-        let path = archive_dir.join(&entry.filename);
-        let actual_bytes = std::fs::metadata(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .len();
-        if actual_bytes != entry.bytes {
-            return Err(format!(
-                "{}: size mismatch (manifest {} != actual {actual_bytes})",
-                entry.filename, entry.bytes
-            ));
-        }
-        let actual_sha = sha256_file(&path).map_err(|e| e.to_string())?;
-        if actual_sha != entry.sha256 {
-            return Err(format!(
-                "{}: sha256 mismatch (manifest {} != actual {actual_sha})",
-                entry.filename, entry.sha256
-            ));
-        }
-        let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
-        let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| e.to_string())?;
-        let actual_rows: u64 = builder
-            .metadata()
-            .row_groups()
-            .iter()
-            .map(|rg| rg.num_rows() as u64)
-            .sum();
-        if actual_rows != entry.row_count {
-            return Err(format!(
-                "{}: row count mismatch (manifest {} != actual {actual_rows})",
-                entry.filename, entry.row_count
-            ));
-        }
-        total_rows += actual_rows;
-        total_bytes += actual_bytes;
+        verify_entry(&archive_dir, entry).map_err(|e| e.to_string())?;
+        total_rows += entry.row_count;
+        total_bytes += entry.bytes;
         println!(
             "OK {} | {} rows | {:.2} MiB | sha256={}",
             entry.filename,
-            actual_rows,
-            actual_bytes as f64 / 1_048_576.0,
-            &actual_sha[..16]
+            entry.row_count,
+            entry.bytes as f64 / 1_048_576.0,
+            &entry.sha256[..16]
         );
     }
     println!(

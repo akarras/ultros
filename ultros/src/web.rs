@@ -1778,7 +1778,13 @@ pub(crate) async fn run_refresh_world_item_listings(
                     removed,
                     changes,
                 } = db
-                    .update_listings(listings, ItemId(item_id), WorldId(world_id as i32), version)
+                    .update_listings_from(
+                        listings,
+                        ItemId(item_id),
+                        WorldId(world_id as i32),
+                        version,
+                        ultros_api_types::market_event::ListingSource::Manual,
+                    )
                     .await?;
                 crate::record_listing_changes(
                     &listing_events,

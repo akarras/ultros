@@ -48,7 +48,7 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
 /// Cheap handle to the bounded writer. Clones share the task and shutdown.
 pub struct Writer<R: TableRow> {
-    tx: mpsc::Sender<R>,
+    tx: Option<mpsc::Sender<R>>,
     token: CancellationToken,
     task: Arc<Mutex<Option<JoinHandle<()>>>>,
     ready: watch::Receiver<bool>,
@@ -119,7 +119,7 @@ impl<R: TableRow> Writer<R> {
             .await;
         });
         Self {
-            tx,
+            tx: Some(tx),
             token,
             task: Arc::new(Mutex::new(Some(task))),
             ready,
@@ -142,7 +142,10 @@ impl<R: TableRow> Writer<R> {
     /// Never back-pressure the producer. Overflow is observable and requires
     /// reconciliation from Postgres, just like sales lost by the broadcast bus.
     pub fn send(&self, row: R) {
-        if let Err(error) = self.tx.try_send(row) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        if let Err(error) = tx.try_send(row) {
             let reason = match error {
                 mpsc::error::TrySendError::Full(_) => "queue_full",
                 mpsc::error::TrySendError::Closed(_) => "queue_closed",
@@ -174,12 +177,11 @@ impl<R: TableRow> Writer<R> {
         }
     }
 
-    /// Test fixture with no task or ClickHouse dependency.
+    /// Intentionally disabled sink. No task, connection or dropped-row metric.
     pub fn disabled() -> Self {
-        let (tx, _rx) = mpsc::channel(1);
         let (_ready_tx, ready) = watch::channel(false);
         Self {
-            tx,
+            tx: None,
             token: CancellationToken::new(),
             task: Arc::new(Mutex::new(None)),
             ready,
@@ -566,7 +568,7 @@ mod tests {
         ));
         let (_ready_tx, ready) = watch::channel(true);
         let writer = Writer {
-            tx,
+            tx: Some(tx),
             token,
             task: Arc::new(Mutex::new(Some(task))),
             ready,
