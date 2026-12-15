@@ -15,7 +15,7 @@ use std::{
 
 use axum::body::Bytes;
 use futures::FutureExt;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use super::{
     encoded_body::EncodedBody,
@@ -97,15 +97,33 @@ struct State<K> {
     jobs: HashMap<K, Status>,
 }
 
+enum Overflow {
+    Reject,
+    Inline,
+    /// A job includes its time waiting for a permit. The job table bounds
+    /// distinct keys and coalesces duplicate requests even while queued.
+    Queue {
+        slots: Semaphore,
+        name: &'static str,
+    },
+}
+
+impl Overflow {
+    fn record(&self, event: &'static str) {
+        if let Self::Queue { name, .. } = self {
+            metrics::counter!("ultros_json_cache_events_total", "cache" => *name, "event" => event)
+                .increment(1);
+        }
+    }
+}
+
 struct Inner<K> {
     state: Mutex<State<K>>,
     capacity: usize,
     max_bytes: usize,
     max_jobs: usize,
     deadline: Duration,
-    /// When true, a cold miss arriving while `jobs.len() >= max_jobs` executes
-    /// the loader inline (uncoalesced) instead of returning 503.
-    overflow_inline: bool,
+    overflow: Overflow,
 }
 
 pub(crate) struct JsonCache<K> {
@@ -133,7 +151,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
             32 * 1024 * 1024,
             4,
             Duration::from_secs(12),
-            false,
+            Overflow::Reject,
         )
     }
 
@@ -141,7 +159,32 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
     /// cold bursts should coalesce up to `max_jobs` and run overflow misses
     /// inline rather than shedding traffic with 503.
     pub(crate) fn with_swr_budget(capacity: usize, max_bytes: usize, max_jobs: usize) -> Self {
-        Self::with_config(capacity, max_bytes, max_jobs, Duration::from_secs(12), true)
+        Self::with_config(
+            capacity,
+            max_bytes,
+            max_jobs,
+            Duration::from_secs(12),
+            Overflow::Inline,
+        )
+    }
+
+    pub(crate) fn with_load_queue(
+        capacity: usize,
+        concurrent: usize,
+        waiting: usize,
+        name: &'static str,
+    ) -> Self {
+        assert!(concurrent > 0);
+        Self::with_config(
+            capacity,
+            32 * 1024 * 1024,
+            concurrent + waiting,
+            Duration::from_secs(12),
+            Overflow::Queue {
+                slots: Semaphore::new(concurrent),
+                name,
+            },
+        )
     }
 
     fn with_config(
@@ -149,7 +192,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
         max_bytes: usize,
         max_jobs: usize,
         deadline: Duration,
-        overflow_inline: bool,
+        overflow: Overflow,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -162,7 +205,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
                 max_bytes,
                 max_jobs,
                 deadline,
-                overflow_inline,
+                overflow,
             }),
         }
     }
@@ -289,7 +332,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
     }
 
     async fn run_loader_guarded<F, Fut>(
-        deadline: Duration,
+        &self,
         fresh_ttl: Duration,
         stale_ttl: Duration,
         loader: F,
@@ -298,8 +341,36 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<SwrLoad, WebError>> + Send + 'static,
     {
-        let work = async { loader().await };
-        let result = AssertUnwindSafe(tokio::time::timeout(deadline, work))
+        let policy = &self.inner.overflow;
+        let work = async {
+            // Wait outside the state mutex, inside the same deadline as the
+            // query. No request can bypass the concurrency limit on overflow.
+            let _permit = if let Overflow::Queue { slots, .. } = policy {
+                let permit = match slots.try_acquire() {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        policy.record("queued");
+                        let Ok(Ok(permit)) =
+                            tokio::time::timeout(Duration::from_secs(4), slots.acquire()).await
+                        else {
+                            policy.record("queue_timeout");
+                            return Err(WebError::TemporarilyUnavailable);
+                        };
+                        permit
+                    }
+                };
+                policy.record("started");
+                Some(permit)
+            } else {
+                None
+            };
+            let result = loader().await;
+            if result.is_err() {
+                policy.record("loader_error");
+            }
+            result
+        };
+        let result = AssertUnwindSafe(tokio::time::timeout(self.inner.deadline, work))
             .catch_unwind()
             .await;
         let stale_ttl = stale_ttl.max(fresh_ttl);
@@ -316,10 +387,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
             }
             Ok(Ok(Err(error))) => Err(Arc::new(error)),
             Ok(Err(_)) => {
+                policy.record("loader_timeout");
                 tracing::warn!("cached JSON loader timed out");
                 Err(Arc::new(WebError::TemporarilyUnavailable))
             }
             Err(_) => {
+                policy.record("loader_panic");
                 tracing::error!("cached JSON loader panicked");
                 Err(Arc::new(WebError::TemporarilyUnavailable))
             }
@@ -345,8 +418,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
         state.jobs.insert(key.clone(), status.clone());
         let cache = self.clone();
         tokio::spawn(async move {
-            let result =
-                Self::run_loader_guarded(cache.inner.deadline, fresh_ttl, stale_ttl, loader).await;
+            let result = cache.run_loader_guarded(fresh_ttl, stale_ttl, loader).await;
             let mut state = cache.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(completed) = &result {
                 if completed.cacheable {
@@ -423,8 +495,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
             } else {
                 match self.spawn_job(&mut state, key.clone(), fresh_ttl, stale_ttl, loader) {
                     Ok(status) => Ok(status),
-                    Err(loader) if self.inner.overflow_inline => Err(loader),
-                    Err(_) => return Err(WebError::TemporarilyUnavailable.into()),
+                    Err(loader) if matches!(self.inner.overflow, Overflow::Inline) => Err(loader),
+                    Err(_) => {
+                        self.inner.overflow.record("queue_full");
+                        return Err(WebError::TemporarilyUnavailable.into());
+                    }
                 }
             }
         };
@@ -432,12 +507,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> JsonCache<K> {
         let mut status = match overflow_loader {
             Ok(status) => status,
             Err(loader) => {
-                // Job table is full on an `overflow_inline` cache: run the
+                // Job table is full on an inline-overflow cache: run the
                 // loader directly so cold bursts degrade to uncoalesced loads
                 // rather than 503ing visitors, and store the result if healthy.
-                let result =
-                    Self::run_loader_guarded(self.inner.deadline, fresh_ttl, stale_ttl, loader)
-                        .await;
+                let result = self.run_loader_guarded(fresh_ttl, stale_ttl, loader).await;
                 if let Ok(completed) = &result
                     && completed.cacheable
                 {
@@ -521,7 +594,7 @@ mod tests {
 
     #[test]
     fn byte_budget_covers_replacement_expiry_and_oversized_values() {
-        let cache = JsonCache::with_config(4, 6, 1, Duration::from_secs(1), false);
+        let cache = JsonCache::with_config(4, 6, 1, Duration::from_secs(1), Overflow::Reject);
         let ttl = Duration::from_secs(60);
         cache.insert(1, "abcd", ttl);
         let shared = cache.get(&1).unwrap();
@@ -623,7 +696,8 @@ mod tests {
 
     #[tokio::test]
     async fn swr_job_limit_overflow_runs_inline_instead_of_returning_503() {
-        let cache = JsonCache::with_config(8, 1024 * 1024, 1, Duration::from_secs(2), true);
+        let cache =
+            JsonCache::with_config(8, 1024 * 1024, 1, Duration::from_secs(2), Overflow::Inline);
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
 
@@ -679,7 +753,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_leader_keeps_one_loader_and_bounded_job_capacity() {
-        let cache = JsonCache::with_config(4, 100, 1, Duration::from_secs(1), false);
+        let cache = JsonCache::with_config(4, 100, 1, Duration::from_secs(1), Overflow::Reject);
         let (started, start) = tokio::sync::oneshot::channel();
         let (finish, finished) = tokio::sync::oneshot::channel();
         let clone = cache.clone();
@@ -718,9 +792,43 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn chart_queue_is_bounded_and_expired_jobs_release_their_slot() {
+        let cache = JsonCache::with_load_queue(8, 1, 1, "test");
+        let ttl = Duration::from_secs(30);
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let mut first = Box::pin(cache.get_or_load(1, ttl, move || async move {
+            wait.await.unwrap();
+            Ok("first".into())
+        }));
+        assert!(futures::poll!(&mut first).is_pending());
+        tokio::task::yield_now().await;
+        let mut queued =
+            Box::pin(cache.get_or_load(2, ttl, || async { panic!("expired load ran") }));
+        assert!(futures::poll!(&mut queued).is_pending());
+        let full = cache
+            .get_or_load(3, ttl, || async { panic!("overflow ran") })
+            .await
+            .unwrap_err();
+        assert!(matches!(full.0.as_ref(), WebError::TemporarilyUnavailable));
+        assert!(matches!(
+            queued.await.unwrap_err().0.as_ref(),
+            WebError::TemporarilyUnavailable
+        ));
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), "first");
+        assert_eq!(
+            cache
+                .get_or_load(2, ttl, || async { Ok("retry".into()) })
+                .await
+                .unwrap(),
+            "retry"
+        );
+    }
+
     #[tokio::test]
     async fn failed_timed_out_and_panicking_loaders_can_retry() {
-        let cache = JsonCache::with_config(4, 100, 1, Duration::from_millis(10), false);
+        let cache = JsonCache::with_config(4, 100, 1, Duration::from_millis(10), Overflow::Reject);
         for mode in 0..3 {
             assert!(
                 cache
@@ -763,7 +871,7 @@ mod tests {
 
     #[tokio::test]
     async fn swr_serves_stale_immediately_and_refreshes_once_in_background() {
-        let cache = JsonCache::with_config(4, 1024, 2, Duration::from_secs(1), true);
+        let cache = JsonCache::with_config(4, 1024, 2, Duration::from_secs(1), Overflow::Inline);
         // Seed entry with fresh_ttl = 0 so it is immediately stale, stale_ttl = 60s.
         let loaded = cache
             .get_or_load_swr(1, Duration::ZERO, Duration::from_secs(60), || async {
@@ -850,7 +958,7 @@ mod tests {
 
     #[tokio::test]
     async fn swr_degraded_load_never_populates_or_poisons_cache_and_backs_off() {
-        let cache = JsonCache::with_config(4, 1024, 2, Duration::from_secs(1), true);
+        let cache = JsonCache::with_config(4, 1024, 2, Duration::from_secs(1), Overflow::Inline);
 
         // Cold degraded load returns body with cacheable = false and skips cache.
         let cold = cache

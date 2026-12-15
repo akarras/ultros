@@ -26,6 +26,12 @@ pub(crate) struct CacheKey {
 
 pub(crate) type PriceSeriesCache = super::json_cache::JsonCache<CacheKey>;
 
+/// One market worker now serves chart requests from every web replica.
+/// Buffer bursts without running more than four concurrent chart queries.
+pub(crate) fn chart_cache() -> PriceSeriesCache {
+    PriceSeriesCache::with_load_queue(512, 4, 32, "price_charts")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,6 +49,53 @@ mod tests {
             group: "world",
             hq: "any",
             bins: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn fifth_chart_waits_and_duplicates_share_the_queued_load() {
+        use std::sync::Arc;
+        use tokio::sync::Semaphore;
+
+        let cache = chart_cache();
+        let ttl = Duration::from_secs(30);
+        let gate = Arc::new(Semaphore::new(0));
+        let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let mut requests = Vec::new();
+        for id in 1..=4 {
+            let cache = cache.clone();
+            let gate = gate.clone();
+            let started = started.clone();
+            requests.push(tokio::spawn(async move {
+                cache
+                    .get_or_load(key(id), ttl, move || async move {
+                        started.send(id).unwrap();
+                        gate.acquire().await.unwrap().forget();
+                        Ok(id.to_string())
+                    })
+                    .await
+            }));
+        }
+        for _ in 0..4 {
+            running.recv().await.unwrap();
+        }
+        let mut fifth = Box::pin(cache.get_or_load(key(5), ttl, move || async move {
+            started.send(5).unwrap();
+            Ok("5".into())
+        }));
+        assert!(futures::poll!(&mut fifth).is_pending());
+        let mut duplicate =
+            Box::pin(cache.get_or_load(key(5), ttl, || async { panic!("duplicate load") }));
+        assert!(futures::poll!(&mut duplicate).is_pending());
+        tokio::task::yield_now().await;
+        assert!(running.try_recv().is_err(), "fifth loader started early");
+        gate.add_permits(1);
+        assert_eq!(running.recv().await, Some(5));
+        assert_eq!(fifth.await.unwrap(), "5");
+        assert_eq!(duplicate.await.unwrap(), "5");
+        gate.add_permits(3);
+        for request in requests {
+            request.await.unwrap().unwrap();
         }
     }
 

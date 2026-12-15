@@ -1211,7 +1211,7 @@ async fn main() -> Result<()> {
         ))
     };
 
-    let price_series_cache = crate::web::price_series_cache::PriceSeriesCache::default();
+    let price_series_cache = crate::web::price_series_cache::chart_cache();
     let (market_client, market_event_relay): (
         Option<Arc<dyn market_client::MarketClient>>,
         Option<tokio::task::JoinHandle<()>>,

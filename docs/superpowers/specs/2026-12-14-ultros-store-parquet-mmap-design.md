@@ -34,6 +34,26 @@ MIGRATION_TEST_DATABASE_URL=postgres://localhost/ultros_scratch \
   cargo test --locked -p migration listing_and_delivery -- --ignored
 \`\`\`
 
+### Check listing refreshes and price charts
+
+The listing replay and chart queue changes take effect on the market worker. They require no schema migration, reseed or change to the ClickHouse memory limit. The replay uses temporary disk space for aggregation. Check free space on the ClickHouse data volume and watch at least two 15-minute refresh cycles.
+
+```sql
+SELECT max(refreshed_at) FROM _listing_alive_refresh;
+
+SELECT event_time, type, exception_code, query_duration_ms,
+       formatReadableSize(memory_usage) AS peak_memory,
+       formatReadableSize(ProfileEvents['ExternalAggregationCompressedBytes']) AS spilled
+FROM system.query_log
+WHERE event_date >= yesterday() AND query_kind = 'Insert'
+  AND query LIKE '%INSERT INTO listing_alive%' AND type != 'QueryStart'
+ORDER BY event_time DESC LIMIT 5;
+```
+
+Expect successful inserts and an advancing refresh marker. A repeated code 241 means the replay is still hitting a memory limit. Check the worker log for `listing_alive refresh failed` if the marker stops advancing.
+
+On the web replicas, watch `ultros_http_requests_total` for price-series and density requests with status 503. On the market worker, use `ultros_json_cache_events_total{cache="price_charts"}` to distinguish bursts (`queued`), rejected or expired work (`queue_full`, `queue_timeout`), and loader failures (`loader_error`, `loader_timeout`, `loader_panic`). These counters track distinct loads. Multiple requests can share one load.
+
 ## Archive trial
 
 Run the importer offline in a fresh directory, one process at a time. Use the SQL printed by `export-sql` with the appropriate clients and a closed UTC year. Each input must be sorted by `(item_id, hq, world_id, sold_date, pg_id)`. The importer streams batches, validates fields and year, and creates a ZSTD Parquet file and SHA-256 manifest. It refuses to replace an existing year.

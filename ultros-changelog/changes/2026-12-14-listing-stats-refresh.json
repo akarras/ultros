@@ -1,0 +1,6 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Current listing stats in market tools",
+  "blurb": "Fixed a stalled update that could leave listing counts, available quantities and listing ages out of date."
+}
