@@ -16,7 +16,7 @@ use crate::{ClickHouseClient, ClickHouseError};
 
 /// Rolled-up KPIs for one world: "today" (last 24h) + "yesterday"
 /// (24-48h ago). The frontend renders delta-vs-yesterday on each tile.
-#[derive(Debug, Clone, Row, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Row, Deserialize, serde::Serialize, PartialEq)]
 pub struct MarketPulse {
     pub world_id: i32,
     pub sales_today: u64,
@@ -58,7 +58,7 @@ fn pct_delta(today: u64, yesterday: u64) -> Option<f32> {
 /// than `Vec<HourlyBucket>` because the sparkline renderer only needs the
 /// price points, not the timestamps (they're implied by index + window
 /// length).
-#[derive(Debug, Clone, Row, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Row, Deserialize, serde::Serialize, PartialEq)]
 pub struct SparklineRow {
     pub item_id: i32,
     pub hq: u8,
@@ -174,8 +174,7 @@ pub async fn sparklines_batch(
     );
 
     let rows: Vec<SparklineRow> = ch
-        .client()
-        .query(&sql)
+        .timed_query(&sql)
         .bind(hours as u32)
         .bind(hours as u32)
         .bind(hours as u32)
@@ -187,7 +186,7 @@ pub async fn sparklines_batch(
 /// Per-item % change in VWAP from N hours ago to now, with the most-recent
 /// sale price and volume. Drives the Market Movers home page section
 /// (Rising / Falling / High Volume tabs).
-#[derive(Debug, Clone, Row, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Row, Deserialize, serde::Serialize, PartialEq)]
 pub struct MoverRow {
     pub item_id: i32,
     pub hq: u8,
@@ -315,8 +314,7 @@ pub async fn top_movers(
     );
 
     let rows: Vec<MoverRow> = ch
-        .client()
-        .query(&sql)
+        .timed_query(&sql)
         .bind(scope_id)
         .bind(limit)
         .fetch_all()
@@ -395,8 +393,7 @@ pub async fn sparklines_folded(
     );
 
     let rows: Vec<SparklineRow> = ch
-        .client()
-        .query(&sql)
+        .timed_query(&sql)
         .bind(hours as u32)
         .bind(hours as u32)
         .bind(hours as u32)
@@ -428,7 +425,7 @@ pub enum MoverDirection {
 /// One row of the home-page Market Heat band. The frontend buckets
 /// `avg_pct_change_24h` into Hot/Warm/Stable/Cool labels with a colored
 /// indicator. `gil_volume_24h` is shown as a sparkline-adjacent stat.
-#[derive(Debug, Clone, Row, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Row, Deserialize, serde::Serialize, PartialEq)]
 pub struct CategoryHeatRow {
     pub category_id: u8,
     pub item_count: u32,
@@ -483,7 +480,7 @@ pub async fn category_heat(
         GROUP BY category_id
         ORDER BY category_id
     "#;
-    let rows: Vec<CategoryHeatRow> = ch.client().query(sql).bind(world_id).fetch_all().await?;
+    let rows: Vec<CategoryHeatRow> = ch.timed_query(sql).bind(world_id).fetch_all().await?;
     Ok(rows)
 }
 
@@ -524,8 +521,7 @@ pub async fn market_pulse(
     // world's strip showed the global total. Inside the subquery `world_id`
     // can only mean the column.
     let row: MarketPulse = ch
-        .client()
-        .query(&format!(
+        .timed_query(&format!(
             "SELECT
                 toInt32(?) AS world_id,
                 sales_today, sales_yesterday,
@@ -637,8 +633,7 @@ pub async fn active_listing_count(
          WHERE world_id IN ({worlds})"
     );
     let row = match ch
-        .client()
-        .query(&query_with_marker)
+        .timed_query(&query_with_marker)
         .fetch_one::<ActiveListingCountRow>()
         .await
     {
@@ -658,8 +653,7 @@ pub async fn active_listing_count(
                  FROM listing_alive FINAL
                  WHERE world_id IN ({worlds})"
             );
-            ch.client()
-                .query(&fallback_query)
+            ch.timed_query(&fallback_query)
                 .fetch_one::<ActiveListingCountRow>()
                 .await?
         }
@@ -684,7 +678,7 @@ fn is_missing_refresh_marker_error(msg: &str, refresh_table: &str) -> bool {
 /// `quality_score == 0` and `confidence_band == Unknown`. Callers should
 /// treat that as "no deep-scan available; show Pass-1 result with low
 /// confidence" rather than as a hard error.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Row, Deserialize, PartialEq)]
 pub struct DeepScan {
     pub item_id: i32,
     pub hq: u8,
@@ -826,12 +820,7 @@ pub async fn deep_scan_batch(
            AND w.window_days = ?"
     );
 
-    let rows: Vec<DeepScan> = ch
-        .client()
-        .query(&sql)
-        .bind(window_days)
-        .fetch_all()
-        .await?;
+    let rows: Vec<DeepScan> = ch.timed_query(&sql).bind(window_days).fetch_all().await?;
     Ok(rows)
 }
 
@@ -970,7 +959,7 @@ pub async fn deep_scan_one(
 }
 
 /// One aggregated bucket for one series. Column order matches the SELECT.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Row, Deserialize, PartialEq)]
 pub struct PriceSeriesRow {
     /// Selector id at the requested grouping.
     pub series_id: i32,
@@ -1100,10 +1089,12 @@ pub async fn price_series(
         SELECT
             toInt32({key})                              AS series_id,
             toStartOfInterval(sold_date, INTERVAL {bucket_seconds} SECOND) AS bucket,
-            toUInt32(argMin(price_per_item, sold_date)) AS open,
+            -- A second can contain several sales. Use the signed source key to
+            -- make OHLC and capped chart responses stable across merges.
+            toUInt32(argMin(price_per_item, (sold_date, pg_id))) AS open,
             toUInt32(max(price_per_item))               AS high,
             toUInt32(min(price_per_item))                AS low,
-            toUInt32(argMax(price_per_item, sold_date)) AS close,
+            toUInt32(argMax(price_per_item, (sold_date, pg_id))) AS close,
             toUInt64(sum(total_gil))                    AS gil,
             toUInt64(sum(quantity))                     AS units,
             toUInt64(count())                           AS sales,
@@ -1117,16 +1108,12 @@ pub async fn price_series(
         "#
     );
 
-    Ok(ch
-        .client()
-        .query(&sql)
-        .fetch_all::<PriceSeriesRow>()
-        .await?)
+    Ok(ch.timed_query(&sql).fetch_all::<PriceSeriesRow>().await?)
 }
 
 /// One raw sale row backing the price_series endpoint's zoomed-in dot
 /// overlay. Mirrors the columns [`ultros_api_types::CompactSale`] needs.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Row, Deserialize, PartialEq)]
 pub struct RawSaleRow {
     pub quantity: u16,
     pub price_per_item: u32,
@@ -1185,16 +1172,16 @@ pub async fn raw_sales(
             world_id
         FROM sales FINAL
         WHERE {predicate}
-        ORDER BY sold_date
+        ORDER BY sold_date, pg_id
         LIMIT {limit}
         "#
     );
 
-    Ok(ch.client().query(&sql).fetch_all::<RawSaleRow>().await?)
+    Ok(ch.timed_query(&sql).fetch_all::<RawSaleRow>().await?)
 }
 
 /// One populated `(bucket, price_bin)` cell. Column order matches the SELECT.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Row, Deserialize, PartialEq)]
 pub struct PriceDensityRow {
     #[serde(with = "clickhouse::serde::chrono::datetime")]
     pub bucket: chrono::DateTime<chrono::Utc>,
@@ -1243,7 +1230,7 @@ pub async fn price_min_max(
         WHERE {predicate}
         "#
     );
-    let row = ch.client().query(&sql).fetch_one::<MinMaxRow>().await?;
+    let row = ch.timed_query(&sql).fetch_one::<MinMaxRow>().await?;
     Ok((row.count > 0).then_some((row.lo, row.hi)))
 }
 
@@ -1292,16 +1279,12 @@ pub async fn price_density(
         ORDER BY bucket, price_bin
         "#
     );
-    Ok(ch
-        .client()
-        .query(&sql)
-        .fetch_all::<PriceDensityRow>()
-        .await?)
+    Ok(ch.timed_query(&sql).fetch_all::<PriceDensityRow>().await?)
 }
 
 /// One row of [`bulk_sale_stats`]: aggregate sale statistics for one
 /// `(item_id, hq)` pair across the requested world set and window.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Row, Deserialize, PartialEq)]
 pub struct BulkSaleStatsRow {
     pub item_id: i32,
     pub hq: u8,
@@ -1381,16 +1364,12 @@ pub async fn bulk_sale_stats(
         )
         "#
     );
-    Ok(ch
-        .client()
-        .query(&sql)
-        .fetch_all::<BulkSaleStatsRow>()
-        .await?)
+    Ok(ch.timed_query(&sql).fetch_all::<BulkSaleStatsRow>().await?)
 }
 
 /// One row of [`bulk_confidence`]: the stored quality band for one
 /// `(item_id, hq)` on the requested world.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Row, Deserialize, PartialEq)]
 pub struct BulkConfidenceRow {
     pub item_id: i32,
     pub hq: u8,
@@ -1421,15 +1400,14 @@ pub async fn bulk_confidence(
          WHERE world_id = {world_id}"
     );
     Ok(ch
-        .client()
-        .query(&sql)
+        .timed_query(&sql)
         .fetch_all::<BulkConfidenceRow>()
         .await?)
 }
 
 /// One row of [`bulk_listing_alive`]: the alive listing set for one
 /// `(item_id, hq)` pair across the requested world set.
-#[derive(Debug, Clone, Row, Deserialize)]
+#[derive(Debug, Clone, Row, Deserialize, PartialEq)]
 pub struct BulkListingAliveRow {
     pub item_id: i32,
     pub hq: u8,
@@ -1514,8 +1492,7 @@ pub async fn bulk_listing_alive(
         "#
     );
     Ok(ch
-        .client()
-        .query(&sql)
+        .timed_query(&sql)
         .fetch_all::<BulkListingAliveRow>()
         .await?)
 }

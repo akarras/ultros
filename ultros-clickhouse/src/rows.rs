@@ -127,7 +127,7 @@ impl TableRow for SaleRow {
 }
 
 /// `listing_events.kind`. Values are the Enum8 codes in the DDL.
-#[derive(Serialize_repr, Deserialize_repr, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize_repr, Deserialize_repr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i8)]
 pub enum ListingEventKind {
     Added = 1,
@@ -146,7 +146,7 @@ impl From<ListingChangeKind> for ListingEventKind {
 }
 
 /// `listing_events.source`: which ingest path observed the change.
-#[derive(Serialize_repr, Deserialize_repr, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize_repr, Deserialize_repr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i8)]
 pub enum ListingEventSource {
     /// The Universalis websocket listener.
@@ -161,7 +161,7 @@ pub enum ListingEventSource {
 
 /// Mirrors the `listing_events` table. Append-only; one row per observed
 /// change to `active_listing`. See the 2026-09-07 listing-history spec.
-#[derive(Row, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Row, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ListingEventRow {
     #[serde(with = "clickhouse::serde::chrono::datetime")]
     pub event_time: DateTime<Utc>,

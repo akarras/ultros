@@ -97,7 +97,7 @@ fn empty_window(days: u16, from: i64, to: i64) -> ListingWindowStats {
 /// 30/90-day window that history has not filled yet needs the real span.
 /// Observations before `from` come from the reducer's `from - 600` read and
 /// do not count; the span is floored to one day and capped at the window.
-pub(crate) fn set_undercut_rates(
+pub fn set_undercut_rates(
     output: &mut BTreeMap<(i32, bool), ListingWindowStats>,
     from: i64,
     to: i64,
@@ -357,6 +357,52 @@ async fn window_items(
         .query(&new_listings_sql(&item_sql, &world_sql, from, to))
         .fetch_all::<NewListing>()
         .await?;
+    let floors = floor_history::window_changes(ch, items, worlds, from, to).await?;
+    let anchors = floor_history::anchors(ch, worlds).await?;
+    let mut output = reduce_batch(
+        worlds,
+        days,
+        to,
+        &anchors,
+        Batch {
+            events,
+            receipts,
+            reprices,
+            new_listings,
+            floors,
+        },
+    )
+    .await;
+    add_missing_receipts(ch, &mut output, &world_sql, &item_sql, days, from, to).await?;
+    Ok(output)
+}
+
+mod retained;
+pub use retained::{RetainedBatch, reduce_retained, retained_undercuts};
+
+struct Batch {
+    events: Vec<WindowEvent>,
+    receipts: Vec<SaleReceiptRow>,
+    reprices: Vec<RepriceRow>,
+    new_listings: Vec<NewListing>,
+    floors: Vec<floor_history::WindowChange>,
+}
+
+async fn reduce_batch(
+    worlds: &[i32],
+    days: u16,
+    to: i64,
+    anchors: &floor_history::FloorAnchors,
+    input: Batch,
+) -> BTreeMap<(i32, bool), ListingWindowStats> {
+    let from = to - i64::from(days) * 86400;
+    let Batch {
+        events,
+        receipts,
+        reprices,
+        new_listings,
+        floors,
+    } = input;
     let mut unique = HashMap::<(i32, i32), SaleReceiptRow>::new();
     for (index, receipt) in receipts.into_iter().enumerate() {
         if index.is_multiple_of(4096) {
@@ -372,8 +418,6 @@ async fn window_items(
             .or_insert(receipt);
     }
     let receipts = unique.into_values().collect::<Vec<_>>();
-    let floors = floor_history::window_changes(ch, items, worlds, from, to).await?;
-    let anchors = floor_history::anchors(ch, worlds).await?;
     let mut grouped_events: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut grouped_receipts: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut grouped_floors: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -423,7 +467,7 @@ async fn window_items(
         let events = grouped_events.remove(&key).unwrap_or_default();
         let receipts = grouped_receipts.remove(&key).unwrap_or_default();
         let floors = grouped_floors.remove(&key).unwrap_or_default();
-        let floors = floor_history::seeded(&floors, worlds, &anchors);
+        let floors = floor_history::seeded(&floors, worlds, anchors);
         let floor = floor_history::bounds(&floors, worlds, from, to);
         let relevant = |e: &&WindowEvent| {
             e.event_time.timestamp() >= from && e.source != ListingEventSource::Snapshot
@@ -483,8 +527,7 @@ async fn window_items(
         stats.new_listings_pinned = binned.pinned;
         stats.new_listing_hours = binned.hours;
     }
-    add_missing_receipts(ch, &mut output, &world_sql, &item_sql, days, from, to).await?;
-    Ok(output)
+    output
 }
 
 /// Only fields used by turnover, coverage and conservative matching. The stored
@@ -773,7 +816,7 @@ pub fn set_stock(stats: &mut ListingWindowStats, alive_units: u64, sold_units: O
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    fn event(kind: ListingEventKind, time: i64, retainer: i32) -> ListingEventRow {
+    pub(super) fn event(kind: ListingEventKind, time: i64, retainer: i32) -> ListingEventRow {
         ListingEventRow {
             event_time: Utc.timestamp_opt(time, 0).unwrap(),
             kind,

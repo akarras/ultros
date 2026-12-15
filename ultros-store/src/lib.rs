@@ -5,12 +5,22 @@
 //! data until completeness, recovery and resource use have been validated.
 
 pub mod archive;
+pub mod backup;
+mod coverage;
+pub mod events;
+mod listing_alive;
+pub mod listing_snapshots;
+pub use listing_alive::ListingObservation;
 pub mod live_rings;
+mod live_sales;
 pub mod mmap_table;
 pub mod parquet_io;
 pub mod records;
 pub mod rollups;
+mod series_partitions;
+mod sorted_runs;
 pub mod wal;
+mod window;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -29,18 +39,18 @@ use crate::live_rings::{
     CategoryHeatRow, MarketPulseSummary, MoverDirection, MoverRow, MoverScope, SalesHourlyRing,
     SparklineRow, WorldKpi5MinRing,
 };
+pub use crate::live_sales::SaleFiles;
 use crate::mmap_table::VersionedTable;
 use crate::parquet_io::{
     DEFAULT_ROW_GROUP_ROWS, KWaySaleMerge, ParquetMetaCache, query_sales_prices_parquet_cached,
-    query_undercuts_parquet, write_sales_parquet, write_sales_parquet_stream,
-    write_undercut_parquet,
+    query_undercuts_parquet, write_sales_parquet_stream, write_undercut_parquet,
 };
 use crate::records::{
     CompactDigest8, ConfidenceCode, DailyBarRecord, FloorChangeRecord, ItemStatsRecord,
     ListingAliveRecord, PackedItemKey, QualityScoreRecord, SaleRecord, SaleStatsRecord,
     UndercutRecord,
 };
-use crate::rollups::{append_materialized_scopes, compute_daily_bars, compute_window_rollup};
+use crate::rollups::compute_daily_bars;
 use crate::wal::{WalWriter, replay_wal};
 
 pub const SUPPORTED_WINDOWS: [u16; 4] = [1, 7, 30, 90];
@@ -99,12 +109,21 @@ pub struct BulkListingAlive {
     pub floor_alive: u32,
 }
 
+struct WalTail {
+    rows: Vec<SaleRecord>,
+    // A failed flush can leave a published partition overlapping the WAL.
+    // Price-only reads need full keys until successful compaction.
+    may_overlap: bool,
+}
+
 /// Unified pure-Rust analytics & archive store handle.
 pub struct UltrosStore {
+    events: events::Journal,
+    sales_status: coverage::SalesStatus,
     cfg: StoreConfig,
     _writer_lock: fs::File,
     sales_wal: Mutex<WalWriter<SaleRecord>>,
-    wal_tail: RwLock<Vec<SaleRecord>>,
+    wal_tail: RwLock<WalTail>,
     kpi_ring: RwLock<WorldKpi5MinRing>,
     hourly_ring: RwLock<SalesHourlyRing>,
 
@@ -121,6 +140,7 @@ pub struct UltrosStore {
 
     quality_scores: VersionedTable<QualityScoreRecord>,
     sales_daily: VersionedTable<DailyBarRecord>,
+    series: Mutex<series_partitions::SeriesPartitions>,
     listing_alive: VersionedTable<ListingAliveRecord>,
     /// Precomputed per-world sum of `alive_count` (~1.5 KB across 96 worlds)
     /// so `active_listing_count` runs in <1 µs instead of scanning 800k rows.
@@ -129,6 +149,7 @@ pub struct UltrosStore {
     floor_anchors: RwLock<BTreeMap<u16, i64>>,
     undercuts: VersionedTable<UndercutRecord>,
     parquet_meta_cache: ParquetMetaCache,
+    sale_catalog: live_sales::SaleCatalog,
 }
 
 impl UltrosStore {
@@ -149,6 +170,7 @@ impl UltrosStore {
         fs::create_dir_all(cfg.root_dir.join("parquet/sales/daily"))?;
         fs::create_dir_all(cfg.root_dir.join("parquet/sales/archive"))?;
         fs::create_dir_all(cfg.root_dir.join("parquet/undercuts/daily"))?;
+        archive::postgres::finish_install(&cfg.root_dir)?;
 
         let wal_path = wal_dir.join("sales.wal");
         let recovered = replay_wal::<SaleRecord>(&wal_path)?;
@@ -183,6 +205,8 @@ impl UltrosStore {
         };
 
         Ok(Arc::new(Self {
+            events: events::Journal::open(&cfg.root_dir)?,
+            sales_status: coverage::SalesStatus::default(),
             item_stats_1d: VersionedTable::open_latest(&serving_dir, "item_stats_1d")?,
             item_stats_7d: VersionedTable::open_latest(&serving_dir, "item_stats_7d")?,
             item_stats_30d: VersionedTable::open_latest(&serving_dir, "item_stats_30d")?,
@@ -193,16 +217,21 @@ impl UltrosStore {
             sale_stats_90d: VersionedTable::open_latest(&serving_dir, "sale_stats_90d")?,
             quality_scores: VersionedTable::open_latest(&serving_dir, "item_quality")?,
             sales_daily: VersionedTable::open_latest(&serving_dir, "sales_daily")?,
+            series: Mutex::default(),
             listing_alive,
             listing_alive_totals: ArcSwap::from_pointee(initial_totals),
             floor_changes: VersionedTable::open_latest(&serving_dir, "floor_changes")?,
             floor_anchors: RwLock::new(initial_anchors),
             undercuts: VersionedTable::open_latest(&serving_dir, "undercuts")?,
             parquet_meta_cache: ParquetMetaCache::default(),
+            sale_catalog: live_sales::SaleCatalog::default(),
             cfg,
             _writer_lock: writer_lock,
             sales_wal: Mutex::new(sales_wal),
-            wal_tail: RwLock::new(recovered),
+            wal_tail: RwLock::new(WalTail {
+                may_overlap: !recovered.is_empty(),
+                rows: recovered,
+            }),
             kpi_ring: RwLock::new(kpi_ring),
             hourly_ring: RwLock::new(hourly_ring),
         }))
@@ -281,7 +310,11 @@ impl UltrosStore {
             let mut wal = self.sales_wal.lock().unwrap_or_else(|e| e.into_inner());
             wal.append_batch(sales, self.cfg.fsync_wal)?;
             let mut tail = self.wal_tail.write().unwrap_or_else(|e| e.into_inner());
-            tail.extend_from_slice(sales);
+            tail.rows.extend_from_slice(sales);
+            self.series
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .invalidate(sales);
         }
         self.warm_live_rings(sales);
         Ok(())
@@ -314,35 +347,11 @@ impl UltrosStore {
     /// the same UTC day), merges the existing file and drained WAL records
     /// via streaming k-way merge so earlier flushes are never overwritten.
     pub fn flush_wal_to_daily_parquet(&self, label: &str) -> Result<PathBuf, StoreError> {
-        // Serialize append + flush and retain the readable tail until the
-        // new file has been published and WAL reset has succeeded.
-        let mut wal = self.sales_wal.lock().unwrap_or_else(|e| e.into_inner());
-        let mut drained = self
-            .wal_tail
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let path = self
-            .cfg
-            .root_dir
+        self.flush_sales(Some(label))?;
+        Ok(self
+            .root_dir()
             .join("parquet/sales/daily")
-            .join(format!("{label}.parquet"));
-        if drained.is_empty() {
-            return Ok(path);
-        }
-        if path.try_exists()? {
-            let mut merge = KWaySaleMerge::open(std::slice::from_ref(&path), drained, 0, u32::MAX)?;
-            let iter = std::iter::from_fn(|| merge.next_record().transpose());
-            write_sales_parquet_stream(&path, iter, self.cfg.zstd_level, DEFAULT_ROW_GROUP_ROWS)?;
-        } else {
-            write_sales_parquet(&path, &mut drained, self.cfg.zstd_level)?;
-        }
-        wal.reset()?;
-        self.wal_tail
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        Ok(path)
+            .join(format!("{label}.parquet")))
     }
 
     /// Return all daily + archive sales Parquet files (sorted deterministically).
@@ -369,12 +378,14 @@ impl UltrosStore {
         year: i32,
         daily_files: &[PathBuf],
     ) -> Result<ArchiveYearEntry, StoreError> {
-        compact_year_archive(
+        let entry = compact_year_archive(
             &self.cfg.root_dir.join("parquet/sales/archive"),
             year,
             daily_files,
             self.cfg.zstd_level,
-        )
+        )?;
+        self.sale_partition_published(&self.archive_dir().join(&entry.filename));
+        Ok(entry)
     }
 
     /// Recompute `item_stats`, `sale_stats` (optionally pre-materializing DC /
@@ -397,39 +408,28 @@ impl UltrosStore {
         )
     }
 
-    pub fn refresh_window_rollup_with_scopes(
+    pub fn refresh_window_rollup_with_scopes<'a>(
         &self,
         window_days: u16,
-        parquet_files: &[PathBuf],
+        parquet_files: impl Into<SaleFiles<'a>>,
         vendor_prices: &HashMap<i32, u32>,
         scopes: &[(u16, Vec<u16>)],
         now_unix: u32,
     ) -> Result<(usize, usize), StoreError> {
         let from_ts = now_unix.saturating_sub(u32::from(window_days) * 86_400);
-        let wal_copy = self
-            .wal_tail
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let merge = KWaySaleMerge::open(parquet_files, wal_copy, from_ts, now_unix + 1)?;
-        let mut out = compute_window_rollup(merge, vendor_prices, window_days == 30)?;
-        if !scopes.is_empty() {
-            let scope_refs: Vec<(u16, &[u16])> =
-                scopes.iter().map(|(id, ws)| (*id, ws.as_slice())).collect();
-            append_materialized_scopes(&mut out.sale_stats, &scope_refs);
-        }
-
-        let item_count = out.item_stats.len();
-        let sale_count = out.sale_stats.len();
-        self.item_stats_table(window_days)?
-            .publish(&out.item_stats, i64::from(now_unix))?;
-        self.sale_stats_table(window_days)?
-            .publish(&out.sale_stats, i64::from(now_unix))?;
-        if window_days == 30 {
-            self.quality_scores
-                .publish(&out.quality_scores, i64::from(now_unix))?;
-        }
-        Ok((item_count, sale_count))
+        let merge = {
+            let tail = self.wal_tail.read().unwrap_or_else(|e| e.into_inner());
+            let to_ts = now_unix.saturating_add(1);
+            let paths = parquet_files.into().in_window(self, from_ts, to_ts)?;
+            KWaySaleMerge::open(&paths, tail.rows.clone(), from_ts, to_ts)?
+        };
+        self.publish_window(
+            window_days,
+            merge,
+            vendor_prices,
+            scopes,
+            i64::from(now_unix),
+        )
     }
 
     /// Directly publish prebuilt window tables (useful for seeding, backfill,
@@ -454,17 +454,16 @@ impl UltrosStore {
 
     /// Recompute `sales_daily` from sorted Parquet files + WAL and publish to
     /// `mmap`.
-    pub fn refresh_daily_bars(
+    pub fn refresh_daily_bars<'a>(
         &self,
-        parquet_files: &[PathBuf],
+        parquet_files: impl Into<SaleFiles<'a>>,
         computed_at_unix: i64,
     ) -> Result<usize, StoreError> {
-        let wal_copy = self
-            .wal_tail
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let merge = KWaySaleMerge::open(parquet_files, wal_copy, 0, u32::MAX)?;
+        let merge = {
+            let tail = self.wal_tail.read().unwrap_or_else(|e| e.into_inner());
+            let paths = parquet_files.into().resolve(self)?;
+            KWaySaleMerge::open(&paths, tail.rows.clone(), 0, u32::MAX)?
+        };
         let table = self
             .sales_daily
             .publish_stream(compute_daily_bars(merge), computed_at_unix)?;
@@ -796,14 +795,10 @@ impl UltrosStore {
         out
     }
 
-    /// Multi-year or zoomed `price_series` (replaces ClickHouse `price_series`
-    /// — 54 ms p50 / 465 ms p95 / 1,662 ms p99 / 84.6B rows read!).
-    ///
-    /// - `bucket_seconds >= 86_400`: reads one contiguous slice of `sales_daily`
-    ///   `mmap` (**< 0.5 ms**!).
-    /// - `bucket_seconds < 86_400`: reads row-group-pruned daily Parquet + WAL.
+    /// Live reads use exact raw sales and a bounded cache of completed ranges.
+    /// Only an explicit offline selection may consult a frozen daily table.
     #[allow(clippy::too_many_arguments)]
-    pub fn price_series(
+    pub fn price_series<'a>(
         &self,
         item_id: i32,
         world_to_group: &[(u16, i32)],
@@ -811,8 +806,12 @@ impl UltrosStore {
         from_ts: u32,
         to_ts: u32,
         bucket_seconds: u32,
-        parquet_files: &[PathBuf],
+        parquet_files: impl Into<SaleFiles<'a>>,
     ) -> Result<Vec<PriceSeriesBucket>, StoreError> {
+        let parquet_files = parquet_files.into();
+        if bucket_seconds >= 86_400 && matches!(parquet_files, SaleFiles::Live) {
+            return self.live_series(item_id, world_to_group, hq, from_ts..to_ts, bucket_seconds);
+        }
         if bucket_seconds >= 86_400
             && let Some(daily) = self.sales_daily.load()
         {
@@ -839,9 +838,9 @@ impl UltrosStore {
     /// Row-group + Page-Index pruned raw sales query over Parquet + WAL
     /// (replaces ClickHouse `raw_sales` — 42 ms p50 / 123 ms p95!).
     #[allow(clippy::too_many_arguments)]
-    pub fn raw_sales(
+    pub fn raw_sales<'a>(
         &self,
-        parquet_files: &[PathBuf],
+        parquet_files: impl Into<SaleFiles<'a>>,
         item_id: i32,
         hq: Option<bool>,
         world_ids: &[u16],
@@ -850,10 +849,11 @@ impl UltrosStore {
         limit: usize,
     ) -> Result<Vec<SaleRecord>, StoreError> {
         let wal_guard = self.wal_tail.read().unwrap_or_else(|e| e.into_inner());
+        let paths = parquet_files.into().in_window(self, from_ts, to_ts)?;
         query_raw_sales_files_cached(
             Some(&self.parquet_meta_cache),
-            parquet_files,
-            &wal_guard,
+            &paths,
+            &wal_guard.rows,
             item_id,
             hq,
             world_ids,
@@ -866,9 +866,9 @@ impl UltrosStore {
     /// Single-pass, column-projected, Page-Index-pruned price density heatmap
     /// (replaces ClickHouse `price_min_max` + `price_density` — 236 + 198 ms p50!).
     #[allow(clippy::too_many_arguments)]
-    pub fn price_density(
+    pub fn price_density<'a>(
         &self,
-        parquet_files: &[PathBuf],
+        parquet_files: impl Into<SaleFiles<'a>>,
         item_id: i32,
         hq: Option<bool>,
         world_ids: &[u16],
@@ -877,8 +877,32 @@ impl UltrosStore {
         bucket_seconds: u32,
         bins: u16,
     ) -> Result<Option<(u32, u32, Vec<PriceDensityCell>)>, StoreError> {
+        let wal_guard = self.wal_tail.read().unwrap_or_else(|e| e.into_inner());
+        let paths = parquet_files.into().in_window(self, from_ts, to_ts)?;
+        if wal_guard.may_overlap {
+            let rows = query_raw_sales_files_cached(
+                Some(&self.parquet_meta_cache),
+                &paths,
+                &wal_guard.rows,
+                item_id,
+                hq,
+                world_ids,
+                from_ts,
+                to_ts,
+                0,
+            )?;
+            let pairs: Vec<_> = rows
+                .into_iter()
+                .map(|s| (s.sold_date, s.price_per_item))
+                .collect();
+            return Ok(compute_price_density_from_pairs(
+                &pairs,
+                bucket_seconds,
+                bins,
+            ));
+        }
         let mut pairs: Vec<(u32, u32)> = Vec::new();
-        for p in parquet_files {
+        for p in paths.iter() {
             query_sales_prices_parquet_cached(
                 Some(&self.parquet_meta_cache),
                 p,
@@ -890,8 +914,7 @@ impl UltrosStore {
                 &mut pairs,
             )?;
         }
-        let wal_guard = self.wal_tail.read().unwrap_or_else(|e| e.into_inner());
-        for &r in wal_guard.iter() {
+        for &r in wal_guard.rows.iter() {
             if r.item_key.item_id() != item_id {
                 continue;
             }
@@ -1113,6 +1136,7 @@ fn list_parquet_files(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parquet_io::write_sales_parquet;
 
     #[test]
     fn end_to_end_wal_parquet_rollup_archive_and_queries() {
@@ -1147,7 +1171,7 @@ mod tests {
         let blocked = dir.path().join("parquet/sales/daily/blocked.parquet");
         fs::create_dir(&blocked).unwrap();
         assert!(store.flush_wal_to_daily_parquet("blocked").is_err());
-        assert_eq!(*store.wal_tail.read().unwrap(), batch);
+        assert_eq!(store.wal_tail.read().unwrap().rows, batch);
         fs::remove_dir(&blocked).unwrap();
 
         // 2. Flush WAL to daily ZSTD Parquet.

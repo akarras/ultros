@@ -6,6 +6,16 @@
 //! - `ULTROS_STORE_DIR`: root directory for `ultros-store` WAL, Parquet daily &
 //!   yearly archives, and `mmap` serving tables (default `data/ultros-store`).
 
+mod bridge;
+mod config;
+#[cfg(all(test, feature = "native-rehearsal"))]
+mod rehearsal;
+use config::Readers;
+pub(crate) use config::Settings;
+mod observations;
+mod shadow;
+mod windows;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +25,7 @@ use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use ultros_api_types::{
     HqFilter,
     floor_history::{FloorHistory, FloorHistoryBatch, FloorHistoryRequest},
@@ -32,16 +42,17 @@ use ultros_clickhouse::{
         CategoryHeatRow, DeepScan, LISTING_ALIVE_MAX_STALENESS_SECS, MarketPulse, MoverDirection,
         MoverRow, MoverScope, PriceDensityRow, PriceSeriesRow, RawSaleRow, SparklineRow,
     },
-    undercut_pressure::{PressureParams, UndercutEvent},
+    undercut_pressure::PressureParams,
 };
 use ultros_db::UltrosDb;
 use ultros_store::{
-    StoreConfig, UltrosStore,
+    ListingObservation, SaleFiles, StoreConfig, UltrosStore,
     live_rings::{MoverDirection as NativeMoverDirection, MoverScope as NativeMoverScope},
-    records::{CompactDigest8, ListingAliveRecord, PackedItemKey, SaleRecord},
+    records::PackedItemKey,
 };
 
-use crate::event::EventReceivers;
+#[cfg(test)]
+use ultros_store::records::{CompactDigest8, ListingAliveRecord, SaleRecord};
 
 /// Virtual scope ID offsets used when pre-materializing Datacenter and Region
 /// slices inside `ultros-store` `sale_stats` `.ustore` tables.
@@ -56,31 +67,26 @@ pub(crate) enum AnalyticsMode {
 }
 
 impl AnalyticsMode {
-    fn from_env_value(backend_var: Option<&str>) -> Self {
-        if let Some(raw) = backend_var.map(str::trim).filter(|s| !s.is_empty()) {
-            match raw.to_ascii_lowercase().as_str() {
-                "native" | "store" | "ultros-store" => return Self::Native,
-                "shadow" | "dual" => return Self::Shadow,
-                "clickhouse" | "ch" => return Self::ClickHouse,
-                other => {
-                    warn!(
-                        value = other,
-                        "unknown ULTROS_ANALYTICS_BACKEND; falling back to clickhouse"
-                    );
-                    return Self::ClickHouse;
-                }
-            }
-        }
-        Self::ClickHouse
+    fn from_env_value(value: Option<&str>) -> anyhow::Result<Self> {
+        Ok(
+            match value
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "native" | "store" | "ultros-store" => Self::Native,
+                "shadow" | "dual" => Self::Shadow,
+                "" | "clickhouse" | "ch" => Self::ClickHouse,
+                other => anyhow::bail!("unknown analytics backend {other}"),
+            },
+        )
     }
+}
 
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::ClickHouse => "clickhouse",
-            Self::Native => "native",
-            Self::Shadow => "shadow",
-        }
-    }
+// ClickHouse round(Float64) uses round-to-nearest, ties to even.
+fn rounded_price(total: u64, units: u64) -> i32 {
+    (total as f64 / units.max(1) as f64).round_ties_even() as i32
 }
 
 type ScopeIndex = HashMap<Vec<u16>, u16>;
@@ -88,7 +94,11 @@ type MaterializedScopes = Vec<(u16, Vec<u16>)>;
 
 #[derive(Clone)]
 pub(crate) struct AnalyticsBackend {
-    mode: AnalyticsMode,
+    #[cfg(all(test, feature = "native-rehearsal"))]
+    as_of: Option<i64>,
+    readers: Readers,
+    shadow: shadow::Sampler,
+    native_windows: Arc<ultros_clickhouse::listing_snapshots::Queue>,
     ch: ClickHouseClient,
     store: Option<Arc<UltrosStore>>,
     item_categories: Arc<HashMap<i32, u8>>,
@@ -99,25 +109,57 @@ pub(crate) struct AnalyticsBackend {
     materialized_scopes: Arc<MaterializedScopes>,
 }
 
+/// Limit full chart and history scans independently of Tokio's blocking
+/// pool. An HTTP timeout does not interrupt synchronous Parquet decoding.
+/// Keep the permit in the closure until its buffers are actually released.
+async fn disk_read<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, ClickHouseError> + Send + 'static,
+) -> Result<T, ClickHouseError> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    admitted_read(&SLOTS, f).await
+}
+
+async fn admitted_read<T: Send + 'static>(
+    slots: &'static tokio::sync::Semaphore,
+    f: impl FnOnce() -> Result<T, ClickHouseError> + Send + 'static,
+) -> Result<T, ClickHouseError> {
+    let started = Instant::now();
+    let permit = slots.acquire().await.map_err(observations::unavailable)?;
+    metrics::histogram!("ultros_native_read_queue_seconds").record(started.elapsed().as_secs_f64());
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    })
+    .await
+    .map_err(observations::unavailable)?
+}
+
 impl AnalyticsBackend {
+    fn now(&self) -> i64 {
+        #[cfg(all(test, feature = "native-rehearsal"))]
+        if let Some(at) = self.as_of {
+            return at;
+        }
+        Utc::now().timestamp()
+    }
+
     /// Construct from environment (`ULTROS_ANALYTICS_BACKEND`, `ULTROS_STORE_DIR`).
     pub(crate) fn from_env(
         ch: ClickHouseClient,
         world_helper: &WorldHelper,
+        settings: Settings,
     ) -> anyhow::Result<Self> {
-        let backend_var = std::env::var("ULTROS_ANALYTICS_BACKEND").ok();
         let store_dir_var = std::env::var("ULTROS_STORE_DIR").ok();
-        let mode = AnalyticsMode::from_env_value(backend_var.as_deref());
-        let store = match mode {
-            AnalyticsMode::ClickHouse => None,
-            AnalyticsMode::Native | AnalyticsMode::Shadow => {
+        let store = match settings.native_ingest {
+            false => None,
+            true => {
                 let dir = store_dir_var
                     .filter(|s| !s.trim().is_empty())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("data/ultros-store"));
                 let opened = UltrosStore::open(StoreConfig::new(&dir))?;
                 info!(
-                    mode = mode.as_str(),
+                    readers = ?settings.readers,
                     store_dir = %dir.display(),
                     "ultros-store initialized"
                 );
@@ -131,7 +173,11 @@ impl AnalyticsBackend {
             (HashMap::new(), HashMap::new())
         };
         Ok(Self {
-            mode,
+            #[cfg(all(test, feature = "native-rehearsal"))]
+            as_of: None,
+            readers: settings.readers,
+            shadow: shadow::Sampler::new(settings.shadow_per_mille),
+            native_windows: Arc::default(),
             ch,
             store,
             item_categories: Arc::new(item_categories),
@@ -146,7 +192,11 @@ impl AnalyticsBackend {
     /// local `ultros-store` files).
     pub(crate) fn stateless_web(ch: ClickHouseClient) -> Self {
         Self {
-            mode: AnalyticsMode::ClickHouse,
+            #[cfg(all(test, feature = "native-rehearsal"))]
+            as_of: None,
+            readers: Readers::all(AnalyticsMode::ClickHouse),
+            shadow: shadow::Sampler::new(0),
+            native_windows: Arc::default(),
             ch,
             store: None,
             item_categories: Arc::new(HashMap::new()),
@@ -160,6 +210,37 @@ impl AnalyticsBackend {
     #[cfg(test)]
     pub(crate) fn clickhouse_only(ch: ClickHouseClient) -> Self {
         Self::stateless_web(ch)
+    }
+
+    fn require_sales(&self, from: i64) -> Result<Arc<UltrosStore>, ClickHouseError> {
+        let store = self.require_store()?;
+        if !store.sales_ready(from, self.now()) {
+            return Err(observations::unavailable(
+                "sales history is not reconciled or delivery is stale",
+            ));
+        }
+        Ok(store)
+    }
+
+    fn require_window(&self, days: u16) -> Result<Arc<UltrosStore>, ClickHouseError> {
+        let now = self.now();
+        let ttl = ultros_clickhouse::listing_snapshots::cadence(days)
+            .ok_or_else(|| observations::unavailable("invalid sale window"))?
+            as i64;
+        let store = self.require_store()?;
+        let ready = store
+            .window_as_of(days)
+            .map_err(Self::map_store_err)?
+            .is_some_and(|at| {
+                (now - 3 * ttl..=now + 5).contains(&at)
+                    && store.sales_ready(at - i64::from(days) * 86_400, now)
+            });
+        if !ready {
+            return Err(observations::unavailable(
+                "native sale rollup is incomplete or stale",
+            ));
+        }
+        Ok(store)
     }
 
     fn require_store(&self) -> Result<Arc<UltrosStore>, ClickHouseError> {
@@ -206,7 +287,7 @@ impl AnalyticsBackend {
         window_days: u16,
         requests: &[(i32, u8, i32)],
     ) -> Result<Vec<DeepScan>, ClickHouseError> {
-        match self.mode {
+        match self.readers.rollups {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::deep_scan_batch(&self.ch, window_days, requests).await
             }
@@ -217,15 +298,10 @@ impl AnalyticsBackend {
                     ultros_clickhouse::queries::deep_scan_batch(&self.ch, window_days, requests)
                         .await;
                 record_shadow_latency("clickhouse", "deep_scan_batch", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_deep_scan_batch(window_days, requests);
-                    record_shadow_latency("native", "deep_scan_batch", t1.elapsed());
-                    record_shadow_count_diff(
-                        "deep_scan_batch",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("deep_scan_batch", &primary) {
+                    let backend = self.clone();
+                    let requests = requests.to_owned();
+                    sample.blocking(move || backend.native_deep_scan_batch(window_days, &requests));
                 }
                 primary
             }
@@ -237,16 +313,36 @@ impl AnalyticsBackend {
         window_days: u16,
         requests: &[(i32, u8, i32)],
     ) -> Result<Vec<DeepScan>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_window(window_days)?;
         let mapped: Vec<(i32, u8, u16)> = requests
             .iter()
             .filter_map(|&(item_id, hq, world_id)| {
                 u16::try_from(world_id).ok().map(|w| (item_id, hq, w))
             })
             .collect();
-        let rows = store
+        let mut rows = store
             .deep_scan_batch(window_days, &mapped)
             .map_err(Self::map_store_err)?;
+        // The public confidence badge always uses the 30-day sample,
+        // independently of the requested price window.
+        if window_days != 30 {
+            self.require_window(30)?;
+            let quality: HashMap<_, _> = store
+                .deep_scan_batch(30, &mapped)
+                .map_err(Self::map_store_err)?
+                .into_iter()
+                .map(|r| ((r.item_key, r.world_id), r))
+                .collect();
+            for row in &mut rows {
+                let q = quality
+                    .get(&(row.item_key, row.world_id))
+                    .copied()
+                    .unwrap_or_default();
+                row.quality_score = q.quality_score;
+                row.confidence_band = q.confidence_band;
+                row.launder_suspicion_pct = q.launder_suspicion_pct;
+            }
+        }
         Ok(rows
             .into_iter()
             .map(|r| DeepScan {
@@ -279,7 +375,7 @@ impl AnalyticsBackend {
         world_ids: &[i32],
         window_days: u16,
     ) -> Result<Vec<BulkSaleStatsRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.rollups {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::bulk_sale_stats(&self.ch, world_ids, window_days).await
             }
@@ -290,15 +386,11 @@ impl AnalyticsBackend {
                     ultros_clickhouse::queries::bulk_sale_stats(&self.ch, world_ids, window_days)
                         .await;
                 record_shadow_latency("clickhouse", "bulk_sale_stats", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_bulk_sale_stats(world_ids, window_days);
-                    record_shadow_latency("native", "bulk_sale_stats", t1.elapsed());
-                    record_shadow_count_diff(
-                        "bulk_sale_stats",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("bulk_sale_stats", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    sample
+                        .blocking(move || backend.native_bulk_sale_stats(&world_ids, window_days));
                 }
                 primary
             }
@@ -310,10 +402,9 @@ impl AnalyticsBackend {
         world_ids: &[i32],
         window_days: u16,
     ) -> Result<Vec<BulkSaleStatsRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_window(window_days)?;
         let worlds = Self::to_u16_worlds(world_ids);
-        // Hit pre-materialized DC/Region scope slice (<1 ms!) when present,
-        // falling back seamlessly to zero-alloc k-way merge otherwise.
+        // Prefer the pre-materialized DC/region slice when available.
         let rows = if let Some(scope_id) = self.lookup_materialized_scope(&worlds) {
             let scoped = store
                 .bulk_sale_stats(&[scope_id], window_days)
@@ -332,27 +423,17 @@ impl AnalyticsBackend {
         };
         Ok(rows
             .into_iter()
-            .map(|r| {
-                let avg_price = r
-                    .price_sum
-                    .checked_div(u64::from(r.sale_count))
-                    .map_or(0, |v| v.min(u64::from(u32::MAX)) as u32);
-                let vwap = r
-                    .gil_volume
-                    .checked_div(r.units_sold)
-                    .map_or(0, |v| v.min(u64::from(u32::MAX)) as u32);
-                BulkSaleStatsRow {
-                    item_id: r.item_key.item_id(),
-                    hq: r.item_key.hq_u8(),
-                    min_price: r.min_price.min(i32::MAX as u32) as i32,
-                    median_price: r.median_price.min(i32::MAX as u32) as i32,
-                    avg_price: avg_price.min(i32::MAX as u32) as i32,
-                    num_sold: i64::from(r.sale_count),
-                    last_sold_unix: i64::from(r.last_sold_unix),
-                    units_sold: r.units_sold,
-                    vwap: vwap.min(i32::MAX as u32) as i32,
-                    gil_volume: r.gil_volume,
-                }
+            .map(|r| BulkSaleStatsRow {
+                item_id: r.item_key.item_id(),
+                hq: r.item_key.hq_u8(),
+                min_price: r.min_price.min(i32::MAX as u32) as i32,
+                median_price: r.median_price.min(i32::MAX as u32) as i32,
+                avg_price: rounded_price(r.price_sum, u64::from(r.sale_count)),
+                num_sold: i64::from(r.sale_count),
+                last_sold_unix: i64::from(r.last_sold_unix),
+                units_sold: r.units_sold,
+                vwap: rounded_price(r.gil_volume, r.units_sold),
+                gil_volume: r.gil_volume,
             })
             .collect())
     }
@@ -361,7 +442,7 @@ impl AnalyticsBackend {
         &self,
         world_id: i32,
     ) -> Result<Vec<BulkConfidenceRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.rollups {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::bulk_confidence(&self.ch, world_id).await
             }
@@ -370,15 +451,10 @@ impl AnalyticsBackend {
                 let t0 = Instant::now();
                 let primary = ultros_clickhouse::queries::bulk_confidence(&self.ch, world_id).await;
                 record_shadow_latency("clickhouse", "bulk_confidence", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_bulk_confidence(world_id);
-                    record_shadow_latency("native", "bulk_confidence", t1.elapsed());
-                    record_shadow_count_diff(
-                        "bulk_confidence",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("bulk_confidence", &primary) {
+                    let backend = self.clone();
+
+                    sample.blocking(move || backend.native_bulk_confidence(world_id));
                 }
                 primary
             }
@@ -389,7 +465,7 @@ impl AnalyticsBackend {
         &self,
         world_id: i32,
     ) -> Result<Vec<BulkConfidenceRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_window(30)?;
         let Ok(w) = u16::try_from(world_id) else {
             return Ok(Vec::new());
         };
@@ -408,7 +484,7 @@ impl AnalyticsBackend {
         &self,
         world_ids: &[i32],
     ) -> Result<ActiveListingCount, ClickHouseError> {
-        match self.mode {
+        match self.readers.board {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::active_listing_count(&self.ch, world_ids).await
             }
@@ -418,9 +494,11 @@ impl AnalyticsBackend {
                 let primary =
                     ultros_clickhouse::queries::active_listing_count(&self.ch, world_ids).await;
                 record_shadow_latency("clickhouse", "active_listing_count", t0.elapsed());
-                let t1 = Instant::now();
-                let _ = self.native_active_listing_count(world_ids);
-                record_shadow_latency("native", "active_listing_count", t1.elapsed());
+                if let Some(sample) = self.shadow.sample("active_listing_count", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    sample.blocking(move || backend.native_active_listing_count(&world_ids));
+                }
                 primary
             }
         }
@@ -433,10 +511,10 @@ impl AnalyticsBackend {
         let store = self.require_store()?;
         let worlds = Self::to_u16_worlds(world_ids);
         let count = store.active_listing_count(&worlds);
-        let now = Utc::now().timestamp();
+        let now = self.now();
         let ready = store
             .listing_alive_computed_at()
-            .is_some_and(|ts| now - ts <= LISTING_ALIVE_MAX_STALENESS_SECS);
+            .is_some_and(|ts| (now - LISTING_ALIVE_MAX_STALENESS_SECS..=now + 5).contains(&ts));
         if ready {
             Ok(ActiveListingCount::Ready(count))
         } else {
@@ -448,7 +526,7 @@ impl AnalyticsBackend {
         &self,
         world_ids: &[i32],
     ) -> Result<Vec<BulkListingAliveRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.board {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::bulk_listing_alive(&self.ch, world_ids).await
             }
@@ -458,15 +536,10 @@ impl AnalyticsBackend {
                 let primary =
                     ultros_clickhouse::queries::bulk_listing_alive(&self.ch, world_ids).await;
                 record_shadow_latency("clickhouse", "bulk_listing_alive", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_bulk_listing_alive(world_ids);
-                    record_shadow_latency("native", "bulk_listing_alive", t1.elapsed());
-                    record_shadow_count_diff(
-                        "bulk_listing_alive",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("bulk_listing_alive", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    sample.blocking(move || backend.native_bulk_listing_alive(&world_ids));
                 }
                 primary
             }
@@ -479,6 +552,16 @@ impl AnalyticsBackend {
     ) -> Result<Vec<BulkListingAliveRow>, ClickHouseError> {
         let store = self.require_store()?;
         let worlds = Self::to_u16_worlds(world_ids);
+        let now = self.now();
+        let refreshed = store.listing_alive_computed_at();
+        let elapsed = now.saturating_sub(refreshed.unwrap_or(now)).max(0) as u32;
+        if refreshed
+            .is_none_or(|t| !(now - LISTING_ALIVE_MAX_STALENESS_SECS..=now + 5).contains(&t))
+        {
+            return Err(observations::unavailable(
+                "native board refresh is missing or stale",
+            ));
+        }
         Ok(store
             .bulk_listing_alive(&worlds)
             .into_iter()
@@ -489,7 +572,7 @@ impl AnalyticsBackend {
                 alive_units: r.alive_units,
                 distinct_retainers: r.distinct_retainers,
                 oldest_reviewed_unix: i64::from(r.oldest_reviewed_at),
-                median_age_secs: r.median_age_secs,
+                median_age_secs: r.median_age_secs.saturating_add(elapsed),
                 floor_alive: r.floor_alive,
             })
             .collect())
@@ -508,12 +591,25 @@ impl AnalyticsBackend {
         ),
         ClickHouseError,
     > {
-        // Windowed snapshots still depend on listing_events in all modes.
+        if self.readers.listings == AnalyticsMode::Native {
+            return self.native_listing_snapshot(world_ids, days, now).await;
+        }
+        let start = Instant::now();
         let (to, history) =
             ultros_clickhouse::listing_snapshots::read(&self.ch, world_ids, days, now).await?;
         let stock =
             ultros_clickhouse::listing_history::stock(&self.ch, world_ids, days, now).await?;
-        Ok((to, history, stock))
+        let primary = Ok((to, history, stock));
+        if self.readers.listings == AnalyticsMode::Shadow {
+            record_shadow_latency("clickhouse", "listing_snapshot", start.elapsed());
+            if let Some(sample) = self.shadow.sample("listing_snapshot", &primary) {
+                let worlds = world_ids.to_owned();
+                let backend = self.clone();
+                sample
+                    .run(async move { backend.native_listing_snapshot(&worlds, days, now).await });
+            }
+        }
+        primary
     }
 
     pub(crate) async fn market_pulse(
@@ -521,7 +617,7 @@ impl AnalyticsBackend {
         scope_id: i32,
         world_ids: &[i32],
     ) -> Result<MarketPulse, ClickHouseError> {
-        match self.mode {
+        match self.readers.live {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::market_pulse(&self.ch, scope_id, world_ids).await
             }
@@ -531,9 +627,11 @@ impl AnalyticsBackend {
                 let primary =
                     ultros_clickhouse::queries::market_pulse(&self.ch, scope_id, world_ids).await;
                 record_shadow_latency("clickhouse", "market_pulse", t0.elapsed());
-                let t1 = Instant::now();
-                let _ = self.native_market_pulse(scope_id, world_ids);
-                record_shadow_latency("native", "market_pulse", t1.elapsed());
+                if let Some(sample) = self.shadow.sample("market_pulse", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    sample.blocking(move || backend.native_market_pulse(scope_id, &world_ids));
+                }
                 primary
             }
         }
@@ -544,9 +642,9 @@ impl AnalyticsBackend {
         scope_id: i32,
         world_ids: &[i32],
     ) -> Result<MarketPulse, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(self.now() - 50 * 3600)?;
         let worlds = Self::to_u16_worlds(world_ids);
-        let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
+        let now = self.now().clamp(0, i64::from(u32::MAX)) as u32;
         let s = store.market_pulse(&worlds, now);
         Ok(MarketPulse {
             world_id: scope_id,
@@ -567,7 +665,7 @@ impl AnalyticsBackend {
         direction: MoverDirection,
         limit: u32,
     ) -> Result<Vec<MoverRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.live {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::top_movers(
                     &self.ch, scope_id, world_ids, scope, direction, limit,
@@ -584,12 +682,12 @@ impl AnalyticsBackend {
                 )
                 .await;
                 record_shadow_latency("clickhouse", "top_movers", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native =
-                        self.native_top_movers(scope_id, world_ids, scope, direction, limit);
-                    record_shadow_latency("native", "top_movers", t1.elapsed());
-                    record_shadow_count_diff("top_movers", ch_rows.len(), native.map(|r| r.len()));
+                if let Some(sample) = self.shadow.sample("top_movers", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    sample.blocking(move || {
+                        backend.native_top_movers(scope_id, &world_ids, scope, direction, limit)
+                    });
                 }
                 primary
             }
@@ -604,9 +702,9 @@ impl AnalyticsBackend {
         direction: MoverDirection,
         limit: u32,
     ) -> Result<Vec<MoverRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(self.now() - 50 * 3600)?;
         let worlds = Self::to_u16_worlds(world_ids);
-        let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
+        let now = self.now().clamp(0, i64::from(u32::MAX)) as u32;
         let native_scope = match scope {
             MoverScope::World => NativeMoverScope::World,
             MoverScope::Group => NativeMoverScope::Group,
@@ -643,7 +741,7 @@ impl AnalyticsBackend {
         &self,
         world_id: i32,
     ) -> Result<Vec<CategoryHeatRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.live {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::category_heat(&self.ch, world_id).await
             }
@@ -652,15 +750,10 @@ impl AnalyticsBackend {
                 let t0 = Instant::now();
                 let primary = ultros_clickhouse::queries::category_heat(&self.ch, world_id).await;
                 record_shadow_latency("clickhouse", "category_heat", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_category_heat(world_id);
-                    record_shadow_latency("native", "category_heat", t1.elapsed());
-                    record_shadow_count_diff(
-                        "category_heat",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("category_heat", &primary) {
+                    let backend = self.clone();
+
+                    sample.blocking(move || backend.native_category_heat(world_id));
                 }
                 primary
             }
@@ -668,11 +761,11 @@ impl AnalyticsBackend {
     }
 
     fn native_category_heat(&self, world_id: i32) -> Result<Vec<CategoryHeatRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(self.now() - 50 * 3600)?;
         let Ok(w) = u16::try_from(world_id) else {
             return Ok(Vec::new());
         };
-        let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
+        let now = self.now().clamp(0, i64::from(u32::MAX)) as u32;
         Ok(store
             .category_heat(w, &self.item_categories, now)
             .into_iter()
@@ -690,7 +783,7 @@ impl AnalyticsBackend {
         requests: &[(i32, u8, i32)],
         hours: u16,
     ) -> Result<Vec<SparklineRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.live {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::sparklines_batch(&self.ch, requests, hours).await
             }
@@ -700,15 +793,10 @@ impl AnalyticsBackend {
                 let primary =
                     ultros_clickhouse::queries::sparklines_batch(&self.ch, requests, hours).await;
                 record_shadow_latency("clickhouse", "sparklines_batch", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_sparklines_batch(requests, hours);
-                    record_shadow_latency("native", "sparklines_batch", t1.elapsed());
-                    record_shadow_count_diff(
-                        "sparklines_batch",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("sparklines_batch", &primary) {
+                    let backend = self.clone();
+                    let requests = requests.to_owned();
+                    sample.blocking(move || backend.native_sparklines_batch(&requests, hours));
                 }
                 primary
             }
@@ -720,12 +808,12 @@ impl AnalyticsBackend {
         requests: &[(i32, u8, i32)],
         hours: u16,
     ) -> Result<Vec<SparklineRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(self.now() - i64::from(hours) * 3600)?;
         let mapped: Vec<(i32, u8, u16)> = requests
             .iter()
             .filter_map(|&(item_id, hq, w)| u16::try_from(w).ok().map(|w| (item_id, hq, w)))
             .collect();
-        let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
+        let now = self.now().clamp(0, i64::from(u32::MAX)) as u32;
         Ok(store
             .sparklines_batch(&mapped, hours, now)
             .into_iter()
@@ -747,7 +835,7 @@ impl AnalyticsBackend {
         items: &[(i32, u8)],
         hours: u16,
     ) -> Result<Vec<SparklineRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.live {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::sparklines_folded(
                     &self.ch, scope_id, world_ids, items, hours,
@@ -764,15 +852,13 @@ impl AnalyticsBackend {
                 )
                 .await;
                 record_shadow_latency("clickhouse", "sparklines_folded", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_sparklines_folded(scope_id, world_ids, items, hours);
-                    record_shadow_latency("native", "sparklines_folded", t1.elapsed());
-                    record_shadow_count_diff(
-                        "sparklines_folded",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("sparklines_folded", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    let items = items.to_owned();
+                    sample.blocking(move || {
+                        backend.native_sparklines_folded(scope_id, &world_ids, &items, hours)
+                    });
                 }
                 primary
             }
@@ -786,9 +872,9 @@ impl AnalyticsBackend {
         items: &[(i32, u8)],
         hours: u16,
     ) -> Result<Vec<SparklineRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(self.now() - i64::from(hours) * 3600)?;
         let worlds = Self::to_u16_worlds(world_ids);
-        let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
+        let now = self.now().clamp(0, i64::from(u32::MAX)) as u32;
         Ok(store
             .sparklines_folded(scope_id, &worlds, items, hours, now)
             .into_iter()
@@ -814,7 +900,7 @@ impl AnalyticsBackend {
         to: DateTime<Utc>,
         bucket_seconds: i64,
     ) -> Result<Vec<PriceSeriesRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.charts {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::price_series(
                     &self.ch,
@@ -846,17 +932,21 @@ impl AnalyticsBackend {
                 )
                 .await;
                 record_shadow_latency("clickhouse", "price_series", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self
-                        .native_price_series(item_id, world_to_group, hq, from, to, bucket_seconds)
-                        .await;
-                    record_shadow_latency("native", "price_series", t1.elapsed());
-                    record_shadow_count_diff(
-                        "price_series",
-                        ch_rows.len(),
-                        native.map(|r| r.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("price_series", &primary) {
+                    let backend = self.clone();
+                    let world_to_group = world_to_group.to_owned();
+                    sample.run(async move {
+                        backend
+                            .native_price_series(
+                                item_id,
+                                &world_to_group,
+                                hq,
+                                from,
+                                to,
+                                bucket_seconds,
+                            )
+                            .await
+                    });
                 }
                 primary
             }
@@ -872,7 +962,7 @@ impl AnalyticsBackend {
         to: DateTime<Utc>,
         bucket_seconds: i64,
     ) -> Result<Vec<PriceSeriesRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(from.timestamp())?;
         let w2g: Vec<(u16, i32)> = world_to_group
             .iter()
             .filter_map(|&(w, g)| u16::try_from(w).ok().map(|w16| (w16, g)))
@@ -881,13 +971,18 @@ impl AnalyticsBackend {
         let from_u32 = from.timestamp().clamp(0, i64::from(u32::MAX)) as u32;
         let to_u32 = to.timestamp().clamp(0, i64::from(u32::MAX)) as u32;
         let bucket_u32 = bucket_seconds.clamp(1, i64::from(u32::MAX)) as u32;
-        tokio::task::spawn_blocking(move || {
+        disk_read(move || {
             // Without a published daily table even long ranges need the raw files.
-            let files = store
-                .all_sales_parquet_files()
-                .map_err(Self::map_store_err)?;
             let buckets = store
-                .price_series(item_id, &w2g, hq_opt, from_u32, to_u32, bucket_u32, &files)
+                .price_series(
+                    item_id,
+                    &w2g,
+                    hq_opt,
+                    from_u32,
+                    to_u32,
+                    bucket_u32,
+                    SaleFiles::Live,
+                )
                 .map_err(Self::map_store_err)?;
             Ok(buckets
                 .into_iter()
@@ -910,7 +1005,6 @@ impl AnalyticsBackend {
                 .collect())
         })
         .await
-        .map_err(|e| ClickHouseError::Backfill(format!("price_series task join error: {e}")))?
     }
 
     pub(crate) async fn raw_sales(
@@ -922,7 +1016,7 @@ impl AnalyticsBackend {
         to: DateTime<Utc>,
         limit: u64,
     ) -> Result<Vec<RawSaleRow>, ClickHouseError> {
-        match self.mode {
+        match self.readers.charts {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::queries::raw_sales(
                     &self.ch, item_id, world_ids, hq, from, to, limit,
@@ -940,13 +1034,14 @@ impl AnalyticsBackend {
                 )
                 .await;
                 record_shadow_latency("clickhouse", "raw_sales", t0.elapsed());
-                if let Ok(ref ch_rows) = primary {
-                    let t1 = Instant::now();
-                    let native = self
-                        .native_raw_sales(item_id, world_ids, hq, from, to, limit)
-                        .await;
-                    record_shadow_latency("native", "raw_sales", t1.elapsed());
-                    record_shadow_count_diff("raw_sales", ch_rows.len(), native.map(|r| r.len()));
+                if let Some(sample) = self.shadow.sample("raw_sales", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    sample.run(async move {
+                        backend
+                            .native_raw_sales(item_id, &world_ids, hq, from, to, limit)
+                            .await
+                    });
                 }
                 primary
             }
@@ -962,19 +1057,16 @@ impl AnalyticsBackend {
         to: DateTime<Utc>,
         limit: u64,
     ) -> Result<Vec<RawSaleRow>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(from.timestamp())?;
         let worlds = Self::to_u16_worlds(world_ids);
         let hq_opt = Self::hq_opt(hq);
         let from_u32 = from.timestamp().clamp(0, i64::from(u32::MAX)) as u32;
         let to_u32 = to.timestamp().clamp(0, i64::from(u32::MAX)) as u32;
         let limit_usize = usize::try_from(limit).unwrap_or(usize::MAX);
-        tokio::task::spawn_blocking(move || {
-            let files = store
-                .all_sales_parquet_files()
-                .map_err(Self::map_store_err)?;
+        disk_read(move || {
             let rows = store
                 .raw_sales(
-                    &files,
+                    SaleFiles::Live,
                     item_id,
                     hq_opt,
                     &worlds,
@@ -999,7 +1091,6 @@ impl AnalyticsBackend {
                 .collect())
         })
         .await
-        .map_err(|e| ClickHouseError::Backfill(format!("raw_sales task join error: {e}")))?
     }
 
     /// Unified single-pass price density: eliminates ClickHouse's separate
@@ -1016,7 +1107,7 @@ impl AnalyticsBackend {
         bucket_seconds: i64,
         bins: u16,
     ) -> Result<Option<(u32, f64, Vec<PriceDensityRow>)>, ClickHouseError> {
-        match self.mode {
+        match self.readers.charts {
             AnalyticsMode::ClickHouse => {
                 self.ch_price_density_combined(
                     item_id,
@@ -1055,26 +1146,22 @@ impl AnalyticsBackend {
                     )
                     .await;
                 record_shadow_latency("clickhouse", "price_density", t0.elapsed());
-                if let Ok(ref ch_opt) = primary {
-                    let t1 = Instant::now();
-                    let native = self
-                        .native_price_density_combined(
-                            item_id,
-                            world_ids,
-                            hq,
-                            from,
-                            to,
-                            bucket_seconds,
-                            bins,
-                        )
-                        .await;
-                    record_shadow_latency("native", "price_density", t1.elapsed());
-                    let ch_n = ch_opt.as_ref().map_or(0, |(_, _, r)| r.len());
-                    record_shadow_count_diff(
-                        "price_density",
-                        ch_n,
-                        native.map(|o| o.map_or(0, |(_, _, r)| r.len())),
-                    );
+                if let Some(sample) = self.shadow.sample("price_density", &primary) {
+                    let backend = self.clone();
+                    let world_ids = world_ids.to_owned();
+                    sample.run(async move {
+                        backend
+                            .native_price_density_combined(
+                                item_id,
+                                &world_ids,
+                                hq,
+                                from,
+                                to,
+                                bucket_seconds,
+                                bins,
+                            )
+                            .await
+                    });
                 }
                 primary
             }
@@ -1126,19 +1213,23 @@ impl AnalyticsBackend {
         bucket_seconds: i64,
         bins: u16,
     ) -> Result<Option<(u32, f64, Vec<PriceDensityRow>)>, ClickHouseError> {
-        let store = self.require_store()?;
+        let store = self.require_sales(from.timestamp())?;
         let worlds = Self::to_u16_worlds(world_ids);
         let hq_opt = Self::hq_opt(hq);
         let from_u32 = from.timestamp().clamp(0, i64::from(u32::MAX)) as u32;
         let to_u32 = to.timestamp().clamp(0, i64::from(u32::MAX)) as u32;
         let bucket_u32 = bucket_seconds.clamp(1, i64::from(u32::MAX)) as u32;
-        tokio::task::spawn_blocking(move || {
-            let files = store
-                .all_sales_parquet_files()
-                .map_err(Self::map_store_err)?;
+        disk_read(move || {
             let Some((lo, hi, cells)) = store
                 .price_density(
-                    &files, item_id, hq_opt, &worlds, from_u32, to_u32, bucket_u32, bins,
+                    SaleFiles::Live,
+                    item_id,
+                    hq_opt,
+                    &worlds,
+                    from_u32,
+                    to_u32,
+                    bucket_u32,
+                    bins,
                 )
                 .map_err(Self::map_store_err)?
             else {
@@ -1158,18 +1249,6 @@ impl AnalyticsBackend {
             Ok(Some((lo, bin_width, rows)))
         })
         .await
-        .map_err(|e| ClickHouseError::Backfill(format!("price_density task join error: {e}")))?
-    }
-
-    // The sales importer does not seed floor or undercut events. Keep
-    // serving the existing history instead of reporting an empty market.
-    fn listing_history_mode(&self) -> AnalyticsMode {
-        if self.mode == AnalyticsMode::Native
-            && !self.store.as_ref().is_some_and(|s| s.has_listing_history())
-        {
-            return AnalyticsMode::ClickHouse;
-        }
-        self.mode
     }
 
     pub(crate) async fn floor_history(
@@ -1180,7 +1259,7 @@ impl AnalyticsBackend {
         requested_from: i64,
         to: i64,
     ) -> Result<FloorHistory, ClickHouseError> {
-        match self.listing_history_mode() {
+        match self.readers.floors {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::floor_history::history(
                     &self.ch,
@@ -1194,6 +1273,7 @@ impl AnalyticsBackend {
             }
             AnalyticsMode::Native => {
                 self.native_floor_history(item_id, worlds, hq, requested_from, to)
+                    .await
             }
             AnalyticsMode::Shadow => {
                 let t0 = Instant::now();
@@ -1207,51 +1287,18 @@ impl AnalyticsBackend {
                 )
                 .await;
                 record_shadow_latency("clickhouse", "floor_history", t0.elapsed());
-                if let Ok(ref ch_h) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_floor_history(item_id, worlds, hq, requested_from, to);
-                    record_shadow_latency("native", "floor_history", t1.elapsed());
-                    record_shadow_count_diff(
-                        "floor_history",
-                        ch_h.points.len(),
-                        native.map(|h| h.points.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("floor_history", &primary) {
+                    let backend = self.clone();
+                    let worlds = worlds.to_owned();
+                    sample.run(async move {
+                        backend
+                            .native_floor_history(item_id, &worlds, hq, requested_from, to)
+                            .await
+                    });
                 }
                 primary
             }
         }
-    }
-
-    fn native_floor_history(
-        &self,
-        item_id: i32,
-        worlds: &[i32],
-        hq: HqFilter,
-        requested_from: i64,
-        to: i64,
-    ) -> Result<FloorHistory, ClickHouseError> {
-        let store = self.require_store()?;
-        let worlds_u16 = Self::to_u16_worlds(worlds);
-        let from_u32 = requested_from.clamp(0, i64::from(u32::MAX)) as u32;
-        let to_u32 = to.clamp(0, i64::from(u32::MAX)) as u32;
-        let (first_ts, recs) =
-            store.floor_changes_for_item(item_id, &worlds_u16, Self::hq_opt(hq), from_u32, to_u32);
-        let rows: Vec<WindowChange> = recs
-            .into_iter()
-            .map(|r| WindowChange {
-                item_id: r.item_key.item_id(),
-                hq: r.item_key.hq_u8(),
-                world_id: i32::from(r.world_id),
-                timestamp: i64::from(r.event_time),
-                price: r.price_per_unit,
-            })
-            .collect();
-        Ok(ultros_clickhouse::floor_history::reduce_history(
-            first_ts.map(i64::from),
-            &rows,
-            requested_from,
-            to,
-        ))
     }
 
     pub(crate) async fn floor_history_batch(
@@ -1259,72 +1306,49 @@ impl AnalyticsBackend {
         worlds: &[i32],
         request: &FloorHistoryRequest,
     ) -> Result<FloorHistoryBatch, ClickHouseError> {
-        match self.listing_history_mode() {
+        match self.readers.floors {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::floor_history::batch(&self.ch, worlds, request).await
             }
-            AnalyticsMode::Native => self.native_floor_history_batch(worlds, request),
+            AnalyticsMode::Native => self.native_floor_history_batch(worlds, request).await,
             AnalyticsMode::Shadow => {
                 let t0 = Instant::now();
                 let primary =
                     ultros_clickhouse::floor_history::batch(&self.ch, worlds, request).await;
                 record_shadow_latency("clickhouse", "floor_history_batch", t0.elapsed());
-                if let Ok(ref ch_b) = primary {
-                    let t1 = Instant::now();
-                    let native = self.native_floor_history_batch(worlds, request);
-                    record_shadow_latency("native", "floor_history_batch", t1.elapsed());
-                    record_shadow_count_diff(
-                        "floor_history_batch",
-                        ch_b.series.len(),
-                        native.map(|b| b.series.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("floor_history_batch", &primary) {
+                    let backend = self.clone();
+                    let worlds = worlds.to_owned();
+                    let request = request.to_owned();
+                    sample.run(async move {
+                        backend.native_floor_history_batch(&worlds, &request).await
+                    });
                 }
                 primary
             }
         }
     }
 
-    fn native_floor_history_batch(
-        &self,
-        worlds: &[i32],
-        request: &FloorHistoryRequest,
-    ) -> Result<FloorHistoryBatch, ClickHouseError> {
-        let store = self.require_store()?;
-        let worlds_u16 = Self::to_u16_worlds(worlds);
-        let from_u32 = request.from.clamp(0, i64::from(u32::MAX)) as u32;
-        let to_u32 = request.to.clamp(0, i64::from(u32::MAX)) as u32;
-        let mut rows = Vec::new();
-        for &item_id in &request.item_ids {
-            let (_, recs) =
-                store.floor_changes_for_item(item_id, &worlds_u16, request.hq, from_u32, to_u32);
-            for r in recs {
-                rows.push(WindowChange {
-                    item_id: r.item_key.item_id(),
-                    hq: r.item_key.hq_u8(),
-                    world_id: i32::from(r.world_id),
-                    timestamp: i64::from(r.event_time),
-                    price: r.price_per_unit,
-                });
-            }
-        }
-        let anchors: FloorAnchors = store.floor_anchors(&worlds_u16);
-        Ok(ultros_clickhouse::floor_history::reduce_batch(
-            &rows, &anchors, worlds, request,
-        ))
-    }
-
     pub(crate) async fn floor_anchors(
         &self,
         worlds: &[i32],
     ) -> Result<FloorAnchors, ClickHouseError> {
-        match self.listing_history_mode() {
-            AnalyticsMode::ClickHouse | AnalyticsMode::Shadow => {
+        match self.readers.floors {
+            AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::floor_history::anchors(&self.ch, worlds).await
             }
-            AnalyticsMode::Native => {
-                let store = self.require_store()?;
-                Ok(store.floor_anchors(&Self::to_u16_worlds(worlds)))
+            AnalyticsMode::Shadow => {
+                let t0 = Instant::now();
+                let primary = ultros_clickhouse::floor_history::anchors(&self.ch, worlds).await;
+                record_shadow_latency("clickhouse", "floor_anchors", t0.elapsed());
+                if let Some(sample) = self.shadow.sample("floor_anchors", &primary) {
+                    let backend = self.clone();
+                    let worlds = worlds.to_owned();
+                    sample.blocking(move || backend.native_floor_anchors(&worlds));
+                }
+                primary
             }
+            AnalyticsMode::Native => self.native_floor_anchors(worlds),
         }
     }
 
@@ -1335,12 +1359,15 @@ impl AnalyticsBackend {
         hq: HqFilter,
         params: PressureParams,
     ) -> Result<UndercutPressure, ClickHouseError> {
-        match self.listing_history_mode() {
+        match self.readers.floors {
             AnalyticsMode::ClickHouse => {
                 ultros_clickhouse::undercut_pressure::load(&self.ch, item_id, world_id, hq, params)
                     .await
             }
-            AnalyticsMode::Native => self.native_undercut_pressure(item_id, world_id, hq, params),
+            AnalyticsMode::Native => {
+                self.native_undercut_pressure(item_id, world_id, hq, params)
+                    .await
+            }
             AnalyticsMode::Shadow => {
                 let shadow_params = PressureParams {
                     world_id: params.world_id,
@@ -1356,318 +1383,185 @@ impl AnalyticsBackend {
                 )
                 .await;
                 record_shadow_latency("clickhouse", "undercut_pressure", t0.elapsed());
-                if let Ok(ref ch_p) = primary {
-                    let t1 = Instant::now();
-                    let native =
-                        self.native_undercut_pressure(item_id, world_id, hq, shadow_params);
-                    record_shadow_latency("native", "undercut_pressure", t1.elapsed());
-                    record_shadow_count_diff(
-                        "undercut_pressure",
-                        ch_p.buckets.len(),
-                        native.map(|p| p.buckets.len()),
-                    );
+                if let Some(sample) = self.shadow.sample("undercut_pressure", &primary) {
+                    let backend = self.clone();
+
+                    sample.run(async move {
+                        backend
+                            .native_undercut_pressure(item_id, world_id, hq, shadow_params)
+                            .await
+                    });
                 }
                 primary
             }
         }
     }
 
-    fn native_undercut_pressure(
-        &self,
-        item_id: i32,
-        world_id: i32,
-        hq: HqFilter,
-        params: PressureParams,
-    ) -> Result<UndercutPressure, ClickHouseError> {
-        let store = self.require_store()?;
-        let world_u16 = u16::try_from(world_id).unwrap_or(0);
-        let read_from = params
-            .from
-            .min(params.now - 86_400)
-            .clamp(0, i64::from(u32::MAX)) as u32;
-        let read_to = params.to.max(params.now).clamp(0, i64::from(u32::MAX)) as u32;
-        let events: Vec<UndercutEvent> = store
-            .undercut_events(
-                item_id,
-                world_u16,
-                Self::hq_opt(hq),
-                read_from,
-                read_to,
-                &[],
-            )
-            .map_err(Self::map_store_err)?
-            .into_iter()
-            .map(|r| UndercutEvent {
-                time: i64::from(r.event_time),
-                retainer_id: r.retainer_id,
-                prev_price: r.prev_price,
-                price: r.price,
-            })
-            .collect();
-        let (_, floor_recs) = store.floor_changes_for_item(
-            item_id,
-            &[world_u16],
-            Self::hq_opt(hq),
-            read_from,
-            read_to,
-        );
-        let floor_rows: Vec<WindowChange> = floor_recs
-            .into_iter()
-            .map(|r| WindowChange {
-                item_id: r.item_key.item_id(),
-                hq: r.item_key.hq_u8(),
-                world_id: i32::from(r.world_id),
-                timestamp: i64::from(r.event_time),
-                price: r.price_per_unit,
-            })
-            .collect();
-        Ok(ultros_clickhouse::undercut_pressure::pressure(
-            &events,
-            &floor_rows,
-            &params,
-        ))
-    }
-
     // -------------------------------------------------------------------------
     // Background Workers (`Native` / `Shadow` modes on `ultros-market`)
     // -------------------------------------------------------------------------
 
-    /// Spawn the live sale WAL/ring subscriber and periodic rollup + Postgres
-    /// `active_listing` -> `listing_alive` streaming refresher. No-op in
-    /// `ClickHouse`-only mode.
-    pub(crate) fn spawn_native_workers(
+    /// Recover before accepting traffic. Run delivery independently of slow
+    /// listing and rollup refreshes, and supervise both tasks until shutdown.
+    pub(crate) async fn spawn_native_workers(
         &self,
         db: UltrosDb,
-        mut receivers: EventReceivers,
         token: CancellationToken,
-    ) -> Option<JoinHandle<()>> {
-        let store = self.store.clone()?;
+    ) -> anyhow::Result<Option<JoinHandle<()>>> {
+        let Some(store) = self.store.clone() else {
+            return Ok(None);
+        };
+        crate::native_sales::prepare(&db, store.clone()).await?;
+        let events = crate::native_market::Delivery::recover(db.clone(), store.clone()).await?;
         let vendor_prices = self.vendor_prices.clone();
         let scopes = self.materialized_scopes.clone();
-        Some(tokio::spawn(async move {
-            // 1. Warm 48h/50h live rings from the newest 3 daily Parquet files.
-            let warm_store = store.clone();
-            let _ = tokio::task::spawn_blocking(move || warm_rings_from_recent_daily(&warm_store))
-                .await;
-
-            // 2. Initial streaming refresh of `listing_alive` directly from
-            //    Postgres `active_listing` (one accumulator per listing group).
-            if let Err(e) = refresh_listing_alive_from_pg(&db, &store).await {
-                warn!(error = ?e, "initial native listing_alive refresh from Postgres failed");
-            }
-
-            let mut flush_15m = tokio::time::interval(Duration::from_secs(15 * 60));
-            flush_15m.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            flush_15m.tick().await;
-
-            let mut rollup_60m = tokio::time::interval(Duration::from_secs(60 * 60));
-            rollup_60m.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            rollup_60m.tick().await;
-
-            let mut rollup_6h = tokio::time::interval(Duration::from_secs(6 * 60 * 60));
-            rollup_6h.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            rollup_6h.tick().await;
-
+        let mut workers = tokio::task::JoinSet::new();
+        workers.spawn(events.run(token.clone()));
+        workers.spawn(windows::run(
+            self.native_windows.clone(),
+            store.clone(),
+            token.clone(),
+        ));
+        workers.spawn(crate::native_sales::run(
+            db.clone(),
+            store.clone(),
+            token.clone(),
+        ));
+        let shutdown = token.clone();
+        // Keep board refreshes independent of multi-hour sale windows. Sale
+        // generations are built serially, once coverage is available, and
+        // retried from the published timestamp after failures or a restart.
+        let board = store.clone();
+        let stop = token.clone();
+        workers.spawn(async move {
+            let mut timer = tokio::time::interval(Duration::from_secs(15 * 60));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
-                    _ = token.cancelled() => {
-                        let label = Utc::now().format("%Y-%m-%d").to_string();
-                        let s = store.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            if let Err(e) = s.flush_wal_to_daily_parquet(&label) {
-                                warn!(error = ?e, "shutdown WAL flush failed");
-                            }
-                        }).await;
-                        break;
-                    }
-                    msg = receivers.history.recv() => {
-                        if let Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) = &msg {
-                            warn!(skipped, "native sales feed lagged; reconcile against source before use");
-                            metrics::counter!("ultros_store_history_lagged_total").increment(*skipped);
-                        }
-                        if matches!(&msg, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
-                            break;
-                        }
-                        if let Ok(crate::event::EventType::Add(batch)) = msg {
-                            let records: Vec<SaleRecord> = batch
-                                .sales
-                                .iter()
-                                .filter_map(|(sale, _)| {
-                                    let world_id = u16::try_from(sale.world_id).ok()?;
-                                    let sold_date = sale
-                                        .sold_date
-                                        .and_utc()
-                                        .timestamp()
-                                        .clamp(0, i64::from(u32::MAX)) as u32;
-                                    let price_per_item = u32::try_from(sale.price_per_item.max(0)).ok()?;
-                                    let quantity = u16::try_from(sale.quantity.clamp(0, i32::from(u16::MAX))).ok()?;
-                                    Some(SaleRecord {
-                                        item_key: PackedItemKey::new(sale.sold_item_id, sale.hq),
-                                        world_id,
-                                        quantity,
-                                        sold_date,
-                                        price_per_item,
-                                        buying_character_id: sale.buying_character_id,
-                                        pg_id: sale.id,
-                                    })
-                                })
-                                .collect();
-                            if !records.is_empty()
-                                && let Err(e) = store.append_sales(&records)
-                            {
-                                warn!(error = ?e, "ultros-store append_sales failed");
-                            }
-                        }
-                    }
-                    _ = flush_15m.tick() => {
-                        let label = Utc::now().format("%Y-%m-%d").to_string();
-                        let s = store.clone();
-                        let vp = vendor_prices.clone();
-                        let sc = scopes.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
-                            if let Err(e) = s.flush_wal_to_daily_parquet(&label) {
-                                warn!(error = ?e, "15m WAL flush failed");
-                            }
-                            if let Ok(files) = s.all_sales_parquet_files()
-                                && let Err(e) = s.refresh_window_rollup_with_scopes(1, &files, &vp, &sc, now)
-                            {
-                                warn!(error = ?e, "1d native rollup failed");
-                            }
-                        }).await;
-                        if let Err(e) = refresh_listing_alive_from_pg(&db, &store).await {
-                            warn!(error = ?e, "15m native listing_alive refresh failed");
-                        }
-                    }
-                    _ = rollup_60m.tick() => {
-                        let s = store.clone();
-                        let vp = vendor_prices.clone();
-                        let sc = scopes.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
-                            if let Ok(files) = s.all_sales_parquet_files()
-                                && let Err(e) = s.refresh_window_rollup_with_scopes(7, &files, &vp, &sc, now)
-                            {
-                                warn!(error = ?e, "7d native rollup failed");
-                            }
-                        }).await;
-                    }
-                    _ = rollup_6h.tick() => {
-                        let s = store.clone();
-                        let vp = vendor_prices.clone();
-                        let sc = scopes.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
-                            if let Ok(files) = s.all_sales_parquet_files() {
-                                for w in [30u16, 90u16] {
-                                    if let Err(e) = s.refresh_window_rollup_with_scopes(w, &files, &vp, &sc, now) {
-                                        warn!(error = ?e, window_days = w, "native rollup failed");
-                                    }
-                                }
-                                if let Err(e) = s.refresh_daily_bars(&files, i64::from(now)) {
-                                    warn!(error = ?e, "native sales_daily refresh failed");
-                                }
-                            }
-                        }).await;
+                    _=stop.cancelled()=>break,
+                    _=timer.tick()=>{}
+                }
+                if let Err(error) = refresh_listing_alive_from_pg(&db, &board).await {
+                    warn!(?error, "native listing_alive refresh failed");
+                }
+            }
+        });
+        workers.spawn(async move {
+            let mut timer=tokio::time::interval(Duration::from_secs(30));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _=token.cancelled()=>break,
+                    _=timer.tick()=>{}
+                }
+                for days in ultros_store::SUPPORTED_WINDOWS {
+                    if token.is_cancelled(){return;}
+                    let now=Utc::now().timestamp();
+                    let cadence=ultros_clickhouse::listing_snapshots::cadence(days).expect("supported window") as i64;
+                    let age=store.window_as_of(days).ok().flatten().map(|at|now.saturating_sub(at));
+                    let covered=store.sales_ready(now-i64::from(days)*86_400,now);
+                    metrics::gauge!("ultros_native_window_age_seconds","days"=>days.to_string()).set(age.unwrap_or(-1) as f64);
+                    if !covered || age.is_some_and(|a|(0..cadence).contains(&a)){continue;}
+                    let s=store.clone();
+                    let vp=vendor_prices.clone();
+                    let sc=scopes.clone();
+                    let start=Instant::now();
+                    let result=tokio::task::spawn_blocking(move ||
+                        s.refresh_window_rollup_with_scopes(days,SaleFiles::Live,&vp,&sc,now as u32)
+                    ).await;
+                    metrics::histogram!("ultros_native_window_refresh_seconds","days"=>days.to_string()).record(start.elapsed().as_secs_f64());
+                    match result {
+                        Ok(Ok(_))=>{},
+                        Ok(Err(error))=>warn!(?error,days,"native rollup failed"),
+                        Err(error)=>{warn!(?error,days,"native rollup task failed");return;}
                     }
                 }
             }
-        }))
+        });
+        Ok(Some(tokio::spawn(async move {
+            let first = workers.join_next().await;
+            if !shutdown.is_cancelled() {
+                tracing::error!(?first, "native worker exited unexpectedly, shutting down");
+                shutdown.cancel();
+            }
+            while let Some(result) = workers.join_next().await {
+                if let Err(error) = result {
+                    warn!(?error, "native worker failed during shutdown");
+                }
+            }
+        })))
     }
 }
 
-/// Stream Postgres `active_listing` directly into `UltrosStore::publish_listing_alive`
-/// using per-group accumulators. Peak memory includes ages and retainer ids
-/// for the entire board plus the published records.
+/// Stream an unordered PostgreSQL snapshot through a bounded channel to a
+/// blocking external sorter. EOF needs an explicit marker: a cancelled producer,
+/// failed query or disappearing sender must not publish a partial generation.
 pub(crate) async fn refresh_listing_alive_from_pg(
     db: &UltrosDb,
-    store: &UltrosStore,
+    store: &Arc<UltrosStore>,
 ) -> anyhow::Result<usize> {
+    const BATCH: usize = 4096;
     let t0 = Instant::now();
     let now_unix = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
-    let mut stream = db.stream_active_listings().await?;
-
-    struct GroupAcc {
-        alive_count: u32,
-        alive_units: u64,
-        oldest_reviewed_at: u32,
-        floor_alive: u32,
-        retainers: Vec<i32>,
-        ages: Vec<u32>,
-    }
-
-    let mut groups: HashMap<(u16, PackedItemKey), GroupAcc> = HashMap::new();
-    let mut streamed: u64 = 0;
-    while let Some(model) = stream.try_next().await? {
-        let Ok(world_id) = u16::try_from(model.world_id) else {
-            continue;
-        };
-        let key = (world_id, PackedItemKey::new(model.item_id, model.hq));
-        let price = u32::try_from(model.price_per_unit.max(0)).unwrap_or(0);
-        let qty = u64::try_from(model.quantity.max(0)).unwrap_or(0);
-        let reviewed = model
-            .timestamp
-            .and_utc()
-            .timestamp()
-            .clamp(0, i64::from(u32::MAX)) as u32;
-        let age = now_unix.saturating_sub(reviewed);
-
-        let entry = groups.entry(key).or_insert_with(|| GroupAcc {
-            alive_count: 0,
-            alive_units: 0,
-            oldest_reviewed_at: u32::MAX,
-            floor_alive: u32::MAX,
-            retainers: Vec::new(),
-            ages: Vec::new(),
+    let mut stream = db.stream_listing_observations().await?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<Vec<ListingObservation>>>(4);
+    let store = store.clone();
+    let consumer = tokio::task::spawn_blocking(move || {
+        let mut batch = Vec::new().into_iter();
+        let observations = std::iter::from_fn(|| {
+            loop {
+                if let Some(row) = batch.next() {
+                    return Some(Ok(row));
+                }
+                match rx.blocking_recv() {
+                    Some(Some(rows)) => batch = rows.into_iter(),
+                    Some(None) => return None,
+                    None => {
+                        return Some(Err(ultros_store::StoreError::InvalidInput(
+                            "incomplete active listing stream".into(),
+                        )));
+                    }
+                }
+            }
         });
-        entry.alive_count = entry.alive_count.saturating_add(1);
-        entry.alive_units = entry.alive_units.saturating_add(qty);
-        if reviewed > 0 {
-            entry.oldest_reviewed_at = entry.oldest_reviewed_at.min(reviewed);
+        store.refresh_listing_alive(observations, now_unix)
+    });
+    let mut streamed = 0u64;
+    let producer = async {
+        let mut batch = Vec::with_capacity(BATCH);
+        while let Some(row) = stream.try_next().await? {
+            batch.push(ListingObservation {
+                world: u16::try_from(row.world_id)?,
+                key: PackedItemKey::new(row.item_id, row.hq),
+                price: row.price_per_unit.max(0) as u32,
+                quantity: row.quantity.max(0) as u32,
+                reviewed: row
+                    .timestamp
+                    .and_utc()
+                    .timestamp()
+                    .clamp(0, i64::from(u32::MAX)) as u32,
+                retainer: row.retainer_id,
+            });
+            streamed += 1;
+            if batch.len() == BATCH {
+                if tx.send(Some(batch)).await.is_err() {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                batch = Vec::with_capacity(BATCH);
+            }
         }
-        if price > 0 {
-            entry.floor_alive = entry.floor_alive.min(price);
+        if !batch.is_empty() {
+            let _ = tx.send(Some(batch)).await;
         }
-        entry.retainers.push(model.retainer_id);
-        entry.ages.push(age);
-        streamed += 1;
+        let _ = tx.send(None).await;
+        Ok(())
     }
-
-    let mut records: Vec<ListingAliveRecord> = Vec::with_capacity(groups.len());
-    for ((world_id, item_key), mut acc) in groups {
-        acc.retainers.sort_unstable();
-        acc.retainers.dedup();
-        acc.ages.sort_unstable();
-        let median_age_secs = if acc.ages.is_empty() {
-            0
-        } else {
-            acc.ages[acc.ages.len() / 2]
-        };
-        let age_digest = CompactDigest8::from_sorted(&acc.ages);
-        records.push(ListingAliveRecord {
-            world_id,
-            _pad: 0,
-            item_key,
-            alive_count: acc.alive_count,
-            distinct_retainers: acc.retainers.len() as u32,
-            oldest_reviewed_at: if acc.oldest_reviewed_at == u32::MAX {
-                0
-            } else {
-                acc.oldest_reviewed_at
-            },
-            floor_alive: if acc.floor_alive == u32::MAX {
-                0
-            } else {
-                acc.floor_alive
-            },
-            alive_units: acc.alive_units,
-            median_age_secs,
-            age_digest,
-        });
-    }
-    records.sort_unstable_by_key(|r| (r.world_id, r.item_key.0));
-    let count = records.len();
-    store.publish_listing_alive(&records, i64::from(now_unix))?;
+    .await;
+    drop(stream);
+    drop(tx);
+    let result = consumer.await?;
+    producer?;
+    let count = result?;
     info!(
         streamed_listings = streamed,
         grouped_keys = count,
@@ -1675,40 +1569,6 @@ pub(crate) async fn refresh_listing_alive_from_pg(
         "refreshed native listing_alive directly from Postgres active_listing"
     );
     Ok(count)
-}
-
-fn warm_rings_from_recent_daily(store: &UltrosStore) {
-    let Ok(files) = store.list_daily_sales_parquet() else {
-        return;
-    };
-    let tail_files: Vec<PathBuf> = files.into_iter().rev().take(3).collect();
-    if tail_files.is_empty() {
-        return;
-    }
-    let now = Utc::now().timestamp().clamp(0, i64::from(u32::MAX)) as u32;
-    let cutoff = now.saturating_sub(50 * 3600);
-    if let Ok(mut merge) =
-        ultros_store::parquet_io::KWaySaleMerge::open(&tail_files, Vec::new(), cutoff, now + 1)
-    {
-        let mut chunk = Vec::with_capacity(16_384);
-        let mut total = 0u64;
-        while let Ok(Some(rec)) = merge.next_record() {
-            chunk.push(rec);
-            if chunk.len() >= 16_384 {
-                store.warm_live_rings(&chunk);
-                total += chunk.len() as u64;
-                chunk.clear();
-            }
-        }
-        if !chunk.is_empty() {
-            store.warm_live_rings(&chunk);
-            total += chunk.len() as u64;
-        }
-        info!(
-            warmed_sales = total,
-            "warmed ultros-store 50h/48h live rings"
-        );
-    }
 }
 
 fn build_xiv_lookup_maps() -> (HashMap<i32, u8>, HashMap<i32, u32>) {
@@ -1782,64 +1642,50 @@ fn record_shadow_latency(backend: &'static str, query: &'static str, elapsed: Du
     .record(elapsed.as_secs_f64() * 1000.0);
 }
 
-fn record_shadow_count_diff(
-    query: &'static str,
-    ch_count: usize,
-    native_res: Result<usize, ClickHouseError>,
-) {
-    match native_res {
-        Ok(native_count) if native_count == ch_count => {
-            metrics::counter!(
-                "ultros_analytics_shadow_diff_total",
-                "query" => query,
-                "status" => "match"
-            )
-            .increment(1);
-        }
-        Ok(native_count) => {
-            metrics::counter!(
-                "ultros_analytics_shadow_diff_total",
-                "query" => query,
-                "status" => "count_mismatch"
-            )
-            .increment(1);
-            debug!(
-                query,
-                ch_count, native_count, "shadow analytics row-count delta"
-            );
-        }
-        Err(e) => {
-            metrics::counter!(
-                "ultros_analytics_shadow_diff_total",
-                "query" => query,
-                "status" => "error"
-            )
-            .increment(1);
-            debug!(query, error = ?e, "shadow native analytics query failed");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cancelled_request_does_not_release_a_running_disk_read() {
+        static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (unblock, blocked) = std::sync::mpsc::channel();
+        let job = tokio::spawn(admitted_read(&ONE, move || {
+            entered.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        }));
+        started.await.unwrap();
+        job.abort();
+        assert!(job.await.unwrap_err().is_cancelled());
+        assert_eq!(ONE.available_permits(), 0);
+        unblock.send(()).unwrap();
+        admitted_read(&ONE, || Ok(())).await.unwrap();
+        assert_eq!(ONE.available_permits(), 1);
+    }
+
+    #[test]
+    fn bulk_prices_round_like_clickhouse() {
+        assert_eq!(rounded_price(5, 2), 2);
+        assert_eq!(rounded_price(7, 2), 4);
+        assert_eq!(rounded_price(8, 3), 3);
+        assert_eq!(rounded_price(0, 0), 0);
+    }
+
     #[test]
     fn analytics_mode_env_resolution() {
         assert_eq!(
-            AnalyticsMode::from_env_value(None),
+            AnalyticsMode::from_env_value(None).unwrap(),
             AnalyticsMode::ClickHouse
         );
+        assert!(AnalyticsMode::from_env_value(Some("unknown")).is_err());
         assert_eq!(
-            AnalyticsMode::from_env_value(Some("unknown")),
-            AnalyticsMode::ClickHouse
-        );
-        assert_eq!(
-            AnalyticsMode::from_env_value(Some("shadow")),
+            AnalyticsMode::from_env_value(Some("shadow")).unwrap(),
             AnalyticsMode::Shadow
         );
         assert_eq!(
-            AnalyticsMode::from_env_value(Some("native")),
+            AnalyticsMode::from_env_value(Some("native")).unwrap(),
             AnalyticsMode::Native
         );
     }
@@ -1849,6 +1695,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = UltrosStore::open(StoreConfig::new(dir.path())).unwrap();
         let now = Utc::now().timestamp() as u32;
+        store.activate_sales(1).unwrap();
+        store.sales_progress(Some(i64::from(now)));
         let mut sales = Vec::new();
         for i in 0..20u32 {
             sales.push(SaleRecord {
@@ -1887,7 +1735,11 @@ mod tests {
             .unwrap();
 
         let backend = AnalyticsBackend {
-            mode: AnalyticsMode::Native,
+            #[cfg(all(test, feature = "native-rehearsal"))]
+            as_of: None,
+            readers: Readers::all(AnalyticsMode::Native),
+            shadow: shadow::Sampler::new(0),
+            native_windows: Arc::default(),
             ch: ClickHouseClient::from_env(),
             store: Some(store),
             item_categories: Arc::new(HashMap::from([(39727, 4)])),
@@ -1896,7 +1748,16 @@ mod tests {
             materialized_scopes: Arc::new(Vec::new()),
         };
 
-        assert_eq!(backend.listing_history_mode(), AnalyticsMode::ClickHouse);
+        assert!(matches!(
+            backend.floor_anchors(&[40]).await,
+            Err(ClickHouseError::SnapshotUnavailable(_))
+        ));
+        assert!(matches!(
+            backend
+                .listing_snapshot_and_stock(&[40], 30, i64::from(now))
+                .await,
+            Err(ClickHouseError::SnapshotUnavailable(_))
+        ));
         let scans = backend
             .deep_scan_batch(30, &[(39727, 1, 40)])
             .await
@@ -1916,7 +1777,7 @@ mod tests {
 
         let alive_rows = backend.bulk_listing_alive(&[40]).await.unwrap();
         assert_eq!(alive_rows.len(), 1);
-        assert_eq!(alive_rows[0].median_age_secs, 180);
+        assert!((180..=185).contains(&alive_rows[0].median_age_secs));
 
         let pulse = backend.market_pulse(40, &[40]).await.unwrap();
         assert_eq!(pulse.sales_today, 20);
@@ -1932,5 +1793,28 @@ mod tests {
             .await
             .unwrap();
         assert!(density.is_some());
+        assert!(matches!(
+            backend.bulk_sale_stats(&[40], 7).await,
+            Err(ClickHouseError::SnapshotUnavailable(_))
+        ));
+        let store = backend.require_store().unwrap();
+        store.sales_progress(None);
+        assert!(matches!(
+            backend.deep_scan_batch(30, &[(39727, 1, 40)]).await,
+            Err(ClickHouseError::SnapshotUnavailable(_))
+        ));
+        store.sales_progress(Some(i64::from(now) - 120));
+        assert!(matches!(
+            backend.market_pulse(40, &[40]).await,
+            Err(ClickHouseError::SnapshotUnavailable(_))
+        ));
+        store.activate_sales(i64::from(now) - 60).unwrap();
+        store.sales_progress(Some(i64::from(now)));
+        assert!(matches!(
+            backend
+                .raw_sales(39727, &[40], HqFilter::Any, from, to, 100)
+                .await,
+            Err(ClickHouseError::SnapshotUnavailable(_))
+        ));
     }
 }

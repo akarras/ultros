@@ -1,7 +1,6 @@
-//! Merge sorted sales by item, quality and world. Window rollups buffer
-//! the current group plus the output records, then build scope summaries.
-//! Daily bars stream directly to disk. Measure full refresh RSS separately
-//! from per-query allocations.
+//! Merge sorted sales by item, quality and world. The serving builder streams
+//! the current group and partitions its reduced output on disk. Small offline
+//! callers can also collect the same iterator in memory.
 
 use std::collections::HashMap;
 
@@ -227,7 +226,10 @@ fn reduce_group(
         quality_score,
         item_key,
         min_price: raw_min,
-        median_price: p50_raw,
+        // The raw projection uses quantileTDigestMerge, which picks the
+        // lower central observation for small even samples. Clean deep scans
+        // above use quantileExact and must keep the upper median.
+        median_price: scratch.raw_prices[(scratch.raw_prices.len() - 1) / 2],
         last_sold_unix: last_sold,
         sale_count: sample_size,
         price_sum: raw_price_sum,
@@ -260,7 +262,7 @@ pub fn compute_quality(
         0.0
     };
     let score = (sample_comp + diversity_comp + clean_comp).clamp(0.0, 100.0) as u8;
-    let band = if sample_size > 0 && excluded_count >= sample_size / 2 {
+    let band = if sample_size > 0 && u64::from(excluded_count) * 2 >= u64::from(sample_size) {
         ConfidenceCode::Unusable
     } else if score >= 75 {
         ConfidenceCode::High
@@ -279,79 +281,93 @@ pub fn compute_quality(
     (score, band, suspicion)
 }
 
-/// Run a complete streaming window rollup over a [`KWaySaleMerge`].
-///
-/// Memory usage is bounded by the output arrays plus a single active
-/// `(item_key, world_id)` group's sales vector (typically a few kilobytes).
-pub fn compute_window_rollup(
+/// Reduce each sorted group once. Keep the scratch allocations for the next group.
+pub(crate) fn window_groups(
     mut merge: KWaySaleMerge,
+    vendor_prices: &HashMap<i32, u32>,
+    exclusive_item_cutoff: Option<u32>,
+) -> impl Iterator<Item = Result<(Option<ItemStatsRecord>, SaleStatsRecord), StoreError>> {
+    let mut buf = Vec::with_capacity(256);
+    let mut scratch = GroupScratch::default();
+    let mut pending = None;
+    std::iter::from_fn(move || {
+        let first: SaleRecord = match pending.take() {
+            Some(s) => s,
+            None => match merge.next_record().transpose()? {
+                Ok(s) => s,
+                Err(e) => return Some(Err(e)),
+            },
+        };
+        buf.clear();
+        buf.push(first);
+        loop {
+            match merge.next_record() {
+                Ok(Some(s)) if (s.item_key, s.world_id) == (first.item_key, first.world_id) => {
+                    buf.push(s)
+                }
+                Ok(next) => {
+                    pending = next;
+                    break;
+                }
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        let vendor = vendor_prices
+            .get(&first.item_key.item_id())
+            .copied()
+            .unwrap_or(0);
+        let (mut item, sale) =
+            reduce_group(first.item_key, first.world_id, &buf, vendor, &mut scratch);
+        // sale_stats_window uses >=, while item_stats_window excludes
+        // the exact lower second. Only split a group at that boundary.
+        if Some(first.sold_date) == exclusive_item_cutoff {
+            let skip = buf.partition_point(|s| s.sold_date == first.sold_date);
+            item = (skip < buf.len())
+                .then(|| {
+                    reduce_group(
+                        first.item_key,
+                        first.world_id,
+                        &buf[skip..],
+                        vendor,
+                        &mut scratch,
+                    )
+                    .0
+                })
+                .flatten();
+        }
+        Some(Ok((item, sale)))
+    })
+}
+
+impl From<ItemStatsRecord> for QualityScoreRecord {
+    fn from(row: ItemStatsRecord) -> Self {
+        Self {
+            world_id: row.world_id,
+            quality_score: row.quality_score,
+            confidence_band: row.confidence_band,
+            item_key: row.item_key,
+        }
+    }
+}
+
+/// Collect a small rollup in memory. The serving builder uses `window_groups` directly.
+pub fn compute_window_rollup(
+    merge: KWaySaleMerge,
     vendor_prices: &HashMap<i32, u32>,
     include_quality_table: bool,
 ) -> Result<WindowRollupOutput, StoreError> {
     let mut item_stats = Vec::new();
     let mut sale_stats = Vec::new();
-    let mut quality_scores = Vec::new();
-    let mut group_buf: Vec<SaleRecord> = Vec::with_capacity(256);
-    let mut scratch = GroupScratch::default();
-    let mut current_group: Option<(PackedItemKey, u16)> = None;
-
-    let flush_group = |key: PackedItemKey,
-                       world: u16,
-                       buf: &[SaleRecord],
-                       scratch: &mut GroupScratch,
-                       item_stats: &mut Vec<ItemStatsRecord>,
-                       sale_stats: &mut Vec<SaleStatsRecord>,
-                       quality_scores: &mut Vec<QualityScoreRecord>| {
-        let vendor = vendor_prices.get(&key.item_id()).copied().unwrap_or(0);
-        let (is_opt, ss) = reduce_group(key, world, buf, vendor, scratch);
-        if let Some(is) = is_opt {
-            item_stats.push(is);
+    let mut quality_scores = Vec::<QualityScoreRecord>::new();
+    for group in window_groups(merge, vendor_prices, None) {
+        let (item, sale) = group?;
+        if let Some(row) = item {
+            item_stats.push(row);
             if include_quality_table {
-                quality_scores.push(QualityScoreRecord {
-                    world_id: world,
-                    quality_score: is.quality_score,
-                    confidence_band: is.confidence_band,
-                    item_key: key,
-                });
+                quality_scores.push(row.into());
             }
         }
-        sale_stats.push(ss);
-    };
-
-    while let Some(rec) = merge.next_record()? {
-        let key = (rec.item_key, rec.world_id);
-        match current_group {
-            Some(prev) if prev == key => group_buf.push(rec),
-            Some((prev_item, prev_world)) => {
-                flush_group(
-                    prev_item,
-                    prev_world,
-                    &group_buf,
-                    &mut scratch,
-                    &mut item_stats,
-                    &mut sale_stats,
-                    &mut quality_scores,
-                );
-                group_buf.clear();
-                group_buf.push(rec);
-                current_group = Some(key);
-            }
-            None => {
-                group_buf.push(rec);
-                current_group = Some(key);
-            }
-        }
-    }
-    if let Some((prev_item, prev_world)) = current_group {
-        flush_group(
-            prev_item,
-            prev_world,
-            &group_buf,
-            &mut scratch,
-            &mut item_stats,
-            &mut sale_stats,
-            &mut quality_scores,
-        );
+        sale_stats.push(sale);
     }
 
     // `item_stats` is already in exact `(item_key, world_id)` sorted order from
@@ -572,6 +588,22 @@ mod tests {
             buying_character_id: buyer,
             pg_id,
         }
+    }
+
+    #[test]
+    fn odd_sample_count_does_not_round_down_the_unusable_threshold() {
+        assert_eq!(compute_quality(1, 1, 0, 1).1, ConfidenceCode::Medium);
+        assert_eq!(compute_quality(3, 2, 1, 2).1, ConfidenceCode::Medium);
+        assert_eq!(compute_quality(4, 2, 2, 2).1, ConfidenceCode::Unusable);
+    }
+
+    #[test]
+    fn raw_and_clean_even_sample_medians_follow_their_distinct_aggregates() {
+        let rows = vec![mk(8, 2, 1, 10, 1), mk(12, 2, 2, 11, 2)];
+        let merge = KWaySaleMerge::open(&[], rows, 0, 20).unwrap();
+        let out = compute_window_rollup(merge, &HashMap::new(), false).unwrap();
+        assert_eq!(out.item_stats[0].p50, 12);
+        assert_eq!(out.sale_stats[0].median_price, 8);
     }
 
     #[test]

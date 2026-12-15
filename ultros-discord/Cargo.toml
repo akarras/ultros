@@ -22,7 +22,6 @@ ultros-alerts = { path = "../ultros-alerts" }
 ultros-analyzer = { path = "../ultros-analyzer" }
 ultros-api-types = { path = "../ultros-api-types" }
 ultros-character = { path = "../ultros-character" }
-ultros-clickhouse = { path = "../ultros-clickhouse" }
 ultros-db = { path = "../ultros-db" }
 ultros-group-sync = { path = "../ultros-group-sync" }
 ultros-ingest = { path = "../ultros-ingest" }

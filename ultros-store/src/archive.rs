@@ -23,6 +23,8 @@ use crate::parquet_io::{
 };
 use crate::records::{DailyBarRecord, PackedItemKey, SaleRecord};
 
+pub mod postgres;
+
 /// Public metadata for one immutable yearly Parquet archive file
 /// (`sales-YYYY.parquet`), suitable for serving a downloadable archive catalog.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,6 +82,38 @@ pub fn sha256_file(path: &Path) -> Result<String, StoreError> {
         hasher.update(&buf[..n]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Check the manifest against the local bytes before trusting the archive as
+/// one side of a reconciliation. This alone says nothing about source coverage.
+pub fn verify_entry(dir: &Path, entry: &ArchiveYearEntry) -> Result<PathBuf, StoreError> {
+    let filename = &entry.filename;
+    let corrupt = |reason: &str| StoreError::CorruptTable(format!("{filename}: {reason}"));
+    if *filename != format!("sales-{}.parquet", entry.year)
+        || !is_valid_archive_filename(filename)
+        || entry.row_count == 0
+    {
+        return Err(corrupt("invalid archive entry"));
+    }
+    let path = dir.join(filename);
+    if fs::metadata(&path)?.len() != entry.bytes {
+        return Err(corrupt("size mismatch"));
+    }
+    if sha256_file(&path)? != entry.sha256 {
+        return Err(corrupt("sha256 mismatch"));
+    }
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(&path)?)?;
+    let rows = reader
+        .metadata()
+        .row_groups()
+        .iter()
+        .try_fold(0u64, |n, group| {
+            n.checked_add(u64::try_from(group.num_rows()).ok()?)
+        });
+    if rows != Some(entry.row_count) {
+        return Err(corrupt("row count mismatch"));
+    }
+    Ok(path)
 }
 
 /// Strictly validate a cold archive filename (`sales-YYYY.parquet`) to prevent
@@ -326,20 +360,9 @@ pub fn import_external_parquet_to_year_archive(
             "no input Parquet files supplied".into(),
         ));
     }
-    fs::create_dir_all(archive_dir)?;
-    let filename = format!("sales-{year}.parquet");
-    let destination = archive_dir.join(&filename);
-    if destination.try_exists()?
-        || read_manifest(archive_dir)?
-            .entries
-            .iter()
-            .any(|e| e.year == year)
-    {
-        return Err(StoreError::InvalidInput(format!(
-            "archive for {year} already exists"
-        )));
-    }
+    let _lock = begin_import(archive_dir, year)?;
     let staging = tempfile::tempdir_in(archive_dir)?;
+    let filename = format!("sales-{year}.parquet");
     let staged_year = staging.path().join(&filename);
     let entry = if input_files.len() == 1 {
         let row_count = write_year(
@@ -364,9 +387,44 @@ pub fn import_external_parquet_to_year_archive(
         }
         compact_year_archive(staging.path(), year, &staged, zstd_level)?
     };
+    publish_year(archive_dir, staging.path(), entry)
+}
+
+// Both importers publish into one manifest. Exclude overlapping imports,
+// including different years, to avoid losing a concurrent manifest update.
+fn begin_import(dir: &Path, year: i32) -> Result<File, StoreError> {
+    year_bounds(year)?;
+    fs::create_dir_all(dir)?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".import.lock"))?;
+    lock.try_lock().map_err(|err| StoreError::Io(err.into()))?;
+    if dir.join(format!("sales-{year}.parquet")).try_exists()?
+        || read_manifest(dir)?.entries.iter().any(|e| e.year == year)
+    {
+        return Err(StoreError::InvalidInput(format!(
+            "archive for {year} already exists"
+        )));
+    }
+    Ok(lock)
+}
+
+fn publish_year(
+    dir: &Path,
+    staging: &Path,
+    entry: ArchiveYearEntry,
+) -> Result<ArchiveYearEntry, StoreError> {
     // Same-filesystem link is atomic and refuses to overwrite an existing archive.
-    fs::hard_link(&staged_year, destination)?;
-    upsert_manifest_entry(archive_dir, entry.clone())?;
+    let destination = dir.join(&entry.filename);
+    fs::hard_link(staging.join(&entry.filename), &destination)?;
+    if let Err(err) = upsert_manifest_entry(dir, entry.clone()) {
+        // Only remove the link we just created, so a retry can publish the year.
+        fs::remove_file(&destination)?;
+        return Err(err);
+    }
     Ok(entry)
 }
 

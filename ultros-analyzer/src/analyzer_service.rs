@@ -419,8 +419,8 @@ fn floor_baseline(
 }
 
 /// Resync rows for one world: `fresh` (just read from Postgres) against what
-/// ClickHouse's `floor_changes` series already carries. The in-memory map is
-/// only a stand-in when ClickHouse could not answer — diffing against it is
+/// the sink already carries. The in-memory map is
+/// only a stand-in when the sink could not answer — diffing against it is
 /// what left keys without any row: the analyzer snapshot restores the map
 /// before the boot rebuild, so the "cold boot writes every key" anchor never
 /// fired in production and keys whose floor never moved stayed unknown.
@@ -445,11 +445,11 @@ fn resync_rows(
 /// against the in-memory map proves nothing about absent keys, so it anchors
 /// nothing.
 fn anchor_rows(
-    baseline_from_clickhouse: bool,
+    baseline_from_sink: bool,
     worlds: impl IntoIterator<Item = i32>,
     at: chrono::DateTime<Utc>,
 ) -> Vec<ultros_clickhouse::rows::FloorAnchorRow> {
-    if !baseline_from_clickhouse {
+    if !baseline_from_sink {
         return Vec::new();
     }
     worlds
@@ -705,14 +705,8 @@ pub struct AnalyzerService {
     /// because the next boot reconciles authoritative boards straight from the
     /// compact projection without any lossy merge.
     projection_complete: Arc<AtomicBool>,
-    /// Records every move of a world-level lowest price into the ClickHouse
-    /// `floor_changes` table. Fire-and-forget; the periodic Postgres resync is
-    /// what heals a dropped row.
-    floor_writer: ultros_clickhouse::writer::Writer<ultros_clickhouse::rows::FloorChangeRow>,
-    /// Read-side ClickHouse client for the deep-scan pass. The hot path
-    /// (CheapestListings + RecentSales BTreeMaps) doesn't touch this — only
-    /// the deep_scan_batch enrichment on get_best_resale / get_trends does.
-    ch_client: ultros_clickhouse::ClickHouseClient,
+    floors: Vec<Arc<dyn ultros_clickhouse::backend::FloorSink>>,
+    analytics: Arc<dyn ultros_clickhouse::backend::MarketReads>,
 }
 
 impl std::fmt::Debug for AnalyzerService {
@@ -722,8 +716,7 @@ impl std::fmt::Debug for AnalyzerService {
             .field("cheapest_items", &self.cheapest_items)
             .field("initiated", &self.initiated)
             .field("cheapest_ready", &self.cheapest_ready)
-            .field("floor_writer", &"<Writer>")
-            .field("ch_client", &"<ClickHouseClient>")
+            .field("floor_sinks", &self.floors.len())
             .finish()
     }
 }
@@ -735,8 +728,8 @@ impl AnalyzerService {
         ultros_db: UltrosDb,
         event_receivers: EventReceivers,
         world_cache: Arc<WorldCache>,
-        floor_writer: ultros_clickhouse::writer::Writer<ultros_clickhouse::rows::FloorChangeRow>,
-        ch_client: ultros_clickhouse::ClickHouseClient,
+        floors: Vec<Arc<dyn ultros_clickhouse::backend::FloorSink>>,
+        analytics: Arc<dyn ultros_clickhouse::backend::MarketReads>,
         token: CancellationToken,
     ) -> (Self, tokio::task::JoinHandle<()>) {
         tokio::fs::create_dir_all("analyzer-data")
@@ -774,8 +767,8 @@ impl AnalyzerService {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer,
-            ch_client,
+            floors,
+            analytics,
         };
 
         let task_self = temp.clone();
@@ -1182,121 +1175,79 @@ impl AnalyzerService {
         }
 
         let at = Utc::now();
-        // Diff against the floors ClickHouse actually holds, so every key it
-        // has never seen (or drifted on) gets a row. Bounded: a slow or absent
-        // ClickHouse falls back to the in-memory map rather than delaying boot.
-        let baseline = match tokio::time::timeout(
-            std::time::Duration::from_secs(90),
-            ultros_clickhouse::floor_history::latest_floors(&self.ch_client),
-        )
-        .await
-        {
-            Ok(Ok(rows)) => {
-                let baseline = floor_baseline(rows);
-                info!(
-                    worlds = baseline.len(),
-                    keys = baseline.values().map(BTreeMap::len).sum::<usize>(),
-                    "loaded floor baseline from ClickHouse for resync"
-                );
-                Some(baseline)
-            }
-            Ok(Err(error)) => {
-                warn!(
-                    ?error,
-                    "floor baseline query failed; resync diffs against the in-memory map"
-                );
-                None
-            }
-            Err(_) => {
-                warn!("floor baseline query timed out; resync diffs against the in-memory map");
-                None
-            }
-        };
-        metrics::counter!(
-            "ultros_analyzer_floor_resync_total",
-            "baseline" => if baseline.is_some() { "clickhouse" } else { "memory" }
-        )
-        .increment(1);
-        let mut rows = Vec::new();
+        // A new sink may have a completely different baseline. Never use
+        // another sink's successful diff to certify an anchor here.
+        let mut targets = Vec::with_capacity(self.floors.len());
+        for sink in &self.floors {
+            let baseline =
+                match tokio::time::timeout(std::time::Duration::from_secs(90), sink.latest()).await
+                {
+                    Ok(Ok(rows)) => Some(floor_baseline(rows)),
+                    Ok(Err(error)) => {
+                        warn!(
+                            ?error,
+                            sink = sink.name(),
+                            "floor baseline unavailable, skipping anchor"
+                        );
+                        None
+                    }
+                    Err(_) => {
+                        warn!(
+                            sink = sink.name(),
+                            "floor baseline timed out, skipping anchor"
+                        );
+                        None
+                    }
+                };
+            metrics::counter!("ultros_analyzer_floor_resync_total",
+                "baseline" => if baseline.is_some() { sink.name() } else { "memory" })
+            .increment(1);
+            targets.push((sink.clone(), baseline, Vec::new()));
+        }
         let mut worlds = Vec::new();
         for (selector, mut listings) in fresh {
             if let Some(lock) = self.cheapest_items.get(&selector) {
                 let mut current = lock.write().await;
                 rebuild.preserve_live_changes(selector, &current, &mut listings);
                 if let AnySelector::World(world_id) = selector {
-                    rows.extend(resync_rows(
-                        baseline.as_ref(),
-                        &current.item_map,
-                        &listings.item_map,
-                        world_id,
-                        at,
-                    ));
+                    for (_, baseline, rows) in &mut targets {
+                        rows.extend(resync_rows(
+                            baseline.as_ref(),
+                            &current.item_map,
+                            &listings.item_map,
+                            world_id,
+                            at,
+                        ));
+                    }
                     worlds.push(world_id);
                 }
                 *current = listings;
             }
         }
-        let anchors = anchor_rows(baseline.is_some(), worlds, at);
-        self.spawn_floor_resync_insert(rows, anchors);
+        for (sink, baseline, rows) in targets {
+            let anchors = anchor_rows(baseline.is_some(), worlds.clone(), at);
+            if rows.is_empty() && anchors.is_empty() {
+                continue;
+            }
+            // Publish off the hot path. A failed diff never certifies an
+            // anchor. The next rebuild reads the sink again to repair drift.
+            tokio::spawn(async move {
+                let count = rows.len();
+                if let Err(error) = sink.resync(rows, anchors).await {
+                    metrics::counter!("ultros_floor_changes_bulk_failures_total",
+                        "reason" => "insert_failed", "sink" => sink.name())
+                    .increment(count as u64);
+                    warn!(?error, sink = sink.name(), "floor resync failed");
+                }
+            });
+        }
         Ok(())
     }
 
-    /// Bulk-insert a resync diff off the boot path. A cold boot's diff is one
-    /// row per key — millions — which would swamp the bounded writer queue, so
-    /// it goes straight to ClickHouse in chunks. Never awaited by the caller:
-    /// the analyzer must go live whether or not ClickHouse is up. Not retried:
-    /// the next resync re-derives the same state. The per-world anchors are
-    /// written only after every diff chunk landed: an anchor claims that the
-    /// stored series is complete at that instant.
-    fn spawn_floor_resync_insert(
-        &self,
-        rows: Vec<ultros_clickhouse::rows::FloorChangeRow>,
-        anchors: Vec<ultros_clickhouse::rows::FloorAnchorRow>,
-    ) {
-        if rows.is_empty() && anchors.is_empty() {
-            return;
+    fn observe_floor(&self, row: ultros_clickhouse::rows::FloorChangeRow) {
+        for sink in &self.floors {
+            sink.observe(&row);
         }
-        let client = self.ch_client.clone();
-        let writer = self.floor_writer.clone();
-        tokio::spawn(async move {
-            let ready =
-                tokio::time::timeout(std::time::Duration::from_secs(600), writer.wait_ready())
-                    .await;
-            if !matches!(ready, Ok(true)) {
-                metrics::counter!("ultros_floor_changes_bulk_failures_total", "reason" => "writer_not_ready")
-                    .increment(rows.len() as u64);
-                warn!(
-                    rows = rows.len(),
-                    "floor resync dropped: ClickHouse schema never became ready"
-                );
-                return;
-            }
-            match ultros_clickhouse::writer::insert_all(&client, &rows, 10_000).await {
-                Ok(written) => info!(rows = written, "recorded floor resync"),
-                Err(error) => {
-                    metrics::counter!("ultros_floor_changes_bulk_failures_total", "reason" => "insert_failed")
-                        .increment(rows.len() as u64);
-                    warn!(
-                        ?error,
-                        rows = rows.len(),
-                        "floor resync bulk insert failed; the next resync re-derives it"
-                    );
-                    return;
-                }
-            }
-            match ultros_clickhouse::writer::insert_all(&client, &anchors, 10_000).await {
-                Ok(written) => info!(worlds = written, "recorded floor anchors"),
-                Err(error) => {
-                    metrics::counter!("ultros_floor_changes_bulk_failures_total", "reason" => "anchor_insert_failed")
-                        .increment(anchors.len() as u64);
-                    warn!(
-                        ?error,
-                        worlds = anchors.len(),
-                        "floor anchor insert failed; the next resync re-derives it"
-                    );
-                }
-            }
-        });
     }
 
     /// Kicks off a background [`Self::rebuild_cheapest_from_db`] after the bus
@@ -1739,8 +1690,7 @@ impl AnalyzerService {
         let (scan_by_key, degraded): (
             std::collections::HashMap<(i32, u8, i32), ultros_clickhouse::queries::DeepScan>,
             bool,
-        ) = match ultros_clickhouse::queries::deep_scan_batch(&self.ch_client, 30, &scan_req).await
-        {
+        ) = match self.analytics.deep_scan_batch(30, &scan_req).await {
             Ok(rows) => (
                 rows.into_iter()
                     .map(|d| ((d.item_id, d.hq, d.world_id), d))
@@ -1880,14 +1830,8 @@ impl AnalyzerService {
             });
         }
 
-        // One CH call to pull the window aggregates.
-        let scans = match ultros_clickhouse::queries::deep_scan_batch(
-            &self.ch_client,
-            window_days,
-            &requests,
-        )
-        .await
-        {
+        // One analytics call to pull the window aggregates.
+        let scans = match self.analytics.deep_scan_batch(window_days, &requests).await {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!(error = ?e, world_id, window_days, "trends v2 deep_scan_batch failed");
@@ -1910,13 +1854,7 @@ impl AnalyzerService {
             .filter(|t| scan_keys.contains(t))
             .collect();
 
-        let (sparks, degraded) = match ultros_clickhouse::queries::sparklines_batch(
-            &self.ch_client,
-            &spark_req,
-            24,
-        )
-        .await
-        {
+        let (sparks, degraded) = match self.analytics.sparklines_batch(&spark_req, 24).await {
             Ok(rows) => (rows, false),
             Err(e) => {
                 tracing::warn!(error = ?e, world_id, window_days, "trends v2 sparklines_batch failed");
@@ -2219,25 +2157,23 @@ impl AnalyzerService {
             .iter()
             .map(|s| (s.item_id, s.hq as u8, world_id))
             .collect();
-        let scans =
-            match ultros_clickhouse::queries::deep_scan_batch(&self.ch_client, 30, &scan_req).await
-            {
-                Ok(rows) => rows,
-                Err(e) => {
-                    // Log-and-degrade. PG + RAM caches still produced a
-                    // valid Pass-1 answer; the frontend will just render
-                    // confidence_band=Unknown chips.
-                    tracing::warn!(
-                        error = ?e,
-                        world_id,
-                        "deep-scan enrichment unavailable; returning Pass-1 results only",
-                    );
-                    return Some(AnalyzerQueryResult {
-                        data: possible_sales,
-                        degraded: true,
-                    });
-                }
-            };
+        let scans = match self.analytics.deep_scan_batch(30, &scan_req).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                // Log-and-degrade. PG + RAM caches still produced a
+                // valid Pass-1 answer; the frontend will just render
+                // confidence_band=Unknown chips.
+                tracing::warn!(
+                    error = ?e,
+                    world_id,
+                    "deep-scan enrichment unavailable; returning Pass-1 results only",
+                );
+                return Some(AnalyzerQueryResult {
+                    data: possible_sales,
+                    degraded: true,
+                });
+            }
+        };
 
         // Build a lookup keyed by (item_id, hq, world_id). The map only
         // contains rows that exist in the rollup; missing entries leave
@@ -2343,15 +2279,14 @@ impl AnalyzerService {
                 world.add_listing(listing)
             };
             if let Some(floor) = floor {
-                self.floor_writer
-                    .send(ultros_clickhouse::rows::FloorChangeRow::new(
-                        Utc::now(),
-                        listing.item_id,
-                        listing.hq,
-                        listing.world_id,
-                        floor.price,
-                        ultros_clickhouse::rows::FloorChangeReason::Listing,
-                    ));
+                self.observe_floor(ultros_clickhouse::rows::FloorChangeRow::new(
+                    Utc::now(),
+                    listing.item_id,
+                    listing.hq,
+                    listing.world_id,
+                    floor.price,
+                    ultros_clickhouse::rows::FloorChangeReason::Listing,
+                ));
             }
         }
     }
@@ -2499,29 +2434,27 @@ impl AnalyzerService {
                 (map.add_listing(summary), selector)
                 && dropped.get(&key) != Some(&floor.price)
             {
-                self.floor_writer
-                    .send(ultros_clickhouse::rows::FloorChangeRow::new(
-                        now,
-                        key.item_id,
-                        key.hq,
-                        world_id,
-                        floor.price,
-                        ultros_clickhouse::rows::FloorChangeReason::Refill,
-                    ));
+                self.observe_floor(ultros_clickhouse::rows::FloorChangeRow::new(
+                    now,
+                    key.item_id,
+                    key.hq,
+                    world_id,
+                    floor.price,
+                    ultros_clickhouse::rows::FloorChangeReason::Refill,
+                ));
             }
         }
         if let AnySelector::World(world_id) = selector {
             for key in dropped.keys() {
                 if !map.item_map.contains_key(key) {
-                    self.floor_writer
-                        .send(ultros_clickhouse::rows::FloorChangeRow::new(
-                            now,
-                            key.item_id,
-                            key.hq,
-                            world_id,
-                            0,
-                            ultros_clickhouse::rows::FloorChangeReason::Refill,
-                        ));
+                    self.observe_floor(ultros_clickhouse::rows::FloorChangeRow::new(
+                        now,
+                        key.item_id,
+                        key.hq,
+                        world_id,
+                        0,
+                        ultros_clickhouse::rows::FloorChangeReason::Refill,
+                    ));
                 }
             }
         }
@@ -2846,8 +2779,8 @@ mod test {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client,
+            floors: Vec::new(),
+            analytics: Arc::new(ch_client),
         }
     }
 
@@ -3714,8 +3647,8 @@ mod tests {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client: ultros_clickhouse::ClickHouseClient::from_env(),
+            floors: Vec::new(),
+            analytics: Arc::new(ultros_clickhouse::ClickHouseClient::from_env()),
         };
 
         // Serialize the state
@@ -3771,8 +3704,8 @@ mod tests {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client: ultros_clickhouse::ClickHouseClient::from_env(),
+            floors: Vec::new(),
+            analytics: Arc::new(ultros_clickhouse::ClickHouseClient::from_env()),
         };
         assert!(
             new_analyzer_service
@@ -3812,8 +3745,8 @@ mod tests {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client: ultros_clickhouse::ClickHouseClient::from_env(),
+            floors: Vec::new(),
+            analytics: Arc::new(ultros_clickhouse::ClickHouseClient::from_env()),
         };
         // Serialize
         dc_analyzer_service
@@ -3836,8 +3769,8 @@ mod tests {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client: ultros_clickhouse::ClickHouseClient::from_env(),
+            floors: Vec::new(),
+            analytics: Arc::new(ultros_clickhouse::ClickHouseClient::from_env()),
         };
         assert!(
             restore_dc_analyzer_service
@@ -3896,8 +3829,8 @@ mod tests {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client: ultros_clickhouse::ClickHouseClient::from_env(),
+            floors: Vec::new(),
+            analytics: Arc::new(ultros_clickhouse::ClickHouseClient::from_env()),
         };
         assert!(
             restore_target
@@ -4176,8 +4109,8 @@ mod tests {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client,
+            floors: Vec::new(),
+            analytics: Arc::new(ch_client),
         }
     }
 
@@ -4494,8 +4427,8 @@ mod tests {
             cheapest_rebuild: Arc::default(),
             last_verified_snapshot: Arc::default(),
             projection_complete: Arc::default(),
-            floor_writer: ultros_clickhouse::writer::Writer::disabled(),
-            ch_client: ultros_clickhouse::ClickHouseClient::from_env(),
+            floors: Vec::new(),
+            analytics: Arc::new(ultros_clickhouse::ClickHouseClient::from_env()),
         };
 
         let restored_ts = target

@@ -32,7 +32,6 @@ use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use ultros_api_types::world_helper::WorldHelper;
-use ultros_clickhouse::ClickHouseClient;
 use ultros_db::{UltrosDb, world_data::world_cache::WorldCache};
 
 use crate::{
@@ -45,7 +44,6 @@ type Context<'a> = poise::Context<'a, Data, Error>;
 /// The server supplies its renderer so Discord never depends on the web app.
 pub type PriceHistoryRenderer = Arc<
     dyn for<'a> Fn(
-            &'a ClickHouseClient,
             &'a WorldCache,
             &'a WorldHelper,
             &'static xiv_gen::Item,
@@ -66,10 +64,7 @@ pub(crate) struct Data {
     world_cache: Arc<WorldCache>,
     world_helper: Arc<WorldHelper>,
     update_service: Arc<UpdateService>,
-    /// Backs `/prices history`'s chart image — same ClickHouse-sourced
-    /// `PriceSeries` construction the web item-card PNG and JSON endpoint
-    /// share through the injected renderer.
-    ch_client: ClickHouseClient,
+    /// Shares the market API's configured chart renderer.
     price_history_renderer: PriceHistoryRenderer,
 }
 
@@ -209,7 +204,6 @@ pub struct DiscordServices {
     pub world_cache: Arc<WorldCache>,
     pub world_helper: Arc<WorldHelper>,
     pub update_service: Arc<UpdateService>,
-    pub ch_client: ClickHouseClient,
     pub price_history_renderer: PriceHistoryRenderer,
 }
 
@@ -226,7 +220,6 @@ pub async fn start_discord(
         world_cache,
         world_helper,
         update_service,
-        ch_client,
         price_history_renderer,
     } = services;
     let qa_scope = match qa::QaScope::from_env() {
@@ -302,7 +295,6 @@ pub async fn start_discord(
                     world_cache,
                     world_helper,
                     update_service,
-                    ch_client,
                     price_history_renderer,
                 })
             })

@@ -36,6 +36,8 @@ MIGRATION_TEST_DATABASE_URL=postgres://localhost/ultros_scratch \
 
 ## Archive trial
 
+For a direct PostgreSQL archive or a row-by-row comparison of an existing year, follow the [ClickHouse retirement plan](../plans/2026-12-14-retire-clickhouse.md). The procedure below starts from a ClickHouse export.
+
 Run the importer offline in a fresh directory, one process at a time. Use the SQL printed by `export-sql` with the appropriate clients and a closed UTC year. Each input must be sorted by `(item_id, hq, world_id, sold_date, pg_id)`. The importer streams batches, validates fields and year, and creates a ZSTD Parquet file and SHA-256 manifest. It refuses to replace an existing year.
 
 \`\`\`sh
@@ -46,7 +48,7 @@ target/release/ultros-store-import import-parquet --store-dir /srv/ultros-trial 
 target/release/ultros-store-import verify --store-dir /srv/ultros-trial
 \`\`\`
 
-Verification checks the local manifest, sizes, hashes and Parquet row counts. Separately compare source counts, per-world totals, ranges and sample records against PostgreSQL and ClickHouse. Reconcile late or missing events. Keep an independent backup and test a restore. Never infer source completeness from a matching checksum.
+Verification checks the local manifest, sizes, hashes and Parquet row counts. Run `reconcile-postgres` with a fresh source export for each expected year. Investigate late or missing events. Keep an independent backup and test a restore. Never infer source completeness from a matching checksum.
 
 Publishing requires a separately reviewed directory on the web replicas. Private sales files include stable buyer and database IDs. Review or redact these fields before distributing any data. If approved, publish the final files and corresponding manifest together and set `ULTROS_ARCHIVE_DIR` to that directory. Only manifest-listed files are served. Published filenames have a one-year immutable cache policy.
 
@@ -55,8 +57,8 @@ Publishing requires a separately reviewed directory on the web replicas. Private
 Use a staging worker running both ingest and market with a dedicated `ULTROS_STORE_DIR`. A file lock prevents a second store writer. The sales WAL uses CRC-framed records and flushes into daily Parquet. Window rollups hold output vectors in memory, while daily bars stream to generation-numbered memory-mapped files. The listing refresh groups active rows in memory and retains per-listing data. Measure peak RSS during refresh, startup, live ingest and worker replacement before sizing a VPS.
 
 - `shadow` returns ClickHouse results and runs selected native comparisons inline. Watch latency and differences in row counts. Matching counts do not prove matching values. Measure request overhead with representative traffic.
-- `native` is for isolated trials. Windowed listing snapshots, ingestion and existing background tasks still use ClickHouse. The sales subscriber can lag during long refreshes. Floor changes and undercut history need independent seeding. Approximate quantiles, missing data, group boundaries and freshness require value-level checks.
-- Return to `clickhouse` and restart the worker to stop native reads and refreshes. No switch, pruning or shutdown of either database is part of this rollout.
+- `native` is for isolated trials. Windowed listing snapshots, ingestion and existing background tasks still use ClickHouse. Live sales use a [separate transactional outbox](../plans/2026-12-14-retire-clickhouse.md#2-make-current-sales-recoverable) and delivery task. Floor changes and undercut history need independent seeding. Approximate quantiles, missing data, group boundaries and freshness require value-level checks.
+- Return to `clickhouse` and restart the worker to stop native reads and refreshes. After registration the database continues queuing sales during a pause. Monitor disk and resume with the same persistent volume.
 
 ## Production baseline
 

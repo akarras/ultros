@@ -1,6 +1,6 @@
 //! Cached 30-day median baselines for below-median alerts.
 //!
-//! The listing path must never wait on ClickHouse, so baselines are fetched
+//! The listing path must never wait on analytics, so baselines are fetched
 //! ahead of time: every `(item, scope)` some alert references is refreshed on
 //! an hourly schedule (the 30-day rollup itself only changes every 6 hours),
 //! and a newly referenced key is fetched as soon as its rule appears. Reads
@@ -24,7 +24,7 @@ use ultros_api_types::{
     alert::QualityBaselines,
     world_helper::{AnySelector, WorldHelper},
 };
-use ultros_clickhouse::ClickHouseClient;
+use ultros_clickhouse::backend::MarketReads;
 
 /// Cache key: the item and the alert's world scope.
 pub type BaselineKey = (i32, AnySelector);
@@ -43,7 +43,7 @@ const KEYS_PER_FETCH: usize = 20;
 /// The rollup window the baseline is read from, in days.
 const BASELINE_WINDOW_DAYS: u16 = 30;
 
-/// Where baselines come from. The production source is ClickHouse; tests
+/// Where baselines come from. The market reader is injected. Tests
 /// inject a fake.
 #[async_trait]
 pub trait BaselineSource: Send + Sync {
@@ -58,14 +58,14 @@ pub trait BaselineSource: Send + Sync {
 
 /// Reads `item_stats_window` exactly like `/api/v1/item_stats` does, so an
 /// alert's median is the number the item page's confidence badge shows.
-pub struct ClickHouseBaselineSource {
-    ch: ClickHouseClient,
+pub struct AnalyticsBaselineSource {
+    analytics: Arc<dyn MarketReads>,
     worlds: Arc<WorldHelper>,
 }
 
-impl ClickHouseBaselineSource {
-    pub fn new(ch: ClickHouseClient, worlds: Arc<WorldHelper>) -> Self {
-        Self { ch, worlds }
+impl AnalyticsBaselineSource {
+    pub fn new(analytics: Arc<dyn MarketReads>, worlds: Arc<WorldHelper>) -> Self {
+        Self { analytics, worlds }
     }
 
     fn world_ids(&self, selector: AnySelector) -> Vec<i32> {
@@ -77,7 +77,7 @@ impl ClickHouseBaselineSource {
 }
 
 #[async_trait]
-impl BaselineSource for ClickHouseBaselineSource {
+impl BaselineSource for AnalyticsBaselineSource {
     async fn fetch(
         &self,
         keys: &[BaselineKey],
@@ -96,9 +96,10 @@ impl BaselineSource for ClickHouseBaselineSource {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let scans =
-            ultros_clickhouse::queries::deep_scan_batch(&self.ch, BASELINE_WINDOW_DAYS, &tuples)
-                .await?;
+        let scans = self
+            .analytics
+            .deep_scan_batch(BASELINE_WINDOW_DAYS, &tuples)
+            .await?;
         let mut out = HashMap::new();
         for (key, worlds) in scopes {
             let in_scope: Vec<_> = scans
@@ -119,11 +120,21 @@ impl BaselineSource for ClickHouseBaselineSource {
 #[derive(Clone, Debug)]
 struct Entry {
     baselines: QualityBaselines,
+    candidate: Option<QualityBaselines>,
+    refresh: Arc<()>,
     fetched_at: DateTime<Utc>,
+}
+
+struct Comparison {
+    source: Arc<dyn BaselineSource>,
+    limit: tokio::sync::Semaphore,
+    sample: std::sync::atomic::AtomicUsize,
+    rate: usize,
 }
 
 /// See the module docs.
 pub struct MedianCache {
+    comparison: Option<Comparison>,
     source: Arc<dyn BaselineSource>,
     entries: RwLock<HashMap<BaselineKey, Entry>>,
 }
@@ -132,8 +143,18 @@ impl MedianCache {
     pub fn new(source: Arc<dyn BaselineSource>) -> Self {
         Self {
             source,
+            comparison: None,
             entries: RwLock::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn enable_comparison(&mut self, source: Arc<dyn BaselineSource>, rate: u16) {
+        self.comparison = (rate > 0).then(|| Comparison {
+            source,
+            limit: tokio::sync::Semaphore::new(1),
+            sample: std::sync::atomic::AtomicUsize::new(0),
+            rate: usize::from(rate.min(1000)),
+        });
     }
 
     /// The cached baselines for `key`, or `None` when never fetched or older
@@ -141,10 +162,29 @@ impl MedianCache {
     pub fn get(&self, key: &BaselineKey, now: DateTime<Utc>) -> Option<QualityBaselines> {
         let entries = self.entries.read().unwrap_or_else(|e| e.into_inner());
         let entry = entries.get(key)?;
+        (now.signed_duration_since(entry.fetched_at).num_seconds() <= MAX_BASELINE_AGE_SECS)
+            .then(|| entry.baselines.clone())
+    }
+
+    pub(crate) fn pair(
+        &self,
+        key: &BaselineKey,
+        now: DateTime<Utc>,
+    ) -> Option<(QualityBaselines, Option<QualityBaselines>)> {
+        let entries = self.entries.read().unwrap_or_else(|e| e.into_inner());
+        let entry = entries.get(key)?;
         if now.signed_duration_since(entry.fetched_at).num_seconds() > MAX_BASELINE_AGE_SECS {
             return None;
         }
-        Some(entry.baselines.clone())
+        let candidate = self.comparison.as_ref().and_then(|c| {
+            let cursor = c
+                .sample
+                .fetch_add(c.rate, std::sync::atomic::Ordering::Relaxed);
+            (cursor % 1000 + c.rate >= 1000)
+                .then(|| entry.candidate.clone())
+                .flatten()
+        });
+        Some((entry.baselines.clone(), candidate))
     }
 
     /// Refetch every key in `keys` and evict keys no longer referenced.
@@ -172,6 +212,10 @@ impl MedianCache {
     }
 
     async fn fetch_into(&self, keys: &[BaselineKey], now: DateTime<Utc>) {
+        // Wall clocks can coincide across fill_missing and the scheduled refresh.
+        // A late shadow reply must never attach to a different primary generation.
+        let refresh = Arc::new(());
+        let mut compared = Vec::new();
         for chunk in keys.chunks(KEYS_PER_FETCH) {
             match self.source.fetch(chunk).await {
                 Ok(mut fetched) => {
@@ -181,10 +225,18 @@ impl MedianCache {
                         // successful answer ("no sales"): record it empty so
                         // `fill_missing` doesn't re-ask on every rule change.
                         let baselines = fetched.remove(key).unwrap_or_default();
+                        if entries.get(key).is_some_and(|old| old.fetched_at > now) {
+                            continue;
+                        }
+                        if self.comparison.is_some() {
+                            compared.push(*key);
+                        }
                         entries.insert(
                             *key,
                             Entry {
                                 baselines,
+                                candidate: None,
+                                refresh: refresh.clone(),
                                 fetched_at: now,
                             },
                         );
@@ -195,6 +247,30 @@ impl MedianCache {
                         keys = chunk.len(),
                         "below-median baseline fetch failed; keeping previous values: {e:#}"
                     );
+                }
+            }
+        }
+        // Called by detached refresh tasks, never by the listing listener.
+        // Publish primary entries first. Only pair rows from that same refresh.
+        let Some(c) = self.comparison.as_ref() else {
+            return;
+        };
+        let Ok(_permit) = c.limit.try_acquire() else {
+            metrics::counter!("ultros_analytics_shadow_alerts_total","status"=>"busy").increment(1);
+            return;
+        };
+        for chunk in compared.chunks(KEYS_PER_FETCH) {
+            let Ok(mut candidate) = c.source.fetch(chunk).await else {
+                metrics::counter!("ultros_analytics_shadow_alerts_total","status"=>"native_error")
+                    .increment(1);
+                continue;
+            };
+            let mut entries = self.entries.write().unwrap_or_else(|e| e.into_inner());
+            for key in chunk {
+                if let Some(entry) = entries.get_mut(key)
+                    && Arc::ptr_eq(&entry.refresh, &refresh)
+                {
+                    entry.candidate = Some(candidate.remove(key).unwrap_or_default());
                 }
             }
         }
@@ -255,6 +331,55 @@ mod tests {
             answers: answers.iter().cloned().collect(),
             ..Default::default()
         })
+    }
+
+    #[tokio::test]
+    async fn shadow_generations_never_replace_primary_or_cross_failed_fetches() {
+        let primary = source_with(&[(A, nq(200))]);
+        let candidate = source_with(&[(A, nq(120)), (B, nq(70))]);
+        let mut cache = MedianCache::new(primary.clone());
+        cache.enable_comparison(candidate.clone(), 1000);
+        let keys = [A, B].into_iter().collect();
+        let now = Utc::now();
+        cache.refresh_all(&keys, now).await;
+        let (served, shadow) = cache.pair(&A, now).unwrap();
+        assert_eq!(served.nq.unwrap().p50_30d, 200);
+        assert_eq!(shadow.unwrap().nq.unwrap().p50_30d, 120);
+        let (served, shadow) = cache.pair(&B, now).unwrap();
+        assert!(served.nq.is_none());
+        assert_eq!(shadow.unwrap().nq.unwrap().p50_30d, 70);
+        *candidate.failing.lock().unwrap() = true;
+        cache.refresh_all(&keys, now).await;
+        assert!(cache.pair(&A, now).unwrap().1.is_none());
+        *primary.failing.lock().unwrap() = true;
+        *candidate.failing.lock().unwrap() = false;
+        cache.refresh_all(&keys, now).await;
+        assert!(cache.pair(&A, now).unwrap().1.is_none());
+        assert_eq!(candidate.calls.lock().unwrap().len(), 2);
+        assert_eq!(cache.get(&A, now).unwrap().nq.unwrap().p50_30d, 200);
+        assert!(
+            cache
+                .pair(
+                    &A,
+                    now + chrono::Duration::seconds(MAX_BASELINE_AGE_SECS + 1)
+                )
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn only_alert_decisions_consume_the_sample_budget() {
+        let candidate = source_with(&[(A, nq(120))]);
+        let mut cache = MedianCache::new(source_with(&[(A, nq(200))]));
+        let now = Utc::now();
+        cache.enable_comparison(candidate.clone(), 0);
+        cache.refresh_all(&[A].into_iter().collect(), now).await;
+        assert!(candidate.calls.lock().unwrap().is_empty());
+        cache.enable_comparison(candidate, 500);
+        cache.refresh_all(&[A].into_iter().collect(), now).await;
+        assert!(cache.get(&A, now).is_some());
+        assert!(cache.pair(&A, now).unwrap().1.is_none());
+        assert!(cache.pair(&A, now).unwrap().1.is_some());
     }
 
     #[tokio::test]

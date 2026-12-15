@@ -183,6 +183,11 @@ impl CompactDigest8 {
             return 0;
         }
         pts.sort_unstable_by_key(|&(mean, _)| mean);
+        // For sparse scopes the sketch still contains every observation.
+        // Preserve the lower-middle median before any centroid interpolation.
+        if q == 0.5 && total_weight == pts.len() as u64 {
+            return pts[(pts.len() - 1) / 2].0;
+        }
         // Merge identical means in-place without allocating a second Vec.
         let mut write = 0usize;
         for read in 0..pts.len() {

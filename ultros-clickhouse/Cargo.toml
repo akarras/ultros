@@ -3,6 +3,10 @@ name = "ultros-clickhouse"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Private frozen-clock rehearsal only. Never selected by a production binary.
+rehearsal = []
+
 [dependencies]
 clickhouse = { workspace = true }
 tokio = { workspace = true }

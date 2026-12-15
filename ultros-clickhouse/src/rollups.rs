@@ -55,7 +55,7 @@ pub async fn refresh_window(
     window_days: u16,
 ) -> Result<u64, ClickHouseError> {
     let sql = build_refresh_sql(window_days);
-    ch.client().query(&sql).execute().await?;
+    ch.timed_query(&sql).execute().await?;
 
     // ReplacingMergeTree keeps both old and new rows until a merge runs.
     // For an accurate "how many (item, world) tuples did we just refresh?"
@@ -66,8 +66,7 @@ pub async fn refresh_window(
         n: u64,
     }
     let count: Count = ch
-        .client()
-        .query(
+        .timed_query(
             "SELECT count() AS n FROM item_stats_window FINAL \
              WHERE window_days = ?",
         )
@@ -243,9 +242,8 @@ fn build_refresh_sql(window_days: u16) -> String {
 /// Tuning lives here so it's adjustable without touching the analyzer code.
 #[instrument(skip(ch))]
 pub async fn refresh_quality_scores(ch: &ClickHouseClient) -> Result<u64, ClickHouseError> {
-    ch.client()
-        .query(
-            r#"
+    ch.timed_query(
+        r#"
             INSERT INTO item_quality_score
             WITH stats_30 AS (
                 SELECT item_id, hq, world_id, sample_size, cleaned_sample_size,
@@ -291,16 +289,15 @@ pub async fn refresh_quality_scores(ch: &ClickHouseClient) -> Result<u64, ClickH
                    toFloat32(0)) AS launder_suspicion_pct
             FROM stats_30
             "#,
-        )
-        .execute()
-        .await?;
+    )
+    .execute()
+    .await?;
     #[derive(clickhouse::Row, serde::Deserialize)]
     struct Count {
         n: u64,
     }
     let count: Count = ch
-        .client()
-        .query("SELECT count() AS n FROM item_quality_score FINAL")
+        .timed_query("SELECT count() AS n FROM item_quality_score FINAL")
         .fetch_one()
         .await?;
     info!(refreshed = count.n, "quality score refresh done");
@@ -337,15 +334,14 @@ pub async fn refresh_world_kpi_5min(ch: &ClickHouseClient) -> Result<u64, ClickH
         WHERE sold_date > now() - INTERVAL 50 HOUR
         GROUP BY world_id, bucket
     "#;
-    ch.client().query(sql).execute().await?;
+    ch.timed_query(sql).execute().await?;
 
     #[derive(clickhouse::Row, serde::Deserialize)]
     struct Count {
         n: u64,
     }
     let count: Count = ch
-        .client()
-        .query(
+        .timed_query(
             "SELECT count() AS n FROM world_kpi_5min FINAL \
              WHERE bucket > now() - INTERVAL 50 HOUR",
         )
@@ -378,15 +374,14 @@ pub async fn refresh_sales_hourly(ch: &ClickHouseClient) -> Result<u64, ClickHou
         WHERE sold_date > now() - INTERVAL 30 HOUR
         GROUP BY item_id, hq, world_id, bucket
     "#;
-    ch.client().query(sql).execute().await?;
+    ch.timed_query(sql).execute().await?;
 
     #[derive(clickhouse::Row, serde::Deserialize)]
     struct Count {
         n: u64,
     }
     let count: Count = ch
-        .client()
-        .query(
+        .timed_query(
             "SELECT count() AS n FROM sales_hourly FINAL \
              WHERE bucket > now() - INTERVAL 30 HOUR",
         )
@@ -409,15 +404,14 @@ pub async fn refresh_sale_stats_window(
     window_days: u16,
 ) -> Result<u64, ClickHouseError> {
     let sql = build_sale_stats_refresh_sql(window_days);
-    ch.client().query(&sql).execute().await?;
+    ch.timed_query(&sql).execute().await?;
 
     #[derive(clickhouse::Row, serde::Deserialize)]
     struct Count {
         n: u64,
     }
     let count: Count = ch
-        .client()
-        .query(
+        .timed_query(
             "SELECT count() AS n FROM sale_stats_window FINAL \
              WHERE window_days = ?",
         )
@@ -488,21 +482,19 @@ fn build_sale_stats_refresh_sql(window_days: u16) -> String {
 #[instrument(skip(ch))]
 pub async fn refresh_listing_alive(ch: &ClickHouseClient) -> Result<u64, ClickHouseError> {
     let sql = build_listing_alive_refresh_sql();
-    ch.client().query(&sql).execute().await?;
-    ch.client()
-        .query(&format!(
-            "INSERT INTO {LISTING_ALIVE_REFRESH_MARKER_TABLE} (refreshed_at) VALUES (now())"
-        ))
-        .execute()
-        .await?;
+    ch.timed_query(&sql).execute().await?;
+    ch.timed_query(&format!(
+        "INSERT INTO {LISTING_ALIVE_REFRESH_MARKER_TABLE} (refreshed_at) VALUES (now())"
+    ))
+    .execute()
+    .await?;
 
     #[derive(clickhouse::Row, serde::Deserialize)]
     struct Count {
         n: u64,
     }
     let count: Count = ch
-        .client()
-        .query("SELECT count() AS n FROM listing_alive FINAL WHERE alive_count > 0")
+        .timed_query("SELECT count() AS n FROM listing_alive FINAL WHERE alive_count > 0")
         .fetch_one()
         .await?;
     tracing::info!(keys_with_stock = count.n, "listing_alive refresh done");
