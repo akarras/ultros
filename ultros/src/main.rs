@@ -63,7 +63,6 @@ use ultros_db::world_data::world_cache::WorldCache;
 use ultros_discord::{DiscordServices, start_discord};
 use ultros_ingest::record_listing_changes;
 use ultros_server_core::env_flag::env_flag_enabled;
-use universalis::websocket::SocketRx;
 use universalis::websocket::event_types::{EventChannel, SubscribeMode, WSMessage};
 use universalis::{DataCentersView, UniversalisClient, WebsocketClient, WorldId, WorldsView};
 use web::oauth::{AuthUserCache, DiscordAuthConfig, OAuthScope};
@@ -325,16 +324,29 @@ async fn run_socket_listener(
     socket
         .update_subscription(SubscribeMode::Subscribe, EventChannel::SalesAdd, None)
         .await;
+    const OBSERVE: &str = "ULTROS_OBSERVE_ITEM_UPDATES";
+    let observer = if env_flag_enabled(OBSERVE, std::env::var(OBSERVE).ok().as_deref()) {
+        socket
+            .update_subscription(SubscribeMode::Subscribe, EventChannel::ItemUpdate, None)
+            .await;
+        Some(Arc::new(
+            ultros_ingest::item_observer::ItemObserver::default(),
+        ))
+    } else {
+        None
+    };
     let max_in_flight = websocket_max_in_flight();
     info!(
         max_in_flight = max_in_flight.get(),
+        observe_item_updates = observer.is_some(),
         "starting bounded websocket ingest"
     );
-    ultros_ingest::bounded::run_ordered(socket.get_receiver(), max_in_flight, token,
-        |msg| match msg {
-            SocketRx::Event(Ok(event)) => Some((WorldId::from(event), universalis::ItemId::from(event))),
-            SocketRx::Event(Err(_)) => None,
-        }, |msg| {
+    let ingest = ultros_ingest::bounded::run_ordered_filtered(
+        socket.get_receiver(),
+        max_in_flight,
+        token,
+        |msg| ultros_ingest::item_observer::admit(observer.as_ref(), msg),
+        |(msg, guard)| {
             let db = db.clone();
             let listings_tx = listings_tx.clone();
             let sales_tx = sales_tx.clone();
@@ -343,25 +355,24 @@ async fn run_socket_listener(
             // Capture receipt before the spawned task waits on Postgres. Backfill
             // insertion times cannot reconstruct this matching evidence later.
             let received_at = chrono::Utc::now();
-            if let SocketRx::Event(Ok(e)) = &msg {
-                let world_id = WorldId::from(e);
-                metrics::counter!("ultros_websocket_rx", "WorldId" => world_id.0.to_string())
-                    .increment(1);
-            }
+            let world_id = WorldId::from(&msg);
+            metrics::counter!("ultros_websocket_rx", "WorldId" => world_id.0.to_string())
+                .increment(1);
             async move {
+                let _guard = guard;
                 let db = &db;
                 match msg {
-                    SocketRx::Event(Ok(WSMessage::ListingsAdd {
+                    WSMessage::ListingsAdd {
                         item,
                         world,
                         listings,
-                    // `listings/add` is a DELTA — only the listings that newly
-                    // appeared, median one per event — so it must be applied
-                    // insert-only. It used to go through `update_listings`, which
-                    // deletes every row absent from its input and so truncated the
-                    // world's board down to the delta on every event. Removals
-                    // arrive on `listings/remove` below.
-                    })) => match db.add_listings(listings.clone(), item, world).await {
+                        // `listings/add` is a DELTA — only the listings that newly
+                        // appeared, median one per event — so it must be applied
+                        // insert-only. It used to go through `update_listings`, which
+                        // deletes every row absent from its input and so truncated the
+                        // world's board down to the delta on every event. Removals
+                        // arrive on `listings/remove` below.
+                    } => match db.add_listings(listings.clone(), item, world).await {
                         Ok(write) => {
                             record_listing_changes(
                                 &listing_events,
@@ -380,11 +391,11 @@ async fn run_socket_listener(
                         }
                         Err(e) => error!(error = ?e, listings = ?listings, "Listing add failed"),
                     },
-                    SocketRx::Event(Ok(WSMessage::ListingsRemove {
+                    WSMessage::ListingsRemove {
                         item,
                         world,
                         listings,
-                    })) => match db.remove_listings(listings.clone(), item, world).await {
+                    } => match db.remove_listings(listings.clone(), item, world).await {
                         Ok(write) => {
                             record_listing_changes(
                                 &listing_events,
@@ -404,12 +415,23 @@ async fn run_socket_listener(
                             error!(error = ?e, ?listings, ?item, ?world, "Error removing listings. Listings set")
                         }
                     },
-                    SocketRx::Event(Ok(WSMessage::SalesAdd { item, world, sales })) => {
-                        match db.update_sales_with_receipt(sales.clone(), item, world, Some(received_at)).await {
+                    WSMessage::SalesAdd { item, world, sales } => {
+                        match db
+                            .update_sales_with_receipt(
+                                sales.clone(),
+                                item,
+                                world,
+                                Some(received_at),
+                            )
+                            .await
+                        {
                             Ok(added_sales) => {
                                 for (sale, _) in &added_sales {
                                     sale_receipts.send(
-                                        ultros_clickhouse::rows::SaleReceiptRow::from_sale(sale, received_at),
+                                        ultros_clickhouse::rows::SaleReceiptRow::from_sale(
+                                            sale,
+                                            received_at,
+                                        ),
                                     );
                                 }
                                 info!(?added_sales, ?item, ?world, "Stored sale data");
@@ -425,15 +447,24 @@ async fn run_socket_listener(
                             }
                         }
                     }
-                    SocketRx::Event(Ok(WSMessage::SalesRemove { item, world, sales })) => {
+                    WSMessage::SalesRemove { item, world, sales } => {
                         info!(?item, ?world, ?sales, "sales removed");
                     }
-                    SocketRx::Event(Err(e)) => {
-                        error!(error = ?e, "Error");
-                    }
+                    WSMessage::ItemUpdate(_) => unreachable!("summaries handled at admission"),
                 }
             }
-    }).await;
+        },
+    );
+    // Dropping the read-only worker cancels any pending comparison once
+    // admitted writes have drained. No detached observer survives shutdown.
+    if let Some(observer) = &observer {
+        tokio::select! {
+            () = ingest => {}
+            () = observer.run(&db) => unreachable!("observation loop never returns"),
+        }
+    } else {
+        ingest.await;
+    }
     info!("socket listener drained");
 }
 

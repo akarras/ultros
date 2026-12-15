@@ -9,9 +9,33 @@ pub enum SubscribeMode {
     Unsubscribe,
 }
 
+/// Summary of one successful upload, including uploads without any changes.
+/// A missing listing summary (e.g. retainer context) is different from an
+/// explicitly empty board. Prices are per unit, with zero for absent stock.
+#[serde_with::skip_serializing_none]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemUpdate {
+    pub item: ItemId,
+    pub world: WorldId,
+    /// Unix milliseconds.
+    pub last_upload_time: i64,
+    pub listings_count: Option<i32>,
+    pub units_for_sale: Option<i32>,
+    pub min_price: Option<i32>,
+    #[serde(rename = "minPriceNQ")]
+    pub min_price_nq: Option<i32>,
+    #[serde(rename = "minPriceHQ")]
+    pub min_price_hq: Option<i32>,
+    /// Newest valid sale in this upload, in Unix seconds.
+    pub last_sale_time: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "event")]
 pub enum WSMessage {
+    #[serde(rename = "item/update")]
+    ItemUpdate(ItemUpdate),
     #[serde(rename = "listings/add")]
     ListingsAdd {
         item: ItemId,
@@ -41,6 +65,7 @@ pub enum WSMessage {
 impl From<&WSMessage> for EventChannel {
     fn from(ws: &WSMessage) -> Self {
         match ws {
+            WSMessage::ItemUpdate(_) => EventChannel::ItemUpdate,
             WSMessage::ListingsAdd { .. } => EventChannel::ListingsAdd,
             WSMessage::ListingsRemove { .. } => EventChannel::ListingsRemove,
             WSMessage::SalesAdd { .. } => EventChannel::SalesAdd,
@@ -52,6 +77,7 @@ impl From<&WSMessage> for EventChannel {
 impl From<&WSMessage> for ItemId {
     fn from(ws: &WSMessage) -> Self {
         match ws {
+            WSMessage::ItemUpdate(update) => update.item,
             WSMessage::ListingsAdd { item, .. } => *item,
             WSMessage::ListingsRemove { item, .. } => *item,
             WSMessage::SalesAdd { item, .. } => *item,
@@ -63,6 +89,7 @@ impl From<&WSMessage> for ItemId {
 impl From<&WSMessage> for WorldId {
     fn from(ws: &WSMessage) -> Self {
         match ws {
+            WSMessage::ItemUpdate(update) => update.world,
             WSMessage::ListingsAdd { world, .. } => *world,
             WSMessage::ListingsRemove { world, .. } => *world,
             WSMessage::SalesAdd { world, .. } => *world,
@@ -82,6 +109,8 @@ pub struct EventResponse {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Ord, PartialOrd, Eq, PartialEq, Hash)]
 pub enum EventChannel {
+    #[serde(rename = "item/update")]
+    ItemUpdate,
     #[serde(rename = "listings/add")]
     ListingsAdd,
     #[serde(rename = "listings/remove")]
@@ -95,6 +124,7 @@ pub enum EventChannel {
 impl Display for EventChannel {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            EventChannel::ItemUpdate => write!(f, "item/update"),
             EventChannel::ListingsAdd => write!(f, "listings/add"),
             EventChannel::ListingsRemove => write!(f, "listings/remove"),
             EventChannel::SalesAdd => write!(f, "sales/add"),

@@ -13,6 +13,7 @@ use ultros_server_core::test_market_isolation;
 
 pub mod bounded;
 pub mod ingest_health;
+pub mod item_observer;
 pub mod item_update_service;
 
 /// Mirror a write path's change list into ClickHouse. Non-blocking: overflow

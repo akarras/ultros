@@ -28,6 +28,48 @@ Pre-existing and still useful alongside these:
 `ultros_websocket_rx{WorldId}`, `ultros_catchup_items_recovered{world}`,
 `ultros_catchup_window_saturated{world}`.
 
+## Observing Universalis item updates
+
+Set `ULTROS_OBSERVE_ITEM_UPDATES=true` on the ingest process and restart it.
+The default is off. The existing websocket disable and test isolation switches
+take precedence. The startup log includes `observe_item_updates`. Unset the
+variable and restart to stop comparisons.
+
+The extra `item/update` subscription reports uploads, including unchanged
+boards. Summaries bypass the delta write queue and `ultros_websocket_rx`.
+The observer only reads Postgres. It leaves ingest markers, review timestamps,
+alerts, ClickHouse, REST traffic and reconciliation schedules alone.
+
+For each world and item, the observer keeps the newest complete listing
+summary and the latest reported sale time. Missing listing fields are unknown.
+An explicit zero minimum means that quality has no stock. A local sale at or
+after the reported second satisfies the sale check. Matching aggregates cannot
+prove row equality or complete sales history.
+
+Comparisons wait one second for related deltas to settle, including any
+admitted writes. A mismatch gets one more read five seconds later. A new
+delta after the settling window supersedes the old sample. Disconnections
+and decode errors discard pending observations. The worker checks up to 100
+boards per batch every 250 ms, with one read at a time under the ingest
+connection budget and a three-second timeout. It holds at most 4,096 pending
+boards and expires observations after 30 seconds.
+
+| Metric | What to look for |
+| --- | --- |
+| `ultros_item_update_received_total{summary}` | Incoming shapes are `both`, `listings`, `sale` and `none`. |
+| `ultros_item_update_checks_total{phase,result}` | Compare `match` and `mismatch` counts for `initial` and `recheck`. A recheck match means the difference cleared. |
+| `ultros_item_update_mismatches_total{phase,field}` | Each differing field counts once per check. One board can contribute several fields. |
+| `ultros_item_update_skipped_total{reason}` | `coalesced`, `superseded`, `gap`, `capacity`, `expired` or `read_failed`. Check these before interpreting recheck rates. |
+| `ultros_item_update_pending` | Boards awaiting comparison or recheck. |
+| `ultros_item_update_read_seconds` | Batch latency including time waiting for the ingest budget. |
+
+To see which differences persisted over the last hour, use
+`sum by (field) (increase(ultros_item_update_mismatches_total{phase="recheck"}[1h]))`.
+Enable `ultros_ingest::item_observer=debug` for individual recheck mismatches
+with board IDs and both summaries. A difference warrants investigation.
+Updates and deltas have no shared sequence number, and the upstream deletion
+path can emit a removal without another summary.
+
 ## Listing history rollups
 
 `listing_alive` (ClickHouse, refreshed every 15 minutes by the rollup leader)

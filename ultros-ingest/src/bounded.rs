@@ -46,11 +46,35 @@ pub async fn run_ordered<T, K, Key, F, Fut>(
     max_in_flight: NonZeroUsize,
     shutdown: CancellationToken,
     mut key: Key,
-    mut process: F,
+    process: F,
 ) where
     K: Eq + Hash,
     Key: FnMut(&T) -> K,
     F: FnMut(T) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    run_ordered_filtered(
+        receiver,
+        max_in_flight,
+        shutdown,
+        |msg| Some((key(&msg), msg)),
+        process,
+    )
+    .await;
+}
+
+/// Handle control messages synchronously in receive order. Only admitted
+/// work consumes a task slot or enters the per-key chain.
+pub async fn run_ordered_filtered<T, K, U, Admit, F, Fut>(
+    receiver: &mut Receiver<T>,
+    max_in_flight: NonZeroUsize,
+    shutdown: CancellationToken,
+    mut admit: Admit,
+    mut process: F,
+) where
+    K: Eq + Hash,
+    Admit: FnMut(T) -> Option<(K, U)>,
+    F: FnMut(U) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
     let mut tasks = JoinSet::new();
@@ -68,8 +92,9 @@ pub async fn run_ordered<T, K, Key, F, Fut>(
             }
             message = receiver.recv(), if tasks.len() < max_in_flight.get() => {
                 let Some(message) = message else { break };
+                let Some((key, message)) = admit(message) else { continue };
                 let (finished, tail) = oneshot::channel();
-                let predecessor = tails.insert(key(&message), tail);
+                let predecessor = tails.insert(key, tail);
                 let future = process(message);
                 tasks.spawn(async move {
                     if let Some(predecessor) = predecessor {
