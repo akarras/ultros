@@ -184,6 +184,32 @@
 .tc-dock-body h2 { font-weight: 700; padding: .35rem .6rem; }
 .tc-dock-body p { margin: .5rem .6rem; color: var(--tc-dim); }
 #tc-page { padding-bottom: 1.2rem; }
+/* Keep the old results readable. A slow response marks just the action
+   being applied, with no veil, animation of the text or layout change. */
+#tc-page[data-updating] [aria-busy="true"] { cursor: progress; }
+#tc-page[data-updating] :is(a[aria-busy="true"],form[aria-busy="true"] button[type=submit],form[aria-busy="true"] button:not([type])) {
+    outline: 2px dotted var(--tc-link);
+    outline-offset: 2px;
+}
+#tc-page[data-updating]::before {
+    content: "";
+    position: fixed;
+    z-index: 52;
+    pointer-events: none;
+    inset: 0 0 auto;
+    height: 3px;
+    background: var(--tc-link);
+}
+@media (prefers-reduced-motion: no-preference) {
+    #tc-page[data-updating]::before { animation: tc-update 1.8s ease-in-out infinite alternate; }
+}
+@keyframes tc-update {
+    from { transform: translateX(-38%) scaleX(.24); }
+    to { transform: translateX(38%) scaleX(.24); }
+}
+@media (forced-colors: active) {
+    #tc-page[data-updating]::before { border-top: 3px solid Highlight; }
+}
 #tc-page::part(loading) {
     display: grid;
     place-items: center;
@@ -286,6 +312,67 @@
     }
 }
 .tc-controls input { width: 7.25rem; }
+/* The field retains the native form value and its existing layout. Only
+   enhanced fields delegate picking to the searchable world directory. */
+.tc-place {
+    display: inline-flex;
+    position: relative;
+    align-items: center;
+    vertical-align: middle;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.tc-place > select {
+    pointer-events: none;
+    appearance: none;
+    padding-inline-end: 1.55rem !important;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+/* Only the selected name is the button's visible label. Some browsers
+   include every option in a closed select when computing button text. */
+.tc-place select[inert] option:not(:checked) { display: none; }
+.tc-place::after {
+    content: "";
+    position: absolute;
+    right: .65rem;
+    width: .45rem;
+    height: .45rem;
+    border: solid var(--tc-dim);
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-.12rem) rotate(45deg);
+}
+.tc-place[aria-invalid] { outline: 2px solid var(--tc-red); }
+.tc-place:is(:hover,:focus-visible,[aria-expanded=true])::after { border-color: var(--tc-link); }
+.tc-place:focus-visible { outline: 2px solid var(--tc-link); outline-offset: 2px; }
+.tc-place[aria-busy] { cursor: progress; }
+.tc-place[aria-busy]::after { border-width: 2px; border-radius: 50%; border-inline-end-color: transparent; }
+@media (prefers-reduced-motion:no-preference) {
+    .tc-place[aria-busy]::after { animation: tc-wait-place .7s linear .15s infinite; }
+    @keyframes tc-wait-place { to { transform: translateY(-.12rem) rotate(405deg); } }
+}
+@supports (field-sizing: content) {
+    .tc-controls .tc-place select:is([name="world"],[name="market"]) { min-width: min(9.5rem, 100%); }
+}
+.tc-market-bar .tc-place { flex: 1; }
+/* The top bar can arrive before the rest of the document. Reserve space
+   for the buttons the script will reveal without exposing dead controls. */
+@layer base {
+    @media (scripting: enabled) {
+        #ultros-workspace #tc-appearance[hidden],
+        #overview .tc-item-heading .tc-copy[hidden],
+        #overview .tc-actions button[data-stock-open][hidden] {
+            display: block !important;
+            visibility: hidden;
+        }
+        #overview #tc-watch[hidden] {
+            display: flex !important;
+            visibility: hidden;
+        }
+    }
+}
 .tc-controls > a { padding: .5rem; }
 .tc-tabs { overflow-x: auto; max-width: 100%; white-space: nowrap; gap: .2rem; scrollbar-width: thin; padding: .25rem; }
 /* Fade only the edges with more links. Leave keyboard focus rings intact. */
@@ -467,11 +554,12 @@
 .tc-chart-table li { padding-block: .25rem; border-bottom: 1px solid var(--tc-line); }
 @media(max-width:720px), (pointer:coarse) {
     .tc-compare :is(select,.tc-view-button,a) { min-height: 44px; }
+    .tc-compare .tc-place { flex: 1 1 8rem; }
     .tc-compare select { flex: 1 1 8rem; font-size: 1rem; min-width: 0; }
 }
 @container tc-history (width < 28rem) {
     .tc-compare:has(a) { display: grid; grid-template-columns: auto minmax(0,1fr) auto; }
-    .tc-compare:has(a) select { grid-column: 2 / -1; width: 100%; }
+    .tc-compare:has(a) :is(select,.tc-place) { grid-column: 2 / -1; width: 100%; }
     .tc-compare:not(:has(a)) label { flex-basis: 100%; }
     .tc-compare a { justify-content: center; }
     .tc-plot:has(.tc-peer) ~ .tc-observation output { flex-basis: 100%; text-align: start; min-height: 3.5rem; }
@@ -479,7 +567,7 @@
 @container tc-history (width < 16rem) {
     .tc-charts .tc-title .tc-tabs { flex-wrap: wrap; }
     .tc-compare:has(a) { display: flex; }
-    .tc-compare:has(a) :is(label,select) { flex-basis: 100%; }
+    .tc-compare:has(a) :is(label,select,.tc-place) { flex-basis: 100%; }
 }
 .tc-charts .tc-observation { align-items: start; }
 .tc-observation output { flex: 1 1 14rem; }
@@ -1198,7 +1286,7 @@
     #tc-home .tc-title small { display: none; }
     #tc-home-market { flex: 1 1 18rem; gap: .45rem; }
     #tc-home-market label { display: flex; align-items: center; flex: 1; min-width: 0; gap: .5rem; }
-    #tc-home-market select { min-width: 0; max-width: none; flex: 1; }
+    #tc-home-market :is(select,.tc-place) { min-width: 0; max-width: none; flex: 1; }
     #tc-home .tc-shortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); margin-block: .6rem; }
     #tc-page #tc-home .tc-shortcuts a {
         display: flex;
@@ -1232,7 +1320,7 @@
     #tc-home .tc-shortcuts { grid-template-columns: minmax(0,1fr); }
     #tc-home .tc-shortcuts strong { overflow-wrap: anywhere; }
     #tc-home-market label { flex: 1 0 100%; flex-wrap: wrap; }
-    #tc-home-market select { flex: 1 0 100%; }
+    #tc-home-market :is(select,.tc-place) { flex: 1 0 100%; }
 }
 
 /* Keep the market visible on small screens. The search field is still the

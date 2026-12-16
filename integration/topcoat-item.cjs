@@ -83,12 +83,19 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
     const item = '/item/Gilgamesh/5057';
     const link = async selector => new URL(await tab.$eval(selector,a=>a.href));
     const follow = async selector => {
+        const soft = scripting && !(await tab.$('#item-verdicts, #tc-basket-stock, .tc-study')) &&
+            !(await tab.$eval(selector,n=>n.href && new URL(n.href).searchParams.get('view')==='verdicts'));
+        if (soft) await tab.waitForSelector('#tc-page[data-navigate=item]');
         const [response] = await Promise.all([
             tab.waitForNavigation({waitUntil:'domcontentloaded'}),
             tab.click(selector)
         ]);
-        assert.equal(response.status(),200,selector);
-        assert.equal(response.headers()['x-ultros-renderer'],'server',selector);
+        if (soft) {
+            assert.equal(response,null,'Expected to keep the current item document for '+selector);
+        } else {
+            assert.equal(response.status(),200,selector);
+            assert.equal(response.headers()['x-ultros-renderer'],'server',selector);
+        }
     };
     const scope = () => tab.$eval('#overview',section=>section.dataset.scope);
     const checkState = () => {
@@ -99,6 +106,11 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
         assert.equal(query.get('page'),null);
     };
     await visit(item+'?market=Aether&quality=hq&order=total&exclude-worlds=73&page=2');
+    for (const selector of ['.tc-identity','#tc-item-details']) {
+        const label = await tab.$eval(selector,n=>n.textContent);
+        assert.match(label,/Iron Ingot/);
+        assert.doesNotMatch(label,/#?5057/);
+    }
     assert.equal(await scope(),'Aether');
     const classic = await link('.tc-tools .tc-mode');
     assert.equal(classic.pathname,'/item/Aether/5057');

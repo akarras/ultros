@@ -71,13 +71,13 @@ module.exports=async function comparison(tab,visit,world,scripting){
     await click('[data-study="clear-peer"]');
     assert.equal(state().get('against'),null);
     assert.equal(await tab.$('.tc-market-bar [name=against]'),null);
-    if(scripting)assert.equal(await tab.evaluate(()=>document.activeElement.id),'tc-peer');
+    if(scripting)assert.ok(await tab.evaluate(()=>document.activeElement.contains(document.querySelector('#tc-peer')) && document.activeElement.matches('#tc-peer,.tc-place')));
     await reveal('#tc-peer');
     await tab.select('#tc-peer',peer);
     await click('.tc-pair-form button');
     assert.equal(state().get('against'),peer);
     assert.equal(await tab.$eval('.tc-market-bar [name=against]',n=>n.value),peer);
-    if(scripting)assert.equal(await tab.evaluate(()=>document.activeElement.id),'tc-peer');
+    if(scripting)assert.ok(await tab.evaluate(()=>document.activeElement.contains(document.querySelector('#tc-peer')) && document.activeElement.matches('#tc-peer,.tc-place')));
     if(pricing){
         await visit(path+'?view=grid&range=7d&against='+peer+'&goal=1000');
         await tab.waitForSelector(ready);

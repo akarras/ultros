@@ -204,7 +204,9 @@ async function test() {
             }));
             assert.equal(facts.theme,'dark');
             assert.equal(facts.palette,'ishgard');
-            assert.ok(facts.css,'The shared theme stylesheet must load');
+            assert.ok(facts.css,'The theme tokens must load');
+            assert.ok(await tab.$('link[rel=stylesheet][href*="/static/workspace-foundation.css"]'));
+            assert.equal(await tab.$('link[href$="/ultros.css"]'),null,'Server pages use the smaller workspace shell');
             assert.equal(facts.tools,'flex','The beta stylesheet must load');
             assert.ok(facts.width <= facts.client + 1, path + ' ' + JSON.stringify(facts));
             assert.ok(facts.buttons >= 9,'Missing sidebar tools');
@@ -476,12 +478,23 @@ async function test() {
         await tab.waitForFunction(()=>window.adsbygoogle?.length > 0);
         await tab.$eval('[data-placement=item_mid] ins',node=>{node.dataset.adStatus='unfilled';});
         await tab.waitForSelector('[data-placement=item_mid].hidden');
+        await tab.waitForSelector('#tc-page[data-navigate=item]');
+        const slots = await tab.evaluateHandle(()=>[...document.querySelectorAll('[data-placement] ins, #ultros-adsbygoogle-loader')]);
+        const [doc] = await Promise.all([
+            tab.waitForNavigation({waitUntil:'domcontentloaded'}), tab.click('#history a[href*="view=sales"]')
+        ]);
+        assert.equal(doc,null);
+        assert.ok(await slots.evaluate(nodes=>nodes.length>=3 && nodes.every(node=>node.isConnected)));
+        assert.ok(await tab.$('[data-placement=item_mid].hidden'),'An unfilled ad must stay dismissed');
+        await slots.dispose();
         await tab.click('.app-bottom-anchor-dismiss');
         await tab.waitForSelector('.app-bottom-anchor-ad',{hidden:true});
         await tab.reload({waitUntil:'domcontentloaded'});
         await tab.waitForFunction(()=>!document.querySelector('.app-bottom-anchor-ad'));
         await tab.setCookie({url:base.href,name:'HIDE_ADS',value:'true'});
         await tab.setViewport({width:1440,height:900});
+        await require('./topcoat-worlds.cjs')(tab,visit,world);
+        await require('./topcoat-navigation.cjs')(tab,visit,world);
         await require('./topcoat-live.cjs')(tab,visit,world);
         await require('./topcoat-item.cjs')(tab,visit,true);
         for (const width of [1440,320]) {

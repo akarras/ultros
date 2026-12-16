@@ -84,6 +84,12 @@ module.exports = async (browser,base,world,artifacts) => {
         const tools=async()=>{if(await tab.$('#dl-tools:not([open])')) await tab.click('#dl-tools summary');};
         await tools();
         await visible('#dl-price button:enabled');
+        await visible('#dl-price .tc-place');
+        await tab.click('#dl-price .tc-place');
+        await visible('#tc-place-dialog .wp-grid [aria-current=true]');
+        assert.equal(await tab.$eval('#tc-place-dialog .wp-grid [aria-current=true]',el=>el.textContent),world);
+        await tab.click('#tc-place-dialog .wp-grid [aria-current=true]');
+        await tab.waitForSelector('#tc-place-dialog',{hidden:true});
         await tab.click('#dl-price button');
         await tab.waitForFunction(()=>document.querySelector('#dl-price-note').textContent.includes('Lowest unit prices'));
         assert.deepEqual(lookups.filter(row=>row.market),[{market:world,ids:[5057]}]);

@@ -1358,8 +1358,8 @@ pub(super) async fn render(
                 if use_stock{<input type="hidden" name="on-hand" value="1">}
                 if !q.get("gf").is_empty(){<input type="hidden" name="gf" value=(q.get("gf"))>}
                 if !q.get("metrics").is_empty() {<input type="hidden" name="metrics" value=(q.get("metrics"))>}
-                <label>(if matches!(tool,"flip-finder"|"recipe-analyzer"|"vendor-resale"|"venture-analyzer"){"Sell on"}else{"World"})<select name="world" required="required">
-                    for w in site.worlds(){<option value=(w) selected=(w==name)>(w)</option>}
+                <label>(if matches!(tool,"flip-finder"|"recipe-analyzer"|"vendor-resale"|"venture-analyzer"){"Sell on"}else{"World"})<select name="world" data-place="true" required="required">
+                    world_options(site:site,selected:name)
                 </select></label>
                 <label class="tc-item-filter">"Item"<input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder="Item name" autocomplete="off"></label>
                 if tool=="scrip-sources" {

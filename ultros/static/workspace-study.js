@@ -90,6 +90,9 @@ function inspect(section) {
     const zoom=box?.querySelector('a');
     const density=mode==='density';
     const perChart=charts[0].caption;
+    // Keep a single comparison fully readable at large text sizes. An
+    // overlay with many series gets a keyboard-scrollable reading instead.
+    if(!perChart && names.length>2) reading.tabIndex=0;
     let start=null, end=null, drag=null, index;
     const position=(i,width)=>Math.max(0,Math.min(100,points[i][1]*10/width));
 
@@ -272,6 +275,7 @@ export function enableStudy(){
             section.replaceWith(next);
             section=next;
             current=url;
+            section.dispatchEvent(new Event('ultros:content',{bubbles:true}));
             activate();
             refreshLinks(url);
             const focus=[...section.querySelectorAll('[data-study]')].find(a=>
@@ -279,7 +283,7 @@ export function enableStudy(){
                 a.closest('.tc-series-control')?.textContent===source.closest('.tc-series-control')?.textContent));
             if(source){
                 const target=folded?section.querySelector('.tc-study-options summary'):focus;
-                (target||section.querySelector('h2')).focus({preventScroll:true});
+                (target?.closest('.tc-place')||target||section.querySelector('h2')).focus({preventScroll:true});
             }
             if(push){
                 if(url.hash==='#tc-readings') section.querySelector('#tc-readings')?.scrollIntoView({block:'nearest'});

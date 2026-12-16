@@ -502,7 +502,7 @@ pub(super) async fn controls(
             <summary>"Trade strategy"<span>(summary(q))</span></summary>
             <input type="hidden" name="scan" value="all">
             <div class="tc-controls">
-                <label>"Buy on"<select name="source">
+                <label>"Buy on"<select name="source" data-place="true">
                     <option value="">"Any source"</option>
                     for area in &state.world_helper.world_data().regions {
                         if area.name==home || partners.contains(&area.name.as_str()) || home.is_empty() {

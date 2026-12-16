@@ -4,6 +4,27 @@ use ::topcoat::{
     view::{View, component, view},
 };
 
+/// The fallback picker still explains where each world belongs when the
+/// interactive picker or world catalogue cannot be loaded.
+#[component]
+pub(super) async fn world_options(
+    cx: &Cx,
+    site: &Site<'_>,
+    selected: &str,
+) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        for area in &site.state.world_helper.world_data().regions {
+            for dc in &area.datacenters {
+                <optgroup label=(format!("{} · {}",area.name.replace('-', " "),dc.name))>
+                    for world in &dc.worlds {
+                        <option value=(&world.name) selected=(world.name==selected)>(&world.name)</option>
+                    }
+                </optgroup>
+            }
+        }
+    })
+}
+
 /// The overview and the explorer support the same regions, data centers and worlds.
 #[component]
 pub(super) async fn market_select(
@@ -12,7 +33,7 @@ pub(super) async fn market_select(
     market: &str,
 ) -> ::topcoat::Result<impl View> {
     Ok(view! {
-        <label class="tc-market-select"><span>"Market"</span><select name="world" required="required">
+        <label class="tc-market-select"><span>"Market"</span><select name="world" data-place="true" required="required">
             if market.is_empty() {<option value="">"Select a market"</option>}
             for region in &site.state.world_helper.world_data().regions {
                 <optgroup label=(&region.name)>

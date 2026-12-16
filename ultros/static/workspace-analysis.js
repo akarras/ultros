@@ -116,10 +116,131 @@ function watchFilters({one, el}) {
     form.addEventListener('change', refresh);
 }
 
-export function inspector({one, all, el, link}) {
+// A ranking and its filters form one snapshot. Keep the existing document,
+// list picker and stock editor alive, then install both server sections in
+// the same task. Private on-hand estimates use a separate opt-in POST flow.
+function navigation({one, enhanceRanking, revision, savedViews}) {
+    const root = one('#tc-analysis');
+    if (!root || one('#tc-page[data-navigate], #tc-stock-results')) return;
+    const tool = one('#tc-results')?.dataset.tool;
+    // Use the server-selected option even when the form has unapplied edits.
+    const market = 'select[name=world] option[selected]';
+    let world = one(market, root)?.value;
+    const worlds = new Set(Array.from(one('select[name=world]',root)?.options || [],o=>o.value));
+    const fold = one('#tc-filter-fold', root);
+    const tabs = one('.tc-section-tabs', root);
+    const active = tabs && one('a[aria-current=true]', tabs);
+    const modes = one('.tc-flip-modes .tc-tabs', root);
+    const stock = one('#tc-stock-scan', root);
+    const stockLink = stock && one('[data-stock-start]', stock);
+    if (!tool || !world || !fold || !active || (stock && !stockLink)) return;
+    const controls = [
+        '#tc-filter-fold > form', '#tc-filter-fold form > a', '#tc-add-rule',
+        '.tc-flip-modes a', '.tc-applied-limits a', '.tc-rule-chips a', '#tc-column-filters > a',
+        '#tc-trades thead a', '#tc-results .tc-pager :is(a,form)', '#tc-columns', '#tc-columns a',
+        '#tc-results .tc-market-fields', '#tc-results .tc-estimates a', '#tc-results .tc-note a',
+    ].join(',');
+    function accept(url, control) {
+        if (url.pathname !== '/' + tool && !url.pathname.startsWith('/' + tool + '/')) return false;
+        const query = url.searchParams;
+        if (query.has('full') || query.get('on-hand') === '1') return false;
+        return !control || control.matches(controls);
+    }
+    function apply(fragment, url, control) {
+        const next = one('#tc-analysis', fragment);
+        const results = one('#tc-results', fragment);
+        const previous = one('#tc-results');
+        const destination = next && one(market, next)?.value;
+        if (!next || !previous || results?.dataset.tool !== tool || !one('h2', results) ||
+            !destination || !worlds.has(destination) || one('#tc-stock-results', next)) return false;
+        const changed = world !== destination;
+        const title = one(':scope > .tc-title', next);
+        const fresh = one('#tc-filter-fold', next);
+        const selected = one('.tc-section-tabs a[aria-current=true][href]', next);
+        const scan = one('.tc-flip-modes .tc-tabs', next);
+        const start = one('#tc-stock-scan [data-stock-start][href]', next);
+        if (!title || !fresh || !selected || Boolean(start) !== Boolean(stock) ||
+            Boolean(scan) !== Boolean(modes)) return false;
+
+        const sort = control?.closest('#tc-trades thead');
+        const columns = control?.closest('#tc-columns');
+        const paging = control?.closest('.tc-pager');
+        const switchMode = control?.closest('.tc-flip-modes');
+        const filters = control?.matches('#tc-filter-fold > form');
+        const left = one('#tc-table-page', previous)?.scrollLeft || 0;
+        const details = filters && document.activeElement?.closest('#tc-limits, #tc-model');
+        const picker = one(':scope > .tc-title .tc-view-button', root);
+        // Changing the table should leave the controls above it in place.
+        if (sort || paging || columns) {
+            for (const selector of ['#tc-limits','#tc-model','#tc-column-filters','.tc-market-scope']) {
+                const after = one(selector, fragment);
+                if (after) after.open = !!one(selector)?.open;
+            }
+        }
+        const density = one('#tc-dense', results);
+        if (density && one('#tc-dense', previous)?.checked) density.checked = true;
+        // These elements own persistent listeners for saved views, tab
+        // alignment, mobile folding and browser stock changes.
+        one('#tc-views[open]', root)?.close();
+        // The active world also determines sibling tool links, the saved
+        // view's pinned market, and where on-hand pricing will be applied.
+        if (!changed && picker) title.append(picker);
+        const freshTabs = selected.closest('.tc-section-tabs');
+        tabs.replaceChildren(...freshTabs.childNodes);
+        freshTabs.replaceWith(tabs);
+        if (modes) {
+            modes.replaceChildren(...scan.childNodes);
+            scan.replaceWith(modes);
+        }
+        if (stock) {
+            const panel = start.closest('#tc-stock-scan');
+            stock.dataset.endpoint = panel.dataset.endpoint;
+            stockLink.setAttribute('href', start.getAttribute('href'));
+            panel.replaceWith(stock);
+        }
+        fold.replaceChildren(...fresh.childNodes);
+        if (filters) fold.open = false;
+        fresh.replaceWith(fold);
+        root.replaceChildren(...next.childNodes);
+        previous.replaceWith(results);
+        world = destination;
+
+        return () => {
+            if (changed) savedViews();
+            enhanceRanking();
+            results.dispatchEvent(new CustomEvent('ultros:offers', {bubbles:true}));
+            const table = one('#tc-table-page', results);
+            if (table) table.scrollLeft = left;
+            const error = one('#tc-column-filters [role=alert]', root);
+            if (error) return error;
+            if (sort && table) return one('th[aria-sort] a', table) || table;
+            if (paging && table) return table;
+            if (columns && table) return one('.tc-pick', results);
+            if (switchMode) return one('[aria-current=true]', modes);
+            if (control?.matches('#tc-add-rule, .tc-rule-chips a') || url.hash === '#tc-column-filters') {
+                return one('#tc-column-filters summary', root);
+            }
+            if (filters) {
+                const toggle = one('summary', fold);
+                if (toggle.getClientRects().length) return toggle;
+                const drawer = details && one('#' + details.id, fold);
+                if (drawer) drawer.open = true;
+                return one('button', drawer || fold);
+            }
+            return one('h2', results);
+        };
+    }
+    import('./workspace-navigate.js' + revision)
+        .then(({navigate}) => navigate({key:'analysis', accept, apply}))
+        .catch(() => { /* Native forms and links remain available. */ });
+}
+
+export function inspector(helpers) {
+    const {one, all, el, link} = helpers;
+    navigation(helpers);
+    watchFilters({one, el});
     const panel = one('#tc-inspect');
     if (!panel || panel.childElementCount) return;
-    watchFilters({one, el});
     exportButton({one, el});
     const rows = all('#tc-trades tbody tr');
     const triggers = new Map();

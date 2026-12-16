@@ -76,7 +76,7 @@ pub(super) async fn gear(
         <section>
             <div class="tc-title"><div><a href=(format!("/items?world={name}"))>"← Item explorer"</a><h1>(heading)</h1></div>
             <form method="get" class="tc-controls">
-                <label>"Market"<select name="market"><option value=(name)>(name)</option>
+                <label>"Market"<select name="market" data-place="true"><option value=(name)>(name)</option>
                     for region in &site.state.world_helper.world_data().regions {
                         <optgroup label=(&region.name)><option value=(&region.name)>(&region.name)" · All worlds"</option>
                             for dc in &region.datacenters {

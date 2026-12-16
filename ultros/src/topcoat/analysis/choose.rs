@@ -96,8 +96,6 @@ pub(super) async fn market(
         .or_else(|| regions.iter().find(|area| area.name == "North-America"))
         .or_else(|| regions.first())?
         .id;
-    let mut worlds = site.worlds().collect::<Vec<_>>();
-    worlds.sort_unstable();
     let fields =
         q.0.iter()
             .filter(|(key, _)| !matches!(key.as_str(), "page" | "world" | "full"))
@@ -116,9 +114,9 @@ pub(super) async fn market(
                     <p>(purpose(tool))</p>
                     <form action=(format!("/{tool}")) method="get" class="tc-controls tc-choose-world">
                         for (key,value) in &fields {<input type="hidden" name=(key) value=(value)>}
-                        <select name="world" required="required" aria-label="All worlds">
+                        <select name="world" data-place="true" required="required" aria-label="All worlds">
                             <option value="">"Find a world"</option>
-                            for w in worlds {<option value=(w)>(w)</option>}
+                            world_options(site:site,selected:"")
                         </select>
                         <button type="submit">"Analyze"</button>
                     </form>

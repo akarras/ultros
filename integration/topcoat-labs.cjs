@@ -27,6 +27,8 @@ module.exports = async function labs(browser, base, artifacts) {
         };
         const inspect = async (selected, server, gaps=true) => {
             assert.equal(!!await tab.$('#tc-page'),server,tab.url());
+            assert.equal(!!await tab.$('link#leptos[rel=stylesheet]'),!server,'Classic keeps its application stylesheet');
+            assert.equal(!!await tab.$('link[href*="workspace-foundation.css"]'),server,'Only server pages use the small shell');
             assert.equal(!!await tab.$(leave),server,'Only Topcoat should have the exit shortcut');
             assert.equal((await tab.$$(toggle)).length,1,tab.url());
             assert.equal(await tab.$eval(toggle, el=>el.getAttribute('aria-checked')),String(selected));

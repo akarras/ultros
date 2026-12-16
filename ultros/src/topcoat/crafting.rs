@@ -190,7 +190,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
                     }
                 }
                 <label>"Batches"<input type="number" min="1" max=(max_batches) name="batches" value=(batches) required="required"></label>
-                <label>"Buy in"<select name="market">
+                <label>"Buy in"<select name="market" data-place="true">
                     <option value=(name)>(name)</option>
                     for region in &site.state.world_helper.world_data().regions {
                         <optgroup label=(&region.name)>

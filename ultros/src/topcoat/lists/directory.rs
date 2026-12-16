@@ -222,7 +222,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                 if user.is_some() && writable {
                     <form id="tc-create-list" class="tc-controls tc-write" hidden="hidden">
                         <label>"New account list"<input name="title" required="required" maxlength="100" placeholder="List name"></label>
-                        <label>"Market"<select name="scope" required="required">
+                        <label>"Market"<select name="scope" data-place="true" required="required">
                             if let Some(w)=site.home.and_then(|n|site.state.world_helper.lookup_world_by_name(n)).and_then(|r|r.as_world()) {
                                 <option value=(format!("World-{}",w.id))>(&w.name)</option>
                             }else{<option value="">"Choose market"</option>}

@@ -378,7 +378,7 @@ pub(super) async fn create_rule(
                     if item_kind{
                         if let Some(id)=item_id{
                             <input type="hidden" name="item" value=(id)>
-                            <label>"Market"<select name="market" required="required">
+                            <label>"Market"<select name="market" data-place="true" required="required">
                                 for region in &worlds.regions{
                                     <option value=(&region.name) data-scope=(format!("Region:{}",region.id)) selected=(region.name==market)>(&region.name)" · Region"</option>
                                     for dc in &region.datacenters{

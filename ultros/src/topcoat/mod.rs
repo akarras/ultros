@@ -40,6 +40,7 @@ mod community;
 pub(crate) use community::actions::update as edit_access;
 mod crafting;
 mod discovery;
+use discovery::world_options;
 mod exchange;
 mod explorer;
 mod fields;
@@ -58,6 +59,7 @@ pub(crate) use lists::stream as live_list;
 mod maps;
 use maps::map_view;
 mod market;
+pub(crate) mod navigation;
 mod planning;
 pub(crate) use planning::{adjust as plan_adjust, save as plan_save, update as plan_update};
 mod plugin;
@@ -256,6 +258,7 @@ impl Site<'_> {
                 _ => &[],
             },
             canonical: format!("https://ultros.app{}", self.path),
+            classic_href: self.query.url(&[("full", "1")]),
             noindex: matches!(
                 self.path.trim_end_matches('/'),
                 "/history"
@@ -506,7 +509,10 @@ pub async fn render(
     };
     // Fragment requests keep the user's toolbar and dialogs in place. Skip
     // generating any of their HTML or checking for a browser editor bundle.
-    if live_list::requested(path, headers) || live_market::requested(path, headers) {
+    if live_list::requested(path, headers)
+        || live_market::requested(path, headers)
+        || navigation::requested(path, headers)
+    {
         return Some(Frame {
             toolbar: Default::default(),
             page,
@@ -543,9 +549,7 @@ pub async fn render(
             Some(lists::view_url(q, server))
         }
         _ if !server => Some(q.url(&[("full", "")])),
-        ["item", id] => market::classic_href(&site, &zone, id),
-        ["item", scope, id] => market::classic_href(&site, scope, id),
-        _ => None,
+        _ => page.as_ref().map(|page| page.classic_href.clone()),
     }
     .unwrap_or_else(|| q.url(&[("full", "1")]));
     let toolbar = markup! {
@@ -567,8 +571,8 @@ pub async fn render(
                     </div>
                     <p role="status">"Loading worlds…"</p>
                     <form id="tc-world-form" class="tc-controls" hidden="hidden">
-                        <label>"Home world"<select name="home" data-value=(home.unwrap_or(""))><option value="">"No home world"</option></select></label>
-                        <label>"Price zone"<select name="zone" data-value=(cookie(headers,"PRICE_ZONE").unwrap_or_default())><option value="">"Automatic"</option></select></label>
+                        <label>"Home world"<select name="home" data-place="true" data-value=(home.unwrap_or(""))><option value="">"No home world"</option></select></label>
+                        <label>"Price zone"<select name="zone" data-place="true" data-value=(cookie(headers,"PRICE_ZONE").unwrap_or_default())><option value="">"Automatic"</option></select></label>
                         <button>"Save defaults"</button>
                     </form>
                     <a href="/settings">"All settings →"</a>

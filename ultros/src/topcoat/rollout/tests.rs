@@ -573,6 +573,10 @@ async fn treatment_round_trip_respects_labs_and_is_stable_across_replicas() {
     h.insert("x-ultros-market", "book".parse().unwrap());
     h.remove("sec-fetch-mode");
     assert!(visit(&b, ITEM, &h).await.selected);
+    h.remove("x-ultros-market");
+    h.insert("x-ultros-navigate", "1".parse().unwrap());
+    let updated = visit(&b, ITEM, &h).await;
+    assert!(updated.selected && updated.cookie.is_none() && updated.observation.is_none());
     b.0.cache.write().unwrap().read = Some(Instant::now() - STALE);
     assert!(!visit(&b, ITEM, &h).await.selected);
 }
@@ -613,6 +617,7 @@ async fn crawlers_preloads_overrides_language_and_privacy_signals_do_not_enroll(
         ("sec-fetch-dest", "iframe"),
         ("accept-language", "de-DE"),
         ("x-ultros-market", "book"),
+        ("x-ultros-navigate", "1"),
         ("cookie", "TOPCOAT=0"),
         ("cookie", "__Host-ultros-study-item=invalid"),
     ] {

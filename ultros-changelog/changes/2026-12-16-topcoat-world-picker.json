@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Find your world by region and data center",
+  "blurb": "Pick a region, browse its data centers and tap your world, or search by name. The new picker opens where you left off and shows which markets each tool can use.",
+  "link": "/fc-crafting-analyzer",
+  "labs": true
+}

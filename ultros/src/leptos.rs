@@ -109,10 +109,14 @@ async fn render_leptos(
     let selected = visit.selected;
     let show_exit =
         selected || (!plugin_page && controller.is_some_and(|c| c.show_exit(req.headers())));
-    use crate::topcoat::live_list;
+    use crate::topcoat::{live_list, navigation};
     let updating_list = live_list::requested(req.uri().path(), req.headers());
+    let navigating = navigation::requested(req.uri().path(), req.headers());
     let workspace = if selected
         && (!updating_list || live_list::same_viewer(current_user.as_ref(), req.headers()))
+        && (!navigating
+            || (req.method() == axum::http::Method::GET
+                && navigation::same_viewer(current_user.as_ref(), req.headers())))
     {
         crate::topcoat::render(
             req.uri(),
@@ -131,6 +135,9 @@ async fn render_leptos(
     }
     if crate::topcoat::live_market::requested(req.uri().path(), req.headers()) {
         return crate::topcoat::live_market::fragment(workspace).await;
+    }
+    if navigating {
+        return navigation::fragment(workspace).await;
     }
     let server_only = workspace.as_ref().is_some_and(|frame| frame.server_only());
     let sample = (rollout != Rollout::Off && req.method() == axum::http::Method::GET).then(|| {

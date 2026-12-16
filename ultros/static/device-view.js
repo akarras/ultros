@@ -423,7 +423,10 @@ export function mount(root,session){
                 const username=await session.destination();
                 connectNote.textContent='Connect to '+username+' · '+session.viewer;
                 sync.hidden=false;
-                if(scope.value)onlineScope.value=scope.value;
+                if(scope.value){
+                    onlineScope.value=scope.value;
+                    onlineScope.dispatchEvent(new Event('ultros:place-reset'));
+                }
                 sync.querySelector('button').disabled=false;
             }catch{connectNote.textContent='Couldn’t verify the signed-in account. Reconnect or reload this page.';}
         };
@@ -460,7 +463,7 @@ export function mount(root,session){
     undo.onclick=()=>apply({action:'undo'});
     redo.onclick=()=>apply({action:'redo'});
     document.addEventListener('keydown',event=>{
-        if(dialog.open||event.isComposing||event.target.closest('input,textarea,select,[contenteditable]'))return;
+        if(dialog.open||event.isComposing||event.target.closest('dialog,input,textarea,select,[contenteditable]'))return;
         if(!(event.ctrlKey||event.metaKey)||event.altKey)return;
         const key=event.key.toLowerCase();
         if(key!=='z'&&key!=='y')return;
@@ -479,6 +482,7 @@ export function mount(root,session){
         priced=null;
         const choices=[...scope.options];
         scope.value=choices.find(o=>state.scope?o.value===JSON.stringify(state.scope):o.dataset.name===root.dataset.home)?.value||'';
+        scope.dispatchEvent(new Event('ultros:place-reset'));
         priceButton.disabled=!scope.value;
         note.textContent='Estimates use the lowest unit price. Lists stay local.';
     }
@@ -503,7 +507,14 @@ export function mount(root,session){
         if(!offline && session.viewer){
             for(const option of [...scope.options].slice(1)) onlineScope.add(option.cloneNode(true));
             onlineScope.value=scope.value;
+            onlineScope.dataset.place='true';
         }
+        // The offline editor hides price and account controls. Reuse the
+        // directory already loaded for this list when those tools are live.
+        scope.dataset.place='true';
+        const revision=new URL(import.meta.url).pathname.split('/')[2];
+        import('/static/workspace-locations.js?v='+encodeURIComponent(revision))
+            .then(({locations})=>locations(root,()=>regions)).catch(()=>{});
     }
     async function loadWorlds() {
         try{
@@ -527,7 +538,7 @@ export function mount(root,session){
         if(!scope.value){
             tools.open=true;
             note.textContent='Choose the market to compare trips in.';
-            scope.focus();
+            (scope.closest('.tc-place')||scope).focus();
             return;
         }
         if(saving || stopped)return;

@@ -66,11 +66,15 @@ async function compareRows(tab) {
 }
 
 async function exerciseLayout(tab, visit, world) {
-    const go = async selector => {
-        await Promise.all([
+    const ready = () => tab.waitForSelector('#tc-page[data-navigate=analysis]');
+    const go = async (selector, inPlace=true) => {
+        const [response]=await Promise.all([
             tab.waitForNavigation({waitUntil:'domcontentloaded'}),
             tab.click(selector),
         ]);
+        if (inPlace) assert.equal(response,null,'Expected an in-place analyzer refresh for '+selector);
+        else assert.equal(response.headers()['x-ultros-renderer'],'server');
+        await ready();
     };
     const headings = () => tab.$$eval('#tc-trades thead th',cells=>cells.map(c=>c.textContent.trim()));
     const sorted = async direction => {
@@ -80,6 +84,7 @@ async function exerciseLayout(tab, visit, world) {
         return values;
     };
     await visit('/scrip-sources/'+world+'?scrip=PurpleGatherers&rank=amount&page=2');
+    await ready();
     await tab.waitForSelector('.tc-export');
     await tab.click('.tc-pick');
     const box = key=>'#tc-columns input[value="'+key+'"][name=metrics]';
@@ -104,13 +109,38 @@ async function exerciseLayout(tab, visit, world) {
     await tab.click('.tc-unapplied button:last-child');
     assert.equal(await tab.$eval(item,e=>e.value),'');
     await tab.waitForSelector('.tc-unapplied',{hidden:true});
+    // An async re-import after replacing the table leaves a visible frame
+    // without the row buttons. Check the first complete DOM update.
+    await tab.evaluate(()=>{
+        const previous=document.querySelector('#tc-trades');
+        const observer=new MutationObserver(()=>{
+            if(previous.isConnected)return;
+            observer.disconnect();
+            window.rankingReady=!!document.querySelector('#tc-trades .tc-inspect-open')
+                && !!document.querySelector('#tc-trades .tc-list-pick');
+        });
+        observer.observe(document.querySelector('#tc-page'),{childList:true,subtree:true});
+    });
     await go('#tc-trades th[aria-sort] a');
+    assert.ok(await tab.evaluate(()=>window.rankingReady),'A refreshed row should be usable immediately');
     assert.equal(await tab.$eval('th[aria-sort]',e=>e.getAttribute('aria-sort')),'ascending');
+    assert.ok(await tab.$eval('th[aria-sort] a',a=>a===document.activeElement));
+    assert.equal(new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href)).searchParams.get('dir'),'asc');
+    assert.equal(new URL(await tab.$eval('#tc-analysis .tc-title > a',a=>a.href)).searchParams.get('dir'),'asc');
     const first = await sorted(1);
     await go('#tc-results .tc-pager a:last-child');
     assert.deepEqual(await headings(),layout);
     const second = await sorted(1);
     assert.ok(first.at(-1)<=second[0]);
+    await tab.goBack();
+    await tab.waitForSelector('#tc-results[data-page="1"] .tc-export');
+    assert.deepEqual(await sorted(1),first);
+    await tab.goForward();
+    await tab.waitForSelector('#tc-results[data-page="2"] .tc-export');
+    assert.deepEqual(await sorted(1),second);
+    assert.ok(await tab.$$eval('#tc-trades tbody tr',rows=>rows.every(row=>
+        row.querySelectorAll('.tc-list-pick').length===1 && row.querySelectorAll('.tc-inspect-open').length===1
+    )), 'Each refreshed row needs one list picker and one inspector');
     const all = await tab.$eval('.tc-export-all',a=>a.href);
     const response = await fetch(all,{headers:{cookie:'TOPCOAT=1'}});
     assert.equal(response.status,200);
@@ -127,7 +157,7 @@ async function exerciseLayout(tab, visit, world) {
     await tab.waitForSelector('#tc-views input');
     await tab.type('#tc-views input','Gathering layouts');
     await tab.click('#tc-views button[type=submit]');
-    await go('#tc-views .tc-view-row a');
+    await go('#tc-views .tc-view-row a',false);
     assert.deepEqual(await headings(),layout);
     assert.equal(new URL(tab.url()).searchParams.get('dir'),'asc');
     assert.equal(new URL(tab.url()).searchParams.has('page'),false);
@@ -139,6 +169,61 @@ async function exerciseLayout(tab, visit, world) {
     assert.ok(await tab.$eval('#tc-columns button[type=submit]',b=>b.disabled));
     await go('#tc-columns .tc-controls a');
     assert.deepEqual(await headings(),['Item','Source','Cost','Scrips','Gil/scrip','Details']);
+    await refreshResults(tab,go);
+}
+
+async function refreshResults(tab,go) {
+    // Hold a sort response after the server has finished. A newer filter
+    // must win, and the previous rows should stay visible in the meantime.
+    const hold=async selector=>{
+        await tab.evaluate(()=>{
+            const send=window.fetch;
+            window.fetch=async(...args)=>{
+                if(!new Headers(args[1]?.headers||args[0]?.headers).has('X-Ultros-Navigate'))return send(...args);
+                window.fetch=send;
+                const response=await send(...args);
+                await new Promise(resolve=>window.releaseRanking=resolve);
+                return response;
+            };
+        });
+        await tab.click(selector);
+        await tab.waitForFunction(()=>window.releaseRanking);
+    };
+    const release=()=>tab.evaluate(async()=>{
+        window.releaseRanking();
+        delete window.releaseRanking;
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    });
+    const oldTable=await tab.$('#tc-trades');
+    await hold('#tc-trades th[aria-sort] a');
+    assert.ok(await oldTable.evaluate(el=>el.isConnected && el.getClientRects().length));
+    await oldTable.dispose();
+    await go('.tc-applied-limits [data-limit=scrip]');
+    await release();
+    assert.equal(new URL(tab.url()).searchParams.has('scrip'),false);
+    assert.equal(await tab.$eval('#tc-filter-fold [name=scrip]',el=>el.value),'');
+    assert.equal(await tab.$('.tc-applied-limits [data-limit=scrip]'),null);
+    const item='#tc-filter-fold [name=q]';
+    const apply='#tc-filter-fold form > button[type=submit]';
+    const previous=tab.url();
+    await tab.type(item,'undo this');
+    await hold(apply);
+    await tab.click('.tc-unapplied button:last-child');
+    await release();
+    assert.equal(tab.url(),previous,'Undo must cancel a pending Apply');
+    assert.equal(await tab.$eval(item,el=>el.value),'');
+    await tab.type(item,'no-match-for-this-analyzer-check');
+    await go(apply);
+    assert.equal(await tab.$('#tc-trades'),null);
+    await go('[data-limit=q]');
+    await tab.waitForSelector('#tc-trades .tc-inspect-open');
+    // A bad response must hand the original GET to the browser.
+    await tab.evaluate(()=>{
+        const send=window.fetch;
+        window.fetch=(...args)=>new Headers(args[1]?.headers||args[0]?.headers).has('X-Ultros-Navigate')
+            ? Promise.resolve(new Response('<p>Missing ranking</p>')) : send(...args);
+    });
+    await go('#tc-trades th[aria-sort] a',false);
 }
 
 async function noScriptLayout(tab) {

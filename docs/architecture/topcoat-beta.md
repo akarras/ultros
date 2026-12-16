@@ -126,6 +126,14 @@ See the [complete route inventory](topcoat-routes.md) for page-level coverage an
 
 Keep the full runtime for non-English accounts, advanced query combinations, specialized grid controls, collaborative list reconciliation and unsupported device documents. Test old preferences, offline queues, simultaneous sessions and revoked permissions on a disposable account before retiring a fallback. New browser tests should verify the renderer as well as the result.
 
+### World and market controls
+
+Use a labeled `select[data-place]` with the exact options the server accepts. The [picker](../../ultros/static/workspace-worlds.js) groups only those choices under their region and data center. The original field still participates in validation and submission. For a single world, use the shared `world_options` component so the fallback groups worlds even without JavaScript. Keep an empty option for optional choices such as “Any source”. Market scopes may use names, typed online list IDs or device list JSON values.
+
+The [control](../../ultros/static/workspace-locations.js) can activate while history or rankings are still streaming. It loads the popup, its styles and the world directory on first use. Market defaults share the directory. Device lists supply their existing directory. A failed load restores the native control.
+
+Item market changes submit immediately. Analyzer filters and account settings wait for Apply or Save. Browsing a different region never changes home world cookies. Closing Market defaults discards unsaved picks. Saving changed defaults reloads the page.
+
 ### Progressive rendering
 
 The homepage streams its heading, world control and shortcuts before waiting for activity. The pulse and movers requests run concurrently with separate 1.1 second timeouts. Analyzer, item explorer and currency controls precede their ranked results. The market tables use the requested statistics windows. Only the current page loads sales and floor traces. The first document contains all the server sections. On streamed routes the module starts as soon as the controls are available, and initializes any later elements after parsing.
@@ -162,6 +170,14 @@ Set `TOPCOAT_RETURN_VIA=site` to test a return through the same origin’s `/rob
 `--recipe` checks a Blacksmith ranking with the same market, profit filter and listing-based costs in both clients. It requires a seeded market with a profitable recipe. `firstProfitMs` records the first visible profit text for the top-ranked item. On a phone, classic can paint a table and then switch to cards. The probe observes both, uses the earlier visible paint and records the later card time separately as `mobileCardMs`. It rejects a run if the measured quote differs from the final quote or the two clients disagree on the item or amount.
 
 `--journey` starts from the filtered Metal category on Gilgamesh, follows Iron Ingot and goes Back. Seed active listings for item 5057 first, including at least one NQ listing. The probe requires matching first prices in both clients and verifies the restored market and query. `clickToSummaryMs` and `clickToOfferMs` measure from activating the result to painting its lowest NQ summary and first listing respectively, across a client transition or document load. The NQ summary must paint in view on every run. The first listing time is omitted if it was below the viewport during any run. See the [measured comparison](topcoat-validation.md).
+
+### Updating results in place
+
+The first response follows the streaming path above. Within the same item, analyzer, explorer or currency exchange view, [eligible GETs](../../ultros/static/workspace-navigate.js) keep the existing results visible until the next set is ready. The [response](../../ultros/src/topcoat/navigation.rs) is private and non-cacheable. The shell, ad placements and unrelated tools stay mounted. An item can retain its chart when the server confirms the same series. Changing the market reconnects live prices. The browser updates the URL and the Classic link together.
+
+A newer request supersedes an unfinished update. Edits and Escape cancel pending form or link updates. A different viewer, build or renderer requires a fresh document. Cross-tool links, private inventory calculations and list edits keep their existing handling. Fragment requests do not enroll visitors or count as fresh page visits.
+
+The browser suite includes the [world picker](../../integration/topcoat-worlds.cjs) and [navigation](../../integration/topcoat-navigation.cjs) probes. They exercise touch and keyboard selection, a reduced visual viewport, restricted source markets, Back, failed requests, and unchanged document identity. Run `node --test integration/topcoat-worlds.test.cjs` to check the hierarchy and submitted values without a server.
 
 ### Interaction checks
 

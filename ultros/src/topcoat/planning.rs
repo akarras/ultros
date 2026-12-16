@@ -4,6 +4,10 @@ use super::*;
 use crate::web::agent::{
     is_shard_item, recipes_by_output, shared_heavy_semaphore, vendor_price_map,
 };
+use ::topcoat::{
+    context::Cx,
+    view::{ViewExt, view},
+};
 use axum::{
     Form, Json,
     extract::{Path, State},
@@ -658,7 +662,8 @@ pub(super) async fn render(
     ]);
     let actions = q.url(&[("save", ""), ("project", "")]);
     let private = flag(q, "stock", false) || flag(q, "purchases", false);
-    let content = markup! {
+    let cx = &Cx::new();
+    let content = view! {
         <section id="tc-plan" data-recipe=(id) data-stock=(flag(q,"stock",false).to_string())
                 data-purchases=(flag(q,"purchases",false).to_string())
                 data-endpoint=(format!("/market-beta/recipe/{id}/quote{actions}"))
@@ -685,8 +690,8 @@ pub(super) async fn render(
                 <label>"Source"<select name="output-source">
                     <option value="craft" selected=(!plan.buy)>"Craft item"</option><option value="buy" selected=(plan.buy)>"Buy finished"</option>
                 </select></label>
-                <label>"Start on"<select name="world">
-                    for w in site.worlds(){<option value=(w) selected=(w==plan.world)>(w)</option>}
+                <label>"Start on"<select name="world" data-place="true">
+                    world_options(site:site,selected:plan.world.as_str())
                 </select></label>
                 <label>"Buy within"<select name="buy-scope">
                     for (k,v) in [("world","World"),("datacenter","Data center"),("region","Region")]{
@@ -769,7 +774,7 @@ pub(super) async fn render(
                 </div>
             }
         </section>
-    };
+    }.single().await.ok()?.render(cx);
     let mut page = site.page(
         format!("{title} recipe planner"),
         format!("Compare stack prices, vendors, subcrafts and travel for {title}."),

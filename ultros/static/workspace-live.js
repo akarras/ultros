@@ -149,12 +149,12 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
         onToggle?.(!paused);
         toggle.textContent = paused ? 'Resume' : 'Pause';
         resume();
-    });
-    document.addEventListener('visibilitychange',()=>{hidden = document.hidden; resume();});
-    window.addEventListener('pagehide',()=>{hidden = true; disconnect();});
-    window.addEventListener('pageshow',e=>{if(e.persisted) {hidden = document.hidden; resume();}});
-    window.addEventListener('online',resume);
-    window.addEventListener('offline',resume);
+    },{signal});
+    document.addEventListener('visibilitychange',()=>{hidden = document.hidden; resume();},{signal});
+    window.addEventListener('pagehide',()=>{hidden = true; disconnect();},{signal});
+    window.addEventListener('pageshow',e=>{if(e.persisted) {hidden = document.hidden; resume();}},{signal});
+    window.addEventListener('online',resume,{signal});
+    window.addEventListener('offline',resume,{signal});
     if (active()) connect();
     else resume();
     // An acknowledged local write can race the next socket subscription.
@@ -258,7 +258,7 @@ export function watchRetainers({one,enhanceCopy}) {
 // Follow one item without rerunning the document shell, history queries,
 // third-party scripts or toolbar. Live mode is a local preference. A user
 // comparing prices can pause and keep their position in a stable book.
-export function watchItem({one,all,exploreChart,remember}) {
+export function watchItem({one,all,exploreChart,remember,signal}) {
     const controls = one('#tc-watch');
     const status = one('#tc-live-status');
     const toggle = one('#tc-live-toggle');
@@ -274,9 +274,9 @@ export function watchItem({one,all,exploreChart,remember}) {
     const rows = node=>[...node.children].filter(dynamic);
     // An in-flight update must not move a retainer link under a pointer
     // or discard a text selection. A focused table catches up after blur.
-    table.addEventListener('pointerdown',()=>{pressing = true;});
+    table.addEventListener('pointerdown',()=>{pressing = true;},{signal});
     for (const event of ['pointerup','pointercancel','blur']) {
-        window.addEventListener(event,()=>{pressing = false;});
+        window.addEventListener(event,()=>{pressing = false;},{signal});
     }
     const inUse = ()=>{
         const selection = window.getSelection();
@@ -288,7 +288,7 @@ export function watchItem({one,all,exploreChart,remember}) {
     };
     toggle.textContent = 'Pause';
     remember(true);
-    watchMarkets({subscriptions,status,toggle,initial:true,
+    watchMarkets({subscriptions,status,toggle,signal,initial:true,
         resync(){ sales=true; },
         onToggle:remember,
         relevant(event) {
@@ -300,7 +300,8 @@ export function watchItem({one,all,exploreChart,remember}) {
             const full = sales && controls.dataset.recent==='true';
             sales = false;
             try {
-                const result=await fetch(location.href,{signal,cache:'no-store',redirect:'error',
+                const address = location.pathname + location.search;
+                const result=await fetch(address,{signal,cache:'no-store',redirect:'error',
                     headers:{'X-Ultros-Market':full?'recent':'book'}});
                 if (signal.aborted) return;
                 if (result.status===409) {
@@ -311,6 +312,9 @@ export function watchItem({one,all,exploreChart,remember}) {
                 if (!result.ok || !result.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
                 const html = await result.text();
                 if (signal.aborted) return;
+                // A tab, price sort or quality change can keep this socket.
+                // Discard any response for the previous filter set.
+                if (address !== location.pathname + location.search) { sales = true; return 'busy'; }
                 const template = document.createElement('template');
                 template.innerHTML = html;
                 const fragment = template.content;

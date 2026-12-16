@@ -56,8 +56,8 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     function busy(){
         const active=document.activeElement;
         return trip?.saving || edited.size>0 || !!one('#tc-shopping.tc-selecting') ||
-            (room.contains(active) && active.matches('input:not([readonly]),select,textarea') && !active.matches('form.tc-progress input:valid[data-confirmed]')) ||
-            !!one('#tc-adjust[open],#tc-add[open],#tc-import[open],#tc-copy[open],.tc-progress[data-sending]');
+            (room.contains(active) && active.matches('input:not([readonly]),select,textarea,.tc-place') && !active.matches('form.tc-progress input:valid[data-confirmed]')) ||
+            !!one('#tc-place-dialog[open],#tc-adjust[open],#tc-add[open],#tc-import[open],#tc-copy[open],.tc-progress[data-sending]');
     }
     function localWork(){
         const pending=!!meta() && pendingLocalEdits()(listId);
@@ -180,6 +180,7 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
             const hadFocus=room.contains(focus);
             const title=one('h1',header)?.textContent;
             room.replaceChildren(next);
+            room.dispatchEvent(new Event('ultros:content',{bubbles:true}));
             if(title && header.id==='tc-project') document.title=title+' · '+
                 (one('.tc-log',room)?'Activity':'Crafting project')+' • Ultros';
             last=html;

@@ -53,7 +53,7 @@ pub(super) async fn header(
                         <input type="hidden" name="mode" value="build">
                         <input type="hidden" name="action" value="settings">
                         <label>"List name"<input name="name" maxlength="100" required="required" value=(&entry.list.name)></label>
-                        <label>"Market"<select name="market">
+                        <label>"Market"<select name="market" data-place="true">
                             for region in &site.state.world_helper.world_data().regions{
                                 <optgroup label=(&region.name)>
                                     <option selected=(region.name==market) value=(&region.name)>(&region.name)" · Region"</option>

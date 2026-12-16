@@ -2,6 +2,10 @@
 //! listings dashboard. Character assignments always refer to Lodestone IDs.
 use super::*;
 use crate::web::{self, oauth::AuthDiscordUser};
+use ::topcoat::{
+    context::Cx,
+    view::{ViewExt, view},
+};
 use axum::{
     Form,
     extract::{Path, State},
@@ -62,7 +66,8 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
         "error" => "Couldn’t save this change. Review the current assignments and try again.",
         _ => "",
     };
-    let content = markup! {
+    let cx = &Cx::new();
+    let content = view! {
         <div class="tc-title">
             <h1>(title)</h1>
             <nav class="tc-tabs" aria-label="My retainers">
@@ -138,9 +143,9 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                 <form class="tc-controls" action="/retainers/edit#tc-track" method="get">
                     <label>"Name starts with"<input type="search" required="required" name="q" value=(name) maxlength="40"></label>
                     <label>"World"
-                        <select name="world">
+                        <select name="world" data-place="true">
                             <option value="">"All worlds"</option>
-                            for w in site.worlds(){<option value=(w) selected=(world.is_some_and(|selected|selected.name==w))>(w)</option>}
+                            world_options(site:site,selected:world.map(|w|w.name.as_str()).unwrap_or(""))
                         </select>
                     </label>
                     <button>"Search"</button>
@@ -169,7 +174,7 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                 <p>"Only retainers seen on a market board appear in search. "<a href="/plugin">"Manage in-game imports →"</a></p>
             </section>
         </div>
-    };
+    }.single().await.ok()?.render(cx);
     Some(site.page(title.into(), description.into(), content))
 }
 
