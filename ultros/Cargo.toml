@@ -131,6 +131,12 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[build-dependencies]
+# Browser and install icons are derived from the shared gil mark at build
+# time. Keep the codecs off the web request path and out of the WASM client.
+image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
+webp = { version = "0.3", default-features = false }
+
 [dev-dependencies]
 migration = { path = "../migration" }
 # `sentry::test::with_captured_events` is the only way to assert what actually

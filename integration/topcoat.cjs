@@ -232,6 +232,7 @@ async function test() {
         }
         await require('./topcoat-alerts.cjs')(browser,base,world,artifacts);
         await visit(encoded);
+        await require('./topcoat-site-icons.cjs')(tab);
         const editor=await tab.$eval('.tc-tools',el=>!!el.dataset.device);
         if(process.env.TEST_DEVICE==='1')assert.ok(editor,'Missing device-list assets');
         if(editor)await require('./topcoat-device.cjs')(browser,base,world,artifacts);
