@@ -90,6 +90,9 @@ async function run() {
                     if (route === resize) {
                         await page.click('#tc-adjust-widths');
                         await page.waitForSelector('.tc-size-bar', {visible:true});
+                        // A link inside a tinted row can pick up a second hover
+                        // background. Exercise the actual caption in every palette.
+                        if (width >= 1024) await page.hover('#tc-trades tbody th a small');
                     }
                 }
                 await page.evaluate(() => document.fonts.ready);
@@ -106,6 +109,7 @@ async function run() {
                         if (route === resize) {
                             assert.ok(await page.$('#tc-add-rule input[type=datetime-local]'));
                             assert.ok(await page.$('th[data-width-key=profit] [role=slider]'));
+                            if (width >= 1024) assert.ok(await page.$('#tc-trades tbody th a:hover small'));
                         }
                         if (issues.length) failures.push({width, route, mode, palette, issues});
                         count++;

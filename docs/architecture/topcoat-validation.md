@@ -405,6 +405,8 @@ The [isolated shopping check](../../integration/topcoat-priced-shopping.cjs) use
 
 For the [grid checks](../../integration/topcoat-grid.cjs), use the [seeded market](topcoat-beta.md#repeating-the-pricing-checks) with `TEST_SPARSE_WORLD=Adamantoise`. A filter for required travel must return rows when only a different world has the materials. Compare the same time range with and without JavaScript. The [width checks](../../integration/topcoat-widths.cjs) cover all three table families, explicit and automatic minimum widths, cancellation, touch targets and overlay spacing at 320 and 768 pixels. The [saved view check](../../integration/topcoat-saved-views.cjs) changes the selling world and checks the source independently.
 
+The [ranking comparison](../../integration/topcoat-rankings.cjs) now adds five filter cases to the 38 above. The two clients agreed on all 697 additional rows in the local market. This included 126 Blacksmith recipes on Adamantoise with required travel. The [palette check](../../integration/topcoat-themes.cjs) also hovers a recipe caption while resizing so a second hover tint cannot quietly reduce contrast.
+
 The automatic enrollment lock remains in place. These tests do not exercise a second physical device, real Discord membership changes or live ad delivery.
 
 ## Go-live decision

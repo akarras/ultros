@@ -473,6 +473,9 @@
 .tc-scroll img { width: 1.6rem; height: 1.6rem; border-radius: 4px; flex-shrink: 0; }
 .tc-scroll th small { display: block; color: var(--tc-dim); font-weight: 400; font-size: var(--tc-label); }
 .tc-scroll tr:hover > *, .tc-scroll .tc-selected > * { background: var(--tc-tint); }
+/* Keep the row tint and link underline. The global light-theme link tint
+   would stack on top of the row and obscure its secondary text. */
+[data-theme=light] #tc-page .tc-scroll tbody th a:not(.tc-button):hover { background-color: transparent; }
 .tc-scroll .tc-selected th { box-shadow: inset 3px 0 var(--tc-accent); }
 .tc-trace {
     display: inline-block;
