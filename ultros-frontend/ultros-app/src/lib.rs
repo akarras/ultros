@@ -436,6 +436,7 @@ pub fn shell_with_ads(
 ) -> impl IntoView {
     let sheet_url = ["/", options.site_pkg_dir.as_ref(), "/ultros.css"].concat();
     let workspace = use_context::<workspace::Frame>();
+    let measure_item = !plugin_page && use_context::<workspace::MeasureItemResult>().is_some();
     let theme = use_context::<workspace::InitialTheme>().unwrap_or_default();
     let hydrate = !workspace
         .as_ref()
@@ -483,6 +484,9 @@ pub fn shell_with_ads(
             <head>
                 <meta charset="utf-8" />
                 <meta name="google" content="notranslate" />
+                {measure_item.then(|| view! {
+                    <script inner_html=include_str!("item-ready.js") />
+                })}
                 {workspace::market_beta().map(|beta| view! {
                     <meta id="ultros-market-beta" name="ultros-market-beta" content=if beta.0 {"1"} else {"0"} />
                 })}

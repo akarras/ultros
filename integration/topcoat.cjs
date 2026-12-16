@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {mkdirSync} = require('node:fs');
 const {join} = require('node:path');
 const puppeteer = require('puppeteer');
+const hasClassicStartup = require('./topcoat-startup.cjs');
 const compareHistory = require('./topcoat-history.cjs');
 const exercisePicker = require('./topcoat-picker.cjs');
 const exerciseListEdit = require('./topcoat-list-edit.cjs');
@@ -73,7 +74,7 @@ async function test() {
         const html = await server(path);
         assert.match(html,/id="tc-page"/,path);
         assert.match(html,/id="ultros-workspace"/,path);
-        assert.doesNotMatch(html,/__ULTROS_BOOTSTRAP__|\.wasm\b|\.rkyv\b|id="boot-progress"/,path);
+        assert.ok(!hasClassicStartup(html), path + ' unexpected classic startup');
         assert.match(html,/side-nav-sections/,path);
         assert.match(html,/data-testid="leave-market-beta"/,path + ' needs a way back to classic');
         assert.equal((html.match(/<footer\b[^>]*\bsite-footer\b/g) || []).length,1,path + ' should have one site footer');

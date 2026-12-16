@@ -34,13 +34,15 @@ pub(crate) async fn track_metrics(req: Request, next: Next) -> impl IntoResponse
 
     // This layer is outside the SSR drain and inside response compression.
     // No wrapper on assets, APIs or when the rollout is disabled.
-    if response.status().is_success()
-        && let Some(sample) = response.extensions_mut().remove::<DocumentSample>()
-    {
-        response.map(|body| sample.observe(body, start))
-    } else {
-        response
+    if let Some(sample) = response.extensions_mut().remove::<DocumentSample>() {
+        if response.status().is_success() {
+            return response.map(|body| sample.observe(body, start));
+        }
+        // A redirect or rejected first navigation is still a known outcome.
+        // Otherwise it looks like the collector lost an assignment forever.
+        sample.not_delivered(response.status(), start);
     }
+    response
 }
 
 fn record_request(method: &str, path: &str, status: &str, agent: &'static str, latency: f64) {
@@ -69,7 +71,7 @@ fn record_request(method: &str, path: &str, status: &str, agent: &'static str, l
     metrics::counter!("ultros_http_user_agents_total", "agent" => agent).increment(1);
 }
 
-fn user_agent_family(value: &str) -> &'static str {
+pub(crate) fn user_agent_family(value: &str) -> &'static str {
     let value = value.to_ascii_lowercase();
     if value.is_empty() {
         "missing"
@@ -137,7 +139,22 @@ pub(crate) async fn start_metrics_server(
     recorder_handle: PrometheusHandle,
     token: tokio_util::sync::CancellationToken,
 ) {
-    let app = metrics_app(recorder_handle);
+    start_web_metrics_server(
+        recorder_handle,
+        token,
+        Router::new(),
+        std::net::Ipv4Addr::UNSPECIFIED.into(),
+    )
+    .await;
+}
+
+pub(crate) async fn start_web_metrics_server(
+    recorder_handle: PrometheusHandle,
+    token: tokio_util::sync::CancellationToken,
+    private_routes: Router,
+    bind_ip: std::net::IpAddr,
+) {
+    let app = metrics_app(recorder_handle).merge(private_routes);
 
     // A separate port keeps metrics out of the public router. Allow parallel
     // local worktrees to choose their own listener while preserving production.
@@ -148,7 +165,7 @@ pub(crate) async fn start_metrics_server(
                 .expect("METRICS_PORT must be a valid port")
         })
         .unwrap_or(9091);
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = SocketAddr::from((bind_ip, port));
     tracing::debug!("listening on {}", addr);
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     axum::serve(listener, app)

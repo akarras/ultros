@@ -10,7 +10,9 @@ Serve both renderers from the same Ultros binary and origin. Each web replica re
 | --- | --- | --- | --- |
 | Unset, `off` or unknown | Classic | Classic | Classic |
 | `ULTROS_TOPCOAT=cookie` | Classic | Beta | Classic |
-| `ULTROS_TOPCOAT=1` | Beta | Beta | Classic |
+| `ULTROS_TOPCOAT=1` (legacy alias for `cookie`) | Classic | Beta | Classic |
+
+The [release console](topcoat-controls.md) adds optional aggregate measurements on the private metrics listener. Full feature parity requires a separate code review. Neither percentage assignment nor an A/A study can start in this build. Even after approval, automated releases require an explicit operator action.
 
 English users can join from **Settings → Labs → Topcoat beta**. The panel lists the current gaps, including languages, advanced analyzer controls and offline conflict recovery. **Full tools** opens classic for one page. **Leave beta** in the sidebar and **Return to classic Ultros** in Labs turn off Topcoat on this browser. A translated exit remains available to opted-in users who change languages. Both directions use a same-origin HTML form and work without JavaScript. The redirect returns to `/settings#labs` and drops any `?full=1` override.
 

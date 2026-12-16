@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Topcoat · Ultros releases</title>
+  <link rel="stylesheet" href="/topcoat/dashboard.css">
+  <script defer src="/topcoat/dashboard.js"></script>
+</head>
+<body>
+<header><div class="bar">
+  <div class="brand">
+    <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+        <path d="M8 20V11a8 8 0 0 1 16 0v9M8 16a3 3 0 0 1-6 0m22 0a3 3 0 0 0 6 0M12 21a4 4 0 0 1-8 0m16 0a4 4 0 0 0 8 0M16 20v5m-6 4a6 6 0 0 0 6-5 6 6 0 0 0 6 5"/>
+        <path d="M12 12v1m8-1v1"/>
+      </g>
+    </svg>
+    Ultros <span>/</span> <strong>Releases</strong>
+  </div>
+  <div id="tools" hidden>
+    <span id="sync"></span>
+    <button id="refresh" type="button">Refresh</button>
+    <button id="signout" type="button">Lock</button>
+  </div>
+</div></header>
+<main>
+  <p role="alert" hidden id="error"></p>
+  <form id="auth" class="panel">
+    <div class="eyebrow">Private dashboard</div>
+    <h1>Topcoat releases</h1>
+    <label for="token">Operator token</label>
+    <input id="token" type="password" required maxlength="256" autocomplete="off" spellcheck="false">
+    <p>Use a private tunnel or HTTPS. The token stays in memory until you lock or reload this tab.</p>
+    <button type="submit" class="primary">Open dashboard</button>
+  </form>
+  <noscript>This private console requires JavaScript.</noscript>
+  <div id="console" hidden>
+    <div class="title">
+      <h1>Topcoat</h1>
+      <span id="host" class="status"></span>
+      <button class="danger" type="button" id="stop-all" disabled>Stop all studies</button>
+    </div>
+    <section id="lock" class="notice">
+      <div><strong id="lock-title"></strong><p id="lock-note"></p></div>
+      <details id="gaps"><summary>Parity gaps</summary><ul id="gap-list"></ul></details>
+    </section>
+    <div class="row"><h2>Browser activity</h2><span>Current UTC hour + previous 23 · All web replicas</span></div>
+    <dl id="kpis" class="panel"></dl>
+    <p class="hint">Recognized browser navigations only. Repeat visits count. In-app transitions and API calls are excluded. Totals update on refresh.</p>
+    <form id="calculator" hidden></form>
+    <div class="workspace">
+      <nav aria-label="Release controls by tool">
+        <div class="row"><strong>Tools</strong><span id="running"></span></div>
+        <div id="nav"></div>
+        <select aria-label="Select tool" id="switch"></select>
+      </nav>
+      <section class="panel focus">
+        <div class="row"><h2 id="heading"></h2><span id="mode-status" class="status"></span></div>
+        <div id="activity"></div>
+        <div id="details"></div>
+        <section id="experiment" hidden>
+          <div class="row"><h3>First visit per browser</h3><span id="window"></span></div>
+          <div id="results"></div>
+        </section>
+        <form id="config">
+          <div class="row"><h3 id="config-title">Allocation preview</h3><span id="live"></span></div>
+          <div class="inputs">
+            <label>Method
+              <select id="mode">
+                <option value="rollout">Percentage rollout</option>
+                <option value="aa">A/A · Classic twice</option>
+                <option value="ab">A/B · Half Topcoat</option>
+              </select>
+            </label>
+            <label>Coverage (%)<input id="percent" type="number" min="1" max="100" step="1" value="1" required></label>
+            <label>Days<input id="days" type="number" min="1" max="28" step="1" value="14" required></label>
+          </div>
+          <div id="split" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="row" id="legend" aria-live="polite"></div>
+          <p class="hint" id="explain"></p>
+          <details id="sizing" hidden>
+            <summary>Estimate sample size</summary>
+            <div class="inputs">
+              <label>Assumed Classic rate (%)
+                <input type="number" id="baseline" form="calculator" min="0.1" max="99.8" step="0.1" value="80">
+              </label>
+              <label>Gain (points)
+                <input type="number" id="gain" form="calculator" min="0.1" max="99.8" step="0.1" value="5">
+              </label>
+            </div>
+            <p id="target" aria-live="polite"></p>
+            <p id="volume" class="hint"></p>
+            <p class="hint">Illustrative two-sided comparison of two independent groups, 80% power and a 5% significance level. Count each browser once.</p>
+          </details>
+          <div class="row actions">
+            <button type="button" id="stop" class="danger" hidden>Stop study</button>
+            <button type="submit" class="primary" id="apply" disabled>Enrollment locked</button>
+          </div>
+        </form>
+      </section>
+    </div>
+    <footer>Origin timing includes HTML streaming. Only the item experiment measures when a result becomes visible. Labs preferences override every study.</footer>
+    <div id="message" role="status" class="sr-only"></div>
+  </div>
+</main>
+<dialog id="confirm" aria-labelledby="prompt">
+  <h2 id="prompt">Review change</h2>
+  <p id="change-note"></p>
+  <div class="row actions"><button id="cancel" autofocus>Cancel</button><button id="commit" class="primary">Confirm</button></div>
+</dialog>
+</body></html>

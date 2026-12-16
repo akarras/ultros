@@ -153,6 +153,14 @@ pub(crate) async fn update(
             .into_response();
     };
     let mut response = Redirect::to(url).into_response();
+    let choice = match fields.get("section").map(String::as_str) {
+        Some("topcoat") => Some(rollout::Choice::Join),
+        Some("classic") => Some(rollout::Choice::Leave),
+        _ => None,
+    };
+    if let Some(choice) = choice {
+        response.extensions_mut().insert(choice);
+    }
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
@@ -198,9 +206,9 @@ mod tests {
         assert!(!allowed(Rollout::Off, &headers, &exit));
         assert!(allowed(Rollout::Cookie, &headers, &exit));
         headers.insert(header::COOKIE, HeaderValue::from_static("TOPCOAT=0"));
-        assert!(allowed(Rollout::DefaultOn, &headers, &exit));
+        assert!(allowed(Rollout::Assigned, &headers, &exit));
         assert!(allowed(
-            Rollout::DefaultOn,
+            Rollout::Assigned,
             &headers,
             &Fields::from([("section".into(), "topcoat".into())])
         ));

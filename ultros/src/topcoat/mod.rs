@@ -68,6 +68,7 @@ mod reference;
 pub(crate) use profile::update as save_profile;
 mod report;
 mod retainers;
+pub(crate) mod rollout;
 mod sources;
 mod traces;
 mod verdicts;
@@ -99,33 +100,27 @@ pub(crate) fn screen(path: &str) -> &'static str {
 pub enum Rollout {
     Off,
     Cookie,
-    DefaultOn,
+    /// Internal selection after validating the current tool's study ticket.
+    /// Never constructed from a deployment setting.
+    Assigned,
 }
 
 impl Rollout {
     pub fn configured() -> Self {
-        match std::env::var("ULTROS_TOPCOAT").as_deref() {
-            Ok("cookie") => Self::Cookie,
-            Ok("1" | "true" | "yes" | "on") => Self::DefaultOn,
+        Self::from_setting(std::env::var("ULTROS_TOPCOAT").ok().as_deref())
+    }
+
+    fn from_setting(setting: Option<&str>) -> Self {
+        match setting {
+            // A stale deployment setting must not become a 100% release
+            // even when a future build removes the parity lock.
+            Some("cookie" | "1" | "true" | "yes" | "on") => Self::Cookie,
             _ => Self::Off,
         }
     }
 
     pub fn selected(self, headers: &HeaderMap) -> bool {
-        if self == Self::Off {
-            return false;
-        }
-        let mut values = headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|h| h.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|part| part.trim().strip_prefix("TOPCOAT="));
-        match (values.next(), values.next()) {
-            (Some("1"), None) => true,
-            (None, None) => self == Self::DefaultOn,
-            _ => false,
-        }
+        self != Self::Off && rollout::preference(headers).unwrap_or(self == Self::Assigned)
     }
 }
 
@@ -648,7 +643,7 @@ mod tests {
     use super::*;
     #[test]
     fn host_gate_precedes_the_exact_cookie_and_ambiguous_preferences_use_classic() {
-        for (value, beta, default_on) in [
+        for (value, beta, assigned) in [
             ("theme_mode=dark", false, true),
             ("theme_mode=dark; TOPCOAT=1; HOME_WORLD=Ultros", true, true),
             ("TOPCOAT=0", false, false),
@@ -662,7 +657,7 @@ mod tests {
             headers.append(header::COOKIE, value.parse().unwrap());
             assert!(!Rollout::Off.selected(&headers));
             assert_eq!(Rollout::Cookie.selected(&headers), beta, "{value}");
-            assert_eq!(Rollout::DefaultOn.selected(&headers), default_on, "{value}");
+            assert_eq!(Rollout::Assigned.selected(&headers), assigned, "{value}");
             headers.append(header::COOKIE, "TOPCOAT=0".parse().unwrap());
             assert!(!Rollout::Cookie.selected(&headers));
         }

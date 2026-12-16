@@ -3,6 +3,7 @@
 // including during rollback. No account cookies, market credentials or JS.
 'use strict';
 const assert = require('node:assert/strict');
+const hasClassicStartup = require('./topcoat-startup.cjs');
 
 const item = '/item/Gilgamesh/5057';
 
@@ -24,7 +25,9 @@ async function verify(origin, mode) {
     assert.ok(health.roles?.includes('web'), 'expected a web service');
 
     const enabled = mode !== 'off';
-    const defaultOn = mode === '1';
+    // Full parity has not been signed off. Even a stale default-on
+    // environment setting must keep everyone without a preference on Classic.
+    const defaultOn = false;
     // Exercise a second visit with no preference immediately after an
     // opt-in and again after opt-out, to catch a response reused by a cache.
     const cases = [
@@ -37,6 +40,7 @@ async function verify(origin, mode) {
         const beta = selected && !query;
         const label = (preference || 'no preference') + ' ' + item + query;
         const res = await request(item + query, preference);
+        assert.ok(!res.headers.getSetCookie().some(c=>c.includes('__Host-ultros-study-')), label+' unexpected study cookie');
         const policy = (res.headers.get('cache-control') || '').toLowerCase().split(',').map(s=>s.trim());
         assert.ok(policy.includes('private') && policy.includes('no-store') && !policy.includes('public'),
             label + ' private cache policy');
@@ -44,13 +48,14 @@ async function verify(origin, mode) {
         assert.equal(res.headers.get('x-ultros-renderer'), enabled ? expected : null, label + ' renderer');
         const html = await res.text();
         assert.ok(html.includes('</html>'), label + ' complete document');
+        assert.ok(!html.includes('/market-beta/item-ready'),label+' unexpected study script');
         assert.ok(html.includes('data-palette="ishgard"'), label + ' existing theme');
         const flag = html.match(/<meta\b[^>]*\bid="ultros-market-beta"[^>]*>/g) || [];
         assert.equal(flag.length, Number(enabled), label + ' switch availability');
         if (enabled) assert.ok(flag[0].includes('content="' + Number(selected) + '"'), label + ' preference');
         assert.equal(html.includes('id="tc-page"'), beta, label + ' page');
         assert.equal(html.includes('__ULTROS_BOOTSTRAP__'), !beta, label + ' bootstrap');
-        if (beta) assert.ok(!/\.(?:wasm|rkyv)\b/.test(html), label + ' unexpected startup data');
+        if (beta) assert.ok(!hasClassicStartup(html), label + ' unexpected startup data');
         if (query === '?lang=ja') assert.ok(/<html\b[^>]*\blang="ja"/.test(html), label + ' locale');
     }
     let settings = 0;
@@ -65,6 +70,7 @@ async function verify(origin, mode) {
         assert.ok(/\bno-store\b/i.test(cache) && /\bprivate\b/i.test(cache) && !/\bpublic\b/i.test(cache),label + ' private settings');
         const html = await res.text();
         assert.equal(html.includes('id="tc-page"'), selected && !query, label + ' settings renderer');
+        if (renderer === 'server') assert.ok(!hasClassicStartup(html), label + ' unexpected startup data');
         assert.equal(html.includes('data-testid="leave-market-beta"'), selected && !query, label + ' sidebar exit');
         assert.equal(html.includes('data-testid="market-beta-setting"'), enabled, label + ' Labs switch');
         if (enabled) {

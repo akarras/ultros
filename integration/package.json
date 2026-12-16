@@ -17,6 +17,7 @@
     "test:listing-history-api": "node ./listing-history-api.cjs",
     "test:market-window": "node ./market-window.cjs",
     "test:topcoat": "node ./topcoat.cjs",
+    "test:topcoat-console": "node ./topcoat-console.cjs",
     "test:topcoat-priced-shopping": "node ./topcoat-priced-shopping.cjs",
     "test:topcoat-themes": "node ./topcoat-themes.cjs",
     "test:undercut-pressure": "node ./undercut-pressure.cjs",

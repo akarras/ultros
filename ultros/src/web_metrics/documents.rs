@@ -9,10 +9,11 @@ use std::{
 use axum::body::{Body, Bytes};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct DocumentSample {
     screen: &'static str,
     mode: &'static str,
+    pub(crate) dashboard: Option<crate::topcoat::rollout::Observation>,
 }
 
 impl DocumentSample {
@@ -27,14 +28,26 @@ impl DocumentSample {
         Self {
             screen: crate::topcoat::screen(path),
             mode,
+            dashboard: None,
         }
     }
 
-    pub(super) fn observe(self, inner: Body, start: Instant) -> Body {
+    pub(super) fn not_delivered(self, status: axum::http::StatusCode, start: Instant) {
+        if let Some(obs) = self.dashboard {
+            let outcome = if status.is_redirection() {
+                "redirect"
+            } else {
+                "http_error"
+            };
+            obs.finish(outcome, 0, start.elapsed());
+        }
+    }
+
+    pub(super) fn observe(&self, inner: Body, start: Instant) -> Body {
         Body::new(DocumentBody {
             inner,
             start,
-            sample: self,
+            sample: self.clone(),
             bytes: 0,
             finished: false,
         })
@@ -55,7 +68,10 @@ impl DocumentBody {
             return;
         }
         self.finished = true;
-        let DocumentSample { screen, mode } = self.sample;
+        let DocumentSample { screen, mode, .. } = self.sample;
+        if let Some(obs) = &self.sample.dashboard {
+            obs.finish(outcome, self.bytes, self.start.elapsed());
+        }
         metrics::counter!("ultros_document_responses_total","screen"=>screen,"mode"=>mode,"outcome"=>outcome).increment(1);
         if outcome == "complete" {
             metrics::counter!("ultros_document_html_bytes_total","screen"=>screen,"mode"=>mode)
@@ -80,7 +96,7 @@ impl HttpBody for DocumentBody {
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref().filter(|d| !d.is_empty()) {
                     if this.bytes == 0 {
-                        let DocumentSample { screen, mode } = this.sample;
+                        let DocumentSample { screen, mode, .. } = this.sample;
                         metrics::histogram!("ultros_document_first_chunk_seconds","screen"=>screen,"mode"=>mode)
                             .record(this.start.elapsed().as_secs_f64());
                     }

@@ -10908,6 +10908,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sitemap-rs",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tikv-jemallocator",

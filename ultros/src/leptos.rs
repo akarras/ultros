@@ -93,7 +93,22 @@ async fn render_leptos(
     let lists_readonly = ultros_server_core::lists_readonly::lists_readonly();
     use crate::topcoat::Rollout;
     let rollout = Rollout::configured();
-    let selected = rollout.selected(req.headers());
+    let controller = req.extensions().get();
+    let mut visit = crate::topcoat::rollout::Visit::decide(
+        controller,
+        rollout,
+        req.method(),
+        req.uri(),
+        req.headers(),
+        crate::topcoat::rollout::Landing {
+            worlds: &worlds,
+            signed_in: current_user.is_some(),
+        },
+    )
+    .await;
+    let selected = visit.selected;
+    let show_exit =
+        selected || (!plugin_page && controller.is_some_and(|c| c.show_exit(req.headers())));
     use crate::topcoat::live_list;
     let updating_list = live_list::requested(req.uri().path(), req.headers());
     let workspace = if selected
@@ -118,8 +133,12 @@ async fn render_leptos(
         return crate::topcoat::live_market::fragment(workspace).await;
     }
     let server_only = workspace.as_ref().is_some_and(|frame| frame.server_only());
-    let sample = (rollout != Rollout::Off && req.method() == axum::http::Method::GET)
-        .then(|| crate::web_metrics::DocumentSample::new(req.uri().path(), selected, server_only));
+    let sample = (rollout != Rollout::Off && req.method() == axum::http::Method::GET).then(|| {
+        let mut sample =
+            crate::web_metrics::DocumentSample::new(req.uri().path(), selected, server_only);
+        sample.dashboard = visit.observation(server_only, req.uri(), req.headers());
+        sample
+    });
     let bootstrap_script = if server_only {
         String::new()
     } else {
@@ -153,7 +172,10 @@ async fn render_leptos(
         provide_context(BootstrapUser(current_user_for_ctx.clone()));
         provide_context(ListsReadonly(lists_readonly));
         if rollout != Rollout::Off {
-            provide_context(workspace::MarketBeta(selected));
+            provide_context(workspace::MarketBeta(show_exit));
+        }
+        if visit.measure {
+            provide_context(workspace::MeasureItemResult);
         }
         if let Some(frame) = &workspace {
             provide_context(frame.clone());
@@ -196,6 +218,9 @@ async fn render_leptos(
     }
     if let Some(sample) = sample {
         response.extensions_mut().insert(sample);
+    }
+    if let Some(cookie) = visit.cookie {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
     }
     if plugin_page {
         crate::web::plugin::browser::page_headers(&mut response);

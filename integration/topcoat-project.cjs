@@ -74,9 +74,19 @@ module.exports=async function project(browser,base,world,artifacts){
         await go(member,path+'?mode=build');
         assert.equal(await member.$('.tc-list-settings'),null);
         assert.equal(await member.$eval(goal+' input[name=count]',n=>n.value),'2');
+        // Start a real draft before the owner writes. Otherwise a fast live
+        // refresh replaces the untouched form and the second edit is valid.
+        await member.waitForSelector('.tc-list-live');
+        const version=await member.$eval(goal+' [name=count]',field=>{
+            field.value='4';
+            field.dispatchEvent(new Event('input',{bubbles:true}));
+            return field.form.elements.version.value;
+        });
         await set(owner,goal+' [name=count]',3);
         await submit(owner,goal);
-        await set(member,goal+' [name=count]',4);
+        assert.notEqual(await owner.$eval(goal+' [name=version]',n=>n.value),version);
+        assert.equal(await member.$eval(goal+' [name=version]',n=>n.value),version);
+        assert.equal(await member.$eval(goal+' [name=count]',n=>n.value),'4');
         await submit(member,goal,'changed');
         assert.equal(await member.$eval(goal+' [name=count]',n=>n.value),'3');
         await go(member,path+'?mode=craft');
@@ -121,11 +131,14 @@ module.exports=async function project(browser,base,world,artifacts){
         await shot(member,'activity');
         // Revoke write permission after rendering the old form. The server
         // must independently re-check the grant when the old tab commits.
+        // Disable live updates so the browser still has the original form.
+        await member.setJavaScriptEnabled(false);
         await go(member,path+'?mode=build');
         await share('Read');
         await set(member,goal+' [name=count]',8);
         await submit(member,goal,'failed');
         assert.equal(await member.$('#tc-project-body form'),null);
+        await member.setJavaScriptEnabled(true);
         await go(member,path+'?mode=craft');
         assert.equal(await member.$('#tc-project-body form'),null);
         await go(owner,path+'?mode=build');
