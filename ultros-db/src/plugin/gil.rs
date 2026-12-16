@@ -20,6 +20,18 @@ const MAX_FUTURE_SKEW_MINUTES: i64 = 5;
 const MAX_OUTBOX_AGE_DAYS: i64 = 30;
 const MAX_LEDGER_LIMIT: i64 = 200;
 
+/// A ledger search is independent of the balance and category charts.
+/// The server resolves translated item names, and Postgres matches owners'
+/// character and retainer names before applying the page boundary.
+#[derive(Default, Debug)]
+pub struct GilLedgerPage {
+    pub limit: i64,
+    pub offset: i64,
+    pub category: Option<GilCategory>,
+    pub search: String,
+    pub item_ids: Vec<i32>,
+}
+
 fn validate_timestamp(ts: DateTime<Utc>, now: DateTime<Utc>) -> Result<()> {
     if ts > now + Duration::minutes(MAX_FUTURE_SKEW_MINUTES)
         || ts < now - Duration::days(MAX_OUTBOX_AGE_DAYS)
@@ -974,6 +986,19 @@ impl UltrosDb {
         Ok(result)
     }
 
+    /// The site's navigation only needs GilOverview::has_data. Avoid opening
+    /// a transaction and rolling up three periods of balances for every page.
+    pub async fn has_gil_history(&self, owner: i64) -> Result<bool> {
+        let result = one(
+            &self.db,
+            "SELECT EXISTS(SELECT 1 FROM plugin_character
+             WHERE owner=$1 AND gil_observed_at IS NOT NULL) AS has_data",
+            vec![owner.into()],
+        )
+        .await?;
+        Ok(result.try_get("", "has_data")?)
+    }
+
     pub async fn user_gil_overview(&self, owner: i64) -> Result<GilOverview> {
         let txn = self.db.begin().await?;
         let result = load_overview_in_txn(&txn, owner).await?;
@@ -1029,8 +1054,30 @@ impl UltrosDb {
         limit: i64,
         offset: i64,
     ) -> Result<GilDashboardResponse> {
-        let limit = limit.clamp(1, MAX_LEDGER_LIMIT);
-        let offset = offset.max(0);
+        self.user_gil_dashboard_filtered(
+            owner,
+            range,
+            character_filter,
+            include_transfers,
+            GilLedgerPage {
+                limit,
+                offset,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn user_gil_dashboard_filtered(
+        &self,
+        owner: i64,
+        range: GilTimeframe,
+        character_filter: Option<i64>,
+        include_transfers: bool,
+        ledger: GilLedgerPage,
+    ) -> Result<GilDashboardResponse> {
+        let limit = ledger.limit.clamp(1, MAX_LEDGER_LIMIT);
+        let offset = ledger.offset.max(0);
         let txn = self.db.begin().await?;
         let all_chars = load_gil_characters(&txn, owner).await?;
         let has_data = all_chars.iter().any(|c| c.gil_observed_at.is_some());
@@ -1363,165 +1410,38 @@ impl UltrosDb {
 
         // Ledger events (paginated).
         let fetch_limit = limit + 1;
-        let event_rows = match (cutoff, character_filter, include_transfers) {
-            (Some(since), Some(cid), true) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1 AND e.character_id=$2 AND e.observed_at >= $3
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $4 OFFSET $5",
-                    vec![
-                        owner.into(),
-                        cid.into(),
-                        since.into(),
-                        fetch_limit.into(),
-                        offset.into(),
-                    ],
-                )
-                .await?
-            }
-            (Some(since), Some(cid), false) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1 AND e.character_id=$2 AND e.observed_at >= $3
-                       AND e.category NOT IN ('retainer_transfer', 'fc_chest')
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $4 OFFSET $5",
-                    vec![
-                        owner.into(),
-                        cid.into(),
-                        since.into(),
-                        fetch_limit.into(),
-                        offset.into(),
-                    ],
-                )
-                .await?
-            }
-            (Some(since), None, true) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1 AND e.observed_at >= $2
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $3 OFFSET $4",
-                    vec![
-                        owner.into(),
-                        since.into(),
-                        fetch_limit.into(),
-                        offset.into(),
-                    ],
-                )
-                .await?
-            }
-            (Some(since), None, false) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1 AND e.observed_at >= $2
-                       AND e.category NOT IN ('retainer_transfer', 'fc_chest')
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $3 OFFSET $4",
-                    vec![
-                        owner.into(),
-                        since.into(),
-                        fetch_limit.into(),
-                        offset.into(),
-                    ],
-                )
-                .await?
-            }
-            (None, Some(cid), true) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1 AND e.character_id=$2
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $3 OFFSET $4",
-                    vec![
-                        owner.into(),
-                        cid.into(),
-                        fetch_limit.into(),
-                        offset.into(),
-                    ],
-                )
-                .await?
-            }
-            (None, Some(cid), false) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1 AND e.character_id=$2
-                       AND e.category NOT IN ('retainer_transfer', 'fc_chest')
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $3 OFFSET $4",
-                    vec![
-                        owner.into(),
-                        cid.into(),
-                        fetch_limit.into(),
-                        offset.into(),
-                    ],
-                )
-                .await?
-            }
-            (None, None, true) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $2 OFFSET $3",
-                    vec![owner.into(), fetch_limit.into(), offset.into()],
-                )
-                .await?
-            }
-            (None, None, false) => {
-                query(
-                    &txn,
-                    "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                            e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                            e.retainer_name, e.item_id, e.hq, e.quantity
-                     FROM plugin_gil_event e
-                     JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-                     WHERE e.owner=$1
-                       AND e.category NOT IN ('retainer_transfer', 'fc_chest')
-                     ORDER BY e.observed_at DESC, e.id DESC
-                     LIMIT $2 OFFSET $3",
-                    vec![owner.into(), fetch_limit.into(), offset.into()],
-                )
-                .await?
-            }
-        };
-
+        // Keep all eight range / character / transfer combinations on the
+        // same owner-bound join. strpos treats % and _ as literal name text.
+        let event_rows = query(
+            &txn,
+            "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
+                    e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
+                    e.retainer_name, e.item_id, e.hq, e.quantity
+             FROM plugin_gil_event e
+             JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
+             WHERE e.owner=$1
+               AND ($2::bigint IS NULL OR e.character_id=$2)
+               AND ($3::timestamptz IS NULL OR e.observed_at >= $3)
+               AND ($4 OR e.category NOT IN ('retainer_transfer', 'fc_chest'))
+               AND ($5::text IS NULL OR e.category=$5)
+               AND ($6::text='' OR strpos(lower(c.name), lower($6))>0
+                    OR strpos(lower(e.retainer_name), lower($6))>0
+                    OR e.item_id=ANY($7::integer[]))
+             ORDER BY e.observed_at DESC, e.id DESC
+             LIMIT $8 OFFSET $9",
+            vec![
+                owner.into(),
+                character_filter.into(),
+                cutoff.into(),
+                include_transfers.into(),
+                ledger.category.map(|c| c.as_str().to_owned()).into(),
+                ledger.search.into(),
+                ledger.item_ids.into(),
+                fetch_limit.into(),
+                offset.into(),
+            ],
+        )
+        .await?;
         let has_more_events = event_rows.len() as i64 > limit;
         let mut events = Vec::with_capacity(event_rows.len().min(limit as usize));
         for row in event_rows.into_iter().take(limit as usize) {

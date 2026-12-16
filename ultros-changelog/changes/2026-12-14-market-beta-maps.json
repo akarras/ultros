@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Find a vendor on the map",
+  "blurb": "Open a vendor’s coordinates on an item’s Sources tab to see the shop on a map. Zoom in, pan around, or jump straight back to the pin.",
+  "link": "/item/5057?view=sources#tc-vendors",
+  "labs": true
+}

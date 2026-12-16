@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "low",
+  "title": "Check a trade before changing worlds",
+  "blurb": "Follow Verify trade from Flip Finder in the market beta to see the current stack cost and estimated profit after tax. Reverse the route or compare sales in both markets before you travel.",
+  "link": "/flip-finder",
+  "labs": true
+}

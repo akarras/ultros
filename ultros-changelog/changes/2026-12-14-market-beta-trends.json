@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Scan the last day of prices in Market Trends",
+  "blurb": "Each small chart shows hourly prices for the last 24 hours. Gaps mark hours without sales. Compare today’s listings with the average price paid over 7, 30 or 90 days.",
+  "link": "/trends",
+  "labs": true
+}

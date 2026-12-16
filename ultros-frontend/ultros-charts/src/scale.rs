@@ -60,6 +60,37 @@ pub struct LinearScale {
     range: (f32, f32),
 }
 
+/// The exact price transform and horizontal extent used for a plotted
+/// series. A reference price must never change the observed market range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GilAxis {
+    pub left: f32,
+    pub right: f32,
+    pub scale: LinearScale,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PricePosition {
+    Below,
+    At(f32),
+    Above,
+}
+
+impl GilAxis {
+    /// Test against the domain before projecting to f32 pixels. A one-gil
+    /// difference can be smaller than the distance between drawable pixels.
+    pub fn locate(&self, gil: i32) -> PricePosition {
+        let value = f64::from(gil);
+        if value < self.scale.domain.0 {
+            PricePosition::Below
+        } else if value > self.scale.domain.1 {
+            PricePosition::Above
+        } else {
+            PricePosition::At(self.scale.scale(value))
+        }
+    }
+}
+
 impl LinearScale {
     pub fn new(domain: (f64, f64), range: (f32, f32)) -> Self {
         // Degenerate domains (single price) get widened so scale() stays finite.
@@ -200,6 +231,21 @@ impl TimeScale {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn price_guides_respect_the_actual_domain_and_inverted_y_scale() {
+        use super::{GilAxis, LinearScale, PricePosition};
+        let axis = GilAxis {
+            left: 44.0,
+            right: 300.0,
+            scale: LinearScale::new((800_000_000., 900_000_000.), (280., 20.)),
+        };
+        assert_eq!(axis.locate(799_999_999), PricePosition::Below);
+        assert_eq!(axis.locate(800_000_000), PricePosition::At(280.));
+        assert_eq!(axis.locate(850_000_000), PricePosition::At(150.));
+        assert_eq!(axis.locate(900_000_000), PricePosition::At(20.));
+        assert_eq!(axis.locate(900_000_001), PricePosition::Above);
+    }
+
     use super::*;
     use chrono::NaiveDateTime;
 

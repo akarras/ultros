@@ -26,7 +26,7 @@ use ultros_ui_game::components::small_item_display::SmallItemDisplay;
 use ultros_ui_game::components::zone_map::{MapPin, ZoneMap};
 
 /// The gil shops `npc` offers, in shop-id order, each with its rows.
-pub(crate) fn shops_for_npc(
+pub fn shops_for_npc(
     data: &'static xiv_gen::Data,
     npc: ENpcResidentId,
 ) -> Vec<(&'static xiv_gen::GilShop, &'static [xiv_gen::GilShopItem])> {
@@ -76,7 +76,7 @@ fn shop_title(shop: &xiv_gen::GilShop, fallback: &str) -> String {
 
 /// The special shops (exchanges) `npc` offers, in shop-id order, only those
 /// with at least one trade — the sheet carries a few hundred empty rows.
-pub(crate) fn exchanges_for_npc(
+pub fn exchanges_for_npc(
     data: &'static xiv_gen::Data,
     npc: ENpcResidentId,
 ) -> Vec<&'static xiv_gen::SpecialShop> {
@@ -95,7 +95,7 @@ pub(crate) fn exchanges_for_npc(
 /// One group of collectable turn-ins on an NPC page: everything a counter
 /// takes that pays the same reward.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CollectableGroup {
+pub struct CollectableGroup {
     /// The scrip paid, or `None` for a material exchange (the sheet that says
     /// what those hand back is not in the pack, so only the intake is shown).
     pub reward: Option<ItemId>,
@@ -111,7 +111,7 @@ pub(crate) struct CollectableGroup {
 /// The collectable turn-ins `npc` accepts, grouped by reward. Scrip counters
 /// merge into one group per scrip whatever shop row they came from; each
 /// material exchange is its own group, in shop-id order after the scrips.
-pub(crate) fn collectables_for_npc(
+pub fn collectables_for_npc(
     data: &'static xiv_gen::Data,
     npc: ENpcResidentId,
 ) -> Vec<CollectableGroup> {

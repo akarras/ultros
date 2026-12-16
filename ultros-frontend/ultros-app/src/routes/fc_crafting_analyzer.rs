@@ -54,7 +54,6 @@ use crate::{
 };
 use leptos::prelude::*;
 use leptos::reactive::wrappers::write::SignalSetter;
-use leptos_i18n::I18nContext;
 use leptos_meta::{Meta, Title};
 use leptos_router::{
     NavigateOptions,
@@ -193,7 +192,7 @@ const FILTER_COMPLETE_PRICES: &str = "complete-prices";
 
 /// The page's built-in views, offered above the reader's own saved ones.
 ///
-/// Queries only: the labels live in [`fc_crafting_presets`] because `t_string!`
+/// Queries only: the labels live in [`fc_crafting_presets`] because `td_string!`
 /// needs a literal key. Every key used here is pinned by a test below.
 const PRESET_QUERIES: [&str; 3] = [
     "?min-sales=1&roi=30&sort=profit",
@@ -201,11 +200,11 @@ const PRESET_QUERIES: [&str; 3] = [
     "?min-sales=1&shards-exclude=true&sort=profit",
 ];
 
-fn fc_crafting_presets(i18n: I18nContext<Locale, I18nKeys>) -> Vec<GridPresetView> {
+pub(crate) fn fc_crafting_presets(locale: Locale) -> Vec<GridPresetView> {
     [
-        t_string!(i18n, fc_crafting_preset_realistic).to_string(),
-        t_string!(i18n, fc_crafting_preset_big_ticket).to_string(),
-        t_string!(i18n, fc_crafting_preset_no_crystals).to_string(),
+        td_string!(locale, fc_crafting_preset_realistic).to_string(),
+        td_string!(locale, fc_crafting_preset_big_ticket).to_string(),
+        td_string!(locale, fc_crafting_preset_no_crystals).to_string(),
     ]
     .into_iter()
     .zip(PRESET_QUERIES)
@@ -242,17 +241,10 @@ fn compare_fc_crafts(mode: SortMode, a: &FCCraftProfitData, b: &FCCraftProfitDat
     }
 }
 
-fn calculate_fc_project_cost<P: PriceLookup + ?Sized>(
-    sequence: &'static CompanyCraftSequence,
-    prices: &P,
-    data: &'static xiv_gen::Data,
-    opts: &CraftingCostOptions<'_>,
-) -> (
-    i32,
-    Vec<MaterialInfo>,
-    i32, /* shard_cost */
-    i32, /* on_hand_savings */
-) {
+fn project_materials(
+    sequence: &CompanyCraftSequence,
+    data: &xiv_gen::Data,
+) -> HashMap<ItemId, i32> {
     let mut materials_map: HashMap<ItemId, i32> = HashMap::new();
 
     for part_id in sequence.company_craft_part {
@@ -285,7 +277,21 @@ fn calculate_fc_project_cost<P: PriceLookup + ?Sized>(
             }
         }
     }
+    materials_map
+}
 
+fn calculate_fc_project_cost<P: PriceLookup + ?Sized>(
+    sequence: &'static CompanyCraftSequence,
+    prices: &P,
+    data: &'static xiv_gen::Data,
+    opts: &CraftingCostOptions<'_>,
+) -> (
+    i32,
+    Vec<MaterialInfo>,
+    i32, /* shard_cost */
+    i32, /* on_hand_savings */
+) {
+    let materials_map = project_materials(sequence, data);
     let mut total_cost: i64 = 0;
     let mut shard_cost: i64 = 0;
     let mut on_hand_savings: i64 = 0;
@@ -347,6 +353,99 @@ fn calculate_fc_project_cost<P: PriceLookup + ?Sized>(
         clamp(shard_cost),
         clamp(on_hand_savings),
     )
+}
+
+/// A workshop quote uses the same sequence expansion, mixed vendor
+/// pricing and stock depletion as the classic editor. Expanding materials
+/// for a project must never spend stock on a different candidate.
+#[cfg(feature = "ssr")]
+pub struct ProjectCost {
+    pub cost: i32,
+    pub inputs: usize,
+    pub crystals: i32,
+    pub saved: i32,
+    pub missing: usize,
+    pub fallback: bool,
+    pub lines: Vec<(i32, i32, i32)>,
+}
+
+#[cfg(feature = "ssr")]
+pub struct Workshop<'a> {
+    pub prices: &'a CheapestListingsMap,
+    pub stats: Option<&'a ultros_calc::pricing::StatsIndex>,
+    pub signal: PriceSignal,
+    pub vendors: &'a HashMap<i32, i32>,
+    pub inventory: Option<&'a HashMap<i32, i32>>,
+    pub include_crystals: bool,
+}
+
+#[cfg(feature = "ssr")]
+impl Workshop<'_> {
+    /// Include only materials actually consumed by a sequence. The supply
+    /// table also contains unused items. Prices and stock are never cached.
+    pub fn price_items() -> &'static [i32] {
+        static ITEMS: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+        ITEMS.get_or_init(|| {
+            let data = xiv_gen_db::data();
+            let mut items = Vec::new();
+            for sequence in data
+                .company_craft_sequences
+                .values()
+                .filter(|s| s.result_item > 0)
+            {
+                items.push(sequence.result_item);
+                items.extend(project_materials(sequence, data).keys().map(|item| item.0));
+            }
+            items.sort_unstable();
+            items.dedup();
+            items
+        })
+    }
+
+    pub fn estimate(
+        &self,
+        sequence: &'static CompanyCraftSequence,
+        data: &'static xiv_gen::Data,
+    ) -> ProjectCost {
+        let stock = ultros_crafting::cost::StockSnapshot::new(self.inventory);
+        let opts = CraftingCostOptions {
+            require_hq: false,
+            max_subcraft_depth: 0,
+            shards: if self.include_crystals {
+                ShardsMode::IncludeMarket
+            } else {
+                ShardsMode::ExcludeShards
+            },
+            on_hand: &stock,
+            vendor_prices: Some(self.vendors),
+        };
+        let prices = SignalView {
+            over: None,
+            base: self.prices,
+            stats: self.stats.zip(self.signal.sale_stat()),
+        };
+        let (cost, materials, crystals, saved) =
+            calculate_fc_project_cost(sequence, &prices, data, &opts);
+        let fallback = self.signal.sale_stat().is_some()
+            && materials.iter().any(|m| {
+                m.purchase_quantity > 0
+                    && resolve_price(self.prices, self.stats, m.item_id.0, None, self.signal)
+                        .is_some_and(|p| p.fallback)
+            });
+        ProjectCost {
+            cost,
+            crystals,
+            saved,
+            fallback,
+            inputs: materials.len(),
+            missing: materials.iter().filter(|m| m.unpriced).count(),
+            lines: materials
+                .into_iter()
+                .filter(|m| m.purchase_quantity > 0)
+                .map(|m| (m.item_id.0, m.purchase_quantity, m.unit_cost))
+                .collect(),
+        }
+    }
 }
 
 #[component]
@@ -643,7 +742,7 @@ fn FCCraftingAnalyzerTable(
         }),
     );
 
-    let presets = Signal::derive(move || fc_crafting_presets(i18n));
+    let presets = Signal::derive(move || fc_crafting_presets(i18n.get_locale()));
 
     let calculation = Calculation::provide(
         filters,
@@ -1034,6 +1133,42 @@ pub fn FCCraftingAnalyzer() -> impl IntoView {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn workshop_snapshot_covers_outputs_and_every_cost_line() {
+        let data = xiv_gen_db::data();
+        let items = Workshop::price_items();
+        assert!(items.windows(2).all(|w| w[0] < w[1]));
+        let market = CheapestListingsMap {
+            map: HashMap::new(),
+        };
+        let vendors = HashMap::new();
+        let workshop = Workshop {
+            prices: &market,
+            vendors: &vendors,
+            stats: None,
+            signal: PriceSignal::ListingMin,
+            inventory: None,
+            include_crystals: true,
+        };
+        let mut lines = 0;
+        for sequence in data
+            .company_craft_sequences
+            .values()
+            .filter(|s| s.result_item > 0)
+        {
+            assert!(items.binary_search(&sequence.result_item).is_ok());
+            for (item, _, _) in workshop.estimate(sequence, data).lines {
+                assert!(
+                    items.binary_search(&item).is_ok(),
+                    "missing material {item}"
+                );
+                lines += 1;
+            }
+        }
+        assert!(lines > 0);
+    }
 
     #[test]
     fn project_shopping_quantities_deduct_owned_materials() {

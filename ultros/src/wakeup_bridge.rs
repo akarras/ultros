@@ -276,7 +276,7 @@ pub(crate) async fn dispatch_notification(
                 warn!(channel, "ignoring malformed list wakeup");
                 return;
             };
-            if msg.o == local_origin {
+            if msg.o == local_origin && !msg.r {
                 return;
             }
             let _ = senders
@@ -506,6 +506,7 @@ mod tests {
             l: 42,
             a: vec![],
             d: false,
+            r: false,
         })
         .unwrap();
         dispatch_notification(CHANNEL_LIST_DOC, &list_payload, &db, &cache, &senders).await;
@@ -520,6 +521,7 @@ mod tests {
             l: 88,
             a: vec![],
             d: true,
+            r: false,
         })
         .unwrap();
         dispatch_notification(CHANNEL_LIST_DOC, &deleted_payload, &db, &cache, &senders).await;

@@ -587,10 +587,12 @@ fn build_listing_alive_refresh_sql() -> String {
     )
 }
 
+use ultros_api_types::market_heat::market_heat_category;
+
 /// Refresh `item_category_map` from xiv-gen.
 ///
-/// Maps every item with a known ItemSearchCategory to that category's
-/// top-level group (1=Weapons, 2=Tools, 3=Armor, 4=Items, 5=Housing).
+/// Map each item to its Market Heat band (1=Weapons, 2=Tools, 3=Armor,
+/// 4=Items, 5=Housing).
 /// Items with category=0 (uncategorized) are skipped — they'd just add
 /// noise to the heat band.
 ///
@@ -613,11 +615,8 @@ pub async fn refresh_item_category_map(ch: &ClickHouseClient) -> Result<u64, Cli
         let category = data
             .item_search_categorys
             .get(&xiv_gen::ItemSearchCategoryId(item.item_search_category))
-            .map(|c| c.category)
-            .unwrap_or(0);
-        if category == 0 {
-            continue;
-        }
+            .and_then(|c| market_heat_category(c.category, c.key_id.0));
+        let Some(category) = category else { continue };
         insert
             .write(&MapRow {
                 item_id: item_id.0,
@@ -853,6 +852,41 @@ pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::Cancel
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn market_heat_groups_match_the_shipped_catalog() {
+        let game = xiv_gen_db::data_for(xiv_gen::Language::En);
+        let groups = &game.item_search_categorys;
+        let at = |id| {
+            let row = groups
+                .get(&xiv_gen::ItemSearchCategoryId(id))
+                .expect("known category");
+            market_heat_category(row.category, row.key_id.0)
+        };
+        for id in [9, 10, 11, 77, 83, 92] {
+            assert_eq!(at(id), Some(1));
+        }
+        for id in 19..=30 {
+            let row = groups
+                .get(&xiv_gen::ItemSearchCategoryId(id))
+                .expect("known category");
+            assert!(
+                row.name.ends_with("Tools") || row.name == "Fishing Tackle",
+                "Review tool group for {id}"
+            );
+            assert_eq!(at(id), Some(2));
+        }
+        for id in [17, 31, 42] {
+            assert_eq!(at(id), Some(3));
+        }
+        for id in [43, 48, 57, 80] {
+            assert_eq!(at(id), Some(4));
+        }
+        for id in [56, 65, 82] {
+            assert_eq!(at(id), Some(5));
+        }
+        assert_eq!(market_heat_category(0, 0), None);
+    }
 
     #[test]
     fn sale_stats_refresh_is_scope_first_and_window_bounded() {

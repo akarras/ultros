@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Compare two markets on one price chart",
+  "blurb": "Pick a second world, data center or region on an item page in the market beta. Check the gap in median prices when both markets had sales, then swap markets to see the other listings.",
+  "link": "/item/Gilgamesh/5057?period=30&against=Cactuar#market-history",
+  "labs": true
+}

@@ -2371,6 +2371,7 @@
     "changelog_bug_fixes": "不具合修正",
     "changelog_try_it": "使ってみる",
     "labs_title": "ラボ",
+    "labs_topcoat_return": "従来の Ultros に戻る",
     "labs_intro": "テスト中の新機能をお試しいただけます。設定はこのブラウザにのみ適用されます。",
     "labs_dalamud": "Dalamud ゲームプラグイン",
     "labs_dalamud_description": "ゲーム内でのマーケット検索、共有リスト、リテイナー出品の同期、アラートをテストできます。このプラグインは実験的な機能であり、ゲーム内テストが進行中です。",

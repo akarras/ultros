@@ -4,7 +4,9 @@
 #[cfg(any(feature = "hydrate", test))]
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+#[cfg(feature = "hydrate")]
+use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 #[cfg(any(feature = "hydrate", test))]
 use std::rc::Rc;
 

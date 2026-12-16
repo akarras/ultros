@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare several retainer jobs",
+  "blurb": "Pick any combination of combat, mining, botany and fishing ventures in the same table.",
+  "link": "/venture-analyzer",
+  "labs": true
+}

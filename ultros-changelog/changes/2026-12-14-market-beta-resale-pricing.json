@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Check resale and venture returns against real sales",
+  "blurb": "See what you could earn using the lowest, median or average sale over your chosen period. Keep the current listing beside the estimate to spot big differences.",
+  "link": "/vendor-resale",
+  "labs": true
+}

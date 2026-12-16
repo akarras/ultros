@@ -1,0 +1,187 @@
+/* Device lists use the shared table styles, including in the public
+   offline shell. The offline page contains no server account information. */
+.tc-offline { --color-background: #0e141e; --color-text: #f1f4fd; --color-text-muted: #bdc8d7; --brand-ring: #92c9e5; color-scheme: dark; margin: 0; font: 15px/1.45 system-ui, sans-serif; }
+.tc-offline *, .tc-offline *::before, .tc-offline *::after { box-sizing: border-box; }
+.tc-offline :is(input,select,button) { font: inherit; color: inherit; }
+.tc-offline :is(dl,dt,dd,h1,h2) { margin: 0; }
+.tc-offline #ultros-workspace { max-width: 82rem; margin-inline: auto; padding: .6rem; }
+.tc-offline #tc-page { padding: .6rem; }
+.tc-offline [hidden], #tc-device [hidden], #tc-device-actions[hidden] { display: none !important; }
+.tc-offline .tc-gil::after { content: " gil"; background: none; width: auto; font-size: .75rem; line-height: inherit; }
+#tc-device-actions { border-block: 1px solid var(--tc-line); padding: 1rem 0; margin-bottom: 1.2rem; }
+#tc-create-device { margin-bottom: .6rem; }
+#tc-create-device :is(input,label), #tc-device .tc-controls :is(input,select,label) { max-width: 100%; min-width: 0; }
+#tc-create-device .tc-import-file { margin-left: auto; }
+#tc-create-device input[type=file] { width: 100%; max-width: min(17rem,100%); font-size: var(--tc-label); }
+#tc-create-device ::file-selector-button { color: var(--tc-link); background: transparent; font: inherit; font-weight: 600; cursor: pointer; border: none; }
+
+#tc-device .tc-title { margin-bottom: .4rem; }
+#tc-device h1, #tc-device h2 { overflow-wrap: anywhere; }
+#tc-device .tc-title > div { min-width: 0; }
+#tc-device :is(button,summary) { cursor: pointer; }
+#tc-device summary { color: var(--tc-link); font-size: var(--tc-label); padding: .55rem 0; font-weight: 600; }
+#tc-device :is(nav,.dl-filters,.dl-quantity,.dl-actions) button, #dl-status button, #dl-results button, #dl-dialog .tc-title button, #dl-delete {
+    background: var(--tc-tint); color: var(--tc-link); min-height: 2.25rem; font-size: var(--tc-label);
+    border: 1px solid var(--tc-line); padding: .34rem .57rem; border-radius: .4rem; font-weight: 600;
+}
+#tc-device button:hover:enabled { border-color: var(--tc-link); text-decoration: underline; }
+#tc-device button:disabled { color: var(--tc-dim); background: var(--tc-panel); opacity: .62; cursor: default; }
+#tc-device #dl-delete, #tc-device #dl-remove { color: var(--tc-red); background: var(--tc-panel); border: 1px solid currentColor; }
+#dl-status:not(:empty) { padding: .42rem .65rem; background: var(--tc-panel); border-left: 3px solid var(--tc-link); font-size: var(--tc-label); }
+#dl-status button { margin: .2rem; }
+#dl-feedback { color: var(--tc-green); }
+#tc-device #dl-filter, #tc-device #dl-rename input { width: min(100%,22rem); }
+#tc-device #dl-rename label { flex: 1 1 11rem; }
+#tc-device .tc-stats > div:first-child { background: linear-gradient(115deg,var(--tc-tint),var(--tc-panel)); }
+#tc-device .tc-stats > div:nth-child(2) { background: linear-gradient(115deg,color-mix(in srgb,var(--tc-green) 6%,var(--tc-panel)),var(--tc-panel)); }
+@media (min-width: 721px) {
+    #dl-tools > summary { padding-block: .15rem; }
+    #dl-tools[open] > summary { color: var(--tc-dim); font-size: var(--tc-caption); }
+}
+@media (max-width: 720px) {
+    #tc-device nav.tc-controls { gap: .35rem; }
+    #tc-device nav.tc-controls :is(a,button) { padding-inline: .49rem; min-height: 44px; }
+    #tc-device #dl-working .dl-options { margin-bottom: .2rem; }
+    #tc-device .tc-stats { margin-block: 0 .35rem; }
+    #tc-device .tc-stats > div { padding: .45rem .65rem; }
+    #tc-device .dl-filters { margin-block: .25rem .5rem; padding-top: .6rem; gap: .45rem; }
+    #tc-device #dl-shopping button { flex: 1; white-space: nowrap; min-height: 44px; }
+    #tc-device #dl-tools summary { padding: .6rem 0; }
+    #tc-device .dl-toolbar { padding-top: .15rem; }
+}
+#tc-device .dl-options { margin-bottom: 1rem; }
+#tc-device .dl-options[open] { border-bottom: 1px solid var(--tc-line); padding-bottom: .65rem; }
+#tc-device .dl-options p, #dl-price-note { margin: .6rem 0; line-height: 1.45; }
+.dl-toolbar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .85rem; padding-top: .7rem; }
+.dl-toolbar form { flex: 1 1 23rem; max-width: 30rem; }
+#tc-device .dl-toolbar label, #tc-device .dl-filters label:first-child { flex: 1 1 10rem; }
+#tc-device .dl-toolbar :is(input,select) { width: 100%; }
+#tc-device .dl-check { display: flex; align-items: center; gap: .45rem; min-height: 2.6rem; }
+#tc-device .dl-check input { min-height: 0; height: 1.1rem; width: 1.1rem; accent-color: var(--tc-accent); }
+#tc-device .dl-filters { border-top: 1px solid var(--tc-line); margin: .9rem 0; padding-top: .8rem; }
+#dl-results:not(:empty) { display: flex; flex-wrap: wrap; gap: .4rem; padding: .75rem 0; }
+#dl-results button { overflow-wrap: anywhere; }
+#dl-dialog { width: min(calc(100vw - 1.2rem),27rem); background: var(--tc-panel); color: var(--tc-ink); border-radius: var(--tc-radius); padding: 1rem; border: 1px solid var(--tc-line); margin: auto; }
+#dl-dialog::backdrop { background: rgb(1 5 10 / .68); }
+#dl-dialog .tc-title { margin-bottom: 1rem; }
+#dl-change { display: grid; grid-template-columns: 1fr 1fr; }
+#dl-change :is(label,input,select) { width: 100%; }
+#dl-merge { grid-column: 1/-1; color: var(--tc-gold); font-size: var(--tc-label); }
+#dl-project, #dl-shopping { scroll-margin-top: 6rem; }
+#dl-project { margin-block: .9rem; font-variant-numeric: tabular-nums; }
+#dl-project .tc-title { align-items: center; gap: .65rem; margin-bottom: .6rem; }
+#dl-project .tc-title h2 { margin: 0; }
+#dl-project :is(form,.tc-controls) { gap: .5rem; margin: 0; }
+#dl-project .tc-title form { margin-inline-start: auto; }
+#dl-project .dl-project-summary {
+    background: linear-gradient(105deg,var(--tc-tint),var(--tc-panel));
+    padding: .5rem .8rem; border-radius: var(--tc-radius); align-items: center;
+    font-weight: 600; column-gap: 1rem;
+}
+#dl-project .dl-project-summary > button { margin-left: auto; }
+#dl-project [role=status]:not(:empty) { flex-basis: 100%; }
+#dl-project .dl-recommendation { border-top: 1px solid var(--tc-line); padding-block: .6rem; }
+#dl-project .dl-group > summary { font-size: var(--tc-body); padding: .8rem 0; }
+#dl-project .dl-step { border-top: 1px solid var(--tc-line); padding: .6rem 0; display: flex; gap: .6rem 1rem; flex-wrap: wrap; align-items: center; }
+#dl-project .dl-step > div:first-child { flex: 1 1 11rem; min-width: 0; overflow-wrap: anywhere; }
+#dl-project .dl-step > div a { font-weight: 650; }
+#dl-project .dl-step .dl-icon { float: left; margin: .15rem .7rem .35rem 0; border-radius: .3rem; }
+#dl-project .dl-step > div:has(.dl-icon) { padding-left: 2.8rem; }
+#dl-project .dl-step > div .dl-icon { margin-left: -2.8rem; }
+#dl-project .dl-step details button { background: var(--tc-panel); }
+#dl-project .dl-step:focus-within { background-color: var(--tc-panel); }
+#dl-project .dl-step details { flex: 0 1 6rem; }
+#dl-project .dl-step details[open] { flex: 1 1 100%; background: var(--tc-panel); padding: 0 .6rem .6rem; border-radius: var(--tc-radius); }
+#dl-project .dl-step small, #dl-table th small { display: block; margin-top: .2rem; color: var(--tc-dim); font-size: var(--tc-label); }
+#dl-project .dl-step input { max-width: 7.25rem; }
+#dl-project .dl-step label { max-width: 100%; }
+#dl-project .dl-step select { width: 100%; }
+#dl-project .dl-step details button { border: 1px solid var(--tc-red); color: var(--tc-red); border-radius: .45rem; padding: .48rem .8rem; }
+#dl-search label:first-child { flex: 0 1 6.5rem; }
+.dl-recipes { display: flex; flex-wrap: wrap; gap: .45rem; }
+
+@media (max-width: 720px) {
+    #dl-project .tc-title form, #dl-project .dl-step form { flex-basis: 100%; }
+    #dl-project .dl-step form { order: 2; }
+    #dl-project .dl-step :is(label,form button) { flex: 1 1 7rem; }
+    #dl-project .dl-step input { width: 100%; max-width: none; }
+    #dl-project .dl-project-summary > button { width: 100%; }
+}
+#dl-table th:first-child { white-space: normal; }
+#dl-table tbody th a { display: flex; align-items: center; gap: .55rem; overflow-wrap: anywhere; }
+#dl-table td small { display: block; color: var(--tc-dim); font-size: var(--tc-label); }
+.dl-quantity, .dl-actions { display: flex; align-items: center; justify-content: flex-end; gap: .42rem; }
+.dl-quantity span { min-width: 4rem; text-align: center; font-variant-numeric: tabular-nums; }
+#tc-device .dl-quantity button { min-width: 2.2rem; font-size: 1.05rem; }
+@media (max-width: 1150px) {
+    #dl-table, #dl-table tbody { display: block; }
+    #dl-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    #dl-table tbody tr { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: .7rem; gap: .65rem; }
+    #dl-table tbody :is(th,td) { padding: 0; border: none; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    #dl-table tbody th { grid-column: 1/-1; }
+    #dl-table td:nth-child(2) { grid-column: 1/3; grid-row: 3; }
+    #dl-table td::before { display: block; content: attr(data-column); color: var(--tc-dim); font-size: var(--tc-caption); margin-bottom: .25rem; }
+    #dl-table td:last-child::before { display: none; }
+    #dl-table td:last-child { grid-column: 3; grid-row: 3; align-self: end; }
+    .dl-quantity { justify-content: flex-start; }
+    #tc-device :is(.dl-quantity,.dl-actions) button { min-height: 2.75rem; }
+    #tc-device .dl-quantity button { width: 2.75rem; }
+}
+@media (max-width: 550px) {
+    #dl-table td:nth-child(2), #dl-table td:last-child { grid-column: 1/-1; }
+    #dl-table td:last-child { grid-row: 4; }
+    .dl-actions button, .dl-quantity span { flex: 1; }
+    #tc-create-device .tc-import-file { margin-left: 0; }
+    #tc-device #dl-change { grid-template-columns: 1fr; }
+}
+
+/* Lists directory. Keep the short action row in view for long list names. */
+#tc-directory { min-width:0; overflow-wrap:anywhere; }
+#tc-directory #tc-create-list { margin:.55rem 0 1rem; }
+#tc-directory #tc-create-list :is(label,select,input), #tc-accounts form label {
+    min-width:0; max-width:100%;
+}
+#tc-directory #tc-create-list select { width:min(15rem,100%); }
+#tc-directory #tc-create-list output:empty { display:none; }
+#tc-directory #tc-accounts input { width:min(16rem,100%); }
+#tc-directory :is(#tc-accounts,#tc-list-review) { scroll-margin-block-start:1.25rem; }
+#tc-accounts h2 { margin:0; }
+.tc-directory-rows {
+    padding:0; margin:.65rem 0; list-style:none;
+    border:1px solid var(--tc-line); border-radius:var(--tc-radius); overflow:clip;
+}
+.tc-directory-rows li {
+    padding:.5rem .9rem; display:flex; flex-wrap:wrap; gap:.25rem .7rem;
+    align-items:center; justify-content:space-between;
+}
+.tc-directory-rows li+li { border-top:1px solid var(--tc-line); }
+.tc-directory-rows li:nth-child(odd) { background:var(--tc-panel); }
+.tc-directory-rows li:is(:hover,:focus-within) { background:var(--tc-tint); }
+.tc-directory-rows li > div { min-width:0; flex:1 1 14rem; }
+#tc-page .tc-directory-rows li > div > a { font-weight:650; font-size:.975rem; }
+.tc-directory-rows nav { display:flex; gap:.35rem; flex-wrap:wrap; }
+.tc-directory-rows nav a {
+    display:inline-flex; align-items:center; min-height:2.25rem;
+    padding:.3rem .6rem; border-radius:.35rem; font-size:var(--tc-label);
+}
+#tc-page .tc-directory-rows .tc-review-link { color:var(--tc-dim); }
+#tc-page .tc-directory-rows .tc-review-link:is(:focus,:hover) { color:var(--tc-red); }
+#tc-list-review {
+    border:1px solid color-mix(in srgb,var(--tc-red) 54%,var(--tc-line));
+    background:var(--tc-panel); border-radius:var(--tc-radius);
+    padding:.8rem 1rem; margin:1rem 0;
+}
+#tc-list-review h2 { margin:0; }
+#tc-list-review p { margin:.3rem 0 .7rem; }
+#tc-manage-list button { background:var(--tc-red); color:var(--tc-page); }
+#tc-manage-list output:not(:empty) { width:100%; }
+@media(max-width:720px) {
+    .tc-directory-rows nav a { min-height:44px; }
+    .tc-directory-rows li { padding:.6rem .75rem .25rem; gap:.15rem .5rem; }
+    .tc-directory-rows nav { margin-inline-start:-.6rem; flex:1 0 100%; }
+    .tc-directory-rows .tc-review-link { margin-inline-start:auto; }
+    #tc-directory #tc-create-list label { flex:1 1 8.3rem; }
+    #tc-directory #tc-create-list :is(input,select) { width:100%; }
+    #tc-directory #tc-create-device .tc-import-file { margin-left:0; }
+    #tc-directory #tc-accounts label { flex:1 1 10rem; }
+}

@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Price your list for the trip you can make",
+  "blurb": "Limit shopping and crafting estimates to your home world or data center, or skip places you can’t visit. Keep those choices in a bookmark without changing the market for everyone on the list.",
+  "link": "/list",
+  "labs": true
+}

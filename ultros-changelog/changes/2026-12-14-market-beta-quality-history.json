@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "See HQ and NQ prices separately",
+  "blurb": "The recent sales chart now draws a separate line for each quality, so a run of HQ sales won’t look like a sudden jump in NQ prices.",
+  "link": "/items",
+  "labs": true
+}

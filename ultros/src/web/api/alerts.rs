@@ -551,34 +551,41 @@ pub(crate) async fn list_alerts(
     State(db): State<UltrosDb>,
     user: AuthDiscordUser,
 ) -> Result<Json<Vec<Alert>>, ApiError> {
+    read_alerts(&db, user.id as i64).await.map(Json)
+}
+
+/// The rule table costs one read per trigger family plus one owner-scoped
+/// binding read. Keep the original delivery field for older clients.
+pub(crate) async fn read_alerts(db: &UltrosDb, owner: i64) -> Result<Vec<Alert>, ApiError> {
+    let mut bindings = std::collections::HashMap::<i32, Vec<i32>>::new();
+    let mut webhook = std::collections::HashMap::new();
+    for (id, endpoint_id, method, config) in db.user_alert_bindings(owner).await? {
+        let ids = bindings.entry(id).or_default();
+        if ids.is_empty() && method == "Webhook" {
+            webhook.insert(
+                id,
+                config
+                    .get("url")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+        ids.push(endpoint_id);
+    }
     let rows = db
-        .get_user_threshold_alerts(user.id as i64)
+        .get_user_threshold_alerts(owner)
         .await
         .map_err(ApiError::from)?;
     let mut out = Vec::with_capacity(rows.len());
     for (a, t) in rows {
         let world_selector = serde_json::from_value(t.world_selector.clone())
             .map_err(|e| ApiError::from(anyhow::anyhow!("bad world_selector in db: {}", e)))?;
-        let endpoint_ids = db
-            .list_endpoint_ids_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?;
-        let delivery = match db
-            .get_first_endpoint_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?
-        {
-            Some(e) if e.method == "Webhook" => {
-                let url = e
-                    .config
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                AlertDelivery::Webhook { url }
-            }
-            _ => AlertDelivery::DiscordDm,
-        };
+        let delivery = webhook
+            .get(&a.id)
+            .cloned()
+            .map(|url| AlertDelivery::Webhook { url })
+            .unwrap_or(AlertDelivery::DiscordDm);
         out.push(Alert {
             id: a.id,
             trigger: AlertTrigger::BelowThreshold {
@@ -588,7 +595,7 @@ pub(crate) async fn list_alerts(
                 hq_only: t.hq_only,
             },
             delivery,
-            endpoint_ids,
+            endpoint_ids: bindings.get(&a.id).cloned().unwrap_or_default(),
             enabled: a.enabled,
             cooldown_seconds: a.cooldown_seconds,
             last_fired_at: a.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
@@ -598,20 +605,16 @@ pub(crate) async fn list_alerts(
     // Union with the user's list-threshold alerts. The shape converges on the
     // same Alert struct — only the trigger variant differs.
     let list_rows = db
-        .get_user_list_threshold_alerts(user.id as i64)
+        .get_user_list_threshold_alerts(owner)
         .await
         .map_err(ApiError::from)?;
     for (a, t) in list_rows {
-        let endpoint_ids = db
-            .list_endpoint_ids_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?;
         out.push(Alert {
             id: a.id,
             trigger: AlertTrigger::ListItemThreshold { list_id: t.list_id },
             // Deprecated; new clients use endpoint_ids.
             delivery: AlertDelivery::DiscordDm,
-            endpoint_ids,
+            endpoint_ids: bindings.get(&a.id).cloned().unwrap_or_default(),
             enabled: a.enabled,
             cooldown_seconds: a.cooldown_seconds,
             last_fired_at: a.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
@@ -619,21 +622,17 @@ pub(crate) async fn list_alerts(
     }
 
     let retainer_rows = db
-        .get_user_retainer_undercut_alerts(user.id as i64)
+        .get_user_retainer_undercut_alerts(owner)
         .await
         .map_err(ApiError::from)?;
     for (a, t) in retainer_rows {
-        let endpoint_ids = db
-            .list_endpoint_ids_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?;
         out.push(Alert {
             id: a.id,
             trigger: AlertTrigger::RetainerUndercut {
                 margin_percent: t.margin_percent,
             },
             delivery: AlertDelivery::DiscordDm,
-            endpoint_ids,
+            endpoint_ids: bindings.get(&a.id).cloned().unwrap_or_default(),
             enabled: a.enabled,
             cooldown_seconds: a.cooldown_seconds,
             last_fired_at: a.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
@@ -641,19 +640,15 @@ pub(crate) async fn list_alerts(
     }
 
     let sale_rows = db
-        .get_user_retainer_sale_alerts(user.id as i64)
+        .get_user_retainer_sale_alerts(owner)
         .await
         .map_err(ApiError::from)?;
     for (a, _) in sale_rows {
-        let endpoint_ids = db
-            .list_endpoint_ids_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?;
         out.push(Alert {
             id: a.id,
             trigger: AlertTrigger::RetainerSold {},
             delivery: AlertDelivery::DiscordDm,
-            endpoint_ids,
+            endpoint_ids: bindings.get(&a.id).cloned().unwrap_or_default(),
             enabled: a.enabled,
             cooldown_seconds: a.cooldown_seconds,
             last_fired_at: a.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
@@ -661,19 +656,15 @@ pub(crate) async fn list_alerts(
     }
 
     let update_rows = db
-        .get_user_list_update_alerts(user.id as i64)
+        .get_user_list_update_alerts(owner)
         .await
         .map_err(ApiError::from)?;
     for (a, t) in update_rows {
-        let endpoint_ids = db
-            .list_endpoint_ids_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?;
         out.push(Alert {
             id: a.id,
             trigger: AlertTrigger::ListUpdate { list_id: t.list_id },
             delivery: AlertDelivery::DiscordDm,
-            endpoint_ids,
+            endpoint_ids: bindings.get(&a.id).cloned().unwrap_or_default(),
             enabled: a.enabled,
             cooldown_seconds: a.cooldown_seconds,
             last_fired_at: a.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
@@ -681,16 +672,12 @@ pub(crate) async fn list_alerts(
     }
 
     let median_rows = db
-        .get_user_below_median_alerts(user.id as i64)
+        .get_user_below_median_alerts(owner)
         .await
         .map_err(ApiError::from)?;
     for (a, t) in median_rows {
         let world_selector = serde_json::from_value(t.world_selector.clone())
             .map_err(|e| ApiError::from(anyhow::anyhow!("bad world_selector in db: {}", e)))?;
-        let endpoint_ids = db
-            .list_endpoint_ids_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?;
         out.push(Alert {
             id: a.id,
             trigger: AlertTrigger::BelowMedian {
@@ -700,7 +687,7 @@ pub(crate) async fn list_alerts(
                 hq_only: t.hq_only,
             },
             delivery: AlertDelivery::DiscordDm,
-            endpoint_ids,
+            endpoint_ids: bindings.get(&a.id).cloned().unwrap_or_default(),
             enabled: a.enabled,
             cooldown_seconds: a.cooldown_seconds,
             last_fired_at: a.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
@@ -708,16 +695,12 @@ pub(crate) async fn list_alerts(
     }
 
     let stock_rows = db
-        .get_user_back_in_stock_alerts(user.id as i64)
+        .get_user_back_in_stock_alerts(owner)
         .await
         .map_err(ApiError::from)?;
     for (a, t) in stock_rows {
         let world_selector = serde_json::from_value(t.world_selector.clone())
             .map_err(|e| ApiError::from(anyhow::anyhow!("bad world_selector in db: {}", e)))?;
-        let endpoint_ids = db
-            .list_endpoint_ids_for_alert(a.id)
-            .await
-            .map_err(ApiError::from)?;
         out.push(Alert {
             id: a.id,
             trigger: AlertTrigger::BackInStock {
@@ -726,13 +709,13 @@ pub(crate) async fn list_alerts(
                 hq_only: t.hq_only,
             },
             delivery: AlertDelivery::DiscordDm,
-            endpoint_ids,
+            endpoint_ids: bindings.get(&a.id).cloned().unwrap_or_default(),
             enabled: a.enabled,
             cooldown_seconds: a.cooldown_seconds,
             last_fired_at: a.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
         });
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 pub(crate) async fn update_alert(
@@ -740,40 +723,23 @@ pub(crate) async fn update_alert(
     State(senders): State<EventSenders>,
     user: AuthDiscordUser,
     Path(alert_id): Path<i32>,
-    Json(req): Json<UpdateAlertRequest>,
+    Json(mut req): Json<UpdateAlertRequest>,
 ) -> Result<Json<()>, ApiError> {
-    let owner = user.id as i64;
-    if let Some(enabled) = req.enabled {
-        db.set_alert_enabled(owner, alert_id, enabled)
-            .await
-            .map_err(ApiError::from)?;
-    }
     if let Some(price) = req.price_threshold {
         validate_price_threshold(price)?;
-        db.update_threshold_alert_price(owner, alert_id, price)
-            .await
-            .map_err(ApiError::from)?;
     }
-    if let Some(cooldown) = req.cooldown_seconds {
-        db.set_alert_cooldown(owner, alert_id, resolve_cooldown_seconds(Some(cooldown)))
-            .await
-            .map_err(ApiError::from)?;
+    if req.endpoint_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Err(ApiError::BadRequest("alerts require at least one endpoint"));
     }
-    if let Some(endpoint_ids) = req.endpoint_ids {
-        if endpoint_ids.is_empty() {
-            return Err(ApiError::from(anyhow::anyhow!(
-                "alerts require at least one endpoint"
-            )));
-        }
-        db.set_alert_rules(owner, alert_id, &endpoint_ids)
-            .await
-            .map_err(ApiError::from)?;
-    }
-    if let Some(alert) = db.get_alert(alert_id).await.map_err(ApiError::from)? {
-        let _ = senders.alerts.send(EventType::updated(alert));
-        db.notify_alert_changed(alert_id, ultros_db::wakeup::AlertWakeupKind::Update, &[])
-            .await;
-    }
+    req.cooldown_seconds = req
+        .cooldown_seconds
+        .map(|value| resolve_cooldown_seconds(Some(value)));
+    let alert = db
+        .update_owned_alert(user.id as i64, alert_id, &req)
+        .await?;
+    let _ = senders.alerts.send(EventType::updated(alert));
+    db.notify_alert_changed(alert_id, ultros_db::wakeup::AlertWakeupKind::Update, &[])
+        .await;
     Ok(Json(()))
 }
 

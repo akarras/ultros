@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Jump to a page of market results",
+  "blurb": "Enter a page number in the analyzers, Item Explorer or Currency Exchange to go straight to those results with your filters intact.",
+  "link": "/items",
+  "labs": true
+}

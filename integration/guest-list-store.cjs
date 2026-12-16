@@ -148,6 +148,16 @@ async function main() {
       return source.id;
     });
     await second.evaluate(async id => store.connect(id,'1500',{World:79}), promotion);
+    assert.deepEqual(await second.evaluate(async id => {
+      const rejected = [];
+      for (const action of [
+        () => store.save(id,1,{name:'Obsolete',snapshot:new Uint8Array([42])},true),
+        () => store.remove(id,1,true)
+      ]) {
+        try { await action(); rejected.push('accepted'); } catch(e) { rejected.push(e.code); }
+      }
+      return [rejected,(await store.load(id)).name];
+    }, promotion), [['conflict','conflict'],'Online continuation']);
     assert.equal(await first.evaluate(async id => {
       const record = await store.load(id);
       let calls = 0;

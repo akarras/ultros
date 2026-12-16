@@ -195,6 +195,7 @@ mod client {
                 subscription_id,
                 ClientMessage::SubscribeNotifications {
                     subscription_id: Some(subscription_id),
+                    expected_user_id: None,
                 },
             );
             RealtimeSubscription {

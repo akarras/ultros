@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep browsing past 200 trades",
+  "blurb": "Flip Finder’s All trades view now lets you reach every matching trade, even when there are more than five pages.",
+  "link": "/flip-finder?scan=all",
+  "labs": true
+}

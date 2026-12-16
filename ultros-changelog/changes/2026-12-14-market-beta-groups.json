@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Share shopping lists with your group",
+  "blurb": "Give your whole group, one Discord role or a friend permission to view or edit a list. Invite links show which account will join before you accept.",
+  "link": "/groups",
+  "labs": true
+}

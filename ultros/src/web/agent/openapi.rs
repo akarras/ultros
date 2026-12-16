@@ -857,7 +857,43 @@ pub(crate) struct ApiDoc;
 pub(crate) fn openapi_spec() -> &'static Value {
     static SPEC: OnceLock<Value> = OnceLock::new();
     SPEC.get_or_init(|| {
-        serde_json::to_value(ApiDoc::openapi()).expect("utoipa OpenApi serializes to JSON")
+        let mut spec =
+            serde_json::to_value(ApiDoc::openapi()).expect("utoipa OpenApi serializes to JSON");
+        // Generate the shared examples from the same request types that the
+        // handlers deserialize. Use completed UTC hours for floor history.
+        let to = chrono::Utc::now().timestamp().div_euclid(3600) * 3600;
+        let sample = vec![(46010, false)];
+        let examples = [
+            (
+                "/api/v1/sparklines/{world}",
+                serde_json::json!(SparklinesRequest {
+                    items: sample.clone(),
+                    hours: Some(24)
+                }),
+            ),
+            (
+                "/api/v1/resale_quality/{world}",
+                serde_json::json!(ResaleQualityRequest {
+                    items: sample,
+                    window_days: Some(30)
+                }),
+            ),
+            (
+                "/api/v1/floor_history/{world}",
+                serde_json::json!(FloorHistoryRequest {
+                    item_ids: vec![46010],
+                    from: to - 86400,
+                    to,
+                    interval: FloorInterval::Hourly,
+                    hq: None
+                }),
+            ),
+        ];
+        for (path, body) in examples {
+            spec["paths"][path]["post"]["requestBody"]["content"]["application/json"]["example"] =
+                body;
+        }
+        spec
     })
 }
 

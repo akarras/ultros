@@ -61,6 +61,9 @@ use super::{
     window::MarketWindow,
 };
 
+#[cfg(feature = "ssr")]
+pub mod report;
+
 type ScopedStats = Option<(String, Arc<StatsIndex>, bool)>;
 
 pub type ListingIndex = HashMap<(i32, bool), ItemListingStats>;

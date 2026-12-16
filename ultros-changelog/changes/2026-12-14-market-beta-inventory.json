@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Price crafts with materials you already have",
+  "blurb": "Set quantities from an item or the Lists menu, then apply them to craft estimates and recipe or FC rankings. Try different plans without spending your saved stock.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

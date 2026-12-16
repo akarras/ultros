@@ -10,7 +10,10 @@ ultros-api-types = { path = "../../ultros-api-types" }
 
 serde = { workspace = true, optional = true }
 
+ultros-list-doc = {path="../../ultros-list-doc", optional=true}
+
 [features]
+project=["dep:ultros-list-doc"]
 worker = ["dep:serde"]
 
 [dev-dependencies]

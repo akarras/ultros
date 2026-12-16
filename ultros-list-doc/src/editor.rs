@@ -1,16 +1,15 @@
-//! Today's row shapes from the document, so every existing list component
-//! renders unchanged (spec section 3.2), and the edits those components
-//! dispatch, each applied as one undo step.
+//! Row projection and undoable operations shared by the full client and
+//! the small on-demand device list editor. No network or browser access.
 
 use std::collections::HashMap;
 
-use ultros_api_types::ActiveListing;
-use ultros_api_types::list::{AddCraftTargetsRequest, ListItem, ListWithPermission};
-use ultros_api_types::world_helper::AnySelector;
-use ultros_list_doc::{
+use crate::{
     CraftMode, CraftOptionsSnapshot, DocError, ListDocument, ListUndo, Quality, RowKey,
     RowSnapshot, TargetKey,
 };
+use ultros_api_types::ActiveListing;
+use ultros_api_types::list::{AddCraftTargetsRequest, ListItem, ListWithPermission};
+use ultros_api_types::world_helper::AnySelector;
 
 /// A stable, reversible `i32` id for `<For>` keys and row callbacks. FFXIV
 /// item ids are far below `2^29`, so `item_id * 4 + code` fits comfortably in
@@ -394,10 +393,9 @@ pub fn apply(doc: &ListDocument, undo: &mut ListUndo, edit: Edit) -> Result<(), 
             Ok(())
         }),
         Edit::Edit(item) => {
-            let Some(key) = find_key(doc, item.id) else {
+            let Some(before) = key_of(item.id).and_then(|key| doc.row(&key)) else {
                 return Ok(());
             };
-            let before = doc.row(&key).expect("find_key confirmed the row exists");
             undo.group(|doc| apply_edit(doc, &before, &item))
         }
         Edit::Remove(id) => undo.group(|doc| match find_key(doc, id) {
@@ -510,8 +508,8 @@ pub fn apply(doc: &ListDocument, undo: &mut ListUndo, edit: Edit) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MetaSnapshot;
     use ultros_api_types::list::{List, ListPermission};
-    use ultros_list_doc::MetaSnapshot;
 
     fn doc() -> ListDocument {
         ListDocument::from_rows(

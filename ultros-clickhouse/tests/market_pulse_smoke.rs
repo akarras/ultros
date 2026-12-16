@@ -77,3 +77,23 @@ async fn refresh_then_query_market_pulse() {
         assert!(pct.is_some());
     }
 }
+
+#[tokio::test]
+async fn refresh_uses_all_five_dashboard_categories() {
+    if !integration_enabled() {
+        return;
+    }
+    load_env();
+    let ch = ClickHouseClient::from_env();
+    ch.migrate().await.expect("migrate");
+    rollups::refresh_item_category_map(&ch)
+        .await
+        .expect("refresh item categories");
+    let categories = ch
+        .client()
+        .query("SELECT DISTINCT category_id FROM item_category_map FINAL ORDER BY category_id")
+        .fetch_all::<u8>()
+        .await
+        .expect("category ids");
+    assert_eq!(categories, [1, 2, 3, 4, 5]);
+}

@@ -24,6 +24,7 @@ pub fn is_bare(path: &str, query: &str) -> bool {
 /// A new bare entry has not chosen a view yet. Recording it before the route
 /// mounts would create an empty preference that suppresses its landing seed.
 /// In-place Clear is different: remember that deliberately empty view.
+#[cfg(any(feature = "hydrate", test))]
 fn should_remember_view(path: &str, query: &str, entering: bool) -> bool {
     !entering || !is_bare(path, query)
 }

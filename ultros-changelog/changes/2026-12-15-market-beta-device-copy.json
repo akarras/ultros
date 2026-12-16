@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Take a shopping list offline",
+  "blurb": "Open Offline options on a list you own to save a separate device copy. Keep shopping after you close the tab, even without a connection. Your shared list stays as it was.",
+  "link": "/list",
+  "labs": true
+}

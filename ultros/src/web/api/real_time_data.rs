@@ -996,7 +996,10 @@ async fn handle_socket(
                                         }
                                     }
                                 }
-                                ClientMessage::SubscribeNotifications { subscription_id } => {
+                                ClientMessage::SubscribeNotifications {
+                                    subscription_id,
+                                    expected_user_id,
+                                } => {
                                     let subscription_id = subscription_id.unwrap_or_else(|| {
                                         let id = next_subscription_id;
                                         next_subscription_id += 1;
@@ -1029,7 +1032,11 @@ async fn handle_socket(
                                         close_socket = true;
                                         break;
                                     }
-                                    match authorize_notifications(user.as_ref(), subscription_id) {
+                                    match authorize_notifications(
+                                        user.as_ref(),
+                                        subscription_id,
+                                        expected_user_id.as_deref(),
+                                    ) {
                                         Ok(owner) => {
                                             let stream = notification_relay(
                                                 notifications.resubscribe(),
@@ -1216,15 +1223,18 @@ fn finish_list_authorization(
 fn authorize_notifications(
     user: Option<&AuthDiscordUser>,
     subscription_id: u64,
+    expected: Option<&str>,
 ) -> Result<i64, Box<ServerClient>> {
-    user.map(|u| u.id as i64).ok_or_else(|| {
-        Box::new(scoped_event(
-            subscription_id,
-            ServerClient::Error {
-                message: "sign in to receive notifications".to_string(),
-            },
-        ))
-    })
+    user.filter(|user| expected.is_none_or(|id| id == user.id.to_string()))
+        .map(|u| u.id as i64)
+        .ok_or_else(|| {
+            Box::new(scoped_event(
+                subscription_id,
+                ServerClient::Error {
+                    message: "sign in to receive notifications".to_string(),
+                },
+            ))
+        })
 }
 
 fn wrap_subscription_event(
@@ -1390,7 +1400,7 @@ mod tests {
 
     #[test]
     fn anonymous_notification_subscribe_gets_scoped_error() {
-        let error = match authorize_notifications(None, 11) {
+        let error = match authorize_notifications(None, 11, None) {
             Err(error) => *error,
             Ok(owner) => panic!("anonymous socket should not be authorized, got owner {owner}"),
         };
@@ -1412,7 +1422,12 @@ mod tests {
             name: "someone".to_string(),
             avatar_url: String::new(),
         };
-        match authorize_notifications(Some(&user), 11) {
+        assert!(authorize_notifications(Some(&user), 11, Some("41")).is_err());
+        assert_eq!(
+            authorize_notifications(Some(&user), 11, Some("42")).unwrap(),
+            42
+        );
+        match authorize_notifications(Some(&user), 11, None) {
             Ok(owner) => assert_eq!(owner, 42),
             Err(e) => panic!("an authenticated user should be authorized, got {e:?}"),
         }

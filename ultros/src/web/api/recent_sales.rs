@@ -25,6 +25,7 @@ use crate::{
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct RecentSalesQuery {
+    /// `ticker` returns the last eight distinct item/quality pairs as rows.
     /// `columnar` selects [`RecentSalesColumnar`]; see [`is_columnar`].
     format: Option<String>,
 }
@@ -64,9 +65,14 @@ pub(crate) async fn serve_recent_sales(
         .lookup_value_by_name(world)
         .map_err(WebError::from)?;
     let columnar = is_columnar(format);
-    let ttl = Duration::from_secs(30);
+    let ticker = format == Some("ticker");
+    let ttl = if ticker {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(30)
+    };
     let sales: Vec<_> = match AnySelector::from(&scope) {
-        selector @ AnySelector::World(_) => analyzer
+        selector @ AnySelector::World(_) if !ticker => analyzer
             .read_sale_history(&selector, |sales| {
                 sales
                     .item_map
@@ -92,46 +98,43 @@ pub(crate) async fn serve_recent_sales(
         // because the logged-out home page sends every visitor in a region to
         // the same scope.
         _ => {
-            let cache_key = format!("recent_sales:{}:{columnar}", scope.get_name());
+            // A short shared read absorbs simultaneous socket notifications.
+            // Do not serve stale entries to the live ticker after an update.
+            let limit = if ticker { 8 } else { GROUP_RECENT_ITEMS };
+            let stale = if ticker {
+                ttl
+            } else {
+                Duration::from_secs(150)
+            };
+            let cache_key = format!("recent_sales:{}:{columnar}:{limit}", scope.get_name());
             let world_ids = world_cache.get_all_worlds_in(&scope).unwrap_or_default();
             let analyzer = analyzer.clone();
             let loaded = cache
-                .get_or_load_swr(
-                    cache_key,
-                    ttl,
-                    Duration::from_secs(150),
-                    move || async move {
-                        let mut newest = Vec::new();
-                        for world_id in world_ids {
-                            let world_sales = analyzer
-                                .read_sale_history(&AnySelector::World(world_id), |sales| {
-                                    sales
-                                        .item_map
-                                        .iter()
-                                        .filter_map(|(key, sales)| {
-                                            sales.first().map(|sale| (key.item_id, key.hq, *sale))
-                                        })
-                                        .collect::<Vec<_>>()
-                                })
-                                .await;
-                            // A world the analyzer never loaded is skipped rather than
-                            // failing the whole region; an uninitialized analyzer still
-                            // surfaces as the usual 503.
-                            match world_sales {
-                                Ok(rows) => newest.extend(rows),
-                                Err(crate::analyzer_service::AnalyzerError::NotFound) => {}
-                                Err(e) => return Err(e.into()),
-                            }
+                .get_or_load_swr(cache_key, ttl, stale, move || async move {
+                    let mut newest = Vec::new();
+                    for world_id in world_ids {
+                        let world_sales = analyzer
+                            .read_sale_history(&AnySelector::World(world_id), |sales| {
+                                newest_in_world(sales, limit)
+                            })
+                            .await;
+                        // A world the analyzer never loaded is skipped rather than
+                        // failing the whole region; an uninitialized analyzer still
+                        // surfaces as the usual 503.
+                        match world_sales {
+                            Ok(rows) => newest.extend(rows),
+                            Err(crate::analyzer_service::AnalyzerError::NotFound) => {}
+                            Err(e) => return Err(e.into()),
                         }
-                        let sales = newest_per_item(newest, GROUP_RECENT_ITEMS);
-                        let bytes = serde_json::to_vec(&body(sales, columnar))
-                            .map_err(anyhow::Error::from)?;
-                        Ok(SwrLoad {
-                            body: Bytes::from(bytes),
-                            cacheable: true,
-                        })
-                    },
-                )
+                    }
+                    let sales = newest_per_item(newest, limit);
+                    let bytes =
+                        serde_json::to_vec(&body(sales, columnar)).map_err(anyhow::Error::from)?;
+                    Ok(SwrLoad {
+                        body: Bytes::from(bytes),
+                        cacheable: true,
+                    })
+                })
                 .await?;
             metrics::counter!(
                 "ultros_home_feed_cache_total",
@@ -162,6 +165,45 @@ pub(crate) async fn recent_sales(
         .await
 }
 
+type LastSale = (i32, bool, crate::analyzer_service::SaleSummary);
+
+/// Each world's buffer contains unique (item, quality) keys. A key below
+/// the first k there cannot be in the global first k either. Keep just the
+/// best k entries while each world is locked, including deterministic ties.
+/// This bounds regional aggregation at k * world_count, even in peak hours.
+fn newest_in_world(sales: &crate::analyzer_service::SaleHistory, limit: usize) -> Vec<LastSale> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let mut heap = BinaryHeap::with_capacity(limit);
+    for (key, values) in &sales.item_map {
+        let Some(sale) = values.first() else { continue };
+        let rank = (
+            Reverse(sale.sale_date),
+            key.item_id,
+            key.hq,
+            sale.price_per_item,
+        );
+        if heap.len() < limit {
+            heap.push(rank);
+        } else if let Some(mut worst) = heap.peek_mut()
+            && rank < *worst
+        {
+            *worst = rank;
+        }
+    }
+    heap.into_iter()
+        .map(|(Reverse(sale_date), id, hq, price_per_item)| {
+            (
+                id,
+                hq,
+                crate::analyzer_service::SaleSummary {
+                    sale_date,
+                    price_per_item,
+                },
+            )
+        })
+        .collect()
+}
+
 /// Newest-first, one row per `(item_id, hq)`, at most `limit` rows.
 fn newest_per_item(
     rows: Vec<(i32, bool, crate::analyzer_service::SaleSummary)>,
@@ -186,11 +228,13 @@ fn newest_per_item(
         .collect();
 
     if unique_rows.len() > limit {
-        unique_rows
-            .select_nth_unstable_by_key(limit, |(_, _, sale)| std::cmp::Reverse(sale.sale_date));
+        unique_rows.select_nth_unstable_by_key(limit, |(id, hq, sale)| {
+            (std::cmp::Reverse(sale.sale_date), *id, *hq)
+        });
         unique_rows.truncate(limit);
     }
-    unique_rows.sort_unstable_by_key(|(_, _, sale)| std::cmp::Reverse(sale.sale_date));
+    unique_rows
+        .sort_unstable_by_key(|(id, hq, sale)| (std::cmp::Reverse(sale.sale_date), *id, *hq));
 
     unique_rows
         .into_iter()
@@ -237,6 +281,29 @@ mod tests {
                 .unwrap()
                 .naive_utc(),
         }
+    }
+
+    #[test]
+    fn bounding_each_world_keeps_the_same_unique_ticker_even_with_ties() {
+        use crate::analyzer_service::{ItemKey, SaleHistory};
+        let mut all = Vec::new();
+        let mut partial = Vec::new();
+        for world in 0..12 {
+            let mut history = SaleHistory::default();
+            for i in 0..525 {
+                let key = ItemKey {
+                    item_id: i + 1,
+                    hq: i % 3 == 0,
+                };
+                let s = sale(8 + world + i, 1_700_000_000 + i64::from((i * world) % 21));
+                history.item_map.entry(key).or_default().push(s);
+                all.push((i + 1, i % 3 == 0, s));
+            }
+            let mut subset = newest_in_world(&history, 8);
+            assert_eq!(subset.len(), 8);
+            partial.append(&mut subset);
+        }
+        assert_eq!(newest_per_item(partial, 8), newest_per_item(all, 8));
     }
 
     #[test]

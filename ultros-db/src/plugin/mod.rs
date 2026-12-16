@@ -13,6 +13,7 @@ mod tests;
 
 pub use auth::{ApprovalSelection, PluginPrincipal};
 pub use crypto::{PluginKeys, normalize_human_code};
+pub use gil::GilLedgerPage;
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement, Value};
 
 #[derive(Debug, thiserror::Error)]

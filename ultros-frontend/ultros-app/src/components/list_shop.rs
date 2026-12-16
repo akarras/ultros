@@ -3,13 +3,14 @@ use crate::components::relative_time::RelativeToNow;
 use crate::components::world_picker::WorldOnlyPicker;
 use crate::global_state::home_world::use_home_world;
 use crate::i18n::{t_string, use_i18n};
-use crate::recipe_planner::{self as planner, Material, Offer, RouteContext, ShoppingPlan};
+use crate::recipe_planner::{self as planner, Offer, ShoppingPlan};
 use leptos::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use thousands::Separable;
 use ultros_api_types::ActiveListing;
 use ultros_calc::list_estimate::{CartEstimate, MissingReason, PriceFeed};
+use ultros_calc::list_routes::{self, RouteRow, TripTotals, cheapest_index, trip_totals};
 use ultros_calc::list_travel::TravelPolicy;
 
 #[derive(Clone, Debug)]
@@ -68,12 +69,7 @@ impl Trip {
     /// physical-stack order stay stable until a replacement is adopted.
     /// Receipts must use this same sequence when assigning acquired units.
     fn itinerary(&self) -> Vec<(i32, Vec<(i32, Offer)>)> {
-        let mut stops = planner::itinerary(&self.plan);
-        let home = stops.remove(&self.source.home_world);
-        home.into_iter()
-            .map(|offers| (self.source.home_world, offers))
-            .chain(stops)
-            .collect()
+        list_routes::stops(&self.plan, self.source.home_world)
     }
 }
 
@@ -199,32 +195,8 @@ pub fn build_estimate(input: &ShopInput) -> CartEstimate {
     input.build_estimate.clone()
 }
 
-/// Whole-stack accounting for one plan: the parts of a trip total that the
-/// Build estimate cannot see.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TripTotals {
-    pub cost: i64,
-    pub surplus: i64,
-    pub missing: i64,
-    pub stops: usize,
-}
-
-fn trip_totals(plan: &ShoppingPlan) -> TripTotals {
-    TripTotals {
-        cost: plan.cost,
-        surplus: plan
-            .purchases
-            .values()
-            .map(|purchase| (purchase.quantity - purchase.needed).max(0))
-            .sum(),
-        missing: plan.missing,
-        stops: planner::itinerary(plan).len(),
-    }
-}
-
-// Give quality-specific needs first claim on supply, then offer the remaining
-// stacks to Any-quality rows. Each physical listing can appear at most once.
-// This allocation is conservative; all route choices are labelled best-found.
+// The shared planner assigns each physical stack once, prioritizing rows
+// with a required quality. Run the same quick picks as the interactive editor.
 #[cfg(test)]
 fn candidates(input: &ShopInput, unavailable: &BTreeSet<i64>) -> Vec<ShoppingPlan> {
     let frontier = candidate_frontier(input, unavailable);
@@ -290,77 +262,18 @@ fn refreshed_mode(
         .unwrap_or(2)
 }
 
-/// Keep the planner's complete frontier for marginal route comparisons.
-/// Input listings have already been narrowed by the editor's travel policy;
-/// neither this search nor its separate home allocation may expand that scope.
 fn candidate_frontier(input: &ShopInput, unavailable: &BTreeSet<i64>) -> Vec<ShoppingPlan> {
-    let plans = scoped_frontier(input, unavailable);
-    let mut home = input.clone();
-    for row in &mut home.rows {
-        row.listings
-            .retain(|listing| listing.world_id == input.home_world);
-    }
-    // Allocate overlapping quality needs within the fixed home scope: cheaper
-    // foreign stacks must never hide feasible supply on the player's world.
-    let home_plan = scoped_frontier(&home, unavailable)
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    planner::frontier(
-        plans.into_iter().chain(std::iter::once(home_plan)),
-        &planner::TravelWeights::default(),
-        planner::ROUTE_LIMIT,
-    )
-}
-
-fn scoped_frontier(input: &ShopInput, unavailable: &BTreeSet<i64>) -> Vec<ShoppingPlan> {
-    let mut materials = Vec::new();
-    let mut market = BTreeMap::new();
-    let mut used = BTreeSet::new();
-    let mut order: Vec<_> = input.rows.iter().enumerate().collect();
-    order.sort_by_key(|(index, row)| (row.hq.is_none(), *index));
-    for (index, row) in order {
-        let remaining = i64::from(row.needed.max(0)) - i64::from(row.acquired.max(0));
-        if remaining <= 0 {
-            continue;
-        }
-        let offers: Vec<_> = row
-            .listings
-            .iter()
-            .filter(|listing| listing.item_id == row.item_id)
-            .filter(|listing| row.hq.is_none_or(|hq| hq == listing.hq))
-            .filter(|listing| !used.contains(&listing.id) && !unavailable.contains(&listing.id))
-            .map(|listing| Offer {
-                id: listing.id,
-                world: listing.world_id,
-                quantity: i64::from(listing.quantity),
-                price: i64::from(listing.price_per_unit),
-            })
-            .collect();
-        let allocation = planner::purchase(remaining, &offers, None);
-        // Reserve only the stacks actually needed, preserving other quality
-        // supply for the later row. The solver may choose a different world,
-        // so give this row its reserved stacks when other rows overlap.
-        let overlaps = input.rows.iter().enumerate().any(|(other, candidate)| {
-            other != index
-                && candidate.item_id == row.item_id
-                && (candidate.hq.is_none() || row.hq.is_none() || candidate.hq == row.hq)
-        });
-        let assigned = if overlaps { allocation.offers } else { offers };
-        used.extend(assigned.iter().map(|offer| offer.id));
-        materials.push(Material {
-            item: index as i32,
-            needed: remaining,
-            ..Default::default()
-        });
-        market.insert(index as i32, assigned);
-    }
-    let ctx = RouteContext {
-        home: input.home_world,
-        datacenters: input.datacenters.clone(),
-        ..Default::default()
-    };
-    planner::compare_routes(&materials, &market, &BTreeMap::new(), &ctx).cards
+    let rows = input
+        .rows
+        .iter()
+        .map(|row| RouteRow {
+            item_id: row.item_id,
+            hq: row.hq,
+            remaining: remaining(row),
+            listings: &row.listings,
+        })
+        .collect::<Vec<_>>();
+    list_routes::compare(&rows, input.home_world, &input.datacenters, unavailable)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -535,18 +448,6 @@ mod browser {
         #[wasm_bindgen(js_name = watchShopFocus)]
         pub fn watch_focus(root: &web_sys::HtmlElement) -> js_sys::Function;
     }
-}
-
-/// The "Cheapest" badge goes to the most complete card only when no other
-/// card costs less, so a cheap partial route never reads as the bargain.
-fn cheapest_index(plans: &[ShoppingPlan]) -> Option<usize> {
-    let i = plans.len().checked_sub(1)?;
-    let cost = plans[i].cost;
-    plans
-        .iter()
-        .enumerate()
-        .all(|(j, p)| j == i || cost <= p.cost)
-        .then_some(i)
 }
 
 #[component]

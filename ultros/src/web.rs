@@ -10,10 +10,12 @@ pub(crate) mod json_cache;
 #[cfg(feature = "test-auth")]
 mod list_market_fixture;
 pub(crate) mod list_permission;
+pub(crate) mod list_row;
 pub(crate) mod oauth;
 pub(crate) mod plugin;
 pub(crate) mod price_series_cache;
 pub(crate) mod refresh_jobs;
+pub(crate) mod retainer_prices;
 mod robots_host;
 pub(crate) mod shutdown;
 pub(crate) mod sitemap;
@@ -76,7 +78,6 @@ use ultros_charts::data::buckets::{
     bucket_seconds_for_span, narrow_bucket_for_actual_span, snap_bucket_seconds, widen_bucket,
 };
 use ultros_clickhouse::queries::PriceSeriesRow;
-use ultros_db::ActiveValue;
 use ultros_db::common_type_conversions::GroupRoleReturn;
 use ultros_db::world_data::world_cache::{AnyResult, AnySelector};
 use ultros_db::{UltrosDb, world_data::world_cache::WorldCache};
@@ -191,15 +192,8 @@ async fn restore_analyzer_view(
     next: middleware::Next,
 ) -> axum::response::Response {
     if req.method() == axum::http::Method::GET
-        && let Some(cookies) = req
-            .headers()
-            .get(header::COOKIE)
-            .and_then(|h| h.to_str().ok())
-        && let Some(target) = ultros_app::last_view::cookie_redirect(
-            req.uri().path(),
-            req.uri().query().unwrap_or_default(),
-            cookies,
-        )
+        && req.headers().contains_key(header::COOKIE)
+        && let Some(target) = crate::topcoat::restore_view(req.uri(), req.headers())
     {
         let mut response = Redirect::temporary(&target).into_response();
         response.headers_mut().insert(
@@ -314,9 +308,10 @@ async fn remove_owned_retainer(
     current_user: AuthDiscordUser,
     Path(retainer_id): Path<i32>,
 ) -> Result<Redirect, WebError> {
-    db.remove_owned_retainer(current_user.id, retainer_id)
+    let removed = db
+        .remove_owned_retainer(current_user.id, retainer_id)
         .await?;
-    publish_retainer_change(&db, &senders, current_user.id as i64, retainer_id).await;
+    publish_retainer_change(&db, &senders, current_user.id as i64, removed.retainer_id).await;
     Ok(Redirect::to("/retainers/edit"))
 }
 
@@ -326,17 +321,33 @@ async fn world_item_listings(
     State(world_cache): State<Arc<WorldCache>>,
     Path((world, item_id)): Path<(String, i32)>,
 ) -> Result<axum::response::Response, WebError> {
-    let selected_value = world_cache.lookup_value_by_name(&world)?;
+    let currently_shown = read_item_market(&db, &world_cache, &world, item_id).await?;
+    let mut response = axum::Json(currently_shown).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        api::public_cache_control(5, 30, api::PUBLIC_STALE_IF_ERROR_SECS),
+    );
+    Ok(response)
+}
+
+/// One uncached read shared by the HTTP endpoint and the server item view.
+/// The renderer consumes the typed rows directly, without serializing every
+/// listing, buyer and retainer into an intermediate response.
+pub(crate) async fn read_item_market(
+    db: &UltrosDb,
+    world_cache: &WorldCache,
+    world: &str,
+    item_id: i32,
+) -> Result<CurrentlyShownItem, WebError> {
+    let selected_value = world_cache.lookup_value_by_name(world)?;
     let worlds = world_cache
         .get_all_worlds_in(&selected_value)
         .ok_or_else(|| Error::msg("Unable to get worlds"))?;
-    let db_clone = db.clone();
-    let db_clone_2 = db.clone();
     let world_iter = worlds.iter().copied();
     let (listings, sales, last_updated) = try_join3(
-        db_clone.get_all_listings_in_worlds_with_retainers(&worlds, ItemId(item_id)),
+        db.get_all_listings_in_worlds_with_retainers(&worlds, ItemId(item_id)),
         db.get_sale_history_from_multiple_worlds(world_iter, item_id, 200),
-        db_clone_2.get_listing_last_updated_for_worlds(ItemId(item_id), &worlds),
+        db.get_listing_last_updated_for_worlds(ItemId(item_id), &worlds),
     )
     .await
     // The span's `world`/`item_id` are not copied into the Sentry event (only
@@ -352,7 +363,7 @@ async fn world_item_listings(
             tracing::error!(error = ?e, %world, item_id, "Error getting listings");
         }
     })?;
-    let currently_shown = CurrentlyShownItem {
+    Ok(CurrentlyShownItem {
         listings: listings
             .into_iter()
             .flat_map(|(l, r)| r.map(|r| (l.into(), r.into())))
@@ -365,13 +376,7 @@ async fn world_item_listings(
                 updated_at: updated.date_time,
             })
             .collect(),
-    };
-    let mut response = axum::Json(currently_shown).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        api::public_cache_control(5, 30, api::PUBLIC_STALE_IF_ERROR_SECS),
-    );
-    Ok(response)
+    })
 }
 
 /// Compact extended sale history for charting. Returns up to `limit` rows (default
@@ -421,6 +426,13 @@ pub(crate) struct ExtendedHistoryQuery {
 #[derive(serde::Deserialize, Debug, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct PriceSeriesQuery {
+    /// Return bucket summaries only. Keep the selected interval stable across
+    /// markets unless the number of buckets exceeds the response limit.
+    #[serde(default)]
+    pub(crate) buckets_only: bool,
+    /// Compare with one other market of the same type. `group` must match
+    /// that type, so both markets receive distinct, aligned time series.
+    pub(crate) against: Option<String>,
     /// Start of time window (inclusive, Unix timestamp in seconds). Defaults to 12 years ago.
     pub(crate) from: Option<i64>,
     /// End of time window (exclusive, Unix timestamp in seconds). Defaults to now.
@@ -629,6 +641,8 @@ pub(crate) fn density_bin_width(lo: u32, hi: u32, bins: u16) -> f64 {
 /// function stays under clippy's argument-count lint — `ch`/`world_cache`
 /// stay separate since they're handles, not request data.
 pub(crate) struct PriceSeriesArgs<'a> {
+    pub buckets_only: bool,
+    pub against: Option<&'a str>,
     /// A world, datacenter, or region name; expanded to its constituent
     /// worlds via `world_cache`.
     pub world: &'a str,
@@ -658,6 +672,8 @@ pub(crate) async fn build_price_series(
     args: PriceSeriesArgs<'_>,
 ) -> Result<PriceSeries, WebError> {
     let PriceSeriesArgs {
+        buckets_only,
+        against,
         world,
         item_id,
         from,
@@ -671,9 +687,29 @@ pub(crate) async fn build_price_series(
     }
 
     let selected_value = world_cache.lookup_value_by_name(world)?;
-    let worlds = world_cache
+    let mut worlds = world_cache
         .get_all_worlds_in(&selected_value)
         .ok_or_else(|| Error::msg("Unable to get worlds"))?;
+
+    if let Some(name) = against {
+        // A union of disjoint peers gives both series the same adaptive
+        // interval in one query. Keep overlapping scopes out of this path:
+        // the world -> group map cannot count a sale in two places.
+        let other = world_cache.lookup_value_by_name(name)?;
+        let level = |value: &AnyResult<'_>| match value {
+            AnyResult::World(_) => SeriesGroup::World,
+            AnyResult::Datacenter(_) => SeriesGroup::Datacenter,
+            AnyResult::Region(_) => SeriesGroup::Region,
+        };
+        if selected_value == other || level(&selected_value) != group || level(&other) != group {
+            return Err(WebError::BadRequest);
+        }
+        worlds.extend(
+            world_cache
+                .get_all_worlds_in(&other)
+                .ok_or(WebError::BadRequest)?,
+        );
+    }
 
     let world_to_group = world_group_map(world_cache, &worlds, group);
 
@@ -688,7 +724,9 @@ pub(crate) async fn build_price_series(
     // re-query once if the ladder picks a narrower step (`may_narrow` keeps
     // this to a single extra query; the inner loop still widens whenever a
     // response would exceed MAX_BUCKETS).
-    let mut may_narrow = true;
+    // Independently narrowing a comparison to the observed range on each
+    // world would align medians for *different* periods at the same timestamp.
+    let mut may_narrow = !buckets_only;
     let rows = loop {
         let rows = loop {
             let rows = analytics
@@ -738,7 +776,7 @@ pub(crate) async fn build_price_series(
     let total_sales: u64 = rows.iter().map(|r| r.sales).sum();
     let series = fold_price_series_rows(&rows);
 
-    let raw = if total_sales > 0 && total_sales <= RAW_SALE_LIMIT {
+    let raw = if !buckets_only && total_sales > 0 && total_sales <= RAW_SALE_LIMIT {
         // Sourced from ClickHouse, not `UltrosDb::get_compact_sale_history`:
         // that Postgres query has no date bound (most recent `limit` sales
         // per world *as of now*), so filtering it to an arbitrary [from, to)
@@ -864,8 +902,16 @@ pub(crate) async fn serve_price_series(
     // value resolved above from the request, before `build_price_series`'s
     // internal loop potentially widens (or narrows) it in response to how
     // much data comes back.
-    let world_owned = world.to_string();
+    // Swapping the primary market changes the presentation, not the
+    // underlying series. Share this cache entry in either direction.
+    let (world_owned, against) = match query.against.as_deref() {
+        Some(second) if second < world => (second.to_owned(), Some(world.to_owned())),
+        other => (world.to_owned(), other.map(str::to_owned)),
+    };
+    let buckets_only = query.buckets_only;
     let cache_key = crate::web::price_series_cache::CacheKey {
+        buckets_only,
+        against: against.clone(),
         item_id,
         scope: world_owned.clone(),
         from: cache_from,
@@ -885,6 +931,8 @@ pub(crate) async fn serve_price_series(
                 &analytics,
                 &world_cache,
                 PriceSeriesArgs {
+                    buckets_only,
+                    against: against.as_deref(),
                     world: &world_owned,
                     item_id,
                     from,
@@ -933,6 +981,8 @@ pub(crate) async fn serve_floor_history(
     };
     let ttl = std::time::Duration::from_secs(60);
     let key = crate::web::price_series_cache::CacheKey {
+        buckets_only: false,
+        against: None,
         item_id,
         scope: world.to_string(),
         from,
@@ -1031,6 +1081,8 @@ pub(crate) async fn serve_undercut_pressure(
     let requested_bucket = query.bucket.unwrap_or(3600);
     let ttl = std::time::Duration::from_secs(60);
     let key = crate::web::price_series_cache::CacheKey {
+        buckets_only: false,
+        against: None,
         item_id,
         scope: world.to_string(),
         from,
@@ -1114,6 +1166,8 @@ pub(crate) async fn serve_floor_history_batch(
         .ok_or(WebError::NotFound)?;
     let ttl = std::time::Duration::from_secs(60);
     let key = |item_id, hq| crate::web::price_series_cache::CacheKey {
+        buckets_only: false,
+        against: None,
         item_id,
         scope: world.to_string(),
         from: request.from,
@@ -1359,6 +1413,8 @@ pub(crate) async fn serve_price_density(
 
     let world_owned = world.to_string();
     let cache_key = crate::web::price_series_cache::CacheKey {
+        buckets_only: false,
+        against: None,
         item_id,
         scope: world_owned.clone(),
         from: cache_from,
@@ -1951,6 +2007,20 @@ fn map_gil_error(error: ultros_db::plugin::PluginError) -> ApiError {
     }
 }
 
+async fn user_gil_available(
+    State(db): State<UltrosDb>,
+    user: AuthDiscordUser,
+) -> Result<impl IntoResponse, ApiError> {
+    let visible = db
+        .has_gil_history(user.id as i64)
+        .await
+        .map_err(map_gil_error)?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(visible),
+    ))
+}
+
 async fn user_gil_overview(
     State(db): State<UltrosDb>,
     user: AuthDiscordUser,
@@ -1996,8 +2066,10 @@ async fn user_gil_consent(
     State(db): State<UltrosDb>,
     user: AuthDiscordUser,
     Path(id): Path<i64>,
+    Query(viewer): Query<ExpectedViewer>,
     Json(update): Json<ultros_api_types::gil::GilConsentUpdate>,
 ) -> Result<impl IntoResponse, ApiError> {
+    viewer.check(user.id as i64)?;
     if id <= 0 {
         return Err(ApiError::BadRequest("Invalid character id"));
     }
@@ -2014,7 +2086,9 @@ async fn user_gil_consent(
 async fn user_gil_delete_all(
     State(db): State<UltrosDb>,
     user: AuthDiscordUser,
+    Query(viewer): Query<ExpectedViewer>,
 ) -> Result<impl IntoResponse, ApiError> {
+    viewer.check(user.id as i64)?;
     let overview = db
         .delete_all_user_gil_history(user.id as i64)
         .await
@@ -2086,17 +2160,25 @@ pub(crate) async fn unclaim_retainer(
     Path(id): Path<i32>,
     user: AuthDiscordUser,
 ) -> Result<(), ApiError> {
-    db.remove_owned_retainer(user.id, id).await?;
-    publish_retainer_change(&db, &senders, user.id as i64, id).await;
+    let removed = db.remove_owned_retainer(user.id, id).await?;
+    publish_retainer_change(&db, &senders, user.id as i64, removed.retainer_id).await;
     Ok(())
 }
 
 pub(crate) async fn get_lists(
     State(db): State<UltrosDb>,
     user: AuthDiscordUser,
+    Query(viewer): Query<ExpectedViewer>,
 ) -> Result<Json<Vec<ListWithPermission>>, ApiError> {
-    let lists = db
-        .get_lists_with_permissions(user.id as i64)
+    viewer.check(user.id as i64)?;
+    read_lists(&db, user.id as i64).await.map(Json)
+}
+
+pub(crate) async fn read_lists(
+    db: &UltrosDb,
+    viewer: i64,
+) -> Result<Vec<ListWithPermission>, ApiError> {
+    db.get_lists_with_permissions(viewer)
         .await?
         .into_iter()
         .map(|(list, owner_name, permission)| {
@@ -2106,28 +2188,55 @@ pub(crate) async fn get_lists(
                 owner_name,
             })
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(lists))
+        .collect()
 }
 
 pub(crate) async fn get_list(
     State(db): State<UltrosDb>,
     Path(id): Path<i32>,
     user: AuthDiscordUser,
+    Query(viewer): Query<ExpectedViewer>,
 ) -> Result<Json<(ListWithPermission, Vec<ListItem>)>, ApiError> {
-    let authorized = db.get_authorized_list(id, user.id as i64).await?;
+    viewer.check(user.id as i64)?;
+    read_list(&db, user.id as i64, id).await.map(Json)
+}
+
+/// Resolve ownership, current permission and rows in one authorized snapshot.
+/// Only pass a viewer from the session, never one supplied by a client.
+pub(crate) async fn read_list(
+    db: &UltrosDb,
+    viewer: i64,
+    id: i32,
+) -> Result<(ListWithPermission, Vec<ListItem>), ApiError> {
+    list_view(db.get_authorized_list(id, viewer).await?)
+}
+
+pub(crate) fn list_view(
+    authorized: ultros_db::lists::AuthorizedList,
+) -> Result<(ListWithPermission, Vec<ListItem>), ApiError> {
     let list_items = authorized.items.into_iter().map(ListItem::from).collect();
     let list = ListWithPermission {
         list: List::try_from(authorized.list)?,
         permission: authorized.permission,
         owner_name: Some(authorized.owner_name),
     };
-    Ok(Json((list, list_items)))
+    Ok((list, list_items))
 }
 
 #[derive(Default, Deserialize)]
-pub(crate) struct ListViewer {
+pub(crate) struct ExpectedViewer {
     viewer: Option<i64>,
+}
+
+impl ExpectedViewer {
+    fn check(&self, user_id: i64) -> Result<(), ApiError> {
+        if self.viewer.is_some_and(|expected| expected != user_id) {
+            return Err(ApiError::BadRequest(
+                "signed-in account changed; reload to continue",
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) async fn get_list_with_listings(
@@ -2135,16 +2244,9 @@ pub(crate) async fn get_list_with_listings(
     State(world_cache): State<Arc<WorldCache>>,
     Path(id): Path<i32>,
     user: AuthDiscordUser,
-    Query(viewer): Query<ListViewer>,
+    Query(viewer): Query<ExpectedViewer>,
 ) -> Result<Json<(ListWithPermission, Vec<(ListItem, Vec<ActiveListing>)>)>, ApiError> {
-    if viewer
-        .viewer
-        .is_some_and(|expected| expected != user.id as i64)
-    {
-        return Err(ApiError::BadRequest(
-            "signed-in account changed; reload to continue",
-        ));
-    }
+    viewer.check(user.id as i64)?;
     let ((list, owner_name), list_items) = futures::future::try_join(
         db.get_list(id, user.id as i64),
         db.get_list_items(id, user.id as i64),
@@ -2212,25 +2314,39 @@ pub(crate) async fn delete_list(
         { crate::web::list_permission::OWNER },
     >,
 ) -> Result<Json<()>, ApiError> {
-    let (list, _) = db.get_list(perm.list_id, perm.user_id).await?;
-    db.delete_list(perm.list_id, perm.user_id).await?;
+    remove_owned_list(&db, &senders, perm.list_id, perm.user_id, |_, _| true).await?;
+    Ok(Json(()))
+}
+
+pub(crate) async fn remove_owned_list(
+    db: &UltrosDb,
+    senders: &EventSenders,
+    id: i32,
+    user: i64,
+    current: impl FnOnce(&ultros_db::entity::list::Model, Option<&[u8]>) -> bool,
+) -> Result<bool, ApiError> {
+    let Some(list) = db.delete_list_if(id, user, current).await? else {
+        return Ok(false);
+    };
     send_list_event(
-        &senders,
+        senders,
         EventType::removed(ListEventData::List(List::try_from(list)?)),
     );
     let _ = senders.list_docs.send(EventType::Update(Arc::new(
-        crate::event::ListDocEvent::remote_wake(perm.list_id),
+        crate::event::ListDocEvent::remote_wake(id),
     )));
-    db.notify_list_deleted(perm.list_id).await;
-    Ok(Json(()))
+    db.notify_list_deleted(id).await;
+    Ok(true)
 }
 
 pub(crate) async fn create_list(
     State(db): State<UltrosDb>,
     State(senders): State<EventSenders>,
     user: AuthDiscordUser,
+    Query(viewer): Query<ExpectedViewer>,
     Json(list): Json<CreateList>,
 ) -> Result<Json<()>, ApiError> {
+    viewer.check(user.id as i64)?;
     let list = db
         .create_list_for_existing_user(user.id, list.name, Some(list.wdr_filter.into()))
         .await?
@@ -2386,8 +2502,10 @@ pub(crate) async fn post_item_to_list(
     perm: crate::web::list_permission::RequireListPermission<
         { crate::web::list_permission::WRITE },
     >,
+    Query(viewer): Query<ExpectedViewer>,
     Json(item): Json<ListItem>,
 ) -> Result<Json<()>, ApiError> {
+    viewer.check(user.id as i64)?;
     let actor = user.actor(Origin::Rest);
     let key = RowKey::new(item.item_id, item.hq);
     let need = item.quantity.unwrap_or(1) as i64;
@@ -2409,8 +2527,10 @@ pub(crate) async fn post_items_to_list(
     State(list_sync): State<ListSync>,
     Path(id): Path<i32>,
     user: AuthDiscordUser,
+    Query(viewer): Query<ExpectedViewer>,
     Json(items): Json<Vec<ListItem>>,
 ) -> Result<Json<()>, ApiError> {
+    viewer.check(user.id as i64)?;
     let actor = user.actor(Origin::Rest);
     list_sync
         .edit_as_server(id, &actor, move |doc| {
@@ -2494,20 +2614,114 @@ pub(crate) async fn post_targets_to_list(
     Ok(Json(()))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ListEditQuery {
+    viewer: Option<i64>,
+    expected_acquired: Option<i32>,
+    expected_row: Option<String>,
+    /// Offline counts cannot move between a shopping list and a project.
+    #[serde(default)]
+    shopping_only: bool,
+    #[serde(default)]
+    project_only: bool,
+}
+
 pub(crate) async fn edit_list_item(
     State(db): State<UltrosDb>,
     State(list_sync): State<ListSync>,
     user: AuthDiscordUser,
-    Json(item): Json<ListItem>,
+    Query(query): Query<ListEditQuery>,
+    Json(mut item): Json<ListItem>,
 ) -> Result<Json<()>, ApiError> {
-    let before = db.get_list_item(item.id, user.id as i64).await?;
+    ExpectedViewer {
+        viewer: query.viewer,
+    }
+    .check(user.id as i64)?;
+    if (query.shopping_only || query.project_only)
+        && (query.expected_acquired.is_none()
+            || query.viewer.is_none()
+            || (query.project_only && query.shopping_only))
+    {
+        return Err(ApiError::BadRequest(
+            "a progress update needs the original account and count",
+        ));
+    }
+    let (before, project_version) = if query.project_only {
+        // The projected quantity includes derived demand, which can change
+        // without changing this document row at all. Read the quantity and
+        // version together, then recheck that version inside the edit.
+        let (before, version) = db
+            .project_purchase_row(user.id as i64, item.list_id, item.id)
+            .await?;
+        (before, Some(version))
+    } else {
+        (db.get_list_item(item.id, user.id as i64).await?, None)
+    };
     let actor = user.actor(Origin::Rest);
     let list_id = before.list_id;
-    list_sync
+    let original = query
+        .expected_row
+        .as_ref()
+        .map(|_| ListItem::from(before.clone()));
+    if let Some(previous) = &original
+        && (query.viewer.is_none()
+            || query.expected_acquired.is_some()
+            || query.expected_row.as_ref() != Some(&list_row::version(previous))
+            || !list_row::valid_edit(previous, &item))
+    {
+        return Err(ApiError::BadRequest("list changed or invalid fields"));
+    }
+    if let Some(expected) = query.expected_acquired {
+        // A quick progress edit must never overwrite quantity, quality, or a
+        // price alert from a newer revision of a shared shopping list.
+        if before.list_id != item.list_id
+            || before.item_id != item.item_id
+            || before.hq != item.hq
+            || before.quantity.unwrap_or(1) != item.quantity.unwrap_or(1)
+            || before.acquired.unwrap_or(0) != expected
+            || !item
+                .acquired
+                .is_some_and(|qty| (0..=before.quantity.unwrap_or(1)).contains(&qty))
+        {
+            return Err(ApiError::BadRequest(
+                "list changed; reload before saving progress",
+            ));
+        }
+        item.quantity = before.quantity;
+        item.target_price = before.target_price;
+    }
+    let (changed, _) = list_sync
         .edit_as_server(list_id, &actor, move |doc| {
-            apply_list_item_edit(doc, &before, &item)
+            if let Some(previous) = &original
+                && !list_row::unchanged(doc, previous, item.hq)
+            {
+                return Ok(false);
+            }
+            if let Some(expected) = query.expected_acquired {
+                let key = RowKey::new(before.item_id, before.hq);
+                let row = doc.row(&key);
+                let shopping = doc.targets().is_empty();
+                if query.shopping_only && !shopping
+                    || project_version.as_ref().is_some_and(|version| {
+                        shopping
+                            || !ultros_list_doc::document::versions_equal(&doc.version(), version)
+                    })
+                    || row.as_ref().map_or(0, |r| r.acquired) != i64::from(expected)
+                    || (shopping
+                        && row.is_none_or(|r| r.need != i64::from(before.quantity.unwrap_or(1))))
+                {
+                    return Ok(false);
+                }
+            }
+            apply_list_item_edit(doc, &before, &item)?;
+            Ok(true)
         })
         .await?;
+    if !changed {
+        return Err(ApiError::BadRequest(
+            "list changed; reload before saving progress",
+        ));
+    }
     Ok(Json(()))
 }
 
@@ -2516,13 +2730,33 @@ pub(crate) async fn delete_list_item(
     State(list_sync): State<ListSync>,
     Path(id): Path<i32>,
     user: AuthDiscordUser,
+    Query(query): Query<ListEditQuery>,
 ) -> Result<Json<()>, ApiError> {
+    ExpectedViewer {
+        viewer: query.viewer,
+    }
+    .check(user.id as i64)?;
     let item = db.get_list_item(id, user.id as i64).await?;
+    let item = ListItem::from(item);
+    if let Some(version) = &query.expected_row
+        && (query.viewer.is_none() || version != &list_row::version(&item))
+    {
+        return Err(ApiError::BadRequest("list changed; reload before removing"));
+    }
     let actor = user.actor(Origin::Rest);
     let key = RowKey::new(item.item_id, item.hq);
-    list_sync
-        .edit_as_server(item.list_id, &actor, move |doc| doc.remove_row(&key))
+    let (removed, _) = list_sync
+        .edit_as_server(item.list_id, &actor, move |doc| {
+            if query.expected_row.is_some() && !list_row::unchanged(doc, &item, item.hq) {
+                return Ok(false);
+            }
+            doc.remove_row(&key)?;
+            Ok(true)
+        })
         .await?;
+    if !removed {
+        return Err(ApiError::BadRequest("list changed; reload before removing"));
+    }
     Ok(Json(()))
 }
 
@@ -2700,7 +2934,15 @@ async fn character_search(
     Path(name): Path<String>,
     State(cache): State<Arc<WorldCache>>,
 ) -> Result<Json<Vec<FfxivCharacter>>, ApiError> {
-    let builder = lodestone::search::SearchBuilder::new().character(&name);
+    search_lodestone_characters(&name, &cache).await.map(Json)
+}
+
+/// Shared by authenticated profile searches in both renderers.
+pub(crate) async fn search_lodestone_characters(
+    name: &str,
+    cache: &WorldCache,
+) -> Result<Vec<FfxivCharacter>, ApiError> {
+    let builder = lodestone::search::SearchBuilder::new().character(name);
     // if let Some(world) = query.world {
     //     let world = cache.lookup_selector(&AnySelector::World(world))?;
     //     let world_name = world.get_name();
@@ -2727,7 +2969,7 @@ async fn character_search(
             })
         })
         .collect::<Vec<_>>();
-    Ok(Json(characters))
+    Ok(characters)
 }
 
 /// Claims a character for the logged-in user.
@@ -3960,13 +4202,8 @@ async fn reorder_retainer(
     State(db): State<UltrosDb>,
     Json(data): Json<Vec<OwnedRetainer>>,
 ) -> Result<Json<()>, ApiError> {
-    for retainer in data {
-        db.update_owned_retainer(user.id as i64, retainer.id, |mut existing_retainer| {
-            existing_retainer.weight = ActiveValue::Set(retainer.weight);
-            existing_retainer
-        })
-        .await?;
-    }
+    let order = data.iter().map(|r| (r.id, r.weight)).collect::<Vec<_>>();
+    db.set_retainer_order(user.id as i64, &order).await?;
     Ok(Json(()))
 }
 
@@ -3991,7 +4228,7 @@ async fn assign_retainer_character(
     Ok(Json(()))
 }
 
-async fn delete_user(
+pub(crate) async fn delete_user(
     user: AuthDiscordUser,
     State(cache): State<AuthUserCache>,
     State(config): State<oauth::DiscordAuthConfig>,
@@ -4376,11 +4613,16 @@ fn api_router() -> Router<WebState> {
         .route("/api/v1/user/retainer", get(user_retainers))
         .route("/api/v2/user/retainer", get(user_retainers_v2))
         .route(
+            "/api/v2/user/retainer/undercuts",
+            get(retainer_prices::undercuts),
+        )
+        .route(
             "/api/v2/user/retainer/listings",
             get(user_retainer_listings_v2),
         )
         .route("/api/v1/user/retainer/in-game", get(user_game_retainers))
         .route("/api/v1/user/gil/overview", get(user_gil_overview))
+        .route("/api/v1/user/gil/available", get(user_gil_available))
         .route("/api/v1/user/gil/dashboard", get(user_gil_dashboard))
         .route(
             "/api/v1/user/gil/characters/{id}/consent",
@@ -4452,6 +4694,107 @@ pub(crate) async fn start_web(
     );
     let app = api
         .route("/healthz", get(web_healthz))
+        .route(
+            "/market-beta/sales/{market}",
+            get(crate::topcoat::live_sales),
+        )
+        .route(
+            "/market-beta/preferences",
+            axum::routing::post(crate::topcoat::save_preferences),
+        )
+        .route(
+            "/market-beta/alerts",
+            axum::routing::post(crate::topcoat::edit_alerts),
+        )
+        .route(
+            "/market-beta/alerts/{viewer}/badge",
+            get(crate::topcoat::alert_badge),
+        )
+        .route(
+            "/market-beta/alerts/{viewer}/adopt",
+            axum::routing::post(crate::topcoat::adopt_alert),
+        )
+        .route(
+            "/market-beta/alerts/{viewer}/push",
+            axum::routing::post(crate::topcoat::subscribe_push),
+        )
+        .route(
+            "/market-beta/access",
+            axum::routing::post(crate::topcoat::edit_access),
+        )
+        .route(
+            "/market-beta/profile",
+            axum::routing::post(crate::topcoat::save_profile),
+        )
+        .route(
+            "/market-beta/retainers",
+            axum::routing::post(crate::topcoat::edit_retainers),
+        )
+        .route(
+            "/market-beta/list/matches",
+            axum::routing::post(crate::topcoat::import_matches)
+                .layer(axum::extract::DefaultBodyLimit::max(65536)),
+        )
+        .route(
+            "/market-beta/list/versions",
+            axum::routing::post(crate::topcoat::live_list::versions)
+                .layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/market-beta/list/{id}/manage",
+            axum::routing::post(crate::topcoat::manage_list)
+                .layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
+        .route(
+            "/market-beta/list/{id}/project",
+            axum::routing::post(crate::topcoat::edit_project)
+                .layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/market-beta/recipe/{id}/quote",
+            axum::routing::post(crate::topcoat::plan_update)
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/market-beta/recipe/{id}/adjust",
+            axum::routing::post(crate::topcoat::plan_adjust),
+        )
+        .route(
+            "/market-beta/gear/{job}/{level}/save",
+            axum::routing::post(crate::topcoat::save_set),
+        )
+        .route(
+            "/market-beta/recipe/{id}/save",
+            axum::routing::post(crate::topcoat::plan_save),
+        )
+        .route(
+            "/market-beta/inventory/{kind}",
+            axum::routing::post(crate::topcoat::inventory_quote)
+                .layer::<_, std::convert::Infallible>(axum::Extension(ssr_api.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/market-beta/device-recipes",
+            axum::routing::post(crate::topcoat::device_recipes)
+                .layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/market-beta/device-stacks",
+            axum::routing::post(crate::topcoat::device_stacks)
+                .layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/market-beta/device-items",
+            axum::routing::post(crate::topcoat::device_items),
+        )
+        .route(
+            "/market-beta/retainers/{tab}/report",
+            get(crate::topcoat::retainer_report),
+        )
+        .route(
+            "/market-beta/{tool}/export.csv",
+            get(crate::topcoat::download),
+        )
         .route("/alerts/websocket", get(connect_websocket))
         .route(
             "/item/refresh/{worldid}/{itemid}",
@@ -4460,6 +4803,14 @@ pub(crate) async fn start_web(
         .route("/retainers/add/{id}", get(add_retainer))
         .route("/retainers/remove/{id}", get(remove_owned_retainer))
         .route("/static/{*path}", get(static_path))
+        .route(
+            "/static/workspace-icons.svg",
+            get(static_files::workspace_icons),
+        )
+        .route(
+            "/static/item-names/{version}/en/{block}",
+            get(static_files::item_names),
+        )
         .route("/static/itemicon/fallback", get(fallback_item_icon))
         .route("/static/itemicon/{path}", get(get_item_icon))
         .route("/static/map/{file}", get(get_map))

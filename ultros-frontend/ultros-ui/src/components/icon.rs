@@ -1,6 +1,12 @@
 use leptos::prelude::*;
 use leptos::svg;
 
+/// A server-only document can reference frequently repeated artwork from a
+/// same-origin sprite. Hydrated documents always keep their inline SVG tree.
+#[cfg(feature = "ssr")]
+#[derive(Clone, Copy)]
+pub struct IconSprite(pub fn(icondata_core::Icon) -> Option<&'static str>);
+
 #[component]
 pub fn Icon(
     /// The icon to render.
@@ -11,15 +17,21 @@ pub fn Icon(
     #[prop(into, optional)] height: MaybeProp<String>,
     #[prop(into, optional)] aria_hidden: MaybeProp<bool>,
 ) -> impl IntoView {
+    #[cfg(feature = "ssr")]
+    let sprite = use_context::<IconSprite>();
     move || {
         let icon = icon.get();
 
         // Wrap the icon data in a <g> to ensure InertElement always gets a single top
         // level element.
-        let mut data = String::with_capacity(icon.data.len() + 7);
-        data.push_str("<g>");
-        data.push_str(icon.data);
-        data.push_str("</g>");
+        #[cfg(feature = "ssr")]
+        let reference = sprite.and_then(|sheet| (sheet.0)(icon));
+        #[cfg(not(feature = "ssr"))]
+        let reference: Option<&str> = None;
+        let data = match reference {
+            Some(href) => format!(r#"<use href="{href}"></use>"#),
+            None => format!("<g>{}</g>", icon.data),
+        };
 
         svg::svg()
             .style(match (style.get(), icon.style) {

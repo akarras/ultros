@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Check craft costs even when nothing sold",
+  "blurb": "Recipe Analyzer keeps recipes with no sales in your chosen window below the priced results. You can still check material costs. Set a minimum profit or return to see only priced recipes.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

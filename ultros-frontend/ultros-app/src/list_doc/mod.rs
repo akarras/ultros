@@ -13,7 +13,7 @@
 //! now errors again.
 #![cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 
-pub mod adapter;
+pub use ultros_list_doc::editor as adapter;
 pub mod craft_project;
 pub mod handle;
 pub mod recovery_ui;

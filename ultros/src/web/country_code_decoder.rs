@@ -71,6 +71,12 @@ impl<S: Sized + Send + Sync> OptionalFromRequestParts<S> for Region {
 }
 
 impl Region {
+    pub(crate) fn from_headers(headers: &axum::http::HeaderMap) -> Option<Self> {
+        CloudflareCountryCode::decode(&mut headers.get_all(&CFCOUNTRY_CODE).iter())
+            .ok()
+            .map(|c| c.0.into())
+    }
+
     fn as_str(&self) -> &'static str {
         match self {
             Region::Japan => "Japan",

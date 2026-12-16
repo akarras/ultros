@@ -5,10 +5,14 @@
 
 pub mod analysis;
 pub mod bulk_basket;
+pub mod flip;
 pub mod formula;
 pub mod list_estimate;
+pub mod list_routes;
 pub mod list_travel;
 pub mod math;
+#[cfg(feature = "project")]
+pub mod project;
 pub mod recipe_planner;
 pub mod verdict;
 

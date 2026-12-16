@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Keep shopping progress through disconnects",
+  "blurb": "Save counts on an open shopping list while offline. When you reconnect, choose which count to keep if another shopper changed the same row.",
+  "link": "/list",
+  "labs": true
+}

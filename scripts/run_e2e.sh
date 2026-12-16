@@ -112,6 +112,9 @@ else
     if [ "${SKIP_BUILD:-0}" != "1" ]; then
         log "cargo leptos build (set SKIP_BUILD=1 to skip)"
         cargo leptos build ${profile_args[@]+"${profile_args[@]}"} ${bin_feature_args[@]+"${bin_feature_args[@]}"}
+        if [ "${E2E_TOPCOAT:-0}" = "1" ]; then
+            bash scripts/build_device_lists.sh
+        fi
     fi
 
     set -m
@@ -155,6 +158,14 @@ if [ ! -d integration/node_modules ]; then
     (cd integration && npm ci)
 fi
 
+# The Topcoat suite checks the absence of the hydration event and startup
+# archive on migrated routes. The normal suite still requires hydration.
+if [ "${E2E_TOPCOAT:-0}" = "1" ]; then
+    log "running the Topcoat route, payload and interaction suite against $BASE_URL"
+    ( cd integration && BASE_URL="$BASE_URL" npm run test:topcoat )
+    exit $?
+fi
+
 case "$DEVICE" in
     desktop) test_script="test:desktop" ;;
     mobile)  test_script="test:mobile" ;;
@@ -175,6 +186,9 @@ fi
 
 log "running projected game-data startup and deferred detail E2E"
 ( cd integration && BASE_URL="$BASE_URL" npm run test:game-data-startup ) || test_exit=$?
+
+log "checking ad preferences changed while classic is loading"
+( cd integration && BASE_URL="$BASE_URL" npm run test:ad-preference-hydration ) || test_exit=$?
 
 log "running NPC map-preview geometry and keyboard E2E"
 ( cd integration && BASE_URL="$BASE_URL" npm run test:npc-map-preview ) || test_exit=$?

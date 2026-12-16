@@ -36,19 +36,11 @@ pub fn AppShell(children: Children) -> impl IntoView {
             let _ = window().location().reload();
         }
     });
-    let allow_ads = move || {
-        if plugin_page() {
-            return false;
-        }
-        #[cfg(feature = "hydrate")]
-        {
-            !ultros_frontend_core::plugin_browser::document_ready()
-        }
-        #[cfg(not(feature = "hydrate"))]
-        {
-            true
-        }
-    };
+    #[cfg(feature = "hydrate")]
+    let allow_ads =
+        move || !plugin_page() && !ultros_frontend_core::plugin_browser::document_ready();
+    #[cfg(not(feature = "hydrate"))]
+    let allow_ads = move || !plugin_page();
 
     // A new page gets a focus destination after dialogs have closed. Query-only
     // filter changes keep the user's current control focused.
@@ -63,7 +55,15 @@ pub fn AppShell(children: Children) -> impl IntoView {
                     .get_element_by_id("main-content")
                     .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
                 {
-                    let _ = main.focus();
+                    // The next page can be interactive before this frame.
+                    // Keep focus if the player has already reached a control
+                    // in it, so Enter still acts on their search or draft.
+                    if !document()
+                        .active_element()
+                        .is_some_and(|focused| main.contains(Some(&focused)))
+                    {
+                        let _ = main.focus();
+                    }
                 }
             });
         }
@@ -83,6 +83,20 @@ pub fn AppShell(children: Children) -> impl IntoView {
 
     let drawer_open = nav.drawer_open;
     let collapsed = nav.collapsed;
+    let workspace = crate::workspace::frame();
+    let bar = workspace.as_ref().map(|frame| {
+        let html = frame.toolbar.clone();
+        view! { <div id="ultros-workspace" inner_html=html></div> }
+    });
+    let body = match workspace {
+        Some(crate::workspace::Frame {
+            page: Some(page), ..
+        }) => crate::workspace::server_page(page).into_any(),
+        Some(frame) if frame.static_document => {
+            view! { <div id="tc-page">{children()}</div> }.into_any()
+        }
+        _ => children().into_any(),
+    };
 
     let shell_classes = move || {
         let mut classes = String::from("app-shell");
@@ -112,7 +126,8 @@ pub fn AppShell(children: Children) -> impl IntoView {
             </Show>
 
             <main node_ref=main id="main-content" tabindex="-1" class="app-shell-content" role="main">
-                {children()}
+                {bar}
+                {body}
             </main>
 
             <MobileBar />

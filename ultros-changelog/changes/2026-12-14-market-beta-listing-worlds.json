@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Skip worlds on a shopping trip",
+  "blurb": "On regional or data center item pages in the market beta, hide the worlds you can’t visit. Listing prices, market depth and whole-stack plans update together.",
+  "link": "/item/North-America/5057?view=worlds",
+  "labs": true
+}

@@ -202,7 +202,75 @@ async function stageGuestOffline({ js, wasm, css, lang, paths, key }) {
   }
 }
 
+// A separate generation for the standalone list editor. Only the following
+// public build files may be staged. No list data, app responses, personal
+// themes, search results or prices enter this cache.
+const DEVICE_FILES=['editor.js','device-view.js','device-crafting.js','device_lists.js','device_lists_bg.wasm','guest-list-store.mjs','workspace.css'];
+const DEVICE_ACTIVE='/__ultros_device_editor__';
+const DEVICE_PREFIX='ultros-device-editor-v1-';
+const DEVICE_DIR=/^\/pkg\/[a-f0-9]{7,64}\/device\/$/;
+const DEVICE_LOCK='ultros-device-editor';
+async function activeEditor(){
+  const ref=await (await caches.open(GUEST_META)).match(DEVICE_ACTIVE);
+  if(!ref)return;
+  const value=await ref.json().catch(()=>null);
+  if(!value)return;
+  const {generation,path}=value;
+  if(typeof path!=='string' || !DEVICE_DIR.test(path) || typeof generation!=='string' || !generation.startsWith(DEVICE_PREFIX))return;
+  return {generation,path,cache:await caches.open(generation)};
+}
+async function stageEditor(path){
+  if(!self.navigator?.locks || typeof path!=='string' || !DEVICE_DIR.test(path))throw new Error('Invalid editor build');
+  return self.navigator.locks.request(DEVICE_LOCK,async()=>{
+    const active=await activeEditor();
+    // Reap abandoned staging attempts before allocating more space.
+    for(const name of await caches.keys()){
+      if(name.startsWith(DEVICE_PREFIX) && name!==active?.generation)await caches.delete(name);
+    }
+    if(active?.path===path && (await Promise.all(DEVICE_FILES.map(file=>active.cache.match(path+file)))).every(Boolean))return;
+    const generation=DEVICE_PREFIX+self.crypto.randomUUID();
+    const cache=await caches.open(generation);
+    try{
+      for(const name of DEVICE_FILES){
+        const response=await fetch(path+name,{credentials:'omit',redirect:'error'});
+        const expected=name.endsWith('.wasm')?'application/wasm':name.endsWith('.css')?'text/css':'javascript';
+        if(!response.ok || !response.headers.get('content-type')?.includes(expected))throw new Error('Missing editor asset');
+        await cache.put(path+name,response);
+      }
+      await (await caches.open(GUEST_META)).put(DEVICE_ACTIVE,new Response(JSON.stringify({generation,path})));
+    }catch(error){await caches.delete(generation);throw error;}
+    // A cleanup error cannot invalidate a successful publish.
+    await caches.keys().then(names=>Promise.all(names.filter(name=>name.startsWith(DEVICE_PREFIX) &&
+      name!==generation).map(name=>caches.delete(name)))).catch(()=>{});
+  });
+}
+async function cachedEditor(request){
+  const read=async()=>{
+    const active=await activeEditor();
+    if(!active)return;
+    const {cache,path}=active;
+    if(request)return cache.match(request);
+    if(!(await Promise.all(DEVICE_FILES.map(file=>cache.match(path+file)))).every(Boolean))return;
+    const html=`<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Device lists · Ultros</title><link rel="stylesheet" href="${path}workspace.css">
+      <script type="module" src="${path}editor.js"></script></head>
+      <body class="app-shell tc-offline"><main id="ultros-workspace"><div id="tc-page">
+      <section id="tc-device" data-offline-editor><h1>Device list</h1><p role="status">Opening local storage…</p></section>
+      </div></main></body></html>`;
+    return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}});
+  };
+  return self.navigator?.locks ? self.navigator.locks.request(DEVICE_LOCK,{mode:'shared'},read) : read();
+}
+
 self.addEventListener('message', event => {
+  if(event.data?.type==='ULTROS_PREPARE_DEVICE_EDITOR'){
+    event.waitUntil(stageEditor(event.data.path).then(async()=>{
+      await self.skipWaiting();
+      event.ports?.[0]?.postMessage({ready:true});
+    },()=>event.ports?.[0]?.postMessage({ready:false})));
+    return;
+  }
   if (event.data?.type !== 'ULTROS_PREPARE_GUEST_OFFLINE') return;
   event.waitUntil(prepareGuestOffline(event.data).then(
     async () => {
@@ -223,14 +291,18 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode === 'navigate' && guestNavigation(url.pathname)) {
     event.respondWith(fetch(request).catch(async () => {
-      const cached = await cachedGuestResource(GUEST_SHELL);
+      const preferDevice = url.searchParams.get('full')!=='1' &&
+        /^\/list\/device\/device(?::|%3a)[a-f0-9-]+\/?$/i.test(url.pathname);
+      const cached = (preferDevice && await cachedEditor()) || await cachedGuestResource(GUEST_SHELL) ||
+        (url.searchParams.get('full')!=='1' && await cachedEditor());
       return cached || Response.error();
     }));
   } else if (publicGuestAsset(url.href)) {
     // Public files still use the network online so a deployment is not pinned
     // to an old build. Only explicitly prepared assets are fallback candidates.
     event.respondWith(fetch(request).catch(async () => {
-      const cached = await cachedGuestResource(request);
+      const cached = (url.pathname.includes('/device/') && await cachedEditor(request)) ||
+        await cachedGuestResource(request);
       return cached || Response.error();
     }));
   }

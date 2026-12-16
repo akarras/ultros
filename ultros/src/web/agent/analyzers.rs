@@ -4,6 +4,7 @@
 //! 1. The remote MCP server (`/mcp`)
 //! 2. `Accept: text/markdown` / `?format=md` content negotiation on web routes
 
+use super::table::TableRequest;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -23,10 +24,7 @@ use ultros_crafting::cost::{
 use ultros_db::world_data::world_cache::AnySelector as DbAnySelector;
 use ultros_game_sources::{ScripType, scrip_turn_ins, venture_rewards};
 use universalis::ItemId as UnivItemId;
-use xiv_gen::{
-    ClassJobCategoryId, ItemId, LeveId, LeveRewardItemGroupId, LeveRewardItemId, Recipe,
-    RecipeLevelTableId,
-};
+use xiv_gen::{ClassJobCategoryId, ItemId, LeveId, Recipe, RecipeLevelTableId};
 
 use crate::analyzer_service::AnalyzerError;
 use crate::web::api::query::optional_flag;
@@ -47,6 +45,157 @@ const SUSPICIOUS_PRICE_MULTIPLE: i64 = 5;
 
 fn clamp_limit(limit: Option<usize>) -> usize {
     limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
+}
+
+/// Only the dedicated browser download can request a complete ranking.
+/// Query parameters on the public API always go through the normal limit.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ResultWindow {
+    Api,
+    Page(usize),
+    Reveal(i32),
+    Export,
+}
+
+impl ResultWindow {
+    /// Preserve the public API's precision. Tables and downloads still
+    /// need the original number for predicates, ties and final formatting.
+    fn round_for_api(self, value: f32, scale: f32) -> f32 {
+        if matches!(self, Self::Api) {
+            (value * scale).round() / scale
+        } else {
+            value
+        }
+    }
+
+    pub(crate) fn bounds(self, requested: Option<usize>) -> (usize, usize) {
+        match self {
+            Self::Api | Self::Reveal(_) => (0, clamp_limit(requested)),
+            Self::Page(offset) => (offset, clamp_limit(requested)),
+            Self::Export => (0, usize::MAX),
+        }
+    }
+}
+
+/// Position is a zero-based index in the filtered ranking, never a row ID.
+pub(crate) struct LocatedRows<T> {
+    pub response: AgentEnvelope<Vec<T>>,
+    pub position: Option<usize>,
+}
+
+/// Browser controls sit outside the deserialized API queries. Apply these
+/// to candidates before selecting a page, including for full exports.
+#[derive(Default)]
+pub(crate) struct TableFilter {
+    pub category: Option<i32>,
+    pub model: PriceModel,
+    /// A scrip row only needs its ingredient reference for market columns.
+    pub market_columns: bool,
+    pub terms: Vec<String>,
+    pub reverse: bool,
+    pub max_cost: Option<i64>,
+    pub min_velocity: Option<f32>,
+    pub quality: Option<bool>,
+    pub flip_rank: String,
+    pub show_suspicious: bool,
+    pub skip_tax: bool,
+    pub venture_job: String,
+}
+
+/// Browser-only price choices. Public queries retain the existing exact
+/// NQ listing and tax behavior and never request an additional sales window.
+#[derive(Default)]
+pub(crate) struct PriceModel {
+    pub revenue_market: Option<DbAnySelector>,
+    pub purchase_partners: Vec<DbAnySelector>,
+    pub revenue: ultros_calc::formula::PriceSignal,
+    pub cost: ultros_calc::formula::PriceSignal,
+    pub cost_stats: Option<std::sync::Arc<ultros_calc::pricing::StatsIndex>>,
+    pub compare: TurnIn,
+    pub need_craft: bool,
+    pub need_sample: bool,
+    pub partial: bool,
+    pub stats: Option<std::sync::Arc<ultros_calc::pricing::StatsIndex>>,
+    pub outliers: bool,
+    pub cheaper_quality: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TurnIn {
+    #[default]
+    Best,
+    Market,
+    Craft,
+}
+
+impl PriceModel {
+    fn label(&self, fallback: bool, hq: bool) -> &'static str {
+        use ultros_calc::formula::PriceSignal::*;
+        if fallback {
+            return "Listing fallback";
+        }
+        match self.revenue {
+            ListingMin if hq => "Lowest HQ listing",
+            ListingMin => "nq_listing",
+            SaleAvg => "Mean sale",
+            SaleMedian => "Median sale",
+            SaleMin => "Lowest sale",
+        }
+    }
+}
+
+impl TableFilter {
+    pub(crate) fn matches_name(&self, name: &str) -> bool {
+        if self.terms.is_empty() {
+            return true;
+        }
+        let name = name.to_lowercase();
+        self.terms.iter().all(|word| name.contains(word))
+    }
+
+    pub(crate) fn matches_velocity(&self, daily: f32) -> bool {
+        self.min_velocity.is_none_or(|min| daily >= min)
+    }
+
+    pub(crate) fn matches_cost(&self, cost: i64) -> bool {
+        self.max_cost.is_none_or(|max| cost <= max)
+    }
+
+    pub(crate) fn direction(&self, order: std::cmp::Ordering) -> std::cmp::Ordering {
+        if self.reverse { order.reverse() } else { order }
+    }
+}
+
+/// Rank a window of the complete filtered set without sorting the unrequested
+/// pages. The comparator must break ties by stable IDs, since different
+/// requests may build the same candidates in different hash iteration orders.
+pub(crate) fn ranked_page<T>(
+    mut rows: Vec<T>,
+    offset: usize,
+    limit: usize,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+) -> (Vec<T>, usize) {
+    let total = rows.len();
+    if offset >= total || limit == 0 {
+        return (Vec::new(), total);
+    }
+    if offset == 0 && total <= limit {
+        rows.sort_unstable_by(compare);
+        return (rows, total);
+    }
+    let remaining = if offset == 0 {
+        rows.as_mut_slice()
+    } else {
+        rows.select_nth_unstable_by(offset - 1, &compare).2
+    };
+    if remaining.len() > limit {
+        remaining.select_nth_unstable_by(limit, &compare);
+    }
+    // Do not retain the backing allocation for a whole market in the result.
+    let mut page = Vec::with_capacity(limit.min(total - offset));
+    page.extend(rows.into_iter().skip(offset).take(limit));
+    page.sort_unstable_by(compare);
+    (page, total)
 }
 
 /// Net sale proceeds after 5% market-board tax, using `ultros_calc`'s shared rule for `i32`.
@@ -77,66 +226,6 @@ pub(crate) fn whole_batch_craft_cost(total_qty: u32, yield_amount: i32, batch_co
     let yield_per_craft = yield_amount.max(1) as i64;
     let batches = (total_qty as i64 + yield_per_craft - 1) / yield_per_craft;
     batches.saturating_mul(batch_cost as i64)
-}
-
-/// Expected market gil value of a guildleve's `LeveRewardItem` groups (mirrors the frontend
-/// `leve_analyzer.rs` calculation so API profit matches the linked Leve Analyzer page).
-fn leve_expected_item_reward_value(
-    reward_item_id: i32,
-    prices: &CheapestListingsMap,
-    data: &xiv_gen::Data,
-) -> i32 {
-    let Some(entry) = data
-        .leve_reward_items
-        .get(&LeveRewardItemId(reward_item_id))
-    else {
-        return 0;
-    };
-    let groups = [
-        (entry.leve_reward_item_group_0, entry.probability_percent_0),
-        (entry.leve_reward_item_group_1, entry.probability_percent_1),
-        (entry.leve_reward_item_group_2, entry.probability_percent_2),
-        (entry.leve_reward_item_group_3, entry.probability_percent_3),
-        (entry.leve_reward_item_group_4, entry.probability_percent_4),
-        (entry.leve_reward_item_group_5, entry.probability_percent_5),
-        (entry.leve_reward_item_group_6, entry.probability_percent_6),
-        (entry.leve_reward_item_group_7, entry.probability_percent_7),
-    ];
-    let mut expected = 0.0_f64;
-    for (group_id, probability) in groups {
-        if group_id == 0 || probability == 0 {
-            continue;
-        }
-        let Some(group) = data
-            .leve_reward_item_groups
-            .get(&LeveRewardItemGroupId(group_id.into()))
-        else {
-            continue;
-        };
-        let group_items = [
-            (group.item_0, group.count_0),
-            (group.item_1, group.count_1),
-            (group.item_2, group.count_2),
-            (group.item_3, group.count_3),
-            (group.item_4, group.count_4),
-            (group.item_5, group.count_5),
-            (group.item_6, group.count_6),
-            (group.item_7, group.count_7),
-            (group.item_8, group.count_8),
-        ];
-        for (item_id, count) in group_items {
-            if item_id == 0 || count == 0 {
-                continue;
-            }
-            let unit_price = prices
-                .find_matching_listings(item_id.into())
-                .lq
-                .map(|l| l.price)
-                .unwrap_or(0);
-            expected += (unit_price as f64) * (count as f64) * (probability as f64 / 100.0);
-        }
-    }
-    expected.round() as i32
 }
 
 /// Resolve a world name to a single world (`world_id`, `world_name`, `datacenter_id`, `region_id`).
@@ -174,7 +263,55 @@ fn buy_scope_selector(world: &ResolvedSingleWorld, scope: &str) -> (DbAnySelecto
     }
 }
 
-async fn snapshot_world_sales_by_item(
+/// Only purchase listings can cross into partner regions. Use strict
+/// improvement and a stable market order so equal offers stay at home.
+fn merge_purchase_board(prices: &mut CheapestListingsMap, other: CheapestListingsMap) {
+    for (key, offer) in other.map {
+        if offer.price <= 0 {
+            continue;
+        }
+        prices
+            .map
+            .entry(key)
+            .and_modify(|found| {
+                if found.price <= 0 || offer.price < found.price {
+                    *found = offer;
+                }
+            })
+            .or_insert(offer);
+    }
+}
+
+/// A workshop only needs the outputs and materials its cost calculator
+/// visits. Use the same selection for the home and partner snapshots.
+pub(crate) async fn purchase_board(
+    state: &WebState,
+    area: &DbAnySelector,
+    items: Option<&[i32]>,
+) -> Result<CheapestListingsMap, WebError> {
+    if let Some(ids) = items {
+        let scope = state.world_cache.lookup_selector(area)?;
+        super::prices_for_items(state, scope.get_name(), ids.to_vec()).await
+    } else {
+        snapshot_cheapest_map(state, area).await
+    }
+}
+
+pub(crate) async fn include_partners(
+    state: &WebState,
+    prices: &mut CheapestListingsMap,
+    partners: &[DbAnySelector],
+    items: Option<&[i32]>,
+) -> Result<(), WebError> {
+    // At most three partner boards. Drop each incoming board as we go,
+    // and never present a partially loaded scan as the best offer.
+    for region in partners {
+        merge_purchase_board(prices, purchase_board(state, region, items).await?);
+    }
+    Ok(())
+}
+
+pub(crate) async fn snapshot_world_sales_by_item(
     state: &WebState,
     world: &str,
 ) -> Result<HashMap<(i32, bool), SaleData>, WebError> {
@@ -205,6 +342,33 @@ fn summarize_item_sales(
     item_id: i32,
     hq: Option<bool>,
 ) -> (SalesStats, Option<i32>) {
+    summarize_sales(sales_map, item_id, hq, true)
+}
+
+/// Recent samples in the classic grids span both qualities.
+pub(crate) fn sample_sales(
+    sales: &HashMap<(i32, bool), SaleData>,
+    item: i32,
+    outliers: bool,
+) -> SalesStats {
+    let rows = [sales.get(&(item, false)), sales.get(&(item, true))];
+    let refs = rows.into_iter().flatten().collect::<Vec<_>>();
+    if refs.is_empty() {
+        return SalesStats {
+            daily_sales: 0.,
+            avg_price: 0,
+            total_sales: 0,
+        };
+    }
+    analyze_sales(&refs, outliers)
+}
+
+fn summarize_sales(
+    sales_map: &HashMap<(i32, bool), SaleData>,
+    item_id: i32,
+    hq: Option<bool>,
+    filter_outliers: bool,
+) -> (SalesStats, Option<i32>) {
     let mut refs: Vec<&SaleData> = Vec::new();
     match hq {
         Some(flag) => {
@@ -231,7 +395,7 @@ fn summarize_item_sales(
             None,
         );
     }
-    let stats = analyze_sales(&refs, true);
+    let stats = analyze_sales(&refs, filter_outliers);
     let mut all_prices: Vec<i32> = refs
         .iter()
         .flat_map(|s| s.sales.iter().map(|r| r.price_per_unit))
@@ -608,6 +772,8 @@ pub(crate) struct PublicFlipsQuery {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct PublicFlipRow {
+    #[serde(skip)]
+    pub(crate) buy_world_id: i32,
     pub(crate) item_id: i32,
     pub(crate) item_name: String,
     pub(crate) category: Option<String>,
@@ -663,6 +829,20 @@ pub(crate) async fn query_flips(
     world_arg: &str,
     q: PublicFlipsQuery,
 ) -> Result<AgentEnvelope<Vec<PublicFlipRow>>, WebError> {
+    query_flips_page(state, world_arg, q, TableRequest::api()).await
+}
+
+pub(crate) async fn query_flips_page(
+    state: &WebState,
+    world_arg: &str,
+    q: PublicFlipsQuery,
+    request: TableRequest<PublicFlipRow>,
+) -> Result<AgentEnvelope<Vec<PublicFlipRow>>, WebError> {
+    let TableRequest {
+        window,
+        filters,
+        grid,
+    } = request;
     let resolved = resolve_single_world(&state.world_helper, world_arg)?;
     let filter_sale = q.filter_sale.as_deref().and_then(|s| {
         ["Day", "Week", "Month"]
@@ -671,7 +851,7 @@ pub(crate) async fn query_flips(
             .map(str::to_owned)
     });
     let show_suspicious = q.show_suspicious.unwrap_or(false);
-    let limit = clamp_limit(q.limit);
+    let (offset, limit) = window.bounds(q.limit);
     let query = BestDealsQuery {
         min_profit: q.min_profit,
         filter_sale,
@@ -679,7 +859,13 @@ pub(crate) async fn query_flips(
         min_velocity: q.min_velocity,
         min_buffer_sales: q.min_buffer_sales,
         max_roi: q.max_roi,
-        limit: Some(limit as u32),
+        // Deep checks cover at most 200 deals. A table can reorder or
+        // narrow that whole verified set, even on its first page.
+        limit: Some(if matches!(window, ResultWindow::Api) {
+            offset.saturating_add(limit).min(200) as u32
+        } else {
+            200
+        }),
     };
     let response = state
         .market_client
@@ -690,15 +876,60 @@ pub(crate) async fn query_flips(
         .get("x-total-count")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<usize>().ok());
-    let all_rows: Vec<ResaleStatsDto> = decode_market_json(response).await?;
+    let mut all_rows: Vec<ResaleStatsDto> = decode_market_json(response).await?;
+    let total = if matches!(window, ResultWindow::Api) {
+        total
+    } else {
+        // Fail closed on a truncated or stale upstream response. Otherwise
+        // a page export could masquerade as a complete download.
+        if total.is_some_and(|n| n.min(200) != all_rows.len()) {
+            return Err(WebError::TemporarilyUnavailable);
+        }
+        all_rows.retain(|r| {
+            filters.matches_name(item_name(r.item_id))
+                && filters.matches_cost(i64::from(r.buy_price))
+                && filters.quality.is_none_or(|hq| r.hq == hq)
+        });
+        all_rows.sort_unstable_by(|a, b| {
+            let order = match filters.flip_rank.as_str() {
+                "cost" => a.buy_price.cmp(&b.buy_price),
+                "price" => b.est_sale_price.cmp(&a.est_sale_price),
+                "roi" => b.return_on_investment.total_cmp(&a.return_on_investment),
+                "sales" => b.buffer_sale_count.cmp(&a.buffer_sale_count),
+                "daily_sales" => {
+                    let missing = a
+                        .velocity_per_day
+                        .is_none()
+                        .cmp(&b.velocity_per_day.is_none());
+                    if !missing.is_eq() {
+                        return missing;
+                    }
+                    b.velocity_per_day
+                        .unwrap_or_default()
+                        .total_cmp(&a.velocity_per_day.unwrap_or_default())
+                }
+                _ => b.profit.cmp(&a.profit),
+            };
+            filters
+                .direction(order)
+                .then(b.profit.cmp(&a.profit))
+                .then(a.item_id.cmp(&b.item_id))
+                .then(a.hq.cmp(&b.hq))
+                .then(a.world_id.cmp(&b.world_id))
+        });
+        Some(all_rows.len())
+    };
     let data = xiv_gen_db::data();
 
+    let (start, len) = grid.projected_window(offset, limit);
     let rows: Vec<PublicFlipRow> = all_rows
         .into_iter()
-        .take(limit)
+        .skip(start)
+        .take(len)
         .map(|r| {
             let item = data.items.get(&ItemId(r.item_id));
             PublicFlipRow {
+                buy_world_id: r.world_id,
                 item_id: r.item_id,
                 item_name: item
                     .map(|i| i.name.clone())
@@ -710,18 +941,19 @@ pub(crate) async fn query_flips(
                 buy_price: r.buy_price,
                 est_sale_price: r.est_sale_price,
                 profit: r.profit,
-                roi_pct: (r.return_on_investment * 10.0).round() / 10.0,
+                roi_pct: window.round_for_api(r.return_on_investment, 10.0),
                 sold_within: r.sold_within,
-                velocity_per_day: r.velocity_per_day.map(|v| (v * 100.0).round() / 100.0),
+                velocity_per_day: r.velocity_per_day.map(|v| window.round_for_api(v, 100.0)),
                 recent_sales_count: r.buffer_sale_count,
                 confidence_band: r.confidence_band,
                 vwap_30d: r.vwap_30d,
-                launder_suspicion: (r.launder_suspicion * 1000.0).round() / 1000.0,
+                launder_suspicion: window.round_for_api(r.launder_suspicion, 1000.0),
                 item_url: item_url(&resolved.world_name, r.item_id),
             }
         })
         .collect();
 
+    let (rows, total) = grid.projected(rows, total, offset, limit);
     let view_url = build_flips_view_url(&resolved.world_name, &q);
     let mut envelope =
         AgentEnvelope::new(view_url, Some(resolved.world_name), rows).with_filters(json!({
@@ -873,7 +1105,7 @@ pub(crate) async fn query_recipes(
     let use_subcrafts = q.use_subcrafts.unwrap_or(false);
     let require_hq = q.require_hq.unwrap_or(false);
     let exclude_shards = q.exclude_shards.unwrap_or(true);
-    let limit = clamp_limit(q.limit);
+    let (offset, limit) = ResultWindow::Api.bounds(q.limit);
     let sort_mode = q
         .sort
         .as_deref()
@@ -1036,27 +1268,25 @@ pub(crate) async fn query_recipes(
             });
         }
 
-        match sort_for_task.as_str() {
-            "roi" => scored.sort_by(|a, b| b.roi_pct.cmp(&a.roi_pct).then(b.profit.cmp(&a.profit))),
-            "profit_per_day" | "ppd" => scored.sort_by(|a, b| {
-                b.profit_per_day
+        let (scored, total) = ranked_page(scored, offset, limit, |a, b| {
+            let order = match sort_for_task.as_str() {
+                "roi" => b.roi_pct.cmp(&a.roi_pct).then(b.profit.cmp(&a.profit)),
+                "profit_per_day" | "ppd" => b
+                    .profit_per_day
                     .cmp(&a.profit_per_day)
-                    .then(b.profit.cmp(&a.profit))
-            }),
-            "daily_sales" => scored.sort_by(|a, b| {
-                b.daily_sales
+                    .then(b.profit.cmp(&a.profit)),
+                "daily_sales" => b
+                    .daily_sales
                     .total_cmp(&a.daily_sales)
-                    .then(b.profit.cmp(&a.profit))
-            }),
-            "cost" => scored.sort_by_key(|a| a.crafting_cost),
-            "price" => scored.sort_by_key(|a| std::cmp::Reverse(a.sell_price)),
-            _ => scored.sort_by(|a, b| b.profit.cmp(&a.profit).then(b.roi_pct.cmp(&a.roi_pct))),
-        }
+                    .then(b.profit.cmp(&a.profit)),
+                "cost" => a.crafting_cost.cmp(&b.crafting_cost),
+                "price" => b.sell_price.cmp(&a.sell_price),
+                _ => b.profit.cmp(&a.profit).then(b.roi_pct.cmp(&a.roi_pct)),
+            };
+            order.then_with(|| a.recipe.key_id.0.cmp(&b.recipe.key_id.0))
+        });
 
-        let total = scored.len();
-        scored.truncate(limit);
-
-        // Build full ingredient breakdowns ONLY for the surviving top `limit` rows.
+        // The API returns full ingredient breakdowns for the surviving rows.
         let rows: Vec<PublicRecipeRow> = scored
             .into_iter()
             .map(|s| {
@@ -1163,6 +1393,10 @@ pub(crate) struct PublicVendorResaleRow {
     pub(crate) price_basis: &'static str,
     pub(crate) vendor_price: i32,
     pub(crate) market_price: i32,
+    #[serde(skip)]
+    pub(crate) listing: Option<i32>,
+    #[serde(skip)]
+    pub(crate) interval_secs: Option<f64>,
     pub(crate) median_sale_price: Option<i32>,
     pub(crate) profit: i32,
     pub(crate) roi_pct: i32,
@@ -1176,10 +1410,24 @@ pub(crate) async fn query_vendor_resale(
     world_arg: &str,
     q: PublicVendorResaleQuery,
 ) -> Result<AgentEnvelope<Vec<PublicVendorResaleRow>>, WebError> {
+    query_vendor_resale_page(state, world_arg, q, TableRequest::api()).await
+}
+
+pub(crate) async fn query_vendor_resale_page(
+    state: &WebState,
+    world_arg: &str,
+    q: PublicVendorResaleQuery,
+    request: TableRequest<PublicVendorResaleRow>,
+) -> Result<AgentEnvelope<Vec<PublicVendorResaleRow>>, WebError> {
+    let TableRequest {
+        window,
+        filters,
+        grid,
+    } = request;
     let resolved = resolve_single_world(&state.world_helper, world_arg)?;
     let include_tax = q.tax.unwrap_or(true);
     let show_suspicious = q.show_suspicious.unwrap_or(false);
-    let limit = clamp_limit(q.limit);
+    let (offset, limit) = window.bounds(q.limit);
     let sort_mode = q
         .sort
         .as_deref()
@@ -1208,35 +1456,77 @@ pub(crate) async fn query_vendor_resale(
         let data = xiv_gen_db::data();
         let mut rows = Vec::new();
         for (&item_id, &vendor_price) in vendor_price_map() {
-            if vendor_price <= 0 {
+            if vendor_price <= 0 || !filters.matches_cost(i64::from(vendor_price)) {
                 continue;
             }
             let Some(item) = data.items.get(&ItemId(item_id)) else {
                 continue;
             };
-            if item.item_search_category == 0 {
-                continue;
-            }
-            // NPC gil shops sell NQ only — never price against an HQ-only listing.
-            let summary = cheapest_map.find_matching_listings(item_id);
-            let Some(market_price) = summary.lq.map(|l| l.price).filter(|&p| p > 0) else {
-                continue;
-            };
-            let (sales_stats, median) = summarize_item_sales(&sales_map, item_id, Some(false));
-            if !show_suspicious
-                && let Some(med) = median
-                && med > 0
-                && sales_stats.total_sales > 0
-                && (market_price as i64) > (med as i64) * SUSPICIOUS_PRICE_MULTIPLE
+            if ultros_app::resale_vendor_price(item) != Some(vendor_price)
+                || filters
+                    .category
+                    .is_some_and(|cat| cat != item.item_search_category)
             {
                 continue;
             }
-            let net_sell = post_tax_price_i32(market_price, include_tax);
-            let profit = net_sell - vendor_price;
-            if profit <= 0 {
+            if !filters.matches_name(&item.name) {
                 continue;
             }
-            let roi_pct = ((profit as f64 / vendor_price as f64) * 100.0).round() as i32;
+            // NPC gil shops sell NQ only — never price against an HQ-only listing.
+            let Some(resolved_price) = ultros_app::market_report::resolve_price(
+                &cheapest_map,
+                filters.model.stats.as_deref(),
+                item_id,
+                Some(false),
+                filters.model.revenue,
+            ) else {
+                continue;
+            };
+            let market_price = resolved_price.price;
+            let listing = cheapest_map
+                .find_matching_listings(item_id)
+                .lq
+                .map(|l| l.price);
+            let sale = sales_map.get(&(item_id, false));
+            let (sales_stats, median, interval_secs, flagged, profit, roi_pct) =
+                if matches!(window, ResultWindow::Api) {
+                    let (stats, median) = summarize_item_sales(&sales_map, item_id, Some(false));
+                    let flagged = stats.total_sales > 0
+                        && median.is_some_and(|med| {
+                            med > 0
+                                && i64::from(market_price)
+                                    > i64::from(med) * SUSPICIOUS_PRICE_MULTIPLE
+                        });
+                    let profit = post_tax_price_i32(market_price, include_tax) - vendor_price;
+                    if profit <= 0 {
+                        continue;
+                    }
+                    let roi = ((profit as f64 / vendor_price as f64) * 100.0).round() as i32;
+                    (stats, median, None, flagged, profit, roi)
+                } else {
+                    let (summary, flagged) = ultros_app::resale_summary(sale, market_price);
+                    if min_sales.is_some() && summary.is_none() {
+                        continue;
+                    }
+                    let stats = sale
+                        .map(|s| analyze_sales(&[s], false))
+                        .unwrap_or(SalesStats {
+                            daily_sales: 0.,
+                            avg_price: 0,
+                            total_sales: 0,
+                        });
+                    let median = summary.as_ref().map(|s| s.median_price);
+                    let interval = summary
+                        .and_then(|s| s.avg_sale_duration)
+                        .and_then(|d| d.to_std().ok())
+                        .map(|d| d.as_secs_f64());
+                    let (profit, roi) =
+                        ultros_app::resale_margin(market_price, vendor_price, include_tax);
+                    (stats, median, interval, flagged, profit, roi)
+                };
+            if !filters.matches_velocity(sales_stats.daily_sales) || !show_suspicious && flagged {
+                continue;
+            }
 
             if let Some(min_p) = min_profit
                 && profit < min_p
@@ -1258,30 +1548,52 @@ pub(crate) async fn query_vendor_resale(
                 item_id,
                 item_name: item.name.clone(),
                 category: item_category_name(item).map(ToOwned::to_owned),
-                price_basis: "nq_listing",
+                price_basis: filters.model.label(resolved_price.fallback, false),
+                listing,
+                interval_secs,
                 vendor_price,
                 market_price,
                 median_sale_price: median,
                 profit,
                 roi_pct,
-                daily_sales: (sales_stats.daily_sales * 100.0).round() / 100.0,
+                daily_sales: window.round_for_api(sales_stats.daily_sales, 100.0),
                 recent_sales_count: sales_stats.total_sales,
                 item_url: item_url(&world_name, item_id),
             });
         }
 
-        match sort_for_task.as_str() {
-            "roi" => rows.sort_by(|a, b| b.roi_pct.cmp(&a.roi_pct).then(b.profit.cmp(&a.profit))),
-            "daily_sales" => rows.sort_by(|a, b| {
-                b.daily_sales
+        grid.page(rows, offset, limit, |a, b| {
+            let order = match sort_for_task.as_str() {
+                "cost" => a.vendor_price.cmp(&b.vendor_price),
+                "price" => b.market_price.cmp(&a.market_price),
+                "sales" => b.recent_sales_count.cmp(&a.recent_sales_count),
+                "sale_time" if !matches!(window, ResultWindow::Api) => {
+                    match (a.interval_secs, b.interval_secs) {
+                        (Some(a), Some(b)) => a.total_cmp(&b),
+                        _ => {
+                            return a
+                                .interval_secs
+                                .is_none()
+                                .cmp(&b.interval_secs.is_none())
+                                .then(a.item_id.cmp(&b.item_id));
+                        }
+                    }
+                }
+                "roi" if matches!(window, ResultWindow::Api) => {
+                    b.roi_pct.cmp(&a.roi_pct).then(b.profit.cmp(&a.profit))
+                }
+                "roi" => b.roi_pct.cmp(&a.roi_pct),
+                "daily_sales" => b
+                    .daily_sales
                     .total_cmp(&a.daily_sales)
-                    .then(b.profit.cmp(&a.profit))
-            }),
-            _ => rows.sort_by(|a, b| b.profit.cmp(&a.profit).then(b.roi_pct.cmp(&a.roi_pct))),
-        }
-        let total = rows.len();
-        rows.truncate(limit);
-        (rows, total)
+                    .then(b.profit.cmp(&a.profit)),
+                _ if matches!(window, ResultWindow::Api) => {
+                    b.profit.cmp(&a.profit).then(b.roi_pct.cmp(&a.roi_pct))
+                }
+                _ => b.profit.cmp(&a.profit),
+            };
+            filters.direction(order).then(a.item_id.cmp(&b.item_id))
+        })
     })
     .await
     .map_err(|e| WebError::AnyhowError(anyhow::anyhow!("vendor resale task failed: {e}")))?;
@@ -1339,6 +1651,14 @@ pub(crate) struct PublicLevesQuery {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct PublicLeveRow {
+    #[serde(skip)]
+    pub(crate) listing: Option<ultros_api_types::cheapest_listings::CheapestListingData>,
+    #[serde(skip)]
+    pub(crate) average: Option<i32>,
+    #[serde(skip)]
+    pub(crate) daily_sales: Option<f32>,
+    #[serde(skip)]
+    pub(crate) price_fallback: bool,
     pub(crate) leve_id: i32,
     pub(crate) leve_name: String,
     pub(crate) job: String,
@@ -1348,8 +1668,8 @@ pub(crate) struct PublicLeveRow {
     pub(crate) quantity_required: u32,
     pub(crate) hq: bool,
     pub(crate) gil_reward: i32,
-    pub(crate) expected_item_reward_value: i32,
-    pub(crate) total_revenue: i32,
+    pub(crate) expected_item_reward_value: i64,
+    pub(crate) total_revenue: i64,
     pub(crate) market_buy_cost: Option<i64>,
     pub(crate) craft_batch_cost: Option<i64>,
     pub(crate) best_cost: i64,
@@ -1378,6 +1698,20 @@ pub(crate) async fn query_leves(
     world_arg: &str,
     q: PublicLevesQuery,
 ) -> Result<AgentEnvelope<Vec<PublicLeveRow>>, WebError> {
+    query_leves_page(state, world_arg, q, TableRequest::api()).await
+}
+
+pub(crate) async fn query_leves_page(
+    state: &WebState,
+    world_arg: &str,
+    q: PublicLevesQuery,
+    request: TableRequest<PublicLeveRow>,
+) -> Result<AgentEnvelope<Vec<PublicLeveRow>>, WebError> {
+    let TableRequest {
+        window,
+        filters,
+        grid,
+    } = request;
     let resolved = resolve_single_world(&state.world_helper, world_arg)?;
     let job_filter = match q.job.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(raw) => Some(normalize_crafter_job(raw).ok_or(WebError::BadRequest)?),
@@ -1388,7 +1722,7 @@ pub(crate) async fn query_leves(
     let assume_hq = q.hq.unwrap_or(false);
     let (buy_selector, buy_scope_label) =
         buy_scope_selector(&resolved, q.buy_scope.as_deref().unwrap_or("world"));
-    let limit = clamp_limit(q.limit);
+    let (offset, limit) = window.bounds(q.limit);
     let sort_mode = q
         .sort
         .as_deref()
@@ -1401,11 +1735,36 @@ pub(crate) async fn query_leves(
         .await
         .map_err(|_| AnalyzerError::Uninitialized)?;
 
-    let (prices, reward_prices) = futures::future::try_join(
+    // When the two markets coincide, the price map is already in hand.
+    let reward_market = filters
+        .model
+        .revenue_market
+        .unwrap_or(DbAnySelector::World(resolved.world_id));
+    let same = buy_selector == reward_market;
+    let (mut prices, mut reward_prices, sales) = try_join3(
         snapshot_cheapest_map(state, &buy_selector),
-        snapshot_cheapest_map(state, &DbAnySelector::World(resolved.world_id)),
+        async {
+            if same {
+                Ok(None)
+            } else {
+                snapshot_cheapest_map(state, &reward_market).await.map(Some)
+            }
+        },
+        async {
+            if filters.model.need_sample {
+                snapshot_world_sales_by_item(state, &resolved.world_name).await
+            } else {
+                Ok(HashMap::new())
+            }
+        },
     )
     .await?;
+    if !filters.model.purchase_partners.is_empty() {
+        if same {
+            reward_prices = Some(prices.clone());
+        }
+        include_partners(state, &mut prices, &filters.model.purchase_partners, None).await?;
+    }
 
     let world_name = resolved.world_name.clone();
     let min_level = q.min_level;
@@ -1415,6 +1774,14 @@ pub(crate) async fn query_leves(
 
     let (rows, total) = tokio::task::spawn_blocking(move || {
         let data = xiv_gen_db::data();
+        let rewards = reward_prices.as_ref().unwrap_or(&prices);
+        let model = &filters.model;
+        let costs = ultros_calc::pricing::SignalView {
+            over: None,
+            base: &prices,
+            stats: model.cost_stats.as_deref().zip(model.cost.sale_stat()),
+        };
+        let api = matches!(window, ResultWindow::Api);
         let recipes_map = recipes_by_output();
         let on_hand = EmptyOnHand;
         let craft_opts = CraftingCostOptions {
@@ -1460,72 +1827,131 @@ pub(crate) async fn query_leves(
             let Some(item) = data.items.get(&ItemId(item_id)) else {
                 continue;
             };
+            if !filters.matches_name(&item.name) {
+                continue;
+            }
             let total_qty = craft_leve.item_count_0 as u32;
             let (effective_hq, gil_reward) =
                 leve_effective_gil_reward(leve.gil_reward, assume_hq, item.can_be_hq);
-            let expected_item_reward_value =
-                leve_expected_item_reward_value(leve.leve_reward_item, &reward_prices, data);
-            let total_revenue = gil_reward.saturating_add(expected_item_reward_value);
-
-            let summary = prices.find_matching_listings(item_id);
-            let unit_buy = if effective_hq {
-                summary.hq.map(|l| l.price)
+            let mut price_fallback = false;
+            let expected =
+                ultros_game_sources::leve_reward_value(data, leve.leve_reward_item, |id| {
+                    if api {
+                        return rewards.find_matching_listings(id).lq.map_or(0, |l| l.price);
+                    }
+                    let price = ultros_app::market_report::resolve_price(
+                        rewards,
+                        model.stats.as_deref(),
+                        id,
+                        None,
+                        model.revenue,
+                    );
+                    price_fallback |= price.is_some_and(|p| p.fallback);
+                    price.map_or(0, |p| p.price)
+                });
+            // The original API rounds. The grid displays whole gil by truncation.
+            let expected_item_reward_value = if api {
+                i64::from(expected.round() as i32)
             } else {
-                summary.lq.map(|l| l.price)
+                expected as i64
             };
-            let market_buy_cost = unit_buy
-                .filter(|&p| p > 0)
-                .map(|p| p as i64 * total_qty as i64);
-
+            let total_revenue = i64::from(gil_reward).saturating_add(expected_item_reward_value);
+            let purchase = ultros_app::market_report::resolve_price(
+                &prices,
+                model.cost_stats.as_deref(),
+                item_id,
+                (!model.cheaper_quality).then_some(effective_hq),
+                model.cost,
+            );
+            let purchased_hq = purchase.map_or(effective_hq, |p| p.hq);
+            let summary = prices.find_matching_listings(item_id);
+            let listing =
+                if purchased_hq { summary.hq } else { summary.lq }.filter(|l| l.price > 0);
+            let market_buy_cost = purchase.map(|p| i64::from(p.price) * i64::from(total_qty));
+            if model.compare == TurnIn::Market && market_buy_cost.is_none() {
+                continue;
+            }
+            let recent = model
+                .need_sample
+                .then(|| sample_sales(&sales, item_id, model.outliers))
+                .filter(|s| s.total_sales > 0);
+            let daily_sales = recent.map(|s| s.daily_sales);
+            if filters
+                .min_velocity
+                .is_some_and(|min| daily_sales.is_none_or(|d| d < min))
+            {
+                continue;
+            }
             // Whole-batch crafting cost (charges for full crafts required, not prorated units).
-            let craft_batch_cost = recipes_map.get(&ItemId(item_id)).and_then(|recipes| {
-                recipes
-                    .iter()
-                    .filter_map(|recipe| {
-                        let b =
-                            compute_cost(recipe, &prices, recipes_map, &craft_opts, &is_shard_item);
-                        if b.unpriced_market_lines > 0 || b.cost <= 0 {
-                            return None;
-                        }
-                        Some(whole_batch_craft_cost(
-                            total_qty,
-                            recipe.amount_result,
-                            b.cost,
-                        ))
-                    })
-                    .min()
-            });
+            let craft_batch_cost = recipes_map
+                .get(&ItemId(item_id))
+                .filter(|_| model.compare != TurnIn::Market || model.need_craft)
+                .and_then(|recipes| {
+                    recipes
+                        .iter()
+                        .filter_map(|recipe| {
+                            let b = compute_cost(
+                                recipe,
+                                &costs,
+                                recipes_map,
+                                &craft_opts,
+                                &is_shard_item,
+                            );
+                            if b.unpriced_market_lines > 0 || b.cost <= 0 {
+                                return None;
+                            }
+                            Some(whole_batch_craft_cost(
+                                total_qty,
+                                recipe.amount_result,
+                                b.cost,
+                            ))
+                        })
+                        .min()
+                });
 
             // For HQ turn-ins, crafting uses NQ mats as a baseline estimate (actual HQ synthesis
             // requires crafter stats), so label it transparently as `craft_hq_estimate`.
-            let (best_cost, best_method) = match (market_buy_cost, craft_batch_cost) {
-                (Some(b), Some(c)) if c < b => (
-                    c,
-                    if effective_hq {
-                        "craft_hq_estimate"
-                    } else {
-                        "craft"
-                    },
-                ),
-                (Some(b), _) => (b, if effective_hq { "buy_hq" } else { "buy_nq" }),
-                (None, Some(c)) => (
-                    c,
-                    if effective_hq {
-                        "craft_hq_estimate"
-                    } else {
-                        "craft"
-                    },
-                ),
-                (None, None) => continue,
+            let choose_craft = match model.compare {
+                TurnIn::Market => false,
+                TurnIn::Craft => true,
+                TurnIn::Best => {
+                    craft_batch_cost.is_some_and(|c| market_buy_cost.is_none_or(|b| c < b))
+                }
             };
-            let profit = total_revenue as i64 - best_cost;
+            let (best_cost, best_method) = if choose_craft {
+                let Some(cost) = craft_batch_cost else {
+                    continue;
+                };
+                (
+                    cost,
+                    if effective_hq {
+                        "craft_hq_estimate"
+                    } else {
+                        "craft"
+                    },
+                )
+            } else {
+                let Some(cost) = market_buy_cost else {
+                    continue;
+                };
+                price_fallback |= purchase.is_some_and(|p| p.fallback);
+                (cost, if purchased_hq { "buy_hq" } else { "buy_nq" })
+            };
+            let profit = total_revenue - best_cost;
             if let Some(min_p) = min_profit
                 && profit < min_p as i64
             {
                 continue;
             }
 
+            if !filters.matches_cost(best_cost) {
+                continue;
+            }
             rows.push(PublicLeveRow {
+                listing,
+                price_fallback,
+                daily_sales,
+                average: recent.map(|s| s.avg_price),
                 leve_id: craft_leve.leve,
                 leve_name: leve.name.clone(),
                 job: job_name.to_string(),
@@ -1533,7 +1959,7 @@ pub(crate) async fn query_leves(
                 item_id,
                 item_name: item.name.clone(),
                 quantity_required: total_qty,
-                hq: effective_hq,
+                hq: purchased_hq,
                 gil_reward,
                 expected_item_reward_value,
                 total_revenue,
@@ -1546,14 +1972,33 @@ pub(crate) async fn query_leves(
             });
         }
 
-        match sort_for_task.as_str() {
-            "level" => rows.sort_by(|a, b| b.level.cmp(&a.level).then(b.profit.cmp(&a.profit))),
-            "cost" => rows.sort_by_key(|a| a.best_cost),
-            _ => rows.sort_by_key(|a| std::cmp::Reverse(a.profit)),
-        }
-        let total = rows.len();
-        rows.truncate(limit);
-        (rows, total)
+        grid.page(rows, offset, limit, |a, b| {
+            let order = match sort_for_task.as_str() {
+                "level" if api => b.level.cmp(&a.level).then(b.profit.cmp(&a.profit)),
+                "level" => b.level.cmp(&a.level),
+                "average" | "daily_sales" if !api => {
+                    let missing = a.average.is_none().cmp(&b.average.is_none());
+                    if !missing.is_eq() {
+                        return missing;
+                    }
+                    if sort_for_task == "average" {
+                        b.average.cmp(&a.average)
+                    } else {
+                        b.daily_sales
+                            .unwrap_or_default()
+                            .total_cmp(&a.daily_sales.unwrap_or_default())
+                    }
+                }
+                "cost" => a.best_cost.cmp(&b.best_cost),
+                "reward" => b.total_revenue.cmp(&a.total_revenue),
+                "gil" => b.gil_reward.cmp(&a.gil_reward),
+                _ => b.profit.cmp(&a.profit),
+            };
+            filters
+                .direction(order)
+                .then(a.leve_id.cmp(&b.leve_id))
+                .then(a.item_id.cmp(&b.item_id))
+        })
     })
     .await
     .map_err(|e| WebError::AnyhowError(anyhow::anyhow!("leve scan task failed: {e}")))?;
@@ -1615,6 +2060,14 @@ pub(crate) struct PublicVentureRow {
     pub(crate) level: u8,
     pub(crate) quantity: i32,
     pub(crate) unit_price: i32,
+    #[serde(skip)]
+    pub(crate) hq: bool,
+    #[serde(skip)]
+    pub(crate) listing: Option<i32>,
+    #[serde(skip)]
+    pub(crate) listing_world: Option<i32>,
+    #[serde(skip)]
+    pub(crate) average: Option<i32>,
     pub(crate) total_value: i64,
     pub(crate) daily_sales: f32,
     pub(crate) recent_sales_count: usize,
@@ -1626,8 +2079,24 @@ pub(crate) async fn query_ventures(
     world_arg: &str,
     q: PublicVenturesQuery,
 ) -> Result<AgentEnvelope<Vec<PublicVentureRow>>, WebError> {
+    query_ventures_page(state, world_arg, q, TableRequest::api())
+        .await
+        .map(|page| page.response)
+}
+
+pub(crate) async fn query_ventures_page(
+    state: &WebState,
+    world_arg: &str,
+    q: PublicVenturesQuery,
+    request: TableRequest<PublicVentureRow>,
+) -> Result<LocatedRows<PublicVentureRow>, WebError> {
+    let TableRequest {
+        window,
+        filters,
+        grid,
+    } = request;
     let resolved = resolve_single_world(&state.world_helper, world_arg)?;
-    let limit = clamp_limit(q.limit);
+    let (offset, limit) = window.bounds(q.limit);
     let sort_mode = q
         .sort
         .as_deref()
@@ -1640,8 +2109,12 @@ pub(crate) async fn query_ventures(
         .await
         .map_err(|_| AnalyzerError::Uninitialized)?;
 
+    let market = filters
+        .model
+        .revenue_market
+        .unwrap_or(DbAnySelector::World(resolved.world_id));
     let (cheapest_map, sales_map) = futures::future::try_join(
-        snapshot_cheapest_map(state, &DbAnySelector::World(resolved.world_id)),
+        snapshot_cheapest_map(state, &market),
         snapshot_world_sales_by_item(state, &resolved.world_name),
     )
     .await?;
@@ -1652,7 +2125,7 @@ pub(crate) async fn query_ventures(
     let min_profit = q.min_profit;
     let sort_for_task = sort_mode.clone();
 
-    let (rows, total) = tokio::task::spawn_blocking(move || {
+    let (rows, total, position) = tokio::task::spawn_blocking(move || {
         let data = xiv_gen_db::data();
         let mut rows = Vec::new();
         for reward in venture_rewards(data) {
@@ -1666,14 +2139,41 @@ pub(crate) async fn query_ventures(
             {
                 continue;
             }
-            // Retainer fixed ventures yield NQ goods — price from NQ listings & NQ history.
-            let summary = cheapest_map.find_matching_listings(reward.item.0);
-            let Some(unit_price) = summary.lq.map(|l| l.price).filter(|&p| p > 0) else {
+            // The API uses NQ. A saved venture view may use the classic
+            // comparison across both qualities and the combined sales sample.
+            if !filters.matches_name(item_name(reward.item.0)) {
+                continue;
+            }
+            let id = reward.item.0;
+            let quality = (!filters.model.cheaper_quality).then_some(false);
+            let Some(resolved_price) = ultros_app::market_report::resolve_price(
+                &cheapest_map,
+                filters.model.stats.as_deref(),
+                id,
+                quality,
+                filters.model.revenue,
+            ) else {
                 continue;
             };
-            let (sales_stats, median) =
-                summarize_item_sales(&sales_map, reward.item.0, Some(false));
-            if let Some(med) = median
+            let unit_price = resolved_price.price;
+            let offers = cheapest_map.find_matching_listings(id);
+            let listing = if resolved_price.hq {
+                offers.hq
+            } else {
+                offers.lq
+            }
+            .map(|l| l.price);
+            let (sales_stats, median) = summarize_sales(
+                &sales_map,
+                id,
+                quality,
+                matches!(window, ResultWindow::Api) || filters.model.outliers,
+            );
+            if !filters.matches_velocity(sales_stats.daily_sales) {
+                continue;
+            }
+            if !filters.show_suspicious
+                && let Some(med) = median
                 && med > 0
                 && sales_stats.total_sales > 0
                 && (unit_price as i64) > (med as i64) * SUSPICIOUS_PRICE_MULTIPLE
@@ -1681,7 +2181,7 @@ pub(crate) async fn query_ventures(
                 continue;
             }
             let gross_value = unit_price as i64 * reward.quantity as i64;
-            let total_value = post_tax_price_i64(gross_value, true);
+            let total_value = post_tax_price_i64(gross_value, !filters.skip_tax);
             if let Some(min_p) = min_profit
                 && total_value < min_p
             {
@@ -1693,38 +2193,73 @@ pub(crate) async fn query_ventures(
                 .map(|c| c.name.clone())
                 .unwrap_or_default();
 
+            if !filters.venture_job.is_empty()
+                && !filters
+                    .venture_job
+                    .split(',')
+                    .any(|name| job_category.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
             rows.push(PublicVentureRow {
                 task_id: reward.task.0,
                 item_id: reward.item.0,
                 item_name: item_name(reward.item.0).to_string(),
                 job_category,
-                price_basis: "nq_listing",
+                price_basis: filters
+                    .model
+                    .label(resolved_price.fallback, resolved_price.hq),
+                hq: resolved_price.hq,
+                listing,
+                listing_world: listing.map(|_| resolved_price.world_id),
+                average: (sales_stats.total_sales > 0).then_some(sales_stats.avg_price),
                 level: reward.level,
                 quantity: reward.quantity,
                 unit_price,
                 total_value,
-                daily_sales: (sales_stats.daily_sales * 100.0).round() / 100.0,
+                daily_sales: window.round_for_api(sales_stats.daily_sales, 100.0),
                 recent_sales_count: sales_stats.total_sales,
                 item_url: item_url(&world_name, reward.item.0),
             });
         }
 
-        match sort_for_task.as_str() {
-            "daily_sales" => rows.sort_by(|a, b| {
-                b.daily_sales
-                    .total_cmp(&a.daily_sales)
-                    .then(b.total_value.cmp(&a.total_value))
-            }),
-            "level" => rows.sort_by(|a, b| {
-                b.level
-                    .cmp(&a.level)
-                    .then(b.total_value.cmp(&a.total_value))
-            }),
-            _ => rows.sort_by_key(|a| std::cmp::Reverse(a.total_value)),
-        }
-        let total = rows.len();
-        rows.truncate(limit);
-        (rows, total)
+        let target = match window {
+            ResultWindow::Reveal(id) => Some(move |row: &PublicVentureRow| row.item_id == id),
+            _ => None,
+        };
+        let api = matches!(window, ResultWindow::Api);
+        let samples_first = !api
+            && grid.rank.is_none()
+            && matches!(sort_for_task.as_str(), "daily_sales" | "average");
+        grid.page_for(
+            rows,
+            offset,
+            limit,
+            target,
+            |row| u8::from(samples_first && row.recent_sales_count == 0),
+            |a, b| {
+                let order = match sort_for_task.as_str() {
+                    "daily_sales" => b.daily_sales.total_cmp(&a.daily_sales),
+                    "average" if !api => b.average.cmp(&a.average),
+                    "price" => b.unit_price.cmp(&a.unit_price),
+                    "qty" => b.quantity.cmp(&a.quantity),
+                    "sales" => b.recent_sales_count.cmp(&a.recent_sales_count),
+                    "level" => b.level.cmp(&a.level),
+                    _ => b.total_value.cmp(&a.total_value),
+                };
+                // Preserve the public service's existing value tie-breaker. In
+                // either browser, ties stay in task order in both directions.
+                let order = if api && matches!(sort_for_task.as_str(), "daily_sales" | "level") {
+                    order.then(b.total_value.cmp(&a.total_value))
+                } else {
+                    order
+                };
+                filters
+                    .direction(order)
+                    .then(a.task_id.cmp(&b.task_id))
+                    .then(a.item_id.cmp(&b.item_id))
+            },
+        )
     })
     .await
     .map_err(|e| WebError::AnyhowError(anyhow::anyhow!("venture scan task failed: {e}")))?;
@@ -1743,8 +2278,9 @@ pub(crate) async fn query_ventures(
     }
 
     let view_url = tool_url("venture-analyzer", &resolved.world_name, &params);
-    Ok(
-        AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
+    Ok(LocatedRows {
+        position,
+        response: AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
             .with_filters(json!({
                 "min_level": q.min_level,
                 "max_level": q.max_level,
@@ -1753,7 +2289,7 @@ pub(crate) async fn query_ventures(
                 "limit": limit,
             }))
             .with_total_matches(total),
-    )
+    })
 }
 
 // ============================================================================
@@ -1772,6 +2308,12 @@ pub(crate) struct PublicScripsQuery {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct PublicScripRow {
+    #[serde(skip)]
+    pub(crate) ingredient: Option<ultros_app::ScripIngredient>,
+    #[serde(skip)]
+    pub(crate) missing: u32,
+    #[serde(skip)]
+    pub(crate) fallback: bool,
     pub(crate) item_id: i32,
     pub(crate) item_name: String,
     pub(crate) scrip_type: String,
@@ -1783,21 +2325,89 @@ pub(crate) struct PublicScripRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) recipe_id: Option<i32>,
     pub(crate) craft_cost: Option<i32>,
-    pub(crate) gil_per_scrip: Option<f32>,
+    pub(crate) gil_per_scrip: Option<f64>,
     pub(crate) item_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) recipe_url: Option<String>,
 }
 
-/// Sort priced scrip turn-ins ascending by `gil_per_scrip`, placing unpriced/gathered rows LAST
-/// so zero-gil gathered collectables never crowd out priced crafted turn-ins.
-pub(crate) fn sort_scrip_rows(rows: &mut [PublicScripRow]) {
-    rows.sort_by(|a, b| match (a.gil_per_scrip, b.gil_per_scrip) {
-        (Some(ag), Some(bg)) => ag.total_cmp(&bg).then(b.scrip_amount.cmp(&a.scrip_amount)),
+/// Optional browser controls. Public queries keep their existing economics
+/// and ranking and cannot request an unlimited result through these fields.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScripOptions {
+    pub(crate) listings_only: bool,
+    pub(crate) include_crystals: bool,
+    pub(crate) rank: ScripRank,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ScripRank {
+    #[default]
+    Efficiency,
+    Cost,
+    Amount,
+}
+
+impl ScripRank {
+    fn coverage(self, row: &PublicScripRow) -> u8 {
+        // Gatherers have a real reward but no comparable gil cost.
+        if !matches!(self, Self::Amount) && row.craft_cost.is_none() {
+            2
+        } else {
+            u8::from(row.missing > 0)
+        }
+    }
+
+    fn browser_order(
+        self,
+        filters: &TableFilter,
+        a: &PublicScripRow,
+        b: &PublicScripRow,
+    ) -> std::cmp::Ordering {
+        let metric = match self {
+            Self::Efficiency => match (a.gil_per_scrip, b.gil_per_scrip) {
+                (Some(a), Some(b)) => a.total_cmp(&b),
+                _ => std::cmp::Ordering::Equal,
+            },
+            Self::Cost => a.craft_cost.cmp(&b.craft_cost),
+            Self::Amount => b.scrip_amount.cmp(&a.scrip_amount),
+        };
+        filters
+            .direction(metric)
+            .then(a.item_id.cmp(&b.item_id))
+            .then(a.recipe_id.cmp(&b.recipe_id))
+            .then_with(|| a.scrip_type.cmp(&b.scrip_type))
+            .then(b.scrip_amount.cmp(&a.scrip_amount))
+    }
+
+    fn compare(self, a: &PublicScripRow, b: &PublicScripRow) -> std::cmp::Ordering {
+        let primary = match self {
+            Self::Efficiency => std::cmp::Ordering::Equal,
+            // Gathering has no quoted gil cost. It is not a zero-cost craft.
+            Self::Cost => a
+                .craft_cost
+                .is_none()
+                .cmp(&b.craft_cost.is_none())
+                .then(a.craft_cost.cmp(&b.craft_cost)),
+            Self::Amount => b.scrip_amount.cmp(&a.scrip_amount),
+        };
+        primary.then_with(|| compare_scrip_rows(a, b))
+    }
+}
+
+/// Priced turn-ins first, then gathered ones. IDs keep ties stable across requests.
+fn compare_scrip_rows(a: &PublicScripRow, b: &PublicScripRow) -> std::cmp::Ordering {
+    let cost = match (a.gil_per_scrip, b.gil_per_scrip) {
+        (Some(ag), Some(bg)) => ag.total_cmp(&bg),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => b.scrip_amount.cmp(&a.scrip_amount),
-    });
+        (None, None) => std::cmp::Ordering::Equal,
+    };
+    cost.then(b.scrip_amount.cmp(&a.scrip_amount))
+        .then(a.item_id.cmp(&b.item_id))
+        .then(a.recipe_id.cmp(&b.recipe_id))
+        .then_with(|| a.scrip_type.cmp(&b.scrip_type))
+        .then_with(|| a.reward_tier.cmp(b.reward_tier))
 }
 
 fn parse_scrip_filter(raw: &str) -> Option<ScripType> {
@@ -1822,6 +2432,29 @@ pub(crate) async fn query_scrips(
     world_arg: &str,
     q: PublicScripsQuery,
 ) -> Result<AgentEnvelope<Vec<PublicScripRow>>, WebError> {
+    query_scrips_page(
+        state,
+        world_arg,
+        q,
+        TableRequest::api(),
+        ScripOptions::default(),
+    )
+    .await
+    .map(|page| page.response)
+}
+
+pub(crate) async fn query_scrips_page(
+    state: &WebState,
+    world_arg: &str,
+    q: PublicScripsQuery,
+    request: TableRequest<PublicScripRow>,
+    options: ScripOptions,
+) -> Result<LocatedRows<PublicScripRow>, WebError> {
+    let TableRequest {
+        window,
+        filters,
+        grid,
+    } = request;
     let resolved = resolve_single_world(&state.world_helper, world_arg)?;
     let scrip_filter = match q.scrip.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(raw) => Some(parse_scrip_filter(raw).ok_or(WebError::BadRequest)?),
@@ -1834,7 +2467,7 @@ pub(crate) async fn query_scrips(
     let (buy_selector, buy_scope_label) =
         buy_scope_selector(&resolved, q.buy_scope.as_deref().unwrap_or("datacenter"));
     let use_subcrafts = q.use_subcrafts.unwrap_or(false);
-    let limit = clamp_limit(q.limit);
+    let (offset, limit) = window.bounds(q.limit);
 
     let _permit = shared_heavy_semaphore()
         .clone()
@@ -1842,24 +2475,36 @@ pub(crate) async fn query_scrips(
         .await
         .map_err(|_| AnalyzerError::Uninitialized)?;
 
-    let buy_map = snapshot_cheapest_map(state, &buy_selector).await?;
+    // Gatherer rewards are game data. They stay useful even while the
+    // listing snapshot is warming, and do not require a price map.
+    let buy_map = if scrip_filter.as_ref().is_some_and(ScripType::is_gatherer) {
+        None
+    } else {
+        let mut prices = snapshot_cheapest_map(state, &buy_selector).await?;
+        include_partners(state, &mut prices, &filters.model.purchase_partners, None).await?;
+        Some(prices)
+    };
     let world_name = resolved.world_name.clone();
 
-    let (rows, total) = tokio::task::spawn_blocking(move || {
+    let (rows, total, position) = tokio::task::spawn_blocking(move || {
         let data = xiv_gen_db::data();
         let recipes_map = recipes_by_output();
         let on_hand = EmptyOnHand;
         let opts = CraftingCostOptions {
             require_hq: false,
             max_subcraft_depth: if use_subcrafts { 2 } else { 0 },
-            shards: ShardsMode::ExcludeShards,
+            shards: if options.include_crystals {
+                ShardsMode::IncludeMarket
+            } else {
+                ShardsMode::ExcludeShards
+            },
             on_hand: &on_hand,
-            vendor_prices: Some(vendor_price_map()),
+            vendor_prices: (!options.listings_only && buy_map.is_some()).then(vendor_price_map),
         };
 
         let mut rows = Vec::new();
         for turn_in in scrip_turn_ins(data) {
-            if turn_in.scrip_amount == 0 {
+            if turn_in.scrip_amount == 0 || !filters.matches_name(item_name(turn_in.item_id)) {
                 continue;
             }
             if let Some(wanted) = scrip_filter
@@ -1879,6 +2524,9 @@ pub(crate) async fn query_scrips(
                     // Gathered collectables have no market gil outlay (effort-based);
                     // keep `gil_per_scrip: None` so priced crafted turn-ins rank first.
                     rows.push(PublicScripRow {
+                        ingredient: None,
+                        missing: 0,
+                        fallback: false,
                         item_id: turn_in.item_id,
                         item_name: item_name(turn_in.item_id).to_string(),
                         scrip_type: scrip_key.to_string(),
@@ -1896,6 +2544,7 @@ pub(crate) async fn query_scrips(
                 continue;
             };
 
+            let Some(prices) = &buy_map else { continue };
             for recipe in recipes {
                 let job = craft_type_info(recipe.craft_type).map(|(c, _)| c);
                 if let Some((wanted_code, _)) = job_filter
@@ -1903,17 +2552,58 @@ pub(crate) async fn query_scrips(
                 {
                     continue;
                 }
-                let breakdown = compute_cost(recipe, &buy_map, recipes_map, &opts, &is_shard_item);
-                if breakdown.unpriced_market_lines > 0 || breakdown.cost <= 0 {
+                let model = &filters.model;
+                let direct = options.listings_only && !use_subcrafts;
+                let ingredient =
+                    if direct || filters.market_columns || model.cost.sale_stat().is_some() {
+                        ultros_app::ingredient_prices(
+                            recipe,
+                            prices,
+                            model.cost_stats.as_deref(),
+                            model.cost,
+                            |id| options.include_crystals || !is_shard_item(id),
+                        )
+                    } else {
+                        None
+                    };
+                let (unit_cost, missing) = if direct {
+                    let Some(lines) = &ingredient else { continue };
+                    (lines.cost, lines.total - lines.priced)
+                } else {
+                    let view = ultros_calc::pricing::SignalView {
+                        over: None,
+                        base: prices,
+                        stats: model.cost_stats.as_deref().zip(model.cost.sale_stat()),
+                    };
+                    let b = compute_cost(recipe, &view, recipes_map, &opts, &is_shard_item);
+                    (
+                        b.per_unit(recipe.amount_result).cost,
+                        u32::from(b.unpriced_market_lines),
+                    )
+                };
+                if missing > 0 && !model.partial {
                     continue;
                 }
-                let unit_cost = breakdown.per_unit(recipe.amount_result).cost;
                 if unit_cost <= 0 {
                     continue;
                 }
-                let gps =
-                    ((unit_cost as f64 / turn_in.scrip_amount as f64) * 100.0).round() / 100.0;
+                if !filters.matches_cost(i64::from(unit_cost)) {
+                    continue;
+                }
+                // Keep the API's hundredths. Compare and format the report
+                // directly from the ratio, so it is rounded only once.
+                let ratio = f64::from(unit_cost) / f64::from(turn_in.scrip_amount);
+                let gps = if matches!(window, ResultWindow::Api) {
+                    (ratio * 100.0).round() / 100.0
+                } else {
+                    ratio
+                };
                 rows.push(PublicScripRow {
+                    missing,
+                    fallback: ingredient.as_ref().is_some_and(|p| p.fallback),
+                    ingredient: ingredient
+                        .filter(|_| filters.market_columns)
+                        .map(|p| p.reference),
                     item_id: turn_in.item_id,
                     item_name: item_name(turn_in.item_id).to_string(),
                     scrip_type: scrip_key.to_string(),
@@ -1923,17 +2613,32 @@ pub(crate) async fn query_scrips(
                     job,
                     recipe_id: Some(recipe.key_id.0),
                     craft_cost: Some(unit_cost),
-                    gil_per_scrip: Some(gps as f32),
+                    gil_per_scrip: Some(gps),
                     item_url: item_url(&world_name, turn_in.item_id),
                     recipe_url: Some(recipe_url(recipe.key_id.0)),
                 });
             }
         }
 
-        sort_scrip_rows(&mut rows);
-        let total = rows.len();
-        rows.truncate(limit);
-        (rows, total)
+        let target = match window {
+            ResultWindow::Reveal(id) => Some(move |row: &PublicScripRow| row.item_id == id),
+            _ => None,
+        };
+        let api = matches!(window, ResultWindow::Api);
+        grid.page_for(
+            rows,
+            offset,
+            limit,
+            target,
+            |row| if api { 0 } else { options.rank.coverage(row) },
+            |a, b| {
+                if api {
+                    options.rank.compare(a, b)
+                } else {
+                    options.rank.browser_order(&filters, a, b)
+                }
+            },
+        )
     })
     .await
     .map_err(|e| WebError::AnyhowError(anyhow::anyhow!("scrip scan task failed: {e}")))?;
@@ -1946,8 +2651,9 @@ pub(crate) async fn query_scrips(
         params.push(("job", code.into()));
     }
     let view_url = tool_url("scrip-sources", &resolved.world_name, &params);
-    Ok(
-        AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
+    Ok(LocatedRows {
+        position,
+        response: AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
             .with_filters(json!({
                 "scrip": scrip_filter.and_then(ScripType::filter_key),
                 "job": job_filter.map(|(c, _)| c),
@@ -1956,7 +2662,7 @@ pub(crate) async fn query_scrips(
                 "limit": limit,
             }))
             .with_total_matches(total),
-    )
+    })
 }
 
 // ============================================================================
@@ -1980,6 +2686,14 @@ pub(crate) struct PublicTrendRow {
     pub(crate) hq: bool,
     pub(crate) current_price: i32,
     pub(crate) vwap_window: i32,
+    /// The market reply already includes hourly points. Only the web table
+    /// needs them. Keep JSON and markdown responses unchanged.
+    #[serde(skip)]
+    pub(crate) sparkline_24h: Vec<u32>,
+    /// Use the Trends snapshot's exact count for the grid. Reconstructing it
+    /// from the rounded daily rate changes filters at window boundaries.
+    #[serde(skip)]
+    pub(crate) sales_in_window: u32,
     pub(crate) pct_change_window: f32,
     pub(crate) sales_per_day: f32,
     pub(crate) unit_volume_window: u64,
@@ -2005,6 +2719,20 @@ pub(crate) async fn query_trends(
     world_arg: &str,
     q: PublicTrendsQuery,
 ) -> Result<AgentEnvelope<Vec<PublicTrendRow>>, WebError> {
+    query_trends_page(state, world_arg, q, TableRequest::api()).await
+}
+
+pub(crate) async fn query_trends_page(
+    state: &WebState,
+    world_arg: &str,
+    q: PublicTrendsQuery,
+    request: TableRequest<PublicTrendRow>,
+) -> Result<AgentEnvelope<Vec<PublicTrendRow>>, WebError> {
+    let TableRequest {
+        window,
+        filters,
+        grid,
+    } = request;
     let resolved = resolve_single_world(&state.world_helper, world_arg)?;
     let window_days = match q.window {
         Some(7) => 7,
@@ -2012,7 +2740,7 @@ pub(crate) async fn query_trends(
         _ => 30,
     };
     let show_suspicious = q.show_suspicious.unwrap_or(false);
-    let limit = clamp_limit(q.limit);
+    let (offset, limit) = window.bounds(q.limit);
     let sort_mode = q
         .sort
         .as_deref()
@@ -2028,7 +2756,27 @@ pub(crate) async fn query_trends(
         .trends(&resolved.world_name, &query)
         .await?;
     let trends = decode_market_json::<ultros_api_types::trends::TrendsData>(response).await;
-    let mut items = match trends {
+    let items = match trends {
+        // The old high-velocity bucket has no selected-window metrics. An
+        // empty week or an upstream failure must not produce a populated
+        // zero-volume table, or a CSV labeled with the wrong period.
+        result if !matches!(window, ResultWindow::Api) => {
+            let mut items = result?.items;
+            items.retain(|t| {
+                t.window_days == window_days
+                    && t.vwap_window > 0
+                    && filters.matches_velocity(t.sales_per_day)
+                    && filters.category.is_none_or(|category| {
+                        xiv_gen_db::data()
+                            .items
+                            .get(&ItemId(t.item_id))
+                            .is_some_and(|item| item.item_search_category == category)
+                    })
+                    && filters.quality.is_none_or(|hq| t.hq == hq)
+                    && filters.matches_name(item_name(t.item_id))
+            });
+            items
+        }
         Ok(trends) if !trends.items.is_empty() => trends.items,
         window_result => {
             let legacy = state
@@ -2042,18 +2790,24 @@ pub(crate) async fn query_trends(
         }
     };
 
-    match sort_mode.as_str() {
-        "sales_per_day" => items.sort_by(|a, b| b.sales_per_day.total_cmp(&a.sales_per_day)),
-        "pct_change" => items.sort_by(|a, b| b.pct_change_window.total_cmp(&a.pct_change_window)),
-        "unit_volume" => items.sort_by_key(|a| std::cmp::Reverse(a.unit_volume_window)),
-        _ => items.sort_by_key(|a| std::cmp::Reverse(a.gil_volume_window)),
-    }
-
-    let total = items.len();
+    let (start, len) = grid.projected_window(offset, limit);
+    let (items, total) = ranked_page(items, start, len, |a, b| {
+        let order = match sort_mode.as_str() {
+            "sales_per_day" => b.sales_per_day.total_cmp(&a.sales_per_day),
+            "price" => b.price.cmp(&a.price),
+            "vwap" => b.vwap_window.cmp(&a.vwap_window),
+            "pct_change" => b.pct_change_window.total_cmp(&a.pct_change_window),
+            "unit_volume" => b.unit_volume_window.cmp(&a.unit_volume_window),
+            _ => b.gil_volume_window.cmp(&a.gil_volume_window),
+        };
+        filters
+            .direction(order)
+            .then(a.item_id.cmp(&b.item_id))
+            .then(a.hq.cmp(&b.hq))
+    });
     let data = xiv_gen_db::data();
     let rows: Vec<PublicTrendRow> = items
         .into_iter()
-        .take(limit)
         .map(|t| {
             let item = data.items.get(&ItemId(t.item_id));
             PublicTrendRow {
@@ -2064,13 +2818,19 @@ pub(crate) async fn query_trends(
                 category: item.and_then(item_category_name).map(ToOwned::to_owned),
                 hq: t.hq,
                 current_price: t.price,
+                sales_in_window: t.sales_in_window,
+                sparkline_24h: if matches!(window, ResultWindow::Page(_)) {
+                    t.sparkline_24h
+                } else {
+                    Vec::new()
+                },
                 vwap_window: if t.vwap_window > 0 {
                     t.vwap_window
                 } else {
                     t.vwap_30d
                 },
-                pct_change_window: (t.pct_change_window * 10.0).round() / 10.0,
-                sales_per_day: (t.sales_per_day * 100.0).round() / 100.0,
+                pct_change_window: window.round_for_api(t.pct_change_window, 10.0),
+                sales_per_day: window.round_for_api(t.sales_per_day, 100.0),
                 unit_volume_window: t.unit_volume_window,
                 gil_volume_window: t.gil_volume_window,
                 confidence_band: t.confidence_band,
@@ -2079,6 +2839,7 @@ pub(crate) async fn query_trends(
         })
         .collect();
 
+    let (rows, total) = grid.projected(rows, Some(total), offset, limit);
     let view_url = build_trends_view_url(&resolved.world_name, window_days, show_suspicious);
     Ok(
         AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
@@ -2088,7 +2849,7 @@ pub(crate) async fn query_trends(
                 "sort": sort_mode,
                 "limit": limit,
             }))
-            .with_total_matches(total),
+            .with_total_matches(total.unwrap_or_default()),
     )
 }
 
@@ -2730,6 +3491,87 @@ pub(crate) fn format_plan_craft_md(env: &AgentEnvelope<PlanCraftResponse>) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_filters_keep_fractional_rates_until_display() {
+        let rate = 13.0 / 30.0;
+        assert_eq!(ResultWindow::Api.round_for_api(rate, 100.0), 0.43);
+        for window in [
+            ResultWindow::Page(0),
+            ResultWindow::Reveal(5057),
+            ResultWindow::Export,
+        ] {
+            let observed = window.round_for_api(rate, 100.0);
+            assert_eq!(observed, rate);
+            assert!(observed >= 0.432);
+            assert_eq!(format!("{observed:.2}"), "0.43");
+        }
+    }
+
+    #[test]
+    fn travel_offers_keep_quality_separate_and_ties_at_home() {
+        use ultros_api_types::cheapest_listings::{CheapestListingItem, CheapestListings};
+        let board = |world_id, nq, hq| {
+            CheapestListingsMap::from(CheapestListings {
+                cheapest_listings: [(false, nq), (true, hq)]
+                    .into_iter()
+                    .map(|(hq, cheapest_price)| CheapestListingItem {
+                        item_id: 5057,
+                        hq,
+                        cheapest_price,
+                        world_id,
+                    })
+                    .collect(),
+            })
+        };
+        let home = board(63, 450, 900);
+        let mut buy = home.clone();
+        merge_purchase_board(&mut buy, board(22, 450, 620));
+        merge_purchase_board(&mut buy, board(54, 0, 620));
+        let result = buy.find_matching_listings(5057);
+        assert_eq!(result.lq.unwrap().world_id, 63);
+        assert_eq!(result.hq.unwrap().world_id, 22);
+        assert_eq!(home.find_matching_listings(5057).hq.unwrap().price, 900);
+    }
+
+    #[test]
+    fn only_exports_can_request_all_filtered_results() {
+        assert_eq!(
+            ResultWindow::Page(3).bounds(Some(usize::MAX)),
+            (3, MAX_LIMIT)
+        );
+        assert_eq!(ResultWindow::Api.bounds(None), (0, DEFAULT_LIMIT));
+        assert_eq!(ResultWindow::Api.bounds(Some(usize::MAX)), (0, MAX_LIMIT));
+        let (offset, limit) = ResultWindow::Export.bounds(Some(40));
+        let (all, count) = ranked_page((0..501).rev().collect(), offset, limit, Ord::cmp);
+        assert_eq!(count, 501);
+        assert_eq!(all, (0..501).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn ranked_pages_match_a_full_sort_across_ties_and_input_orders() {
+        let mut sorted = (0..403).map(|id| ((id * 7) % 11, id)).collect::<Vec<_>>();
+        sorted.sort_unstable();
+        for limit in [1, 20, 40, 50, 403, 600] {
+            let mut union = Vec::new();
+            for offset in (0..sorted.len()).step_by(limit) {
+                let mut rows = sorted.clone();
+                rows.rotate_left(offset);
+                rows.reverse();
+                let (page, total) = ranked_page(rows, offset, limit, Ord::cmp);
+                assert_eq!(total, sorted.len());
+                assert!(page.len() <= limit);
+                union.extend(page);
+            }
+            assert_eq!(union, sorted);
+        }
+        for (offset, limit) in [(0, 0), (403, 40), (usize::MAX, usize::MAX)] {
+            assert_eq!(
+                ranked_page(sorted.clone(), offset, limit, Ord::cmp),
+                (vec![], 403)
+            );
+        }
+        assert_eq!(ranked_page(Vec::<i32>::new(), 0, 40, Ord::cmp), (vec![], 0));
+    }
 
     #[test]
     fn tax_helpers_match_ultros_calc_and_preserve_large_i64_values() {
@@ -2758,10 +3600,12 @@ mod tests {
         assert_eq!(whole_batch_craft_cost(3, 3, 1000), 1000);
     }
 
-    #[test]
-    fn scrip_sort_ranks_priced_crafted_rows_ahead_of_unpriced_gathered_rows() {
-        let mut rows = vec![
+    fn scrip_sample() -> Vec<PublicScripRow> {
+        vec![
             PublicScripRow {
+                ingredient: None,
+                missing: 0,
+                fallback: false,
                 item_id: 1,
                 item_name: "Gathered Item".into(),
                 scrip_type: "OrangeGatherers".into(),
@@ -2776,6 +3620,9 @@ mod tests {
                 recipe_url: None,
             },
             PublicScripRow {
+                ingredient: None,
+                missing: 0,
+                fallback: false,
                 item_id: 2,
                 item_name: "Expensive Craft".into(),
                 scrip_type: "OrangeCrafters".into(),
@@ -2790,6 +3637,9 @@ mod tests {
                 recipe_url: None,
             },
             PublicScripRow {
+                ingredient: None,
+                missing: 0,
+                fallback: false,
                 item_id: 3,
                 item_name: "Cheap Craft".into(),
                 scrip_type: "OrangeCrafters".into(),
@@ -2803,10 +3653,63 @@ mod tests {
                 item_url: String::new(),
                 recipe_url: None,
             },
-        ];
-        sort_scrip_rows(&mut rows);
-        let ids: Vec<i32> = rows.iter().map(|r| r.item_id).collect();
-        assert_eq!(ids, vec![3, 2, 1]);
+        ]
+    }
+
+    #[test]
+    fn scrip_report_keeps_coverage_and_id_ties_stable_in_both_directions() {
+        for reverse in [false, true] {
+            let filters = TableFilter {
+                reverse,
+                ..Default::default()
+            };
+            for rank in [ScripRank::Efficiency, ScripRank::Cost, ScripRank::Amount] {
+                let mut rows = scrip_sample();
+                rows[2].missing = 1;
+                let sort = |rows: &mut [PublicScripRow]| {
+                    rows.sort_unstable_by(|a, b| {
+                        rank.coverage(a)
+                            .cmp(&rank.coverage(b))
+                            .then_with(|| rank.browser_order(&filters, a, b))
+                    })
+                };
+                sort(&mut rows);
+                let ids =
+                    |rows: &[PublicScripRow]| rows.iter().map(|r| r.item_id).collect::<Vec<_>>();
+                if matches!(rank, ScripRank::Amount) {
+                    assert_eq!(rows.last().unwrap().item_id, 3);
+                } else {
+                    assert_eq!(ids(&rows), vec![2, 3, 1]);
+                }
+                rows.retain(|r| r.item_id != 1);
+                for row in &mut rows {
+                    row.missing = 0;
+                    row.craft_cost = Some(100);
+                    row.gil_per_scrip = Some(1.0);
+                }
+                rows.reverse();
+                sort(&mut rows);
+                assert_eq!(ids(&rows), vec![2, 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn scrip_sort_ranks_priced_crafted_rows_ahead_of_unpriced_gathered_rows() {
+        let (mut rows, total) = ranked_page(scrip_sample(), 0, MAX_LIMIT, |a, b| {
+            ScripRank::Efficiency.compare(a, b)
+        });
+        assert_eq!(total, 3);
+        let ids = |rows: &[PublicScripRow]| rows.iter().map(|r| r.item_id).collect::<Vec<_>>();
+        assert_eq!(ids(&rows), vec![3, 2, 1]);
+        rows.sort_by(|a, b| ScripRank::Amount.compare(a, b));
+        assert_eq!(ids(&rows), vec![1, 3, 2]);
+        rows[2].scrip_amount = 10;
+        rows[2].craft_cost = Some(500);
+        rows.sort_by(|a, b| ScripRank::Cost.compare(a, b));
+        assert_eq!(ids(&rows), vec![2, 3, 1]);
+        rows.sort_by(|a, b| ScripRank::Efficiency.compare(a, b));
+        assert_eq!(ids(&rows), vec![3, 2, 1]);
     }
 
     #[test]

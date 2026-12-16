@@ -1,0 +1,161 @@
+const assert = require('node:assert/strict');
+
+// Never take screenshots, print challenge values or persist response bodies
+// from this suite. Only the loopback test-auth instance can issue test sessions.
+async function documents(base) {
+    for (const [path, beta, status, renderer] of [
+        ['/plugin', 1, 200, 'server'], ['/plugin/', 1, 200, 'server'],
+        ['/plugin/verify', 1, 200, 'server'], ['/plugin/devices', 1, 200, 'server'],
+        ['/plugin/missing', 1, 200, 'server'], ['/plugin/verify?full=1', 1, 403],
+        ['/plugin?lang=ja', 1, 200, 'leptos'], ['/plugin/verify', 0, 200, 'leptos'],
+    ]) {
+        const response = await fetch(new URL(path, base), {
+            headers: {'Accept-Language': 'en', cookie: 'TOPCOAT=' + beta},
+        });
+        assert.equal(response.status, status, path);
+        assert.match(response.headers.get('cache-control'), /private.*no-store/);
+        assert.equal(response.headers.get('x-frame-options'), 'DENY');
+        assert.equal(response.headers.get('referrer-policy'), 'same-origin');
+        assert.match(response.headers.get('content-security-policy'), /connect-src 'self'; frame-src 'none'/);
+        const html = await response.text();
+        if (status !== 200) continue;
+        assert.equal(response.headers.get('x-ultros-renderer'), renderer, path);
+        assert.ok(html.includes('id="ultros-plugin-document"'));
+        assert.ok(html.includes('__ULTROS_CAPTURE_PLUGIN_LINK__'));
+        assert.ok(!/adsbygoogle|googlesyndication|googletagmanager|<script [^>]*src="https?:/i.test(html), path);
+        if (renderer === 'server') {
+            assert.ok(html.includes('id="tc-plugin"'));
+            assert.ok(!/__ULTROS_BOOTSTRAP__|\.wasm\b|\.rkyv\b|\?full=1|name="csrf"|name="nonce"/.test(html), path);
+            if (path !== '/plugin/missing') assert.ok(html.includes('plugin-labs-required'));
+        }
+    }
+}
+
+async function connect(browser, base) {
+    assert.ok(['127.0.0.1','localhost','[::1]'].includes(base.hostname));
+    const info = await (await fetch(new URL('/api/v1/plugin/browser/info', base))).json();
+    assert.ok(info.enabled && info.localhost && info.origin === base.origin, 'enable the loopback plugin and test-auth');
+    const context = await browser.createBrowserContext();
+    const tab = await context.newPage();
+    const errors = [];
+    const calls = [];
+    tab.setDefaultTimeout(15000);
+    tab.on('pageerror', () => errors.push('document error'));
+    await tab.setRequestInterception(true);
+    tab.on('request', request => {
+        const url = new URL(request.url());
+        if (['data:', 'blob:'].includes(url.protocol)) return request.continue();
+        if (url.origin !== base.origin) {
+            errors.push('external request attempted');
+            return request.abort();
+        }
+        calls.push(url.pathname);
+        return request.continue();
+    });
+    const visit = async path => {
+        const response = await tab.goto(new URL(path, base).href, {waitUntil: 'domcontentloaded'});
+        assert.equal(response.status(), 200, 'plugin page');
+        assert.equal(response.headers()['x-ultros-renderer'], 'server');
+    };
+    const shown = selector => tab.waitForSelector(selector, {visible: true});
+    const allScopes = ['lists:read', 'lists:write', 'retainers:read', 'retainers:register', 'retainers:upload',
+        'notifications:read', 'notifications:ack', 'notifications:mark-read', 'gil:read', 'gil:write'];
+    const client = (path, body) => fetch(new URL('/api/v1/plugin/' + path, base), {
+        method: 'POST', headers: {'content-type': 'application/json', 'x-ultros-protocol-version': '1',
+            'x-ultros-client-version': info.minimum_version || '1.0.0.0'}, body: JSON.stringify(body),
+    });
+    async function pairing(scopes) {
+        const response = await client('pairings', {label: 'Market beta QA', scopes});
+        assert.equal(response.status, 200, 'create local pairing');
+        return response.json();
+    }
+    const scope = name => 'input[name="scope"][value="' + name + '"]';
+    // A control near the viewport edge can sit under the fixed mobile menu.
+    const click = async selector => {
+        await tab.$eval(selector, node => node.scrollIntoView({block: 'center', behavior: 'instant'}));
+        await tab.click(selector);
+    };
+    const toggle = name => click(scope(name));
+    const checked = name => tab.$eval(scope(name), x => x.checked);
+    const count = () => tab.$$eval('input[name="scope"]', values => values.length);
+    const review = async challenge => {
+        await shown('[data-testid=plugin-review]');
+        assert.ok(await tab.$eval('.tc-plugin-compare code', (el, expected) => el.textContent === expected, challenge.user_code));
+        assert.ok(!new URL(tab.url()).hash && !new URL(tab.url()).search);
+        assert.ok(await tab.evaluate(() => document.body.scrollWidth <= innerWidth));
+        assert.equal(await tab.$('input[name=nonce],input[name=csrf]'), null);
+    };
+    try {
+        await tab.setViewport({width: 320, height: 850, isMobile: true, hasTouch: true});
+        await tab.setCookie(...['TOPCOAT', 'LABS_DALAMUD'].map(name => ({
+            url: base.href, name, value: name === 'TOPCOAT' ? '1' : 'true',
+        })));
+        await tab.setJavaScriptEnabled(false);
+        await visit('/plugin');
+        assert.ok(await tab.$('[data-testid=plugin-install-guide]'));
+        assert.equal(await tab.$eval('[data-testid=plugin-repository-url]', el => el.textContent), info.repository_url);
+        await tab.setJavaScriptEnabled(true);
+        await visit('/plugin/verify#pair=bad');
+        await shown('#tc-plugin-error:not(:empty)');
+        assert.ok(!new URL(tab.url()).hash);
+        assert.equal(await tab.$('[data-testid=plugin-link-ready]'), null);
+        const challenge = await pairing(allScopes);
+        const earliestPoll = Date.now() + challenge.interval * 1000;
+        assert.ok(new URL(challenge.verification_uri_complete).origin === base.origin);
+        // Navigate away so this also covers the initial, pre-module capture.
+        await visit('/plugin');
+        await visit(challenge.verification_uri_complete);
+        await shown('[data-testid=plugin-link-ready] a');
+        assert.ok(!new URL(tab.url()).hash);
+        assert.equal(await tab.$eval('[data-testid=plugin-link-ready] a', el => el.getAttribute('href')), '/login?next=/plugin/verify');
+        const user = String(812741005137780000n + BigInt(Date.now() % 10000));
+        await visit('/test/login?user_id=' + user + '&username=BetaConsent&redirect=/plugin/verify');
+        await review(challenge);
+        assert.equal(await count(), 8);
+        assert.ok(!calls.includes('/api/v1/plugin/pairings/approve'));
+        for (const [read, write] of [['lists:read','lists:write'], ['gil:read','gil:write'], ['retainers:read','retainers:upload']]) {
+            await toggle(read);
+            assert.equal(await checked(write), false);
+            await toggle(write);
+            assert.equal(await checked(read), true);
+            await toggle(read);
+        }
+        assert.equal(await checked('retainers:register'), false);
+        await toggle('notifications');
+        assert.equal(await tab.$eval('[data-testid=plugin-approve]', b => b.disabled), true);
+        await toggle('lists:write');
+        await click('[data-testid=plugin-approve]');
+        await shown('[data-testid=plugin-decision]');
+        assert.match(await tab.$eval('[data-testid=plugin-decision] h3', h => h.textContent), /approved/i);
+        // A browser approval only authorizes the request. The client still
+        // has to finish connecting before the session appears in the list.
+        if (Date.now() < earliestPoll) await new Promise(resolve => setTimeout(resolve, earliestPoll - Date.now()));
+        const approved = await client('pairings/poll', {device_code: challenge.device_code});
+        assert.equal(approved.status, 200);
+        assert.deepEqual((await approved.json()).scopes.sort(), ['lists:read', 'lists:write']);
+        await visit('/plugin/devices');
+        await shown('[data-testid=plugin-revoke]');
+        assert.match(await tab.$eval('.tc-plugin-device h3', h => h.textContent), /Market beta QA/);
+        assert.equal(await tab.$eval('.tc-plugin-access', p => p.textContent), 'Read shopping lists · Edit shopping list rows');
+        await click('[data-testid=plugin-revoke]');
+        await shown('#tc-plugin-empty');
+        assert.equal(await tab.$('[data-testid=plugin-revoke]'), null);
+        await tab.setViewport({width: 1280, height: 900});
+        const manual = await pairing(['gil:read']);
+        await visit('/plugin/verify');
+        await shown('[data-testid=plugin-select]:enabled');
+        await tab.type('#plugin-code', manual.user_code);
+        await tab.keyboard.press('Enter');
+        await review(manual);
+        assert.equal(await count(), 1);
+        await click('[data-testid=plugin-deny]');
+        await shown('[data-testid=plugin-decision]');
+        assert.match(await tab.$eval('[data-testid=plugin-decision] h3', h => h.textContent), /declined/i);
+        assert.equal(calls.filter(p => p === '/api/v1/plugin/pairings/approve').length, 2);
+        assert.ok(!calls.some(path => /workspace-inbox|workspace-device|\.wasm$|\.rkyv$/.test(path)));
+        assert.deepEqual(errors, []);
+        console.log('Plugin sign-in, link capture, approval, permission dependencies, disconnect and code decline verified');
+    } finally { await context.close(); }
+}
+
+module.exports = {documents, connect};

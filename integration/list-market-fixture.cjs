@@ -11,9 +11,9 @@ async function createMarketFixture(api, worldData) {
     region.datacenters.some(dc => dc.worlds.length >= 2));
   assert(region, "market fixture requires two populated datacenters in one region");
   const fixture = { token, region, manifest: null };
-  fixture.set = async scenario => {
+  fixture.set = async (scenario, { notify = false } = {}) => {
     const result = await api("POST", "/test/list/market-fixture", {
-      token, region_id: region.id, scenario,
+      token, region_id: region.id, scenario, ...(notify ? { notify } : {}),
     });
     assert.equal(result.status, 200,
       `Required real market fixture failed (${scenario}): ${JSON.stringify(result.body)}. Build with test-auth and use a disposable empty market database.`);

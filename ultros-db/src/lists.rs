@@ -1,5 +1,5 @@
 mod permissions;
-pub use permissions::AuthorizedList;
+pub use permissions::{AuthorizedList, DirectoryEntry};
 
 use crate::{
     UltrosDb,
@@ -157,87 +157,63 @@ impl UltrosDb {
         Ok(list)
     }
 
-    /// Deletes the given list assuming that it is owned by the Discord user
     #[instrument(skip(self))]
     pub async fn delete_list(&self, list_id: i32, discord_user: i64) -> Result<()> {
-        let permission = self.get_permission(list_id, discord_user).await?;
-        if permission < ListPermission::Owner {
-            return Err(ListError::Forbidden("Only the owner can delete the list").into());
-        }
+        self.delete_list_if(list_id, discord_user, |_, _| true)
+            .await?;
+        Ok(())
+    }
+
+    /// A destructive action must target the owner and the document that was
+    /// reviewed. Lock the parent even for an empty list with no document yet.
+    /// A concurrent merge can hold the document lock first, so fail promptly
+    /// instead of waiting for it while holding the parent.
+    pub async fn delete_list_if(
+        &self,
+        list_id: i32,
+        discord_user: i64,
+        matches: impl FnOnce(&list::Model, Option<&[u8]>) -> bool,
+    ) -> Result<Option<list::Model>> {
+        use crate::entity::list_doc;
+        use sea_orm::sea_query::{LockBehavior, LockType};
+        let txn = self.db.begin().await?;
         let list = list::Entity::find_by_id(list_id)
-            .one(&self.db)
+            .lock_exclusive()
+            .one(&txn)
             .await?
             .ok_or(ListError::NotFound)?;
-        let txn = self.db.begin().await?;
-        let _items = list_item::Entity::delete_many()
-            .filter(list_item::Column::ListId.eq(list.id))
+        if list.owner != discord_user {
+            return Err(ListError::Forbidden("Only the owner can delete the list").into());
+        }
+        let version = list_doc::Entity::find_by_id(list_id)
+            .select_only()
+            .column(list_doc::Column::Version)
+            .lock_with_behavior(LockType::Update, LockBehavior::Nowait)
+            .into_tuple::<Vec<u8>>()
+            .one(&txn)
+            .await?;
+        if !matches(&list, version.as_deref()) {
+            txn.rollback().await?;
+            return Ok(None);
+        }
+        list_item::Entity::delete_many()
+            .filter(list_item::Column::ListId.eq(list_id))
             .exec(&txn)
             .await?;
-        list.delete(&txn).await?;
+        list::Entity::delete_by_id(list_id).exec(&txn).await?;
         txn.commit().await?;
-        Ok(())
+        Ok(Some(list))
     }
 
     pub async fn get_lists_for_user(
         &self,
         discord_user: i64,
     ) -> Result<Vec<(list::Model, Option<String>)>> {
-        let owned_lists = list::Entity::find()
-            .find_also_related(discord_user::Entity)
-            .filter(list::Column::Owner.eq(discord_user))
-            .all(&self.db)
-            .await?;
-
-        let shared_lists = list::Entity::find()
-            .inner_join(list_shared_user::Entity)
-            .filter(list_shared_user::Column::UserId.eq(discord_user))
-            .find_also_related(discord_user::Entity)
-            .all(&self.db)
-            .await?;
-
-        let group_lists = list::Entity::find()
-            .inner_join(list_shared_group::Entity)
-            .join(
-                JoinType::InnerJoin,
-                list_shared_group::Relation::UserGroup.def(),
-            )
-            .join(
-                JoinType::InnerJoin,
-                user_group::Relation::UserGroupMember.def(),
-            )
-            .filter(user_group_member::Column::UserId.eq(discord_user))
-            .find_also_related(discord_user::Entity)
-            .all(&self.db)
-            .await?;
-
-        let role_lists = list::Entity::find()
-            .join(
-                JoinType::InnerJoin,
-                list_shared_role::Relation::List.def().rev(),
-            )
-            .join(
-                JoinType::InnerJoin,
-                list_shared_role::Relation::GroupRole.def(),
-            )
-            .join(
-                JoinType::InnerJoin,
-                group_role::Relation::GroupRoleMember.def(),
-            )
-            .filter(group_role_member::Column::UserId.eq(discord_user))
-            .find_also_related(discord_user::Entity)
-            .all(&self.db)
-            .await?;
-
-        let mut all_lists = owned_lists;
-        all_lists.extend(shared_lists);
-        all_lists.extend(group_lists);
-        all_lists.extend(role_lists);
-        all_lists.sort_by_key(|(l, _)| l.id);
-        all_lists.dedup_by_key(|(l, _)| l.id);
-
-        Ok(all_lists
+        Ok(self
+            .list_directory(discord_user)
+            .await?
             .into_iter()
-            .map(|(l, u)| (l, u.map(|u| u.username)))
+            .map(|entry| (entry.list, entry.owner_name))
             .collect())
     }
 
@@ -555,7 +531,9 @@ impl UltrosDb {
         if group.owner_id != owner_id {
             return Err(ListError::Forbidden("Only the owner can delete the group").into());
         }
+        let affected = self.group_list_ids(group_id, None).await;
         group.delete(&self.db).await?;
+        self.notify_list_access(affected).await;
         Ok(())
     }
 
@@ -602,6 +580,7 @@ impl UltrosDb {
         )
         .exec(&self.db)
         .await?;
+        self.notify_group_access(group_id).await;
         Ok(())
     }
 
@@ -641,6 +620,7 @@ impl UltrosDb {
             .exec(&txn)
             .await?;
         txn.commit().await?;
+        self.notify_group_access(group_id).await;
         Ok(())
     }
 
@@ -763,6 +743,7 @@ impl UltrosDb {
         .await?;
 
         txn.commit().await?;
+        self.notify_group_access(invite.group_id).await;
         Ok(invite.group_id)
     }
 

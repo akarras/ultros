@@ -461,17 +461,12 @@ async fn apply_sale_stats_window(client: &Client) -> Result<(), ClickHouseError>
 /// startup from xiv-gen via [`crate::rollups::refresh_item_category_map`].
 /// Drives the home-page Market Heat band.
 ///
-/// Categories use the FFXIV top-level ItemSearchCategory.Category grouping:
+/// The dashboard splits tools out of the game's combined arms group:
 ///   1 = Weapons (combat arms)
 ///   2 = Tools (crafter/gatherer arms)
 ///   3 = Armor
 ///   4 = Items (consumables, materia, mats, misc)
 ///   5 = Housing
-///
-/// We could subdivide further (raid consumables vs alchemy, etc) by
-/// hand-curating from ItemUICategory ids, but that needs domain knowledge
-/// and locale-aware names. Start with the 5 game-defined groupings; the
-/// frontend can present them with friendlier labels.
 async fn apply_item_category_map(client: &Client) -> Result<(), ClickHouseError> {
     client
         .query(

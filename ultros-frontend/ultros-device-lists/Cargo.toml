@@ -1,0 +1,17 @@
+[package]
+name = "ultros-device-lists"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Browser-only local list document editing, loaded independently from the Ultros UI."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ultros-calc={path="../ultros-calc", features=["project","worker"]}
+serde = { workspace = true }
+serde_json = { workspace = true }
+ultros-api-types = { path = "../../ultros-api-types" }
+ultros-list-doc = { path = "../../ultros-list-doc" }
+wasm-bindgen = "0.2"

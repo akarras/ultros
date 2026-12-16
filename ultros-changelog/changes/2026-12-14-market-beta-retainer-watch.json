@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Follow a retainer’s shop",
+  "blurb": "Keep an individual retainer open to see market updates, pause while you compare stacks, or copy a unit price. Unconfirmed listings stay private.",
+  "link": "/retainers/listings",
+  "labs": true
+}

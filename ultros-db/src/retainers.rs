@@ -11,9 +11,10 @@ use sea_orm::EntityTrait;
 use sea_orm::LoaderTrait;
 use sea_orm::QueryFilter;
 use sea_orm::Set;
+use sea_orm::TransactionTrait;
 use sea_orm::{
     QueryOrder, QuerySelect,
-    sea_query::{Expr, ExprTrait, Func, LikeExpr, OnConflict},
+    sea_query::{CaseStatement, Expr, ExprTrait, Func, LikeExpr, OnConflict},
 };
 use thiserror::Error;
 use tracing::info;
@@ -74,6 +75,31 @@ impl UltrosDb {
             return Ok(vec![]);
         }
         let started = std::time::Instant::now();
+        let results = self.search_retainer_prefix(name, world_id).await;
+        let elapsed = started.elapsed();
+        metrics::histogram!("ultros_discord_retainer_search_duration_seconds",
+            "world_filter" => if world_id.is_some() { "world" } else { "all" })
+        .record(elapsed.as_secs_f64());
+        tracing::debug!(target: "ultros_db::retainer_search",
+            duration_ms = elapsed.as_secs_f64() * 1000.0,
+            query_chars = name.chars().count(),
+            world_id,
+            result_count = results.as_ref().map(Vec::len).unwrap_or(0),
+            success = results.is_ok(),
+            "Discord retainer search completed");
+        results
+    }
+
+    /// The website and Discord both show 25 choices and use the 26th to
+    /// prompt for a longer prefix or a specific world.
+    pub async fn search_retainer_prefix(
+        &self,
+        name: &str,
+        world_id: Option<i32>,
+    ) -> Result<Vec<retainer::Model>> {
+        if name.trim().is_empty() {
+            return Ok(vec![]);
+        }
         // This expression matches idx_retainer_name_prefix. Lowercase both
         // sides instead of assuming market data uses one capitalization style.
         let pattern = format!(
@@ -87,25 +113,13 @@ impl UltrosDb {
         if let Some(world_id) = world_id {
             query = query.filter(retainer::Column::WorldId.eq(world_id));
         }
-        let results = query
+        Ok(query
             .order_by_asc(retainer::Column::Name)
             .order_by_asc(retainer::Column::WorldId)
             .order_by_asc(retainer::Column::Id)
             .limit(26)
             .all(&self.db)
-            .await;
-        let elapsed = started.elapsed();
-        metrics::histogram!("ultros_discord_retainer_search_duration_seconds",
-            "world_filter" => if world_id.is_some() { "world" } else { "all" })
-        .record(elapsed.as_secs_f64());
-        tracing::debug!(target: "ultros_db::retainer_search",
-            duration_ms = elapsed.as_secs_f64() * 1000.0,
-            query_chars = name.chars().count(),
-            world_id,
-            result_count = results.as_ref().map(Vec::len).unwrap_or(0),
-            success = results.is_ok(),
-            "Discord retainer search completed");
-        Ok(results?)
+            .await?)
     }
 
     pub async fn get_retainer(&self, id: i32) -> Result<Option<retainer::Model>> {
@@ -383,6 +397,44 @@ impl UltrosDb {
             .collect::<Vec<_>>())
     }
 
+    /// Change only the weights in a submitted group. A missing or foreign
+    /// row invalidates the whole edit, including changes from earlier chunks.
+    pub async fn set_retainer_order(&self, owner: i64, order: &[(i32, Option<i32>)]) -> Result<()> {
+        use owned_retainers::{Column, Entity};
+        if order.is_empty() {
+            return Ok(());
+        }
+        let mut ids = HashSet::new();
+        if !order.iter().all(|(id, _)| ids.insert(*id)) {
+            anyhow::bail!("duplicate retainer in order");
+        }
+        let txn = self.db.begin().await?;
+        // A normal character fits in a single UPDATE. Bound the parameter
+        // count for very large accounts and older clients.
+        for group in order.chunks(200) {
+            let weights = group
+                .iter()
+                .fold(CaseStatement::new(), |cases, (id, weight)| {
+                    cases.case(Expr::col(Column::Id).eq(*id), *weight)
+                });
+            let result = Entity::update_many()
+                .col_expr(
+                    Column::Weight,
+                    weights.finally(Expr::col(Column::Weight)).into(),
+                )
+                .filter(Column::DiscordId.eq(owner))
+                .filter(Column::Id.is_in(group.iter().map(|(id, _)| *id)))
+                .exec(&txn)
+                .await?;
+            if result.rows_affected != group.len() as u64 {
+                txn.rollback().await?;
+                return Err(RetainerError::NotFound.into());
+            }
+        }
+        txn.commit().await?;
+        Ok(())
+    }
+
     #[instrument(skip(update))]
     pub async fn update_owned_retainer<T>(
         &self,
@@ -538,6 +590,50 @@ mod tests {
         .insert(db.get_connection())
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reorder_is_atomic_owner_scoped_and_supports_legacy_null_weights() {
+        let db = isolated_db().await;
+        let mut ids = Vec::new();
+        for (id, owner) in [(1, 100), (2, 100), (3, 200)] {
+            retainer(&db, id, &format!("Keeper{id}"), 10).await;
+            ids.push(
+                db.register_retainer_with_status(id, owner, format!("Player{owner}"))
+                    .await
+                    .unwrap()
+                    .0
+                    .id,
+            );
+        }
+        let weight = async |id| {
+            owned_retainers::Entity::find_by_id(id)
+                .one(db.get_connection())
+                .await
+                .unwrap()
+                .unwrap()
+                .weight
+        };
+        db.set_retainer_order(100, &[(ids[0], Some(1)), (ids[1], Some(0))])
+            .await
+            .unwrap();
+        assert_eq!(weight(ids[0]).await, Some(1));
+        assert_eq!(weight(ids[1]).await, Some(0));
+        assert!(
+            db.set_retainer_order(100, &[(ids[0], Some(5)), (ids[2], Some(1))])
+                .await
+                .is_err()
+        );
+        assert!(
+            db.set_retainer_order(100, &[(ids[0], None), (ids[1], Some(1)), (ids[0], Some(0))])
+                .await
+                .is_err()
+        );
+        assert_eq!(weight(ids[0]).await, Some(1));
+        assert_eq!(weight(ids[1]).await, Some(0));
+        assert_eq!(weight(ids[2]).await, None);
+        db.set_retainer_order(100, &[(ids[0], None)]).await.unwrap();
+        assert_eq!(weight(ids[0]).await, None);
     }
 
     #[tokio::test]

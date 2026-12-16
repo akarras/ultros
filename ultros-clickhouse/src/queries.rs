@@ -824,6 +824,41 @@ pub async fn deep_scan_batch(
     Ok(rows)
 }
 
+/// The whole-world flip report ranks across every eligible trade. Fetch only
+/// the matching 30-day confidence inputs in a single world-scoped read, with
+/// the same absence rules as `deep_scan_batch`. Never send a board to the UI.
+#[derive(Debug, Clone, Row, Deserialize, serde::Serialize, PartialEq)]
+pub struct FlipQuality {
+    pub item_id: i32,
+    pub hq: u8,
+    pub vwap: u32,
+    pub sample_size: u32,
+    pub confidence_band_raw: String,
+    pub suspicion: f32,
+}
+
+pub async fn flip_quality(
+    ch: &ClickHouseClient,
+    world_id: i32,
+) -> Result<Vec<FlipQuality>, ClickHouseError> {
+    let sql = "SELECT w.item_id, w.hq, w.vwap, w.sample_size,
+                if(q.computed_at > 0, toString(q.confidence_band), 'unknown') AS confidence_band_raw,
+                if(q.computed_at > 0, q.launder_suspicion_pct, toFloat32(0)) AS suspicion
+         FROM item_stats_window w FINAL
+         LEFT JOIN (
+             SELECT item_id, hq, world_id, computed_at, confidence_band, launder_suspicion_pct
+             FROM item_quality_score FINAL WHERE world_id = ?
+         ) q
+         ON w.item_id = q.item_id AND w.hq = q.hq AND w.world_id = q.world_id
+         WHERE w.world_id = ? AND w.window_days = 30";
+    Ok(ch
+        .timed_query(sql)
+        .bind(world_id)
+        .bind(world_id)
+        .fetch_all::<FlipQuality>()
+        .await?)
+}
+
 /// Fold per-world deep scans into one variant per quality (NQ then HQ).
 ///
 /// `item_stats_window` is keyed by world, so a datacenter- or region-scoped

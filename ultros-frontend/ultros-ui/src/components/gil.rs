@@ -17,6 +17,14 @@ pub fn Gil(#[prop(into)] amount: Signal<i32>) -> impl IntoView {
     }
 }
 
+/// Whole stacks can exceed the per-unit i32 limit.
+#[component]
+pub fn GilTotal(amount: i64) -> impl IntoView {
+    view! {
+        <div class="flex flex-row items-center"><GilIcon /><div>{amount.separate_with_commas()}</div></div>
+    }
+}
+
 /// Visibility class for the gil icon. The icon is hidden rather than
 /// removed so the element shape stays constant - see [`GilOrDash`].
 fn get_gil_or_dash_icon_class(has_amount: bool) -> &'static str {

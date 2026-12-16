@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Keep a shared shopping list open as you work",
+  "blurb": "See teammates’ purchases and price changes as they happen. Pause updates whenever you need to, or keep typing while changes wait for your edit.",
+  "link": "/list",
+  "labs": true
+}

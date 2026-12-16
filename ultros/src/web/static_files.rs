@@ -3,7 +3,7 @@
 
 use axum::body::{self, Body};
 use axum::extract::{Path, Query};
-use axum::http::{HeaderValue, Response, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 use axum::response::IntoResponse;
 use axum_extra::TypedHeader;
 use axum_extra::headers::ContentType;
@@ -12,15 +12,17 @@ use serde::Deserialize;
 use ultros_api_types::icon_size::IconSize;
 use ultros_xiv_icons::{get_item_image, get_map_image};
 
-use crate::web::error::WebError;
+use crate::web::{encoded_body::EncodedBody, error::WebError};
+use std::sync::{Arc, LazyLock};
+
+#[cfg(any(not(debug_assertions), test))]
+static STATIC_DIR: include_dir::Dir<'static> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/static");
 
 /// In release mode, return the files from a statically included dir
 #[cfg(not(debug_assertions))]
 pub(crate) fn get_static_file(path: &str) -> Option<&'static [u8]> {
-    use include_dir::include_dir;
-    static STATIC_DIR: include_dir::Dir = include_dir!("$CARGO_MANIFEST_DIR/static");
-    let dir = &STATIC_DIR;
-    let file = dir.get_file(path)?;
+    let file = STATIC_DIR.get_file(path)?;
     Some(file.contents())
 }
 
@@ -78,9 +80,98 @@ pub(crate) async fn ads_txt() -> impl IntoResponse {
     get_file("ads.txt").await
 }
 
-pub(crate) async fn static_path(Path(path): Path<String>) -> impl IntoResponse {
+/// Keys come only from the embedded directory. Query strings, missing files
+/// and user input can never add entries. The original bytes are borrowed.
+#[cfg(any(not(debug_assertions), test))]
+fn workspace_asset(path: &str) -> Option<&'static Arc<EncodedBody>> {
+    use std::collections::HashMap;
+    static ASSETS: LazyLock<HashMap<&'static str, Arc<EncodedBody>>> = LazyLock::new(|| {
+        STATIC_DIR
+            .files()
+            .filter_map(|file| {
+                let name = file.path().to_str()?;
+                let public = name.starts_with("workspace")
+                    && (name.ends_with(".js") || name.ends_with(".css"));
+                public.then(|| (name, EncodedBody::asset(file.contents())))
+            })
+            .collect()
+    });
+    ASSETS.get(path)
+}
+
+async fn asset_response(
+    asset: &Arc<EncodedBody>,
+    headers: &HeaderMap,
+    mime: &'static str,
+) -> axum::response::Response {
+    asset
+        .into_response_with_cache_control(
+            headers,
+            HeaderValue::from_static(mime),
+            || HeaderValue::from_static("public, max-age=86400"),
+            &[],
+        )
+        .await
+}
+
+pub(crate) async fn static_path(
+    Path(path): Path<String>,
+    #[cfg(not(debug_assertions))] headers: HeaderMap,
+) -> axum::response::Response {
     let path = path.trim_start_matches('/');
-    get_file(path).await
+    // Keep loading from disk during development so edits appear on reload.
+    #[cfg(not(debug_assertions))]
+    if let Some(asset) = workspace_asset(path) {
+        let mime = if path.ends_with(".css") {
+            "text/css"
+        } else {
+            "text/javascript"
+        };
+        return asset_response(asset, &headers, mime).await;
+    }
+    get_file(path).await.into_response()
+}
+
+/// Only compile-time icondata symbols. Never embed page, viewer or market data.
+pub(crate) async fn workspace_icons(headers: HeaderMap) -> axum::response::Response {
+    static ICONS: LazyLock<Arc<EncodedBody>> =
+        LazyLock::new(|| EncodedBody::asset(ultros_app::workspace::icons::sheet().as_bytes()));
+    asset_response(&ICONS, &headers, "image/svg+xml").await
+}
+
+pub(crate) const ITEM_NAME_BLOCK: u32 = 128;
+
+/// Like the static game detail endpoint, these blocks are public and keyed
+/// by the data pack. Never return new game data at an old immutable URL.
+pub(crate) async fn item_names(
+    Path((version, block)): Path<(String, u32)>,
+) -> axum::response::Response {
+    if version != xiv_gen_db::pack_version("en") {
+        return (StatusCode::CONFLICT, [(header::CACHE_CONTROL, "no-store")]).into_response();
+    }
+    let Some(first) = block
+        .checked_mul(ITEM_NAME_BLOCK)
+        .filter(|start| *start <= i32::MAX as u32)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let items = &xiv_gen_db::data().items;
+    let names = (first..first + ITEM_NAME_BLOCK)
+        .map(|id| {
+            items
+                .get(&xiv_gen::ItemId(id as i32))
+                .map(|item| item.name.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>();
+    if names.iter().all(|s| s.is_empty()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    (
+        [(header::CACHE_CONTROL, "public, max-age=31536000, immutable")],
+        axum::Json(names),
+    )
+        .into_response()
 }
 
 /// Serve `ultros/static/service-worker.js` from the **root path** `/service-worker.js`.
@@ -168,6 +259,59 @@ pub(crate) async fn get_item_icon(
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn workspace_codings_reuse_the_embedded_file_and_vary_by_encoding() {
+        use axum::body::to_bytes;
+        let asset = workspace_asset("workspace.js").unwrap();
+        assert!(Arc::ptr_eq(asset, workspace_asset("workspace.js").unwrap()));
+        assert!(workspace_asset("workspace-grid.css").is_some());
+        for other in [
+            "ads.txt",
+            "workspace-missing.js",
+            "workspace.js?v=stale",
+            "dir/workspace.js",
+        ] {
+            assert!(workspace_asset(other).is_none());
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        let res = asset_response(asset, &headers, "text/javascript").await;
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "text/javascript");
+        assert_eq!(res.headers()[header::CONTENT_ENCODING], "br");
+        assert_eq!(res.headers()[header::VARY], "accept-encoding");
+        assert_eq!(
+            res.headers()[header::CACHE_CONTROL],
+            "public, max-age=86400"
+        );
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let again = asset.select(&headers).await.unwrap().0;
+        assert_eq!(bytes, again);
+        assert_eq!(
+            again.as_ptr(),
+            asset.select(&headers).await.unwrap().0.as_ptr()
+        );
+        let mut raw = Vec::new();
+        brotli::BrotliDecompress(&mut bytes.as_ref(), &mut raw).unwrap();
+        assert_eq!(raw, asset.raw().as_ref());
+
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        let svg = workspace_icons(headers.clone()).await;
+        assert_eq!(svg.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        assert!(!svg.headers().contains_key(header::CONTENT_ENCODING));
+        assert_eq!(
+            to_bytes(svg.into_body(), usize::MAX).await.unwrap(),
+            ultros_app::workspace::icons::sheet()
+        );
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("*;q=0"));
+        let unavailable = workspace_icons(headers).await;
+        assert_eq!(unavailable.status(), StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(unavailable.headers()[header::CACHE_CONTROL], "no-store");
+    }
 
     #[tokio::test]
     async fn ads_txt_serves_authorized_google_seller_record() {

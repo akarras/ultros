@@ -508,17 +508,17 @@ pub fn flip_estimated_sale_price(median_price: i32, world_floor: Option<i32>) ->
 /// Per-unit flip profit. The 5% market-board tax comes off the sale, not the buy.
 pub fn flip_profit(estimated_sale_price: i32, buy_price: i32, include_tax: bool) -> i32 {
     let estimated = if include_tax {
-        (estimated_sale_price as f32 * 0.95) as i32
+        crate::formula::net_after_tax(estimated_sale_price, crate::formula::TaxMath::IntegerFloor)
     } else {
         estimated_sale_price
     };
-    estimated - buy_price
+    estimated.saturating_sub(buy_price)
 }
 
 /// Gil the 5% market-board tax takes off a sale at this price. Shares
 /// `flip_profit`'s truncating math so `buy + profit + tax == sale` exactly.
 pub fn sale_tax(estimated_sale_price: i32) -> i32 {
-    estimated_sale_price - (estimated_sale_price as f32 * 0.95) as i32
+    crate::formula::sale_tax_for(estimated_sale_price, crate::formula::TaxMath::IntegerFloor)
 }
 
 #[cfg(test)]
@@ -792,6 +792,24 @@ mod tests {
     fn flip_profit_applies_five_percent_tax() {
         assert_eq!(flip_profit(1000, 500, true), 450); // 950 - 500
         assert_eq!(flip_profit(1000, 500, false), 500);
+    }
+
+    #[test]
+    fn flip_and_recipe_proceeds_agree_even_when_f32_would_round_up() {
+        for (gross, expected) in [
+            (1, 0),
+            (19, 18),
+            (20, 19),
+            (21, 19),
+            (3911, 3715),
+            (2_207_541, 2_097_163),
+            (999_999_999, 949_999_999),
+            (i32::MAX, 2_040_109_464),
+        ] {
+            assert_eq!(flip_profit(gross, 1, true), expected - 1);
+            assert_eq!(flip_profit(gross, 1, false), gross - 1);
+            assert_eq!(sale_tax(gross), gross - expected);
+        }
     }
 
     #[test]

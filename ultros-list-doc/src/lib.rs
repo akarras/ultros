@@ -22,6 +22,7 @@
 
 pub mod client_sync;
 pub mod document;
+pub mod editor;
 pub mod key;
 pub mod recovery;
 pub mod snapshot;

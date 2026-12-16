@@ -195,6 +195,8 @@ impl HoverModel {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PriceChartModel {
+    /// Excludes the volume pane. Empty and percentage plots have no gil axis.
+    pub gil_axis: Option<crate::scale::GilAxis>,
     pub scene: Scene,
     pub hover: HoverModel,
     pub series: Vec<SeriesInfo>,
@@ -428,6 +430,7 @@ pub fn build_price_history_chart(
             bold: false,
         });
         return PriceChartModel {
+            gil_axis: None,
             scene,
             hover: HoverModel {
                 plot_top: 0.0,
@@ -1116,6 +1119,11 @@ pub fn build_price_history_chart(
     };
 
     PriceChartModel {
+        gil_axis: (!percent).then_some(crate::scale::GilAxis {
+            left: plot_left,
+            right: plot_right,
+            scale: price,
+        }),
         scene,
         hover: HoverModel {
             plot_top,

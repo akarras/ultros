@@ -4049,3 +4049,73 @@ dialog.nav-dialog { position: fixed; inset: 0 auto 0 0; margin: 0; padding: 0; b
 .craft-ingredients-details > summary:hover {
     color: var(--color-text);
 }
+
+/* The same native Labs switch is served on both sides of the renderer change. */
+#labs { scroll-margin-block-start: 5rem; }
+.market-beta-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    font-weight: 600;
+}
+.market-beta-setting {
+    --beta-accent: var(--tc-link, var(--brand-ring));
+    --beta-line: color-mix(in srgb, var(--beta-accent) 32%, transparent);
+    padding: clamp(.8rem, 2vw, 1.15rem);
+    border: 1px solid var(--beta-line);
+    border-radius: .8rem;
+    background: color-mix(in srgb, var(--beta-accent) 5%, transparent);
+    font-size: .9rem;
+    line-height: 1.5;
+}
+.market-beta-header, .market-beta-switch {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+}
+.market-beta-header { flex-wrap: wrap; justify-content: space-between; }
+.market-beta-header h3 { font-size: 1.125rem; font-weight: 700; }
+.market-beta-switch {
+    min-height: 2.75rem;
+    padding: .45rem .75rem;
+    border: 1px solid var(--beta-line);
+    border-radius: .65rem;
+    cursor: pointer;
+    font-weight: 650;
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+.market-beta-switch:hover { border-color: var(--beta-accent); }
+.market-beta-switch:focus-visible, .market-beta-link:focus-visible {
+    outline: 2px solid var(--beta-accent, var(--brand-ring));
+    outline-offset: 3px;
+}
+.market-beta-track {
+    display: flex;
+    flex: none;
+    width: 2.4rem;
+    padding: 3px;
+    border: 1px solid currentColor;
+    border-radius: 2rem;
+}
+.market-beta-track::after {
+    content: "";
+    width: .95rem;
+    height: .95rem;
+    border-radius: 50%;
+    background: currentColor;
+}
+.market-beta-switch[aria-checked="true"] .market-beta-track {
+    background: var(--beta-accent);
+    border-color: var(--beta-accent);
+    color: var(--tc-page, var(--color-background));
+    justify-content: flex-end;
+}
+.market-beta-setting p { margin-block-start: .4rem; max-width: 80ch; color: var(--color-text-muted); }
+.market-beta-gaps { border-block: 1px solid var(--beta-line); padding-block: .65rem; margin-block: .8rem; }
+.market-beta-gaps h4 { font-weight: 650; }
+.market-beta-gaps ul { padding-inline-start: 1.2rem; list-style-type: disc; }
+.market-beta-gaps li::marker { color: var(--beta-accent); }
+@media (forced-colors: active) {
+    .market-beta-track::after { background: ButtonText; forced-color-adjust: none; }
+}

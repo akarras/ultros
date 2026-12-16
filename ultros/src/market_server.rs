@@ -31,6 +31,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
+#[cfg(test)]
+use ultros_api_types::cheapest_listings::CheapestListingsColumnar;
 
 use crate::{
     bot_admin_client::{
@@ -39,7 +41,9 @@ use crate::{
         SearchGuildMembersQuery, TriggerGroupSyncRequest, TriggerGroupSyncResponse,
     },
     event::{EventReceivers, EventType},
-    market_client::{MarketClient, MarketStreamEvent, RefreshOutcome, SitemapItemSaleSummary},
+    market_client::{
+        MAX_PRICE_IDS, MarketClient, MarketStreamEvent, RefreshOutcome, SitemapItemSaleSummary,
+    },
     roles::Roles,
     web::{
         api::{
@@ -91,6 +95,45 @@ async fn healthz(State(state): State<MarketServerState>) -> impl IntoResponse {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+async fn internal_weekly_sparklines(
+    State(market): State<Arc<dyn MarketClient>>,
+    Json(keys): Json<Vec<(i32, u8, i32)>>,
+) -> Result<impl IntoResponse, WebError> {
+    if keys.is_empty()
+        || keys.len() > MAX_PRICE_IDS
+        || keys
+            .iter()
+            .any(|&(id, hq, world)| id <= 0 || hq > 1 || world <= 0)
+    {
+        return Err(WebError::BadRequest);
+    }
+    let rows = market.weekly_sparklines(&keys).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rows)))
+}
+
+async fn internal_flip_quality(
+    State(market): State<Arc<dyn MarketClient>>,
+    Json(world_id): Json<i32>,
+) -> Result<impl IntoResponse, WebError> {
+    if world_id <= 0 {
+        return Err(WebError::BadRequest);
+    }
+    let rows = market.flip_quality(world_id).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rows)))
+}
+
+async fn internal_prices(
+    State(market): State<Arc<dyn MarketClient>>,
+    Path(world): Path<String>,
+    Json(ids): Json<Vec<i32>>,
+) -> Result<impl IntoResponse, WebError> {
+    if ids.is_empty() || ids.len() > MAX_PRICE_IDS {
+        return Err(WebError::BadRequest);
+    }
+    let prices = market.price_snapshot(&world, Some(&ids)).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(prices)))
 }
 
 async fn internal_sitemap_sales(
@@ -527,6 +570,18 @@ fn router_with_stream_counter(
 
     let internal_market = Router::new()
         .route(
+            "/internal/market/weekly-sparklines",
+            post(internal_weekly_sparklines).layer(DefaultBodyLimit::max(16384)),
+        )
+        .route(
+            "/internal/market/flip-quality",
+            post(internal_flip_quality).layer(DefaultBodyLimit::max(32)),
+        )
+        .route(
+            "/internal/market/prices/{world}",
+            post(internal_prices).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/internal/market/sitemap_sales",
             get(internal_sitemap_sales),
         )
@@ -687,6 +742,62 @@ mod tests {
     }
 
     impl MarketClient for StubMarketClient {
+        fn weekly_sparklines<'a>(
+            &'a self,
+            keys: &'a [(i32, u8, i32)],
+        ) -> BoxFuture<'a, Result<Vec<ultros_clickhouse::queries::SparklineRow>, WebError>>
+        {
+            Box::pin(async move {
+                Ok(keys
+                    .iter()
+                    .map(
+                        |&(item_id, hq, world_id)| ultros_clickhouse::queries::SparklineRow {
+                            item_id,
+                            hq,
+                            world_id,
+                            points: vec![123, 124],
+                            first_price: 123,
+                            last_price: 124,
+                        },
+                    )
+                    .collect())
+            })
+        }
+
+        fn flip_quality(
+            &self,
+            world_id: i32,
+        ) -> BoxFuture<'_, Result<Vec<ultros_clickhouse::queries::FlipQuality>, WebError>> {
+            Box::pin(async move {
+                assert_eq!(world_id, 63);
+                Ok(vec![ultros_clickhouse::queries::FlipQuality {
+                    item_id: 5333,
+                    hq: 1,
+                    vwap: 456,
+                    sample_size: 99,
+                    confidence_band_raw: "high".into(),
+                    suspicion: 0.125,
+                }])
+            })
+        }
+
+        fn price_snapshot<'a>(
+            &'a self,
+            world: &'a str,
+            ids: Option<&'a [i32]>,
+        ) -> BoxFuture<'a, Result<CheapestListingsColumnar, WebError>> {
+            Box::pin(async move {
+                let ids = ids.expect("internal prices requires a selection");
+                self.record(format!("prices:{world}:{ids:?}"));
+                Ok(CheapestListingsColumnar {
+                    item_id: ids.to_vec(),
+                    hq: vec![false; ids.len()],
+                    price: vec![350; ids.len()],
+                    world_id: vec![63; ids.len()],
+                })
+            })
+        }
+
         fn cheapest<'a>(
             &'a self,
             world: &'a str,
@@ -809,8 +920,8 @@ mod tests {
         ) -> BoxFuture<'a, Result<Response, SharedWebError>> {
             Box::pin(async move {
                 self.record(format!(
-                    "price_series:{world}:{item_id}:{:?}:{:?}",
-                    query.group, query.hq
+                    "price_series:{world}:{item_id}:{:?}:{:?}:{}:{:?}",
+                    query.group, query.hq, query.buckets_only, query.against
                 ));
                 Ok(Self::json_response(
                     r#"{"series":[]}"#,
@@ -1300,6 +1411,50 @@ mod tests {
         spawn_test_market_server_on(SocketAddr::from(([127, 0, 0, 1], 0)), stub, token).await
     }
 
+    // Web replicas can roll out while the market service still only
+    // provides the full columnar response. Never promote a warm-up
+    // placeholder to a successful quote on this compatibility path.
+    #[tokio::test]
+    async fn selected_prices_work_with_the_previous_market_api() {
+        let app = Router::new().route(
+            "/api/v1/cheapest/{world}",
+            get(
+                |Path(world): Path<String>, uri: axum::http::Uri| async move {
+                    assert_eq!(uri.query(), Some("format=columnar"));
+                    let policy = if world == "Gilgamesh" {
+                        "public, max-age=60"
+                    } else {
+                        "no-store"
+                    };
+                    let snapshot = CheapestListingsColumnar {
+                        item_id: vec![5057],
+                        hq: vec![true],
+                        price: vec![1300],
+                        world_id: vec![63],
+                    };
+                    ([(header::CACHE_CONTROL, policy)], Json(snapshot))
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = url::Url::parse(&format!("http://{addr}/")).unwrap();
+        let client = HttpMarketClient::new(url, Some("test-token")).unwrap();
+        let prices = client
+            .price_snapshot("Gilgamesh", Some(&[5057]))
+            .await
+            .unwrap();
+        assert_eq!(prices.item_id, [5057]);
+        assert_eq!(prices.price, [1300]);
+        assert_eq!(prices.hq, [true]);
+        assert!(matches!(
+            client.price_snapshot("Aether", Some(&[5057])).await,
+            Err(WebError::TemporarilyUnavailable)
+        ));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn http2_market_client_round_trips_all_endpoints_and_preserves_headers() {
         let stub = Arc::new(StubMarketClient::default());
@@ -1468,6 +1623,8 @@ mod tests {
                     "Sargatanas",
                     5333,
                     &PriceSeriesQuery {
+                        buckets_only: true,
+                        against: Some("Faerie".into()),
                         from: Some(100),
                         to: Some(200),
                         bucket: Some(3600),
@@ -1511,6 +1668,8 @@ mod tests {
                     hq: Some("hq".into()),
                     bucket: None,
                     group: None,
+                    against: None,
+                    buckets_only: false,
                 },
             )
             .await
@@ -1578,6 +1737,46 @@ mod tests {
         assert_eq!(floors.headers()[header::CACHE_CONTROL], "no-store");
 
         // 5. Internal endpoints with valid bearer token.
+        let traces = client
+            .weekly_sparklines(&[(5333, 1, 63), (5057, 0, 40)])
+            .await
+            .unwrap();
+        assert_eq!(traces[0].points, [123, 124]);
+        assert_eq!(
+            (traces[1].item_id, traces[1].hq, traces[1].world_id),
+            (5057, 0, 40)
+        );
+        let quality = client.flip_quality(63).await.unwrap();
+        assert_eq!(quality[0].vwap, 456);
+        assert_eq!(quality[0].confidence_band_raw, "high");
+        assert!(matches!(
+            client.flip_quality(0).await,
+            Err(WebError::BadRequest)
+        ));
+        for keys in [
+            vec![],
+            vec![(5333, 2, 63)],
+            vec![(5333, 0, 63); MAX_PRICE_IDS + 1],
+        ] {
+            assert!(matches!(
+                client.weekly_sparklines(&keys).await,
+                Err(WebError::BadRequest)
+            ));
+        }
+        let prices = client
+            .price_snapshot("Aether", Some(&[5333, 5057]))
+            .await
+            .unwrap();
+        assert_eq!(prices.item_id, vec![5333, 5057]);
+        assert_eq!(prices.hq, vec![false, false]);
+        assert_eq!(prices.price, vec![350, 350]);
+        assert_eq!(prices.world_id, vec![63, 63]);
+        for ids in [vec![], vec![5057; MAX_PRICE_IDS + 1]] {
+            assert!(matches!(
+                client.price_snapshot("Aether", Some(&ids)).await,
+                Err(WebError::BadRequest)
+            ));
+        }
         let summaries = client.sitemap_item_sales().await.unwrap();
         assert_eq!(
             summaries,
@@ -1598,6 +1797,10 @@ mod tests {
 
         // 6. Unauthorized internal calls are rejected when ULTROS_MARKET_TOKEN is set.
         let unauthed = HttpMarketClient::new(url.clone(), None).unwrap();
+        assert!(matches!(
+            unauthed.price_snapshot("Aether", Some(&[5057])).await,
+            Err(WebError::TemporarilyUnavailable)
+        ));
         assert!(matches!(
             unauthed.sitemap_item_sales().await,
             Err(WebError::TemporarilyUnavailable)
@@ -1623,6 +1826,8 @@ mod tests {
             .cheapest("../internal/market/sitemap_sales", None, &empty)
             .await;
         let calls = stub.recorded.lock().unwrap().clone();
+        assert!(calls.iter().any(|call| call
+            == r#"price_series:Sargatanas:5333:Some("world"):Some("hq"):true:Some("Faerie")"#));
         assert_eq!(
             calls
                 .iter()

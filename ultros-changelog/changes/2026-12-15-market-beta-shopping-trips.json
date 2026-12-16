@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Compare the cost of whole stacks before you travel",
+  "blurb": "See where to buy your list, how much gil each stop takes and what you’ll have left over. Compare fewer stops with lower prices and see which items are still short.",
+  "link": "/list",
+  "labs": true
+}

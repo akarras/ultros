@@ -2371,6 +2371,7 @@
     "changelog_bug_fixes": "Corrections de bugs",
     "changelog_try_it": "Essayer",
     "labs_title": "Labo",
+    "labs_topcoat_return": "Revenir à Ultros classique",
     "labs_intro": "Essayez des fonctionnalités encore en cours de test. Les modifications s’appliquent à ce navigateur.",
     "labs_dalamud": "Plugin de jeu Dalamud",
     "labs_dalamud_description": "Testez les outils de marché, les listes partagées, l’envoi des ventes de servants et les alertes directement en jeu. Ce plugin est expérimental et ses tests en jeu ne sont pas encore terminés.",

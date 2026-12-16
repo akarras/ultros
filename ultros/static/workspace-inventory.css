@@ -1,0 +1,26 @@
+/* Downloaded with the editor only. Keep totals and save controls visible
+   while a long list of stock is scrolled. */
+.tc-stock-dialog {
+    width:min(31rem,calc(100vw - 1.5rem)); max-width:none; max-height:92dvh;
+    margin:auto; padding:1rem; color:var(--tc-ink); background:var(--tc-panel);
+    border:1px solid var(--tc-line); border-radius:var(--tc-radius); box-shadow:0 1.4rem 5rem #0006;
+    font-size:var(--tc-body); overflow-wrap:anywhere;
+}
+.tc-stock-dialog::backdrop { background:rgb(0 6 15 / .64); }
+.tc-stock-dialog h2 { font-size:1.12rem; font-weight:600; }
+.tc-stock-dialog .tc-title { margin:0 0 .45rem; }
+.tc-stock-dialog :is(form,.tc-stock-rows) { display:grid; grid-template-columns:minmax(0,1fr); }
+.tc-stock-dialog p { color:var(--tc-dim); }
+.tc-stock-dialog form { gap:.45rem; }
+.tc-stock-dialog .tc-controls { margin-top:.5rem; flex-wrap:wrap; align-items:center; }
+.tc-stock-dialog .tc-controls:empty,.tc-stock-dialog [role=status]:empty { display:none; }
+.tc-stock-dialog button { padding:.63rem; cursor:pointer; min-height:44px; }
+.tc-stock-dialog .tc-title button { color:var(--tc-link); }
+.tc-stock-dialog .tc-controls button { transition:none; }
+.tc-stock-dialog .tc-controls button + button { color:var(--tc-ink); background:var(--tc-tint); }
+.tc-stock-dialog input { padding:.45rem; min-width:0; width:100%; color:var(--tc-ink); background:var(--tc-page); border-radius:.45rem; border:1px solid var(--tc-line); min-height:44px; font-size:1rem; }
+.tc-stock-rows { max-height:clamp(6rem,43dvh,24rem); overflow-y:auto; overscroll-behavior:contain; padding:.22rem; }
+.tc-stock-rows label { display:grid; grid-template-columns:1.75rem minmax(0,1fr) minmax(4.75rem,25%); align-items:center; gap:.6rem; padding:.4rem 0; }
+.tc-stock-rows label + label { border-top:1px solid var(--tc-line); }
+.tc-stock-rows label:focus-within { color:var(--tc-link); }
+.tc-stock-rows input { text-align:end; font-variant-numeric:tabular-nums; }

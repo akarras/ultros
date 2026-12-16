@@ -1,0 +1,114 @@
+// Loaded on server-only documents with an AdSense preload. Slots, client,
+// sizes and responsive visibility remain owned by the shared Ad components.
+const preload = document.querySelector('link[rel=preload][href*="adsbygoogle"]');
+const units = [...document.querySelectorAll('ins.adsbygoogle[data-ad-slot]')];
+const anchor = document.querySelector('.app-bottom-anchor-ad');
+const dismissKey = 'ultros_anchor_ad_dismissed';
+const blockedKey = 'ultros_adblock_notice_dismissed';
+const loaderId = 'ultros-adsbygoogle-loader';
+
+function track(event, placement, slot) {
+    window.gtag?.('event', event, {
+        ad_placement: placement,
+        ad_slot: slot,
+        viewport_bucket: innerWidth < 1024 ? 'mobile' : innerWidth < 1536 ? 'laptop' : 'wide'
+    });
+}
+function dismiss() {
+    anchor?.remove();
+    try { sessionStorage.setItem(dismissKey, '1'); } catch { /* session only */ }
+}
+try { if (sessionStorage.getItem(dismissKey) === '1') anchor?.remove(); } catch { /* storage unavailable */ }
+anchor?.querySelector('.app-bottom-anchor-dismiss')?.addEventListener('click', dismiss);
+
+for (const badge of document.querySelectorAll('.ad-badge-trigger')) {
+    badge.addEventListener('click', () => {
+        const open = badge.parentNode.querySelector('.ad-disclaimer-popover');
+        badge.setAttribute('aria-expanded', String(!open));
+        if (open) { open.remove(); return; }
+        const note = document.createElement('div');
+        note.className = 'ad-disclaimer-popover';
+        note.textContent = 'Ads support Ultros. You can disable them anytime in ';
+        const settings = document.createElement('a');
+        settings.href = '/settings';
+        settings.className = 'ad-disclaimer-link';
+        settings.textContent = 'Settings';
+        note.append(settings);
+        badge.parentNode.append(note);
+    });
+    badge.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && badge.getAttribute('aria-expanded') === 'true') badge.click();
+    });
+}
+
+function blocked() {
+    for (const unit of units) unit.closest('.ad')?.classList.add('hidden');
+    if (!navigator.onLine) return;
+    track('ad_blocked','loader','none');
+    try { if (localStorage.getItem(blockedKey)) return; } catch { /* optional */ }
+    const notice = document.createElement('aside');
+    notice.className = 'ad-block-notice';
+    notice.textContent = 'Ads help support Ultros. You can also turn them off in Settings.';
+    const close = document.createElement('button');
+    close.textContent = 'Dismiss';
+    close.className = 'btn-ghost ad-block-notice-btn';
+    close.addEventListener('click', () => {
+        notice.remove();
+        try { localStorage.setItem(blockedKey,'1'); } catch { /* optional */ }
+    });
+    const settings = document.createElement('a');
+    settings.href = '/settings';
+    settings.className = 'btn-secondary ad-block-notice-btn';
+    settings.textContent = 'Settings';
+    notice.append(settings, close);
+    document.body.append(notice);
+    try {
+        if (sessionStorage.getItem('ultros_adblock_notice_shown')) return;
+        sessionStorage.setItem('ultros_adblock_notice_shown','1');
+    } catch { /* optional */ }
+    track('ad_block_notice_shown','notice','none');
+}
+
+const near = new Set();
+const sent = new WeakSet();
+const size = new ResizeObserver(entries => entries.forEach(e => request(e.target)));
+const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+        if (entry.isIntersecting) {
+            near.add(entry.target);
+            request(entry.target);
+        } else near.delete(entry.target);
+    }
+}, {rootMargin:'300px'});
+function request(unit) {
+    if (!near.has(unit) || sent.has(unit) || !unit.isConnected || !unit.offsetWidth) return;
+    sent.add(unit);
+    observer.unobserve(unit);
+    size.unobserve(unit);
+    near.delete(unit);
+    if (!document.getElementById(loaderId)) {
+        const loader = document.createElement('script');
+        loader.id = loaderId;
+        loader.async = true;
+        loader.crossOrigin = 'anonymous';
+        loader.src = preload.href;
+        loader.addEventListener('error', blocked, {once:true});
+        document.head.append(loader);
+    }
+    const wrapper = unit.closest('.ad');
+    const status = new MutationObserver(() => {
+        const value = unit.dataset.adStatus;
+        if (!['filled','unfilled'].includes(value)) return;
+        status.disconnect();
+        if (value === 'unfilled') wrapper.classList.add('hidden');
+        track('ad_' + value, wrapper.dataset.placement, unit.dataset.adSlot);
+    });
+    status.observe(unit, {attributes:true, attributeFilter:['data-ad-status']});
+    try { (window.adsbygoogle ||= []).push({}); }
+    catch { status.disconnect(); wrapper.classList.add('hidden'); }
+}
+for (const unit of units) {
+    if (!unit.isConnected || unit.hasAttribute('data-adsbygoogle-status')) continue;
+    observer.observe(unit);
+    size.observe(unit);
+}

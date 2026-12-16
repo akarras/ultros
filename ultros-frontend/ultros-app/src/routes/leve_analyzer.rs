@@ -41,24 +41,21 @@ use crate::{
     query_defaults::filter_query_signal,
 };
 use leptos::prelude::*;
-use leptos_i18n::I18nContext;
 use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 use thousands::Separable;
 use ultros_api_types::{
     cheapest_listings::{CheapestListings, CheapestListingsMap},
     recent_sales::{RecentSales, SaleData},
 };
-use xiv_gen::{
-    ClassJobCategoryId, CraftLeve, ItemId, Leve, LeveId, LeveRewardItemGroupId, LeveRewardItemId,
-};
+use xiv_gen::{ClassJobCategoryId, CraftLeve, ItemId, Leve, LeveId};
 
 #[derive(Clone, Debug, PartialEq)]
 struct LeveProfitData {
     leve: &'static Leve,
     craft_leve: &'static CraftLeve,
-    profit: i32,
-    cost: i32,
-    revenue: i32,
+    profit: i64,
+    cost: i64,
+    revenue: i64,
     reward_fallback: bool,
     market_price: i32,
     hq: bool,
@@ -141,7 +138,7 @@ const FILTER_OUTLIERS: &str = "filter-outliers";
 
 /// The page's built-in views, offered above the reader's own saved ones.
 ///
-/// Queries only: the labels live in [`leve_analyzer_presets`] because `t_string!`
+/// Queries only: the labels live in [`leve_analyzer_presets`] because `td_string!`
 /// needs a literal key. Every key used here is pinned by a test below.
 const PRESET_QUERIES: [&str; 3] = [
     "?filter-outliers=true&sort=profit",
@@ -149,11 +146,11 @@ const PRESET_QUERIES: [&str; 3] = [
     "?filter-outliers=true&sort=cost",
 ];
 
-fn leve_analyzer_presets(i18n: I18nContext<Locale, I18nKeys>) -> Vec<GridPresetView> {
+pub(crate) fn leve_analyzer_presets(locale: Locale) -> Vec<GridPresetView> {
     [
-        t_string!(i18n, leve_analyzer_preset_best_profit).to_string(),
-        t_string!(i18n, leve_analyzer_preset_steady_sellers).to_string(),
-        t_string!(i18n, leve_analyzer_preset_cheapest).to_string(),
+        td_string!(locale, leve_analyzer_preset_best_profit).to_string(),
+        td_string!(locale, leve_analyzer_preset_steady_sellers).to_string(),
+        td_string!(locale, leve_analyzer_preset_cheapest).to_string(),
     ]
     .into_iter()
     .zip(PRESET_QUERIES)
@@ -198,7 +195,7 @@ fn compare_leves(mode: SortMode, a: &LeveProfitData, b: &LeveProfitData) -> Orde
 
 /// A listing fallback is displayable while history loads, but it cannot decide
 /// eligibility for a filter on the selected sale-based calculation.
-fn financial_value(value: i32, pending: bool) -> GridValue {
+fn financial_value(value: i64, pending: bool) -> GridValue {
     if pending {
         GridValue::Pending
     } else {
@@ -288,8 +285,6 @@ fn LeveAnalyzerTable(
     let items = &data.items;
     let leves = &data.leves;
     let craft_leves = &data.craft_leves;
-    let leve_reward_items = &data.leve_reward_items;
-    let leve_reward_item_groups = &data.leve_reward_item_groups;
     let class_job_categories = &data.class_job_categorys;
 
     let (sort_mode, _set_sort_mode) = query_signal::<SortMode>("sort");
@@ -399,124 +394,30 @@ fn LeveAnalyzerTable(
             let gil_reward = leve.gil_reward as i64;
 
             // Calculate Item Rewards Expected Value
-            let mut expected_item_value = 0.0;
             let mut revenue_pending = false;
             let mut reward_fallback = false;
-            let reward_item_id = leve.leve_reward_item;
-
-            if let Some(reward_item_entry) =
-                leve_reward_items.get(&LeveRewardItemId(reward_item_id as i32))
-            {
-                // Iterate over the 8 groups
-                let groups = [
-                    (
-                        reward_item_entry.leve_reward_item_group_0,
-                        reward_item_entry.probability_percent_0,
-                    ),
-                    (
-                        reward_item_entry.leve_reward_item_group_1,
-                        reward_item_entry.probability_percent_1,
-                    ),
-                    (
-                        reward_item_entry.leve_reward_item_group_2,
-                        reward_item_entry.probability_percent_2,
-                    ),
-                    (
-                        reward_item_entry.leve_reward_item_group_3,
-                        reward_item_entry.probability_percent_3,
-                    ),
-                    (
-                        reward_item_entry.leve_reward_item_group_4,
-                        reward_item_entry.probability_percent_4,
-                    ),
-                    (
-                        reward_item_entry.leve_reward_item_group_5,
-                        reward_item_entry.probability_percent_5,
-                    ),
-                    (
-                        reward_item_entry.leve_reward_item_group_6,
-                        reward_item_entry.probability_percent_6,
-                    ),
-                    (
-                        reward_item_entry.leve_reward_item_group_7,
-                        reward_item_entry.probability_percent_7,
-                    ),
-                ];
-
-                for (group_id, probability) in groups {
-                    if group_id == 0 || probability == 0 {
-                        continue;
-                    }
-
-                    if let Some(group) =
-                        leve_reward_item_groups.get(&LeveRewardItemGroupId(group_id as i32))
-                    {
-                        // A group can give ONE of the items listed? Or all?
-                        // LeveRewardItemGroup usually picks one.
-                        // But usually these groups have 1 item with 100% chance relative to the group selection?
-                        // Let's assume average value of the items in the group?
-                        // Actually, looking at the CSV structure from `head`:
-                        // LeveRewardItemGroup has Item[0]..Item[8].
-                        // Usually it's just one item per group for Leves.
-                        // Let's sum up value of all possible items in the group?
-                        // Wait, a LeveRewardItemGroup is a list of possible items.
-                        // But standard Leve data usually maps probability to a specific item reward "slot".
-                        // Let's iterate items in the group.
-
-                        // For simplicity, let's take the first item in the group if it exists.
-                        // Or sum them all?
-                        // Most Leve reward groups for crafting seem to have just one item type (crystals, or the item itself).
-
-                        let group_items = [
-                            (group.item_0, group.count_0),
-                            (group.item_1, group.count_1),
-                            (group.item_2, group.count_2),
-                            (group.item_3, group.count_3),
-                            (group.item_4, group.count_4),
-                            (group.item_5, group.count_5),
-                            (group.item_6, group.count_6),
-                            (group.item_7, group.count_7),
-                            (group.item_8, group.count_8),
-                        ];
-
-                        for (g_item_id, g_count) in group_items {
-                            if g_item_id == 0 || g_count == 0 {
-                                continue;
-                            }
-
-                            revenue_pending |= reward_signal_pending;
-                            let resolved_reward = resolve_price(
-                                &prices,
-                                stats.as_deref(),
-                                g_item_id as i32,
-                                None,
-                                revenue_basis.get().unwrap_or_default(),
-                            );
-                            reward_fallback |=
-                                resolved_reward.as_ref().is_some_and(|price| price.fallback);
-                            let reward_price =
-                                resolved_reward.map(|price| price.price).unwrap_or(0);
-
-                            // Probability is for the GROUP.
-                            // If the group has multiple items, it picks one?
-                            // For now, let's assume it's additive value * (Probability / 100).
-                            // This is an estimation.
-                            let value = reward_price as f64 * g_count as f64;
-                            expected_item_value += value * (probability as f64 / 100.0);
-                        }
-                    }
-                }
-            }
-
+            let expected_item_value =
+                ultros_game_sources::leve_reward_value(data, leve.leve_reward_item, |id| {
+                    revenue_pending |= reward_signal_pending;
+                    let resolved = resolve_price(
+                        &prices,
+                        stats.as_deref(),
+                        id,
+                        None,
+                        revenue_basis.get().unwrap_or_default(),
+                    );
+                    reward_fallback |= resolved.as_ref().is_some_and(|p| p.fallback);
+                    resolved.map_or(0, |p| p.price)
+                });
             let revenue = gil_reward + expected_item_value as i64;
             let profit = revenue - cost;
 
             results.push(LeveProfitData {
                 leve,
                 craft_leve,
-                profit: profit as i32,
-                cost: cost as i32,
-                revenue: revenue as i32,
+                profit,
+                cost,
+                revenue,
                 reward_fallback,
                 market_price,
                 hq,
@@ -540,6 +441,13 @@ fn LeveAnalyzerTable(
         let mode = sort_mode().unwrap_or_else(SortMode::fallback);
         let dir = sort_dir().unwrap_or_else(|| mode.default_dir());
         results.sort_by(|a, b| {
+            if matches!(mode, SortMode::AvgPrice | SortMode::DailySales) {
+                let missing = |row: &LeveProfitData| !row.sales_available || row.total_sales == 0;
+                let group = missing(a).cmp(&missing(b));
+                if !group.is_eq() {
+                    return group;
+                }
+            }
             let order = compare_leves(mode, a, b);
             let order = if dir == SortDir::Asc {
                 order
@@ -614,7 +522,7 @@ fn LeveAnalyzerTable(
         }),
     );
 
-    let presets = Signal::derive(move || leve_analyzer_presets(i18n));
+    let presets = Signal::derive(move || leve_analyzer_presets(i18n.get_locale()));
 
     let calculation = Calculation::provide(
         filters,
@@ -761,14 +669,14 @@ fn LeveAnalyzerTable(
                                         <ItemActions item_id=item_id.0 item_name=item hq=data.hq quantity=i32::try_from(data.item_count).unwrap_or(i32::MAX) />
                                     </div>}.into_any(),
     "profit" => view! {<div  class="text-right w-full min-w-0">
-                                        <Gil amount=data.profit />
+                                        <GilTotal amount=data.profit />
                                     </div>}.into_any(),
     "revenue" => view! {<div  class="text-right w-full min-w-0">
-                                        <Gil amount=data.revenue />
+                                        <GilTotal amount=data.revenue />
                                         {data.reward_fallback.then(|| view! { <span class="block text-xs text-amber-300">{t!(i18n, market_listing_fallback)}</span> })}
                                     </div>}.into_any(),
     "cost" => view! {<div  class="text-right w-full min-w-0">
-                                        <Gil amount=data.cost />
+                                        <GilTotal amount=data.cost />
                                         {data.price_fallback.then(|| view! { <span class="block text-xs text-amber-300">{t!(i18n, market_listing_fallback)}</span> })}
                                     </div>}.into_any(),
     "avg-price" => view! {<div title=sales_tooltip.clone() class="text-right w-full min-w-0">

@@ -1,0 +1,101 @@
+const assert = require('node:assert/strict');
+
+// Exercise real subscriptions and reads against local markets. Replay
+// notifications at the browser boundary so no external ingest is required.
+module.exports = async function liveItem(tab,visit,world) {
+    const key='ultros.market.live.v1';
+    const path='/item/'+world+'/5057';
+    const saved=await tab.evaluate(key=>{
+        const old=localStorage.getItem(key);
+        localStorage.removeItem(key);
+        return old;
+    },key);
+    const {identifier}=await tab.evaluateOnNewDocument(()=>{
+        const sockets=[];
+        window.marketSockets=sockets;
+        const Socket=window.WebSocket;
+        window.WebSocket=class extends Socket {
+            constructor(...args) {
+                super(...args);
+                this.sent=[];
+                if (this.url.endsWith('/api/v1/realtime/events')) sockets.push(this);
+            }
+            send(data) {
+                this.sent.push(JSON.parse(data));
+                return super.send(data);
+            }
+        };
+    });
+    const updates=[];
+    const collect=request=>{
+        const mode=request.headers()['x-ultros-market'];
+        if (mode) updates.push(mode);
+    };
+    tab.on('request',collect);
+    const next=mode=>tab.waitForResponse(r=>r.request().headers()['x-ultros-market']===mode,{timeout:12000});
+    try {
+        await visit(path);
+        const button = '#tc-live-toggle';
+        await tab.waitForSelector(button,{visible:true});
+        assert.equal(await tab.evaluate(()=>marketSockets.length),0,'Live prices must be opt-in');
+        await tab.evaluate(()=>{
+            window.originalHeading=document.querySelector('#overview h1');
+            window.originalForm=document.querySelector('.tc-compare');
+            window.originalShell=document.querySelector('#ultros-workspace');
+        });
+        const first=next('recent');
+        await tab.click(button);
+        await tab.waitForSelector('#tc-live-status.tc-online');
+        const initial=await first;
+        assert.equal(initial.status(),200);
+        assert.match(initial.headers()['cache-control'],/private.*no-store/);
+        const recent=await initial.text();
+        assert.match(recent,/id="tc-market-series"/);
+        assert.doesNotMatch(recent,/<html|<script|adsbygoogle|__ULTROS_BOOTSTRAP__|id="ultros-workspace"|<h1/);
+        await tab.waitForFunction(()=>document.querySelector('#tc-live-status').textContent.startsWith('Live · '));
+        const subs=await tab.evaluate(()=>marketSockets.at(-1).sent.map(x=>x.AddSubscribe));
+        assert.deepEqual(subs.map(s=>s.msg_type),['Listings','Sales']);
+        assert.deepEqual(subs[0].filter,subs[1].filter);
+        assert.match(JSON.stringify(subs[0].filter),/"Item":5057/);
+        const bookRefresh=next('book');
+        await tab.evaluate(()=>{
+            const stream=marketSockets.at(-1);
+            window.originalChart=document.querySelector('#tc-market-series');
+            for(let i=0;i<20;i++) {
+                stream.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({SubscriptionEvent:{
+                    subscription_id:1,event:{Listings:{Updated:{item_id:5057}}}
+                }})}));
+            }
+        });
+        const book=await bookRefresh;
+        const html=await book.text();
+        assert.match(html,/id="tc-market-depth"/);
+        assert.match(html,/id="listings"/);
+        assert.doesNotMatch(html,/id="tc-market-series"|id="market-history"|<html|<script/);
+        assert.ok(html.length<recent.length);
+        assert.deepEqual(updates,['recent','book']);
+        assert.ok(await tab.evaluate(()=>originalChart.isConnected && originalHeading.isConnected &&
+                originalForm.isConnected && originalShell.isConnected));
+        await visit(path+'?period=30&view=worlds&need=2');
+        await tab.waitForSelector('#tc-live-status.tc-online');
+        await tab.focus('input[name=need][type=number]');
+        await tab.keyboard.press('End');
+        await tab.keyboard.type('3');
+        await tab.waitForFunction(()=>document.querySelector('#tc-live-status').textContent.startsWith('Live · '));
+        assert.equal(await tab.$eval('input[name=need][type=number]',n=>n.value),'23');
+        assert.equal(updates.at(-1),'book','Never refetch a long history for live listings');
+        await tab.click(button);
+        await tab.waitForFunction(()=>marketSockets.at(-1).readyState===WebSocket.CLOSED);
+        assert.equal(await tab.$eval('#tc-live-status',n=>n.textContent),'Paused');
+        await visit(path+'?view=basket');
+        assert.equal(await tab.$('#tc-watch'),null);
+        assert.equal(await tab.evaluate(()=>marketSockets.length),0);
+    } finally {
+        tab.off('request',collect);
+        await tab.removeScriptToEvaluateOnNewDocument(identifier);
+        await tab.evaluate((key,saved)=>{
+            if(saved==null) localStorage.removeItem(key);
+            else localStorage.setItem(key,saved);
+        },key,saved);
+    }
+};

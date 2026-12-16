@@ -415,6 +415,27 @@ impl UltrosDb {
         Ok(())
     }
 
+    /// Display bindings for every rule owned by this account, including paused
+    /// endpoints. Never join another account's delivery configuration.
+    pub async fn user_alert_bindings(
+        &self,
+        owner: i64,
+    ) -> Result<Vec<(i32, i32, String, JsonValue)>> {
+        Ok(alert_notification_rule::Entity::find()
+            .inner_join(alert::Entity)
+            .inner_join(notification_endpoint::Entity)
+            .filter(alert::Column::Owner.eq(owner))
+            .filter(notification_endpoint::Column::UserId.eq(owner))
+            .select_only()
+            .column(alert_notification_rule::Column::AlertId)
+            .column(alert_notification_rule::Column::EndpointId)
+            .column(notification_endpoint::Column::Method)
+            .column(notification_endpoint::Column::Config)
+            .into_tuple()
+            .all(&self.db)
+            .await?)
+    }
+
     pub async fn get_first_endpoint_for_alert(
         &self,
         alert_id: i32,
@@ -486,6 +507,23 @@ impl UltrosDb {
             .limit(limit)
             .all(&self.db)
             .await?)
+    }
+
+    /// Avoid a realtime connection on every page for an account with no
+    /// active rules. Both results come from the same PostgreSQL snapshot.
+    pub async fn notification_badge(&self, owner: i64) -> Result<(i64, bool)> {
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT (SELECT COUNT(*) FROM alert_event e JOIN alert a ON a.id=e.alert_id
+             WHERE a.owner=$1 AND e.read_at IS NULL) AS unread,
+             EXISTS(SELECT 1 FROM alert WHERE owner=$1 AND enabled) AS active",
+                [owner.into()],
+            ))
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing inbox summary"))?;
+        Ok((row.try_get("", "unread")?, row.try_get("", "active")?))
     }
 
     /// Count of a user's alert events that have not yet been marked read.
@@ -665,36 +703,84 @@ impl UltrosDb {
         alert_id: i32,
         endpoint_ids: &[i32],
     ) -> Result<()> {
-        use sea_orm::TransactionTrait;
-        // Ownership check on the alert
-        alert::Entity::find_by_id(alert_id)
-            .filter(alert::Column::Owner.eq(owner))
-            .one(&self.db)
-            .await?
-            .ok_or_else(|| anyhow::Error::msg("alert not found"))?;
-        // Ownership check on every endpoint id (no orphans, no cross-user)
-        for &eid in endpoint_ids {
-            notification_endpoint::Entity::find_by_id(eid)
-                .filter(notification_endpoint::Column::UserId.eq(owner))
-                .one(&self.db)
-                .await?
-                .ok_or_else(|| anyhow::Error::msg(format!("endpoint {eid} not owned by user")))?;
-        }
+        self.update_owned_alert(
+            owner,
+            alert_id,
+            &ultros_api_types::alert::UpdateAlertRequest {
+                enabled: None,
+                cooldown_seconds: None,
+                price_threshold: None,
+                endpoint_ids: Some(endpoint_ids.to_vec()),
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// One submission can edit several fields. Hold the owner-checked row
+    /// until the price and every binding commit, including when two tabs race.
+    pub async fn update_owned_alert(
+        &self,
+        owner: i64,
+        id: i32,
+        patch: &ultros_api_types::alert::UpdateAlertRequest,
+    ) -> Result<alert::Model> {
         let txn = self.db.begin().await?;
-        alert_notification_rule::Entity::delete_many()
-            .filter(alert_notification_rule::Column::AlertId.eq(alert_id))
-            .exec(&txn)
-            .await?;
-        for &eid in endpoint_ids {
-            alert_notification_rule::Entity::insert(alert_notification_rule::ActiveModel {
-                alert_id: Set(alert_id),
-                endpoint_id: Set(eid),
-            })
-            .exec(&txn)
-            .await?;
+        let mut row = alert::Entity::find_by_id(id)
+            .filter(alert::Column::Owner.eq(owner))
+            .lock_exclusive()
+            .one(&txn)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("alert not found"))?;
+        if patch.enabled.is_some() || patch.cooldown_seconds.is_some() {
+            let mut active: alert::ActiveModel = row.into();
+            if let Some(enabled) = patch.enabled {
+                active.enabled = Set(enabled);
+            }
+            if let Some(seconds) = patch.cooldown_seconds {
+                active.cooldown_seconds = Set(seconds);
+            }
+            row = active.update(&txn).await?;
+        }
+        if let Some(price) = patch.price_threshold {
+            let threshold = alert_item_threshold::Entity::find()
+                .filter(alert_item_threshold::Column::AlertId.eq(id))
+                .one(&txn)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("threshold not found"))?;
+            let mut active: alert_item_threshold::ActiveModel = threshold.into();
+            active.price_threshold = Set(price);
+            active.update(&txn).await?;
+        }
+        if let Some(ids) = patch.endpoint_ids.as_deref() {
+            if !ids.is_empty() {
+                let owned = notification_endpoint::Entity::find()
+                    .filter(notification_endpoint::Column::UserId.eq(owner))
+                    .filter(notification_endpoint::Column::Id.is_in(ids.iter().copied()))
+                    .count(&txn)
+                    .await?;
+                anyhow::ensure!(
+                    owned == ids.len() as u64,
+                    "destination missing or duplicated"
+                );
+            }
+            alert_notification_rule::Entity::delete_many()
+                .filter(alert_notification_rule::Column::AlertId.eq(id))
+                .exec(&txn)
+                .await?;
+            if !ids.is_empty() {
+                alert_notification_rule::Entity::insert_many(ids.iter().map(|&endpoint_id| {
+                    alert_notification_rule::ActiveModel {
+                        alert_id: Set(id),
+                        endpoint_id: Set(endpoint_id),
+                    }
+                }))
+                .exec_without_returning(&txn)
+                .await?;
+            }
         }
         txn.commit().await?;
-        Ok(())
+        Ok(row)
     }
 
     /// Create an alert + alert_item_threshold in a single transaction, without
@@ -1660,6 +1746,42 @@ mod endpoint_tests {
             .await
             .unwrap();
         assert_eq!(endpoints.len(), 2);
+        let foreign = db
+            .create_endpoint(2, "Foreign", "DiscordDm", serde_json::json!({"user_id":2}))
+            .await
+            .unwrap();
+        let invalid = ultros_api_types::alert::UpdateAlertRequest {
+            enabled: Some(false),
+            price_threshold: Some(7),
+            cooldown_seconds: Some(60),
+            endpoint_ids: Some(vec![foreign]),
+        };
+        assert!(db.update_owned_alert(1, alert.id, &invalid).await.is_err());
+        let (saved, threshold) = db
+            .get_user_threshold_alerts(1)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|(a, _)| a.id == alert.id)
+            .unwrap();
+        assert!(saved.enabled);
+        assert_eq!(saved.cooldown_seconds, 3600);
+        assert_eq!(threshold.price_threshold, 1000);
+        let bindings = db.user_alert_bindings(1).await.unwrap();
+        let mut targets = bindings
+            .iter()
+            .filter(|row| row.0 == alert.id)
+            .map(|row| row.1)
+            .collect::<Vec<_>>();
+        targets.sort_unstable();
+        assert_eq!(targets, [e1, e2]);
+        assert!(
+            !db.user_alert_bindings(2)
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| row.0 == alert.id)
+        );
         db.set_alert_rules(1, alert.id, &[e1]).await.unwrap();
         let endpoints = db
             .get_notification_endpoints_for_alert(alert.id)

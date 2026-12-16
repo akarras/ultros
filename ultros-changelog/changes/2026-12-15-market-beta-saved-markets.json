@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Keep your market when opening a saved analyzer",
+  "blurb": "Bookmarks from Full tools keep your selected market in Ventures, Leves, Scrips, Vendor Sell and FC Crafting. Clearing the profit minimum also keeps losing offers visible.",
+  "link": "/leve-analyzer",
+  "labs": true
+}

@@ -213,6 +213,19 @@ pub fn sell_verdict(
     now: i64,
 ) -> SellVerdict {
     let hq = headline_hq(sales, vendor_price);
+    sell_verdict_for_quality(listings, sales, world_id, vendor_price, now, hq)
+}
+
+/// An explicit quality filter should remain authoritative even on a thin
+/// market where no recent sales exist for that quality.
+pub fn sell_verdict_for_quality(
+    listings: &[ListingSample],
+    sales: &[SaleSample],
+    world_id: i32,
+    vendor_price: Option<i32>,
+    now: i64,
+    hq: bool,
+) -> SellVerdict {
     let world_real = estimate_for(
         &breakdown(
             sales.iter().filter(|sale| sale.world_id == world_id),
@@ -560,6 +573,17 @@ mod tests {
         (0..4)
             .map(|i| sale(world_id, 1000, 1, hq, NOW - DAY / 2 - i * (DAY / 2)))
             .collect()
+    }
+
+    #[test]
+    fn explicitly_selected_hq_does_not_fall_back_to_nq_with_no_hq_sales() {
+        let listings = [listing(WORLD, 13, 1, false), listing(WORLD, 400, 5, true)];
+        let sales = [sale(WORLD, 42, 1, false, NOW)];
+        let verdict = sell_verdict_for_quality(&listings, &sales, WORLD, None, NOW, true);
+        assert!(verdict.hq);
+        assert_eq!(verdict.board.unwrap().fast, 399);
+        assert_eq!(verdict.real_price, None);
+        assert_eq!(verdict.rate, SaleRate::TooFewSales);
     }
 
     #[test]

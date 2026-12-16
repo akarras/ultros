@@ -194,35 +194,22 @@ fn compute_prices(
             let recv = item.recv.iter().find(|i| i.item.item_search_category > 0)?;
             let item_key = (false, recv.item.key_id.0);
             let sales = &sales.get(&item_key)?.sales;
-            let recent = sales.first()?;
-            let most_recent = recent.sale_date;
-            let stale_threshold = now - TimeDelta::days(60);
-            if most_recent < stale_threshold {
-                return None;
-            }
-            let sale = recent.price_per_unit;
-            let current_listing_price = world_listings
-                .get(&item_key)
-                .map(|listing| listing.cheapest_price - 1);
-            let guessed_price_per_item = current_listing_price.unwrap_or(sale).min(sale);
-            let input_amount = quantity;
-            let number_received = recv.amount as i32 * (input_amount / cost.amount as i32);
-            let sales_len = sales.len();
-            let hours_between_sales = sales
-                .last()
-                .map(|last| {
-                    let time_between: TimeDelta = (now - last.sale_date) / sales_len as i32;
-                    time_between.num_hours() as i16
-                })
-                .unwrap_or(i16::MAX);
+            let quote = exchange_quote(
+                quantity,
+                cost.amount,
+                recv.amount,
+                sales,
+                world_listings.get(&item_key).map(|l| l.cheapest_price),
+                now,
+            )?;
             Some((
                 (
                     cost,
                     *recv,
-                    guessed_price_per_item,
-                    number_received,
-                    guessed_price_per_item as i64 * number_received as i64,
-                    hours_between_sales,
+                    quote.unit,
+                    quote.total,
+                    quote.revenue,
+                    quote.hours,
                 ),
                 shop.name.to_string(),
             ))
@@ -259,6 +246,41 @@ fn compute_prices(
         )
         .collect::<Vec<_>>();
     Some(rows)
+}
+
+/// Gross resale for one marketable reward. Both renderers use the same
+/// recent-sale sample, excluding any additional rewards and exchange costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExchangeQuote {
+    pub total: i32,
+    pub unit: i32,
+    pub revenue: i64,
+    pub hours: i16,
+}
+
+pub fn exchange_quote(
+    amount: i32,
+    cost: u32,
+    receives: u32,
+    sales: &[ultros_api_types::recent_sales::Sales],
+    listing: Option<i32>,
+    now: chrono::NaiveDateTime,
+) -> Option<ExchangeQuote> {
+    let recent = sales.first()?;
+    if recent.sale_date < now - TimeDelta::days(60) {
+        return None;
+    }
+    let sale = recent.price_per_unit;
+    let unit = listing.map_or(sale, |l| l.saturating_sub(1).min(sale));
+    let trades = amount.checked_div(i32::try_from(cost).ok()?)?;
+    let total = i32::try_from(receives).ok()?.checked_mul(trades)?;
+    let step = (now - sales.last()?.sale_date) / i32::try_from(sales.len()).ok()?;
+    Some(ExchangeQuote {
+        total,
+        unit,
+        revenue: i64::from(unit) * i64::from(total),
+        hours: i16::try_from(step.num_hours().max(0)).unwrap_or(i16::MAX),
+    })
 }
 
 /// Existing optional-column IDs are part of saved exchange links.

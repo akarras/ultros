@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Manage shared lists from one place",
+  "blurb": "Search account lists by name, market or owner. Review a list before deleting it, or leave a direct share and keep any access through your group.",
+  "link": "/list",
+  "labs": true
+}

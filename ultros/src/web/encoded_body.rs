@@ -1,6 +1,6 @@
-//! Pre-compressed immutable response slabs for cached bulk JSON endpoints.
+//! Pre-compressed immutable response slabs for cached JSON and embedded assets.
 //!
-//! Each cached payload stores its raw UTF-8/JSON [`Bytes`] alongside lazily
+//! Each cached payload stores its raw [`Bytes`] alongside lazily
 //! populated `zstd`, `br`, and `gzip` representations. Concurrent first hits
 //! for the same `(generation, encoding)` coalesce behind a single detached
 //! compression task owned by the [`Arc<EncodedBody>`] (so cancelling an HTTP
@@ -131,8 +131,20 @@ pub(crate) struct EncodedBody {
 
 impl EncodedBody {
     pub(crate) fn new(raw: impl Into<Bytes>) -> Arc<Self> {
+        Self::with_compressor(raw.into(), compress_bytes)
+    }
+
+    /// Static assets are compressed at most once per binary and coding. Spend
+    /// a little more CPU on that first request than on short-lived JSON.
+    pub(crate) fn asset(raw: &'static [u8]) -> Arc<Self> {
+        Self::with_compressor(Bytes::from_static(raw), |bytes, encoding| {
+            compress_with_levels(bytes, encoding, 9, 6, flate2::Compression::default())
+        })
+    }
+
+    fn with_compressor(raw: Bytes, compressor: CompressorFn) -> Arc<Self> {
         Arc::new(Self {
-            raw: raw.into(),
+            raw,
             zstd: EncodingCell::default(),
             br: EncodingCell::default(),
             gzip: EncodingCell::default(),
@@ -140,11 +152,11 @@ impl EncodedBody {
             accountant: OnceLock::new(),
             semaphore: default_compression_semaphore(),
             #[cfg(not(test))]
-            compressor: compress_bytes,
+            compressor,
             #[cfg(test)]
             compressor: None,
             #[cfg(test)]
-            default_compressor: compress_bytes,
+            default_compressor: compressor,
         })
     }
 
@@ -348,6 +360,25 @@ impl EncodedBody {
     where
         F: FnOnce() -> HeaderValue,
     {
+        self.into_response_with_cache_control(
+            headers,
+            HeaderValue::from_static("application/json"),
+            build_cache_control,
+            extra_headers,
+        )
+        .await
+    }
+
+    pub(crate) async fn into_response_with_cache_control<F>(
+        self: &Arc<Self>,
+        headers: &HeaderMap,
+        content_type: HeaderValue,
+        build_cache_control: F,
+        extra_headers: &[(HeaderName, HeaderValue)],
+    ) -> Response
+    where
+        F: FnOnce() -> HeaderValue,
+    {
         let (body, encoding) = match self.select(headers).await {
             Ok(selected) => selected,
             Err(NotAcceptable) => {
@@ -361,7 +392,7 @@ impl EncodedBody {
         let cache_control = build_cache_control();
         let mut response = body.into_response();
         let resp_headers = response.headers_mut();
-        resp_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        resp_headers.insert(CONTENT_TYPE, content_type);
         resp_headers.insert(CACHE_CONTROL, cache_control);
         resp_headers.append(VARY, HeaderValue::from_static("accept-encoding"));
         if let Some(enc) = encoding.header_value() {
@@ -375,23 +406,33 @@ impl EncodedBody {
 }
 
 fn compress_bytes(raw: &[u8], encoding: ContentEncoding) -> Option<Bytes> {
+    compress_with_levels(raw, encoding, 3, 4, flate2::Compression::fast())
+}
+
+fn compress_with_levels(
+    raw: &[u8],
+    encoding: ContentEncoding,
+    zstd_level: i32,
+    brotli_level: u32,
+    gzip_level: flate2::Compression,
+) -> Option<Bytes> {
     match encoding {
         ContentEncoding::Identity => None,
-        ContentEncoding::Zstd => zstd::stream::encode_all(raw, 3).ok().map(Bytes::from),
+        ContentEncoding::Zstd => zstd::stream::encode_all(raw, zstd_level)
+            .ok()
+            .map(Bytes::from),
         ContentEncoding::Br => {
             let mut out = Vec::with_capacity(raw.len() / 4);
             {
-                let mut writer = brotli::CompressorWriter::new(&mut out, 4096, 4, 22);
+                let mut writer = brotli::CompressorWriter::new(&mut out, 4096, brotli_level, 22);
                 writer.write_all(raw).ok()?;
                 writer.flush().ok()?;
             }
             Some(Bytes::from(out))
         }
         ContentEncoding::Gzip => {
-            let mut encoder = flate2::write::GzEncoder::new(
-                Vec::with_capacity(raw.len() / 4),
-                flate2::Compression::fast(),
-            );
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 4), gzip_level);
             encoder.write_all(raw).ok()?;
             encoder.finish().ok().map(Bytes::from)
         }

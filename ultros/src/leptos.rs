@@ -16,7 +16,7 @@ use axum::{
 use leptos::prelude::*;
 use leptos_axum::{LeptosRoutes, generate_route_list};
 use leptos_router::SsrMode;
-use tracing::{info, instrument};
+use tracing::instrument;
 use ultros_api_types::user::UserData;
 use ultros_api_types::world_helper::WorldHelper;
 use ultros_app::ssr_api::SsrApi;
@@ -57,15 +57,15 @@ fn request_hides_ads(headers: &axum::http::HeaderMap) -> bool {
 }
 
 async fn render_leptos(
-    worlds: Arc<WorldHelper>,
-    options: LeptosOptions,
+    state: WebState,
     region: Option<Region>,
     user: Result<AuthDiscordUser, ApiError>,
     req: Request<Body>,
     mode: StreamMode,
     api: SsrApi,
 ) -> Response {
-    info!("Custom handler");
+    let worlds = state.world_helper.clone();
+    let options = state.leptos_options.clone();
     let plugin_page = crate::web::plugin::browser::is_page(req.uri().path());
     if plugin_page && !crate::web::plugin::browser::valid_page_request(&req) {
         let mut response = axum::http::StatusCode::FORBIDDEN.into_response();
@@ -91,25 +91,73 @@ async fn render_leptos(
         lists_readonly: bool,
     }
     let lists_readonly = ultros_server_core::lists_readonly::lists_readonly();
-    let bootstrap_json = serde_json::to_string(&BootstrapRef {
-        world_data: worlds.world_data(),
-        region: &region_str,
-        current_user: &current_user,
-        lists_readonly,
-    })
-    .unwrap_or_else(|_| "null".to_string());
-    let bootstrap_script = format!(
-        "window.__ULTROS_BOOTSTRAP__={};",
-        escape_for_script_tag(&bootstrap_json)
-    );
-
+    use crate::topcoat::Rollout;
+    let rollout = Rollout::configured();
+    let selected = rollout.selected(req.headers());
+    use crate::topcoat::live_list;
+    let updating_list = live_list::requested(req.uri().path(), req.headers());
+    let workspace = if selected
+        && (!updating_list || live_list::same_viewer(current_user.as_ref(), req.headers()))
+    {
+        crate::topcoat::render(
+            req.uri(),
+            req.headers(),
+            &state,
+            &api,
+            current_user.as_ref(),
+            &region_str,
+        )
+        .await
+    } else {
+        None
+    };
+    if updating_list {
+        return live_list::fragment(workspace).await;
+    }
+    if crate::topcoat::live_market::requested(req.uri().path(), req.headers()) {
+        return crate::topcoat::live_market::fragment(workspace).await;
+    }
+    let server_only = workspace.as_ref().is_some_and(|frame| frame.server_only());
+    let sample = (rollout != Rollout::Off && req.method() == axum::http::Method::GET)
+        .then(|| crate::web_metrics::DocumentSample::new(req.uri().path(), selected, server_only));
+    let bootstrap_script = if server_only {
+        String::new()
+    } else {
+        let bootstrap_json = serde_json::to_string(&BootstrapRef {
+            world_data: worlds.world_data(),
+            region: &region_str,
+            current_user: &current_user,
+            lists_readonly,
+        })
+        .unwrap_or_else(|_| "null".to_string());
+        format!(
+            "window.__ULTROS_BOOTSTRAP__={};",
+            escape_for_script_tag(&bootstrap_json)
+        )
+    };
+    let mode = if server_only {
+        StreamMode::InOrder
+    } else {
+        mode
+    };
     let region_for_ctx = region_str.clone();
     let current_user_for_ctx = current_user.clone();
+    let theme = workspace::InitialTheme::from_cookies(
+        crate::topcoat::cookie(req.headers(), "theme_mode").as_deref(),
+        crate::topcoat::cookie(req.headers(), "theme_palette").as_deref(),
+    );
     let additional_context = move || {
+        provide_context(theme);
         provide_context(LocalWorldData(Ok(worlds.clone())));
         provide_context(GuessedRegion(region_for_ctx.clone()));
         provide_context(BootstrapUser(current_user_for_ctx.clone()));
         provide_context(ListsReadonly(lists_readonly));
+        if rollout != Rollout::Off {
+            provide_context(workspace::MarketBeta(selected));
+        }
+        if let Some(frame) = &workspace {
+            provide_context(frame.clone());
+        }
         provide_context(api.clone());
     };
     let preload_ads = !plugin_page && !request_hides_ads(req.headers());
@@ -140,17 +188,25 @@ async fn render_leptos(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
+    if rollout != Rollout::Off {
+        response.headers_mut().insert(
+            "x-ultros-renderer",
+            HeaderValue::from_static(if server_only { "server" } else { "leptos" }),
+        );
+    }
+    if let Some(sample) = sample {
+        response.extensions_mut().insert(sample);
+    }
     if plugin_page {
         crate::web::plugin::browser::page_headers(&mut response);
     }
     response
 }
 
-#[instrument(skip(worlds, options, req, user, api))]
+#[instrument(skip(state, req, user, api))]
 #[axum::debug_handler(state = WebState)]
 async fn custom_handler(
-    State(worlds): State<Arc<WorldHelper>>,
-    State(options): State<LeptosOptions>,
+    State(state): State<WebState>,
     Extension(api): Extension<SsrApi>,
     region: Option<Region>,
     user: Result<AuthDiscordUser, ApiError>,
@@ -160,8 +216,7 @@ async fn custom_handler(
     // and tear the reactive owner down under leptos' still-running Suspense
     // tasks — see `ssr_drain`.
     crate::ssr_drain::detach_render(render_leptos(
-        worlds,
-        options,
+        state,
         region,
         user,
         req,
@@ -179,19 +234,17 @@ async fn custom_handler(
 /// panics at `hydration.rs:163` (`failed_to_cast_element`) — GlitchTip #6831.
 /// In-order streaming resolves each boundary before emitting it, so no
 /// relocation script is produced and there is nothing to race.
-#[instrument(skip(worlds, options, req, user, api))]
+#[instrument(skip(state, req, user, api))]
 #[axum::debug_handler(state = WebState)]
 async fn in_order_handler(
-    State(worlds): State<Arc<WorldHelper>>,
-    State(options): State<LeptosOptions>,
+    State(state): State<WebState>,
     Extension(api): Extension<SsrApi>,
     region: Option<Region>,
     user: Result<AuthDiscordUser, ApiError>,
     req: Request<Body>,
 ) -> Response {
     crate::ssr_drain::detach_render(render_leptos(
-        worlds,
-        options,
+        state,
         region,
         user,
         req,
@@ -255,6 +308,7 @@ pub(crate) async fn create_leptos_app(
     // let bundle_path = format!("/{site_root}/{pkg_dir}");
     // The filesystem path of the generated JS/WASM bundle from cargo-leptos
     let bundle_filepath = format!("./{site_root}/{pkg_dir}");
+    crate::topcoat::configure_device_lists(&bundle_filepath);
     let addr = leptos_options.site_addr;
     tracing::debug!("serving at {addr}");
 

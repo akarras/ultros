@@ -1,6 +1,6 @@
 //! Crafting costs from caller-supplied recipes, prices, and inventory.
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 use ultros_calc::formula::per_unit_cost;
 use ultros_calc::pricing::PriceLookup;
 use xiv_gen::{ItemId, Recipe};
@@ -49,6 +49,63 @@ pub trait OnHand {
     /// (e.g. `RefCell<HashMap<i32, i32>>`) because `compute_cost`
     /// holds a shared reference to `opts.on_hand` across the ingredient walk.
     fn consume(&self, item: ItemId, qty: i32);
+}
+
+/// One cost calculation against a read-only stockpile. Only consumed items
+/// need scratch space. A full-market scan may score thousands of recipes
+/// and several alternative prices for each without cloning the inventory.
+pub struct StockSnapshot<'a> {
+    source: StockSource<'a>,
+    used: RefCell<Vec<(ItemId, i32)>>,
+}
+
+enum StockSource<'a> {
+    Saved(Option<&'a HashMap<i32, i32>>),
+    Trial(&'a dyn OnHand),
+}
+
+impl<'a> StockSnapshot<'a> {
+    pub fn new(items: Option<&'a HashMap<i32, i32>>) -> Self {
+        Self {
+            source: StockSource::Saved(items),
+            used: RefCell::default(),
+        }
+    }
+    fn trial(parent: &'a dyn OnHand) -> Self {
+        Self {
+            source: StockSource::Trial(parent),
+            used: RefCell::default(),
+        }
+    }
+}
+
+impl OnHand for StockSnapshot<'_> {
+    fn available(&self, item: ItemId) -> i32 {
+        let count = match self.source {
+            StockSource::Saved(map) => map.and_then(|m| m.get(&item.0)).copied().unwrap_or(0),
+            StockSource::Trial(source) => source.available(item),
+        };
+        if count <= 0 {
+            return 0;
+        }
+        let used = self.used.borrow();
+        let taken = used
+            .iter()
+            .find(|(key, _)| *key == item)
+            .map_or(0, |(_, qty)| *qty);
+        (count - taken).max(0)
+    }
+    fn consume(&self, item: ItemId, qty: i32) {
+        if qty <= 0 {
+            return;
+        }
+        let mut used = self.used.borrow_mut();
+        if let Some((_, v)) = used.iter_mut().find(|(key, _)| *key == item) {
+            *v = v.saturating_add(qty);
+        } else {
+            used.push((item, qty));
+        }
+    }
 }
 
 /// Empty on-hand source — every `available` returns 0. Used by default
@@ -276,9 +333,23 @@ fn compute_cost_inner<P: PriceLookup + ?Sized>(
             && line.used_from_market > 0
             && let Some(sub_recipes) = recipes_by_output.get(&item_id)
         {
+            let mut best_usage = Vec::new();
             for sub in sub_recipes {
-                let sub_breakdown =
-                    compute_cost_inner(sub, prices, recipes_by_output, opts, is_shard, depth + 1);
+                // Comparing alternatives must not consume a later ingredient
+                // or change the cost of a competing subrecipe.
+                let trial = StockSnapshot::trial(opts.on_hand);
+                let alternative = CraftingCostOptions {
+                    on_hand: &trial,
+                    ..*opts
+                };
+                let sub_breakdown = compute_cost_inner(
+                    sub,
+                    prices,
+                    recipes_by_output,
+                    &alternative,
+                    is_shard,
+                    depth + 1,
+                );
                 // sub_breakdown.cost is the total cost of one execution of the
                 // sub-recipe, which yields `amount_result` units. Divide by the
                 // yield to get a per-unit comparable price.
@@ -299,12 +370,16 @@ fn compute_cost_inner<P: PriceLookup + ?Sized>(
                     best_sub_crafts = winner;
                     best_market_purchases = sub_breakdown.market_purchases;
                     best_unpriced = sub_breakdown.unpriced_market_lines;
+                    best_usage = trial.used.into_inner();
                 }
             }
             // Promote the winning candidate (if any) and re-price the line.
             if !best_sub_crafts.is_empty() {
                 line.unit_price = unit_cost;
                 line.source = PriceSource::Subcraft;
+                for (id, count) in best_usage {
+                    opts.on_hand.consume(id, count);
+                }
                 line.world_id = 0;
             }
             sub_crafts.extend(best_sub_crafts);
@@ -388,6 +463,60 @@ fn clamp_i64_to_i32(v: i64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_snapshots_account_for_duplicates_without_mutating_or_copying_the_pool() {
+        let map = HashMap::from([(1, 9), (2, -1)]);
+        let a = StockSnapshot::new(Some(&map));
+        let b = StockSnapshot::new(Some(&map));
+        a.consume(ItemId(1), 4);
+        a.consume(ItemId(1), 2);
+        assert_eq!(a.available(ItemId(1)), 3);
+        assert_eq!(a.available(ItemId(2)), 0);
+        assert_eq!(a.available(ItemId(3)), 0);
+        a.consume(ItemId(1), i32::MAX);
+        assert_eq!(a.available(ItemId(1)), 0);
+        assert_eq!(b.available(ItemId(1)), 9);
+        assert_eq!(map[&1], 9);
+        assert_eq!(a.used.borrow().len(), 1);
+    }
+
+    #[test]
+    fn rejected_subrecipe_leaves_stock_for_the_next_ingredient() {
+        let prices = CheapestListingsMap::from(CheapestListings {
+            cheapest_listings: vec![
+                CheapestListingItem {
+                    item_id: 1000,
+                    hq: false,
+                    world_id: 1,
+                    cheapest_price: 100,
+                },
+                CheapestListingItem {
+                    item_id: 2000,
+                    hq: false,
+                    world_id: 1,
+                    cheapest_price: 1,
+                },
+            ],
+        });
+        let recipe = make_recipe(&[(2000, 1), (1000, 1)]);
+        let inner: &'static Recipe =
+            Box::leak(Box::new(make_recipe_yielding(&[(1000, 2)], 2000, 1)));
+        let alternatives = HashMap::from([(ItemId(2000), vec![inner])]);
+        let map = HashMap::from([(1000, 1)]);
+        let stock = StockSnapshot::new(Some(&map));
+        let opts = CraftingCostOptions {
+            require_hq: false,
+            max_subcraft_depth: 1,
+            shards: ShardsMode::IncludeMarket,
+            on_hand: &stock,
+            vendor_prices: None,
+        };
+        let breakdown = compute_cost(&recipe, &prices, &alternatives, &opts, &|_| false);
+        assert_eq!(breakdown.cost, 1);
+        assert!(breakdown.sub_crafts.is_empty());
+        assert_eq!(stock.available(ItemId(1000)), 0);
+    }
 
     #[test]
     fn empty_on_hand_returns_zero() {

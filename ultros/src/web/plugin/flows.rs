@@ -388,8 +388,13 @@ async fn lists(
         return Err(ultros_db::plugin::PluginError::Forbidden.into());
     }
     let mut result = Vec::new();
-    for (list, owner_name) in db
-        .get_lists_for_user(
+    let ceiling = if session.scopes.iter().any(|s| s == "lists:write") {
+        ListPermission::Write
+    } else {
+        ListPermission::Read
+    };
+    for (list, owner_name, grant) in db
+        .get_lists_with_permissions(
             session
                 .account_id
                 .parse()
@@ -398,20 +403,7 @@ async fn lists(
         .await
         .map_err(|_| ultros_db::plugin::PluginError::Storage)?
     {
-        let mut permission = db
-            .get_permission(
-                list.id,
-                session
-                    .account_id
-                    .parse()
-                    .map_err(|_| ultros_db::plugin::PluginError::Unauthorized)?,
-            )
-            .await
-            .map_err(|_| ultros_db::plugin::PluginError::Storage)?
-            .min(ListPermission::Write);
-        if !session.scopes.iter().any(|s| s == "lists:write") {
-            permission = permission.min(ListPermission::Read);
-        }
+        let permission = grant.min(ceiling);
         if permission >= ListPermission::Read {
             result.push(ListWithPermission {
                 list: List::try_from(list).map_err(|_| ultros_db::plugin::PluginError::Storage)?,

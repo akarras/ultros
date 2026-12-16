@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Fewer false shortages when shopping for HQ and NQ",
+  "blurb": "When a list also accepts either quality, the trip planner can now swap stacks between orders to fill more of your list or save gil. Each stack still counts only once.",
+  "link": "/list"
+}

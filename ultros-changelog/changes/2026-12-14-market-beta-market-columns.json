@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "See sales and listing history in every analyzer",
+  "blurb": "Compare recent sales, stock, and price trends beside profit or crafting cost. Filter on hidden columns or rank every match by a market value before exporting.",
+  "link": "/recipe-analyzer?research=1",
+  "labs": true
+}

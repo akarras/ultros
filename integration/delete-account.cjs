@@ -8,7 +8,11 @@ const puppeteer = require("puppeteer");
 async function main() {
   const base = process.env.BASE_URL || "http://127.0.0.1:8080";
   const timeout = Number(process.env.TIMEOUT_MS || 30000);
-  const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox"] });
+  const args = ["--no-sandbox"];
+  if (process.env.E2E_BLOCK_EXTERNAL === "1") {
+    args.push("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost");
+  }
+  const browser = await puppeteer.launch({ headless: true, args });
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
   page.setDefaultTimeout(timeout);
@@ -96,6 +100,26 @@ async function main() {
     assert.match(await page.$eval(`${selector} [role="alert"]`, element => element.textContent), /Unable to delete your account/);
     assert.equal((await api("GET", "/api/v1/current_user")).status, 200, "failure preserves login");
 
+    // Chrome may evict a response body as soon as the home page commits.
+    // Read the actual bytes before Chrome gives them to the app, then
+    // continue the unmodified response so the browser still handles cookies.
+    const network = await page.createCDPSession();
+    let json;
+    network.on("Fetch.requestPaused", async ({ requestId, request }) => {
+      try {
+        if (request.method === "DELETE") {
+          const { body, base64Encoded } = await network.send("Fetch.getResponseBody", { requestId });
+          json = base64Encoded ? Buffer.from(body, "base64").toString("utf8") : body;
+        }
+      } catch (error) {
+        errors.push(error.message);
+      } finally {
+        await network.send("Fetch.continueRequest", { requestId }).catch(error => errors.push(error.message));
+      }
+    });
+    await network.send("Fetch.enable", {
+      patterns: [{ urlPattern: new URL("/api/v1/current_user", base).href, requestStage: "Response" }],
+    });
     const deletion = page.waitForResponse(response =>
       response.request().method() === "DELETE" && new URL(response.url()).pathname === "/api/v1/current_user");
     const navigation = page.waitForNavigation({ waitUntil: "domcontentloaded" });
@@ -103,8 +127,9 @@ async function main() {
     const response = await deletion;
     assert.equal(response.status(), 200, "deletion returns JSON without a redirect");
     assert.match(response.headers()["content-type"], /application\/json/);
-    assert.equal(await response.text(), "null");
     await navigation;
+    await network.detach();
+    assert.equal(json, "null");
     assert.equal(new URL(page.url()).pathname, "/", "success reloads the home page");
     assert.equal(attempts, 2, "one failed attempt and one successful retry");
     assert(!(await context.cookies()).some(cookie => cookie.name === "discord_auth"), "session cookie is removed");

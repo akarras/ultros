@@ -560,6 +560,7 @@ fn AdUnit(
     ad_container: NodeRef<html::Div>,
     unfilled: RwSignal<bool>,
     on_requested: Callback<()>,
+    hide_ads: Memo<Option<bool>>,
 ) -> impl IntoView {
     let node = NodeRef::<Ins>::new();
     let ad_block = use_context::<AdBlockState>();
@@ -602,7 +603,9 @@ fn AdUnit(
     // and — for `lazy=true` slots — has scrolled near the viewport. Each mount
     // triggers at most one `adsbygoogle.push({})`.
     Effect::new(move |_| {
-        if requested.get_untracked() {
+        // A slot can still exist in the HTML while another tab has opted
+        // out. The live preference must gate every fill, even the first.
+        if requested.get_untracked() || hide_ads.get().unwrap_or_default() {
             return;
         }
         if node.get().is_none() || !has_layout_size.get() || !in_viewport.get() {
@@ -707,6 +710,21 @@ fn AdBadge(#[prop(optional)] initial_open: bool) -> impl IntoView {
     }
 }
 
+/// Another tab can change HIDE_ADS between the request and the WASM
+/// download. Hydrate the server's branch of each Show first, including
+/// slots in late suspense boundaries. Switch to the browser's current
+/// preference once mounted, without writing the older value to the jar.
+fn slot_visibility(hide_ads: Memo<Option<bool>>) -> Signal<bool> {
+    let live = Signal::derive(move || !hide_ads.get().unwrap_or_default());
+    let initial = SharedValue::new(move || live.get_untracked()).into_inner();
+    if initial == live.get_untracked() {
+        return live;
+    }
+    let visible = RwSignal::new(initial);
+    Effect::new(move |_| visible.set(live.get()));
+    visible.into()
+}
+
 #[component]
 pub fn Ad(
     #[prop(optional)] class: Option<&'static str>,
@@ -767,10 +785,10 @@ pub fn Ad(
         });
     }
 
-    let ads_visible = Signal::derive(move || !hide_ads.get().unwrap_or_default());
+    let ads_visible = slot_visibility(hide_ads);
     view! {
         <Show when=ads_visible>
-            <div class:hidden=unfilled class="ad" node_ref=ad_container>
+            <div class:hidden=unfilled class="ad" data-placement=placement node_ref=ad_container>
                 <div class="flex flex-col items-start gap-1 h-full">
                     <AdBadge />
                     <For
@@ -788,6 +806,7 @@ pub fn Ad(
                                     ad_container
                                     unfilled
                                     on_requested
+                                    hide_ads
                                 />
                             }
                         }
@@ -804,7 +823,7 @@ pub fn DesktopAdRail() -> impl IntoView {
     let i18n = use_i18n();
     let cookies = use_context::<Cookies>().unwrap();
     let (hide_ads, _) = cookies.use_cookie_typed::<_, bool>("HIDE_ADS");
-    let ads_visible = Signal::derive(move || !hide_ads.get().unwrap_or_default());
+    let ads_visible = slot_visibility(hide_ads);
     let location = use_location_or_default();
     let route_key = Signal::derive(move || location.pathname.get());
 
@@ -843,7 +862,8 @@ pub fn LaptopBottomAnchorAd() -> impl IntoView {
             dismissed.set(true);
         }
     });
-    let visible = Signal::derive(move || !hide_ads.get().unwrap_or_default() && !dismissed.get());
+    let ads_visible = slot_visibility(hide_ads);
+    let visible = Signal::derive(move || ads_visible.get() && !dismissed.get());
     let location = use_location_or_default();
     let route_key = Signal::derive(move || location.pathname.get());
 

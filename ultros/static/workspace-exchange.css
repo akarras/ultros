@@ -1,0 +1,60 @@
+/* Currency comparison keeps costs and bonus items next to the reward.
+   Shop locations stay folded until someone needs the directions. */
+#tc-page .tc-currency-index {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(16rem,100%),1fr));
+    gap: 1px;
+    margin-top: .85rem;
+    background: var(--tc-line);
+    border: 1px solid var(--tc-line);
+    border-radius: var(--tc-radius);
+    overflow: hidden;
+}
+#tc-page .tc-currency-index a {
+    display: flex; align-items: center; gap: .65rem; min-width: 0;
+    padding: .7rem; background: var(--tc-panel); font-weight: 600; line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+.tc-currency-index a img { flex: none; border-radius: .3rem; }
+.tc-currency-index small { display: block; font-weight: 400; color: var(--tc-dim); font-size: var(--tc-label); }
+#tc-page .tc-currency-index a:is(:hover,:focus-visible) {
+    background: color-mix(in srgb,var(--tc-accent) 12%,var(--tc-panel)); outline-offset: -3px;
+}
+.tc-exchange-heading { display: flex; gap: .75rem; align-items: center; }
+.tc-exchange-heading img { border-radius: .35rem; }
+.tc-exchange-heading a, .tc-exchange-notes, #tc-exchange-results .tc-title span { font-size: var(--tc-label); }
+#tc-exchange-calculate { margin-bottom: .4rem; }
+#tc-exchange-calculate label { flex: 1 1 8rem; }
+#tc-exchange-calculate label:has([name=world]) { flex-grow: 2; }
+#tc-page #tc-exchange-calculate :is(input,select) { width: 100%; max-width: none; }
+.tc-exchange-notes summary, .tc-exchange-shops summary { color: var(--tc-link); cursor: pointer; padding-block: .2rem; }
+.tc-exchange-notes p { max-width: 80ch; margin: .6rem 0; line-height: 1.5; color: var(--tc-dim); }
+#tc-page #tc-exchange-results .tc-title { margin: .7rem 0 .4rem; }
+#tc-exchange-results tr > th:first-child, #tc-exchange-results .tc-text {
+    white-space: normal; text-align: start; overflow-wrap: anywhere;
+    min-width: 12rem; max-width: 24rem;
+}
+#tc-exchange-results th[aria-sort=none] a { color: var(--tc-dim); }
+#tc-exchange-results .tc-price { font-weight: 700; }
+#tc-exchange-results .tc-extra, #tc-exchange-results .tc-exchange-shops {
+    margin-inline-start: 2.2rem; font-size: var(--tc-label); font-weight: 450; color: var(--tc-dim);
+}
+#tc-exchange-results .tc-extra { margin-top: .25rem; }
+#tc-exchange-results .tc-extra a { display: inline; }
+#tc-exchange-results .tc-exchange-shops[open] { margin-block: .35rem 0; }
+#tc-exchange-results .tc-exchange-shops a { padding: .35rem .15rem; }
+@media (max-width: 880px) {
+    #tc-page #tc-exchange-calculate { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+    #tc-exchange-calculate label { min-width: 0; }
+    #tc-exchange-results tr > th:first-child, #tc-exchange-results .tc-text {
+        min-width: 0; max-width: none;
+    }
+    #tc-exchange-results .tc-text { grid-column: 1 / -1; }
+    #tc-page #tc-exchange .tc-links { margin: .15rem 0; }
+    .tc-exchange-notes summary, .tc-exchange-shops summary { min-height: 2.7rem; padding-block: .75rem; }
+    #tc-exchange-results .tc-exchange-shops a { min-height: 2.75rem; }
+    #tc-page #tc-exchange-calculate :is(select,input,button) { min-height: 2.75rem; }
+    #tc-column-filters #tc-add-rule:has([name=window]) label:first-of-type { grid-column: 1; }
+    #tc-column-filters #tc-add-rule:has([name=window]) label:nth-of-type(2) { grid-column: 1 / -1; grid-row: 1; }
+    #tc-page #tc-exchange #tc-add-rule:has([name=op]:disabled) button { grid-column: 2; }
+}

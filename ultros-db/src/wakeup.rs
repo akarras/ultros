@@ -85,6 +85,10 @@ pub struct ListDocWakeup {
     /// True when the list itself was deleted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub d: bool,
+    /// The emitting process must also recheck its subscriptions for access
+    /// changes originating outside the web request's list event stream.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +196,7 @@ impl UltrosDb {
                 .take(MAX_LIST_WAKEUP_ACTIVITY_IDS)
                 .collect(),
             d: false,
+            r: false,
         };
         if let Ok(json) = serde_json::to_string(&payload) {
             self.notify_wakeup(CHANNEL_LIST_DOC, &json).await;
@@ -206,10 +211,79 @@ impl UltrosDb {
             l: list_id,
             a: Vec::new(),
             d: true,
+            r: false,
         };
         if let Ok(json) = serde_json::to_string(&payload) {
             self.notify_wakeup(CHANNEL_LIST_DOC, &json).await;
         }
+    }
+
+    /// Collect before a group or role deletion cascades through its shares.
+    /// A role-only removal doesn't change the grants from the wider group.
+    pub(crate) async fn group_list_ids(&self, group: i32, role: Option<i32>) -> Vec<i32> {
+        use sea_orm::FromQueryResult;
+        if self.db.get_database_backend() != DbBackend::Postgres {
+            return Vec::new();
+        }
+        #[derive(FromQueryResult)]
+        struct Shared {
+            list_id: i32,
+        }
+        let query = Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT list_id FROM list_shared_group WHERE group_id=$1 AND $2::integer IS NULL
+             UNION SELECT s.list_id FROM list_shared_role s
+             JOIN group_role r ON r.id=s.role_id
+             WHERE r.group_id=$1 AND ($2 IS NULL OR r.id=$2)",
+            [group.into(), role.into()],
+        );
+        match Shared::find_by_statement(query).all(&self.db).await {
+            Ok(rows) => rows.into_iter().map(|r| r.list_id).collect(),
+            Err(error) => {
+                warn!(
+                    ?error,
+                    group, "failed to find lists affected by membership change"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// The ordinary list channel already wakes both kinds of editor and
+    /// rechecks effective access. Send only deduplicated list IDs after
+    /// commit, in bounded batches, without inventing edits or activity.
+    pub(crate) async fn notify_list_access(&self, lists: Vec<i32>) {
+        for batch in lists.chunks(256) {
+            let messages = batch
+                .iter()
+                .filter_map(|&l| {
+                    serde_json::to_string(&ListDocWakeup {
+                        o: self.notify_origin().to_owned(),
+                        l,
+                        a: Vec::new(),
+                        d: false,
+                        r: true,
+                    })
+                    .ok()
+                })
+                .collect::<Vec<_>>();
+            let query = Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT pg_notify($1, payload) FROM unnest($2::text[]) AS messages(payload)",
+                [CHANNEL_LIST_DOC.into(), messages.into()],
+            );
+            if let Err(error) = self.db.execute_raw(query).await {
+                warn!(
+                    ?error,
+                    "failed to wake shared lists after membership change"
+                );
+            }
+        }
+    }
+
+    pub(crate) async fn notify_group_access(&self, group: i32) {
+        self.notify_list_access(self.group_list_ids(group, None).await)
+            .await;
     }
 
     /// Wake remote replicas that an alert inbox event was added or updated.
@@ -300,6 +374,7 @@ mod tests {
             l: 12345,
             a: (1..=MAX_LIST_WAKEUP_ACTIVITY_IDS as i64).collect(),
             d: false,
+            r: false,
         };
         let list_json = serde_json::to_string(&list).unwrap();
         assert!(list_json.len() < 256, "list payload too big: {list_json}");

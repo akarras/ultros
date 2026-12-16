@@ -315,6 +315,7 @@ impl UltrosDb {
     ) -> Result<()> {
         let group = self.load_owned_group(group_id, owner_id).await?;
         let role = self.load_role_in_group(group_id, role_id).await?;
+        let affected = self.group_list_ids(group_id, Some(role.id)).await;
         let txn = self.db.begin().await?;
         group_role::Entity::delete_by_id(role.id).exec(&txn).await?;
         if GroupSource::from(group.source) == GroupSource::DiscordGuildMirrored {
@@ -335,6 +336,7 @@ impl UltrosDb {
             }
         }
         txn.commit().await?;
+        self.notify_list_access(affected).await;
         Ok(())
     }
 
@@ -445,6 +447,7 @@ impl UltrosDb {
         ensure_group_member(&txn, group_id, user_id, GroupMemberSource::Manual).await?;
         insert_role_member(&txn, role_id, user_id).await?;
         txn.commit().await?;
+        self.notify_group_access(group_id).await;
         Ok(())
     }
 
@@ -460,9 +463,13 @@ impl UltrosDb {
         if GroupRoleSource::from(role.source) == GroupRoleSource::DiscordRole {
             return Err(GroupError::RoleManagedByDiscord.into());
         }
-        group_role_member::Entity::delete_by_id((role_id, user_id))
+        let removed = group_role_member::Entity::delete_by_id((role_id, user_id))
             .exec(&self.db)
             .await?;
+        if removed.rows_affected > 0 {
+            self.notify_list_access(self.group_list_ids(group_id, Some(role_id)).await)
+                .await;
+        }
         Ok(())
     }
 
@@ -885,6 +892,9 @@ impl UltrosDb {
         }
 
         txn.commit().await?;
+        if summary.added != 0 || summary.removed != 0 || summary.left_group != 0 {
+            self.notify_group_access(group_id).await;
+        }
         Ok(summary)
     }
 

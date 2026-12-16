@@ -4,11 +4,23 @@
 //! carrying a heat band (Hot / Warm / Stable / Cool / NoData) derived
 //! from volume-weighted average price change over 24h.
 //!
-//! The category names come from the FFXIV top-level ItemSearchCategory
-//! grouping; the frontend renders friendly i18n'd labels. The bands are
+//! The dashboard splits tools from the game’s first item search group.
+//! The frontend renders translated labels. The bands are
 //! chosen by the server so all worlds use consistent thresholds.
 
 use serde::{Deserialize, Serialize};
+
+/// Market Heat has five bands, while ItemSearchCategory has four groups.
+/// In group 1, keys 19–29 are the eight crafting and three gathering jobs'
+/// tools, followed by fishing tackle (30). The numeric keys are locale neutral.
+pub fn market_heat_category(group: u8, search_id: i32) -> Option<u8> {
+    match group {
+        1 if (19..=30).contains(&search_id) => Some(2),
+        1 => Some(1),
+        2..=4 => Some(group + 1),
+        _ => None,
+    }
+}
 
 /// Heat label for a category. Maps directly to color + chip text on the
 /// home page. `NoData` means the rollup found no qualifying activity —
@@ -49,7 +61,7 @@ impl HeatBand {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CategoryHeat {
-    /// FFXIV ItemSearchCategory.category top-level grouping
+    /// Dashboard category, with tools separated from weapons
     /// (1=Weapons, 2=Tools, 3=Armor, 4=Items, 5=Housing).
     pub category_id: u8,
     pub item_count: u32,

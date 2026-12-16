@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Choose your table columns",
+  "blurb": "Pick and reorder columns in Item Explorer and the analyzers. Save the layout with your filters and use the same columns in analyzer CSVs.",
+  "link": "/flip-finder",
+  "labs": true
+}

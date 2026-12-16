@@ -1883,7 +1883,7 @@ fn ItemViewContent() -> impl IntoView {
 
                         <div class="flex flex-wrap gap-2 items-center" data-testid="item-actions">
                             <RealtimeStatus status=realtime_status last_update=last_update_at />
-                            <div class="cursor-pointer"><AddToList item_id /></div>
+                            <div class="cursor-pointer" id="item-add-to-list"><AddToList item_id /></div>
                             <Tooltip tooltip_text=t_string!(i18n, item_view_price_alert_tooltip).to_string()>
                                 <button
                                     class="btn-primary"

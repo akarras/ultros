@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Try your saved tables in the market beta",
+  "blurb": "Open supported classic filters, rankings and column layouts in the faster tables. Your original saved views stay available.",
+  "link": "/items",
+  "labs": true
+}

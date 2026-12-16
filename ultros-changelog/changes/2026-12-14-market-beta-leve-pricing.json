@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Decide whether to buy or craft a leve turn-in",
+  "blurb": "Compare buying with crafting whole batches, or stick to one method. Price your turn-ins and item rewards separately with listings or recent sales.",
+  "link": "/leve-analyzer",
+  "labs": true
+}

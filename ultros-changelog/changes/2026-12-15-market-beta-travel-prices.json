@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare buying prices across connected regions",
+  "blurb": "Check regions you can visit for leve purchases, scrip ingredients, workshop materials and items to sell to NPCs. Equal prices favor home. Travel leaves the value of rewards and finished projects alone.",
+  "link": "/scrip-sources",
+  "labs": true
+}

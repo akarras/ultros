@@ -48,7 +48,7 @@ the final source:
 ./check_ci.sh
 # The default gate cannot see test-auth-only fixture/isolation code.
 cargo clippy --locked -p ultros --features test-auth --all-targets -- -D warnings
-CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p ultros --bin ultros --features test-auth test_market_isolation
+CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p ultros-server-core --lib --features test-auth test_market_isolation
 CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p ultros --bin ultros --features test-auth list_market_fixture
 CARGO_INCREMENTAL=0 cargo leptos build --bin-features test-auth
 ```
@@ -98,6 +98,41 @@ and fails if any required suite is missing, fails, or reports a skipped path.
 prints `SMOKE ONLY` and the omitted priced assertions when data is absent.
 Smoke cannot satisfy the priced gate.
 
+For a separate [Topcoat comparison](../../integration/topcoat-priced-shopping.cjs),
+start the isolated server with `ULTROS_TOPCOAT=cookie`. After the regular suite
+has released its offers, run the command below. Both suites own temporary
+stock for the same two items and need exclusive access to that fixture.
+
+```bash
+BASE_URL=http://127.0.0.1:53131 E2E_BLOCK_EXTERNAL=1 \
+  npm --prefix integration run test:topcoat-priced-shopping
+```
+
+The comparison checks server-rendered prices with scripts off, home and
+data-center limits, exclusions, whole-stack stops, quantities, shortages,
+the classic route cards and an offline purchase. It also follows the item
+count link with scripts off. With reduced motion enabled, it changes palettes
+while a disclosure is closed and checks the contrast when it opens. It covers
+the shopping rows, world breakdown, travel options and trips at 320, 390,
+640 and 1,280 pixels.
+
+This probe requests
+notifications for changes and removals in its isolated fixture. After the
+transaction commits, the server publishes the affected listing and retainer
+through the regular market channel. The test observes the browser's actual
+WebSocket frames. With one world excluded, removing two stacks there must
+stay quiet. Removing a stack on the next eligible world must reprice Shop.
+A trip under review waits for an explicit refresh. Other suites change
+fixture stock silently by default.
+
+On the changed market, request two NQ, two HQ and three units of either
+quality. Both renderers should assign the two-unit NQ stack to the NQ order
+and the three-unit NQ stack to the flexible order. The correct trip costs
+136 gil and fills all seven units in the home data center. Check the order
+assignment, surplus and shortage as well as the total. The previous plan
+could spend the same amount and leave one order short.
+The required priced gate above remains independent.
+
 Required suites include server-backed account/device pricing, quality overlap,
 world/DC exclusions (recording every current-stop stack before advancing and
 checking the exact full set of fixture worlds, with home not the lowest ID),
@@ -121,13 +156,12 @@ that result alongside scoped Lists results.
 No browser or Rust execution is certified by this document alone. Final results
 must be attached after the fresh build and complete required suites execute.
 
-The gate also covers #1506: Shop's reference must match the actual Build total,
-coverage description and incomplete flag for the source from which the trip was
-planned. Whole-stack totals stay separate. In the world-excluded fixture the
-Build subtotal is136gil with1unit unpriced; the whole-stack trip costs136gil but
-has4missing units because surplus in quality-specific purchases is not reused
-by the Any row. Recording a purchase does not rewrite the frozen Build reference.
-
+The gate also covers #1506. Shop's reference must match the Build total,
+coverage description and incomplete flag for the source used to plan the trip.
+In the world-excluded fixture the Build subtotal is 136 gil with one unit
+unpriced. The whole-stack trip also costs 136 gil and leaves four units
+missing. The surplus on the two quality-specific orders stays on those rows.
+Recording a purchase preserves the original Build reference.
 
 The named `account-two-item-priced-edit-delete-undo-purchase-build` scenario
 starts from one empty account list, adds both catalog items through the UI,

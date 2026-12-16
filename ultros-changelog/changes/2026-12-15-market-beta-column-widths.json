@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Give long item names more room",
+  "blurb": "Open Columns, then Widths to give names or prices extra space. Your widths stay with the view when you reorder columns, switch pages or share a link.",
+  "link": "/items",
+  "labs": true
+}

@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Pin a result and compare it with the next one",
+  "blurb": "Select an analyzer result and pin it to compare costs, profit and the other columns you chose. Move between rows with the arrows, or press P to pin and Escape to close.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

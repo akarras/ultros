@@ -117,6 +117,12 @@ The project is built using:
 
     *Note: On first boot, the app will apply database migrations and fetch game data (worlds, regions) from Universalis. A restart may be required after this initial fetch.*
 
+### Trying the Topcoat market beta
+
+Run the same server with `ULTROS_TOPCOAT=cookie` and open **Settings → Labs → Topcoat beta** in English. The switch sets `TOPCOAT=1` on the current host. Your account, theme, worlds and lists stay on the same origin. **Full tools** opens classic once. **Leave beta** in the sidebar or **Return to classic Ultros** in Labs switches this browser back.
+
+The [beta guide](docs/architecture/topcoat-beta.md) covers the device editor build, local test accounts, rollout and rollback. See the [route inventory](docs/architecture/topcoat-routes.md) for supported workflows and the [validation report](docs/architecture/topcoat-validation.md) for performance and remaining gaps.
+
 ### Updating Game Data
 
 FFXIV data (item/recipe tables and item icons) ships as pre-generated packs under `data/`,
@@ -173,12 +179,13 @@ The two halves of the data come from different places:
 | `PORT` | HTTP server port | `8080` |
 | `RUST_LOG` | Log filtering configuration | `ultros=info,warn` |
 | `POSTGRES_MAX_CONNECTIONS`| Max DB connections | `50` |
+| `ULTROS_TOPCOAT` | Render supported pages with Topcoat. Use `cookie` for opt-in or `1` for default-on with a classic opt-out. | Off when unset |
 
 ### Project Structure
 
 This repository contains several crates that make up the Ultros ecosystem:
 
-*   **`ultros`**: The server binary. The web layer (Axum + Leptos SSR) and the Discord bot, wiring together the service crates below.
+*   **`ultros`**: The server binary. Axum serves the Leptos application and the opt-in [Topcoat pages](ultros/src/topcoat/) on the same origin. The server also hosts the Discord bot and connects the service crates below.
     *   **`ultros-server-core`**: The in-process event buses and process-wide switches every service shares.
     *   **`ultros-analyzer`**: The in-memory market analyzer (resale opportunities, trends, sale history).
     *   **`ultros-ingest`**: Universalis market-data ingest into Postgres and ClickHouse.
@@ -192,6 +199,7 @@ This repository contains several crates that make up the Ultros ecosystem:
 *   **`ultros-frontend`**: The frontend workspace.
     *   **`ultros-app`**: The main Leptos application code (shared between server and client).
     *   **`ultros-client`**: The WASM client entry point.
+    *   **`ultros-device-lists`** loads the local list editor and document codec on demand in the beta.
 *   **`ultros-db`**: Database layer using SeaORM.
 *   **`ultros-api-types`**: Shared types between frontend and backend.
 *   **`universalis`**: A wrapper for the Universalis API (HTTP & WebSocket).

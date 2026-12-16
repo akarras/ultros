@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare gear sets and shop for missing materials",
+  "blurb": "Price a set at home and across the market, deduct ingredients you already own, or turn the craftable pieces into a project. Alternate recipes no longer double-count materials.",
+  "link": "/items/jobset/SAM",
+  "labs": true
+}

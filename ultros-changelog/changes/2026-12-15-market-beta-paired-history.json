@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Compare two markets on the detailed chart",
+  "blurb": "Follow two worlds, data centers or regions through the same dates. See which was cheaper when both traded, or compare candles side by side.",
+  "link": "/item/Gilgamesh/5057?view=overlay&range=7d&against=Faerie",
+  "labs": true
+}

@@ -88,6 +88,8 @@ impl Default for GridOptions {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GridCell {
+    /// Per-cell transform, including independent price scales.
+    pub gil_axis: crate::scale::GilAxis,
     pub name: String,
     /// Same palette assignment as the overlay legend (by name-sorted index
     /// over ALL resolved series), so a series keeps its color across views.
@@ -392,6 +394,11 @@ pub fn build_price_grid(
                 .map(|i| union.bucket(&cell.buckets, s, i).and_then(|b| b.vwap()))
                 .collect();
             GridCell {
+                gil_axis: crate::scale::GilAxis {
+                    left: 0.,
+                    right: options.cell_width,
+                    scale: price,
+                },
                 name: cell.name.clone(),
                 color,
                 scene,

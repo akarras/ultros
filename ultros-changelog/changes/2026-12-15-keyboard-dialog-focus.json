@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep your place after closing an error",
+  "blurb": "When you dismiss a notification inside a dialog with the keyboard, focus returns to the control you were using. Press Tab to keep working in that dialog.",
+  "link": "/list"
+}

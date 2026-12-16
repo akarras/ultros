@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Build a shopping list as you browse",
+  "blurb": "In the market beta, add items to an online list straight from an analyzer or Item Explorer. On recipes and gear sets, review the whole batch, skip pieces you own and adjust quantities or quality before saving.",
+  "link": "/items",
+  "labs": true
+}

@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep typing as a list opens",
+  "blurb": "If you start searching as soon as a list opens, the search box keeps focus so Enter can add the item on your first try.",
+  "link": "/list"
+}

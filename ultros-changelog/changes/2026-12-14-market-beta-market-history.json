@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Explore price history without leaving the market board",
+  "blurb": "Compare price ranges and candles by world, see where sales cluster and check how quickly sellers undercut one another. Select a time window and share the chart with a link.",
+  "link": "/item/5057?mode=price&range=1mo#market-history",
+  "labs": true
+}

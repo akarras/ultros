@@ -1,0 +1,32 @@
+#tc-page #tc-import {
+    width: min(32rem,94vw); max-height: 88dvh; margin: auto; padding: 1rem;
+    border: 1px solid var(--tc-line); border-radius: var(--tc-radius);
+    background: var(--tc-page); color: var(--tc-ink);
+    box-shadow: 0 18px 48px #0005;
+}
+#tc-import::backdrop { background: #030412aa; }
+#tc-import .tc-title { margin: 0 0 .65rem; }
+#tc-page #tc-import .tc-controls { display: flex; gap: .6rem; }
+#tc-page #tc-import .tc-controls[hidden] { display: none; }
+#tc-import p, #tc-import label, #tc-import output { font-size: var(--tc-body); line-height: 1.5; }
+#tc-import p { color: var(--tc-dim); margin: 0; }
+#tc-import output { color: var(--tc-link); display: block; margin-top: .7rem; overflow-wrap: anywhere; }
+#tc-import form > label { width:100%; }
+#tc-import textarea {
+    width: 100%; min-height: 8rem; padding: .7rem; resize: vertical; color: var(--tc-ink);
+    background: var(--tc-panel); border: 1px solid var(--tc-line); border-radius: 6px;
+    font: 1rem/1.45 ui-monospace, monospace;
+}
+#tc-import textarea::placeholder { color: var(--tc-dim); }
+#tc-import .tc-preview-rows { flex-basis: 100%; max-height: 43dvh; overflow: auto; }
+#tc-import .tc-preview-rows div {
+    display: grid; grid-template-columns: minmax(0,1fr) 5.8rem; gap: .5rem; align-items: center;
+    border-top: 1px solid var(--tc-line); padding: .3rem .2rem;
+}
+#tc-import .tc-preview-rows label { display: flex; align-items: center; gap: .6rem; cursor: pointer; color: var(--tc-ink); }
+#tc-import .tc-preview-rows input[type=checkbox] { min-height: 0; width: 1.1rem; height: 1.1rem; accent-color: var(--tc-accent); flex: none; }
+#tc-import .tc-preview-rows input[type=number] { width: 100%; }
+#tc-import .tc-preview-rows small { display: block; color: var(--tc-dim); }
+#tc-page #tc-import button, #tc-import .tc-preview-rows label { min-height: 44px; }
+#tc-page #tc-import button[data-back] { border: 1px solid var(--tc-line); color: var(--tc-link); background: var(--tc-panel); }
+#tc-page #tc-import :disabled { opacity: .7; }

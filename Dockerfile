@@ -42,6 +42,10 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 # ---- Builder: cook deps first (cached), then compile the project -------------
 FROM chef AS builder
+# Keep the shared Rust toolchain layer reusable when adding the device editor.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends brotli \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=planner /app/recipe.json recipe.json
 # Path patches are not included in cargo-chef's generated workspace skeleton.
 # Supply their real sources before either native or WASM dependency cook.
@@ -114,6 +118,9 @@ RUN CARGO_UNSTABLE_BUILD_STD=std,panic_abort,core,alloc \
     CARGO_PROFILE_WASM_RELEASE_PANIC=immediate-abort \
     cargo leptos --manifest-path=./Cargo.toml build --release --frontend-only \
     --precompress --lib-cargo-args=--timings -vv
+# The device editor is independent of hydration. Keep its runtime beside
+# the versioned bundle so older tabs can load it during a rolling release.
+RUN bash scripts/build_device_lists.sh
 # Wasm symbol map for GlitchTip. wasm-opt ran with `-g` (`wasm-opt-features`
 # in Cargo.toml), so the optimized module still carries its `name` section.
 # `wasm-symbols` writes `ultros.symbols` (function index -> Rust name) next

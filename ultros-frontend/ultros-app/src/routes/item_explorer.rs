@@ -287,7 +287,7 @@ pub(crate) fn collect_job_items_sorted<'a>(
 /// Duplicate names (`Primary Tools` is both id 2 and id 3) are broken by
 /// lowest id rather than by whatever the table yields first, so the fallback
 /// is at least deterministic across the two processes.
-pub(crate) fn resolve_category_param<'a>(
+pub fn resolve_category_param<'a>(
     data: &'a xiv_gen::Data,
     raw_param: &str,
 ) -> Option<&'a ItemSearchCategory> {
@@ -762,6 +762,29 @@ fn sort_rows(
         ),
         ItemSortOption::Key => ordered(dir, a.item_id.cmp(&b.item_id)),
     });
+}
+
+/// Apply the same bookmark tokens, natural directions and missing-value
+/// ordering to server-side pages. Unknown grid columns stay in the full grid.
+#[cfg(feature = "ssr")]
+pub fn order_explorer_rows(
+    rows: &mut [ExplorerRow],
+    sort: &str,
+    direction: &str,
+    world_name: impl Fn(i32) -> Option<String>,
+) -> Option<()> {
+    let mode = if sort.is_empty() {
+        ItemSortOption::fallback()
+    } else {
+        sort.parse().ok()?
+    };
+    let dir = if direction.is_empty() {
+        mode.default_dir()
+    } else {
+        direction.parse().ok()?
+    };
+    sort_rows(rows, mode, dir, world_name);
+    Some(())
 }
 
 /// A price cell: nothing before prices load, a dash for a loaded map with

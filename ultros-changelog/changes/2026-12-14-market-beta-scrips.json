@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Compare scrip turn-ins on your own terms",
+  "blurb": "Rank collectables by scrip payout, crafting cost or gil per scrip. Include crystal costs, compare listings with NPC prices or look up gathering rewards even while market prices load.",
+  "link": "/scrip-sources",
+  "labs": true
+}
