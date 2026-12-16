@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Reuse a saved view on different worlds",
+  "blurb": "Choose Current world when saving filters and columns in Topcoat. The same view can follow you across markets, or you can keep it tied to one world.",
+  "link": "/flip-finder",
+  "labs": true
+}

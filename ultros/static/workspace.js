@@ -678,14 +678,21 @@ function enhanceRanking(){
     const rule=one('#tc-add-rule');
     if (rule && !rule.dataset.ready) {
         rule.dataset.ready = 'true';
-        const enhance = () => import('./workspace-columns.js'+revision)
+        const enhance = () => import('./workspace-filters.js'+revision)
             .then(({setupRule}) => setupRule(rule))
             .catch(() => { /* Native filters remain available. */ });
         const drawer = rule.closest('details');
-        // On wide screens CSS keeps the Explorer's form visible without
-        // a toggle, even when its compact disclosure would start closed.
-        if (drawer && !drawer.open && !rule.getClientRects().length) drawer.addEventListener('toggle', enhance, {once:true});
-        else enhance();
+        // Closed details can still report layout rectangles. Only Explorer
+        // exposes a closed form via CSS, including after rotating a phone.
+        if (drawer && !drawer.open && !rule.checkVisibility?.()) {
+            const show=()=>{
+                drawer.removeEventListener('toggle',show);
+                rule.removeEventListener('focusin',show);
+                enhance();
+            };
+            drawer.addEventListener('toggle',show);
+            rule.addEventListener('focusin',show);
+        } else enhance();
     }
     one('#tc-columns')?.addEventListener('beforetoggle',()=>{
         import('./workspace-columns.js' + revision)

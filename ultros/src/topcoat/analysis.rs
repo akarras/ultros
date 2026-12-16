@@ -1507,7 +1507,7 @@ pub(super) async fn render(
             </div>
             <details id="tc-column-filters" open=(problem.is_some() || q.get("research")=="1" && q.get("metrics").is_empty() && !q.get("rank").starts_with("market-") && chips.is_empty())>
                 <summary>(if research{"Filter by column · Market data"}else{"Filter by column"})</summary>
-                rule_form(q:q,original:&site.query,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
+                rule_form(q:q,rules:&applied.raw,original:&site.query,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
                 if let Some(why)=problem{<p class="tc-note" role="alert">(why)</p>}
                 if !research { <a href=(format!("{}#tc-column-filters",q.url(&[("research","1")])))>"Add sales and listings filters"</a> }
                 <p class="tc-dim">"Filters apply to all results and exports, including hidden columns. Leave a range end blank for no limit. Use 1.5k for 1,500."</p>
@@ -1765,23 +1765,23 @@ async fn results(
                 else {
                     <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label="Analyzer results"><table id="tc-trades" role="table"><thead role="rowgroup"><tr role="row">
                     if rank=="item" {
-                        <th role="columnheader" data-rank-label="Item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
+                        <th role="columnheader" data-rank-label="Item" data-width-key="item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
                             <a href=(q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))>"Item"</a>
                         </th>
                     } else {
-                        <th role="columnheader" data-rank-label="Item" style=(width("item"))>
+                        <th role="columnheader" data-rank-label="Item" data-width-key="item" style=(width("item"))>
                             <a class="tc-rank" href=(q.url(&[("rank","item"),("dir","asc"),("page","")]))>"Item"</a>
                         </th>
                     }
                         for col in &t.columns {
                             if col.is_chart() {
-                                <th role="columnheader" style=(width(col.key)) data-rank-label=(col.label)><span title="Charts cover this page only">(col.label)</span></th>
+                                <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><span title="Charts cover this page only">(col.label)</span></th>
                             } else if rank == col.key {
-                                <th role="columnheader" style=(width(col.key)) aria-sort=(if asc {"ascending"}else{"descending"}) data-rank-label=(col.label)>
+                                <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) aria-sort=(if asc {"ascending"}else{"descending"}) data-rank-label=(col.label)>
                                     <a href=(q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])) title="Reverse ranking">(col.label)</a>
                                 </th>
                             } else {
-                                <th role="columnheader" style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" href=(q.url(&[("rank",col.key),("dir",""),("page","")])) title=(format!("Rank all matches by {}",col.label))>(col.label)</a></th>
+                                <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" href=(q.url(&[("rank",col.key),("dir",""),("page","")])) title=(format!("Rank all matches by {}",col.label))>(col.label)</a></th>
                             }
                         }
                         <th role="columnheader">"Details"</th>

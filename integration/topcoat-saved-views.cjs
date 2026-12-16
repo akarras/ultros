@@ -47,4 +47,47 @@ module.exports = async function classicView(tab, visit, world) {
         'profit,roi,cost,price,daily_sales,average,trip_worlds,scope_delta,rev_gil');
     const original = new URL(await tab.$eval('#tc-analysis .tc-title a',a=>a.href));
     assert.equal(original.searchParams.get('sell-scope'),'region');
+    // A portable view should respect the active market even when the user
+    // opened the view from an old saved URL or changed a form without applying.
+    const key='ultros.topcoat.views.flip-finder';
+    const go=async market=>{
+        await visit('/flip-finder/'+market+'?scan=all&source=Cactuar&metrics=profit,source');
+        await tab.click('#tc-analysis button[aria-haspopup=dialog]');
+        await tab.waitForSelector('#tc-views[open]');
+    };
+    const backup=await tab.evaluate(key=>localStorage.getItem(key),key);
+    await tab.evaluate(key=>localStorage.removeItem(key),key);
+    const other=world==='Gilgamesh'?'Faerie':'Gilgamesh';
+    try{
+        await go(world);
+        const market='#tc-views select[name=view-market]';
+        assert.equal(await tab.$eval(market,n=>n.value),'pin');
+        for(const choice of ['pin','follow']){
+            await tab.type('#tc-views input',choice);
+            await tab.select(market,choice);
+            await tab.click('#tc-views button[type=submit]');
+        }
+        const raw=await tab.evaluate(key=>localStorage.getItem(key),key);
+        const [pinned,portable]=JSON.parse(raw);
+        assert.equal(new URLSearchParams(pinned.query).get('world'),world);
+        assert.equal(new URLSearchParams(portable.query).has('world'),false);
+        assert.equal(portable.followWorld,true);
+        await go(other);
+        const links='#tc-views .tc-view-row a';
+        const [pin,follow]=await tab.$$eval(links,links=>links.map(a=>a.href));
+        assert.equal(new URL(pin).searchParams.get('world'),world);
+        assert.equal(new URL(follow).searchParams.get('world'),other);
+        assert.equal(new URL(follow).searchParams.get('source'),'Cactuar');
+        const [result]=await Promise.all([
+            tab.waitForNavigation({waitUntil:'domcontentloaded'}),
+            tab.click('#tc-views .tc-view-row:nth-child(2) a'),
+        ]);
+        assert.equal(result.headers()['x-ultros-renderer'],'server');
+        assert.equal(await tab.$eval('#tc-analysis select[name=world]',n=>n.value),other);
+        assert.equal(await tab.$eval('#tc-analysis [name=source]',n=>n.value),'Cactuar');
+        assert.equal(await tab.evaluate(key=>localStorage.getItem(key),key),raw);
+    }finally{
+        await tab.evaluate((key,backup)=>backup===null?localStorage.removeItem(key):localStorage.setItem(key,backup),key,backup);
+    }
+    console.log('Saved views keep or follow the selling world independently of the buying world');
 };

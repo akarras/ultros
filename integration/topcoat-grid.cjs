@@ -88,6 +88,35 @@ module.exports = async function grid(tab, visit, world) {
     await tab.setJavaScriptEnabled(false);
     try { await check(false); } finally { await tab.setJavaScriptEnabled(true); }
     if(process.env.TEST_PRICING==='1'){
+        await visit(base);
+        await tab.click('#tc-column-filters summary');
+        await tab.waitForFunction(()=>document.querySelector('#tc-add-rule button').textContent==='Apply filter');
+        await tab.select('#tc-add-rule [name=field]','listing');
+        await tab.select('#tc-add-rule [name=op]','lt');
+        await tab.type('#tc-add-rule [name=bound]','2k');
+        await submit('#tc-add-rule button');
+        assert.deepEqual((await rules()).listing,{op:'lt',value:'2000'});
+        const cheaper=await rows();
+        assert.ok(cheaper.length && cheaper.every(r=>Number(r.fields[0])<2000));
+        assert.match(await tab.$eval('.tc-rule-chips',n=>n.textContent),/<\s*2,?000/);
+        await tab.click('#tc-column-filters summary');
+        const ready=()=>tab.waitForFunction(()=>document.querySelector('#tc-add-rule button').textContent==='Apply filter');
+        await ready();
+        await tab.select('#tc-add-rule [name=field]','listing');
+        const edited=()=>tab.$eval('#tc-add-rule',form=>['op','bound','upper'].map(k=>form.elements[k].value));
+        assert.deepEqual(await edited(),['lt','2,000','']);
+        await tab.select('#tc-add-rule [name=op]','range');
+        await tab.type('#tc-add-rule [name=upper]','250');
+        await submit('#tc-add-rule button[type=submit]');
+        await tab.waitForSelector('#tc-column-filters[open] [role=alert]');
+        await ready();
+        assert.deepEqual(await edited(),['range','2,000','250']);
+        assert.deepEqual((await rules()).listing,{op:'lt',value:'2000'},'A bad edit must leave the applied filter alone');
+        await tab.focus('#tc-add-rule [name=upper]');
+        await tab.keyboard.press('End');
+        await tab.keyboard.type('0');
+        await submit('#tc-add-rule button[type=submit]');
+        assert.deepEqual((await rules()).listing,{op:'range',value:'2000,2500'});
         await visit('/vendor-sell/'+world+'?v=1&market-scope=region&sort=listing&category=48&metrics=quality,market-world');
         const source=await tab.$$eval('#tc-trades tbody tr',rows=>rows.map(row=>{
             const field=name=>row.querySelector('[data-field="'+name+'"]').textContent.trim();
@@ -106,6 +135,101 @@ module.exports = async function grid(tab, visit, world) {
             assert.ok(csv[index+1].endsWith(path),'Export must open the same listing as the table');
         }
     }
+    // Travel is a mixed number/status column in Classic. Both the
+    // importer and an explicit filter must preserve the status predicate.
+    const sparse=process.env.TEST_SPARSE_WORLD;
+    const recipe = '/recipe-analyzer/'+encodeURIComponent(sparse||world)+
+        '?metrics=profit,travel,last_sale&buy=region&sell-scope=datacenter';
+    await visit('/recipe-analyzer/'+world+'?v=1&cols=hop-gain'+query({'hop-gain':{op:'eq',value:'needed'}}));
+    assert.deepEqual((await rules()).travel,{op:'eq',value:'needed'});
+    const advanced=new URL(await tab.$eval('#tc-analysis .tc-title a[aria-label="Advanced table"]',a=>a.href));
+    assert.deepEqual(JSON.parse(advanced.searchParams.get('gf'))['hop-gain'],{op:'eq',value:'needed'});
+    await visit(recipe);
+    const selectField=async field=>{
+        if(!await tab.$eval('#tc-column-filters',d=>d.open))await tab.click('#tc-column-filters summary');
+        await tab.waitForFunction(()=>document.querySelector('#tc-add-rule option[value=dates]')?.textContent==='Date range (local)');
+        await tab.select('#tc-add-rule [name=field]',field);
+    };
+    await selectField('travel');
+    await tab.select('#tc-add-rule [name=op]','needed');
+    assert(await tab.$eval('#tc-add-rule',form=>form.elements.bound.disabled && form.elements.upper.disabled));
+    await submit('#tc-add-rule button');
+    assert.deepEqual((await rules()).travel,{op:'eq',value:'needed'});
+    const travel=await tab.$$eval('#tc-trades td[data-field="travel"]',cells=>cells.map(c=>c.textContent.trim()));
+    if(sparse)assert.ok(travel.length,'A sparse home market should require buying away from home');
+    assert.ok(travel.every(value=>value==='Needed'));
+    // The browser interprets absolute dates locally, including a different
+    // daylight-saving offset on either side of a season change.
+    const viewport=tab.viewport();
+    await tab.emulateTimezone('America/Denver');
+    try {
+        await tab.setViewport({width:320,height:844,isMobile:true,hasTouch:true});
+        await visit(recipe);
+        await selectField('last_sale');
+        await tab.select('#tc-add-rule [name=op]','dates');
+        await tab.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
+        const issues=await tab.evaluate(async ()=>(await window.axe.run({include:[['#tc-column-filters']]},{
+            runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}
+        })).violations.map(v=>[v.id,v.nodes[0].target,v.nodes[0].failureSummary]));
+        assert.deepEqual(issues,[]);
+        await tab.$eval('#tc-add-rule',form=>{
+            const {bound,upper}=form.elements;
+            if(bound.type!=='datetime-local' || upper.type!=='datetime-local')throw Error('Missing calendar input');
+            if([form,bound,upper].some(n=>n.scrollWidth>n.clientWidth+1))throw Error('Calendar overflow');
+            bound.value='2025-03-09T02:15';
+            bound.dispatchEvent(new Event('input'));
+            if(bound.checkValidity())throw Error('Accepted skipped local time');
+            for(const [n,value] of [[bound,'2025-03-09T01:30'],[upper,'2025-03-09T03:30']]){
+                n.value=value;
+                n.dispatchEvent(new Event('input'));
+            }
+        });
+        await submit('#tc-add-rule button');
+        const seconds=s=>Date.parse(s)/1000;
+        const range=seconds('2025-03-09T08:30Z')+','+seconds('2025-03-09T09:30Z');
+        assert.deepEqual((await rules()).last_sale,{op:'range',value:range});
+        assert.match(await tab.$eval('.tc-rule-chips',n=>n.textContent),/08:30 UTC.*09:30 UTC/);
+        await selectField('last_sale');
+        const values=()=>tab.$eval('#tc-add-rule',form=>['op','bound','upper'].map(k=>form.elements[k].value));
+        assert.deepEqual(await values(),['dates','2025-03-09T01:30','2025-03-09T03:30']);
+        await tab.select('#tc-add-rule [name=op]','range');
+        assert.deepEqual(await values(),['range','','']);
+        const presets='#tc-add-rule .tc-within button';
+        assert.deepEqual(await tab.$$eval(presets,nodes=>nodes.map(n=>n.textContent)),['24h','3d','7d','30d']);
+        await tab.tap(presets+':nth-of-type(3)');
+        assert.deepEqual(await values(),['range','7d','']);
+        await submit('#tc-add-rule button[type=submit]');
+        assert.deepEqual((await rules()).last_sale,{op:'range',value:'-7d,'});
+        await selectField('last_sale');
+        assert.deepEqual(await values(),['range','7d','']);
+        await tab.select('#tc-add-rule [name=field]','travel');
+        assert.deepEqual(await values(),['range','','']);
+        await tab.setViewport(viewport);
+        // Denver's second 01:30 is one hour after the instant picked by
+        // new Date('2025-11-02T01:30'). An unchanged endpoint must survive.
+        const fallStart=seconds('2025-11-02T08:30Z');
+        await visit(recipe+query({last_sale:{op:'range',value:fallStart+','}}));
+        await selectField('last_sale');
+        assert.deepEqual(await values(),['dates','2025-11-02T01:30','']);
+        await tab.$eval('#tc-add-rule [name=upper]',n=>n.value='2025-11-02T03:30');
+        await submit('#tc-add-rule button[type=submit]');
+        assert.deepEqual((await rules()).last_sale,{op:'range',value:fallStart+','+seconds('2025-11-02T10:30Z')});
+        await tab.setJavaScriptEnabled(false);
+        await visit(recipe);
+        assert.deepEqual(await values(),['contains','',''],'Item names use Contains before the editor loads');
+        if(!await tab.$eval('#tc-column-filters',d=>d.open))await tab.click('#tc-column-filters summary');
+        await tab.select('#tc-add-rule [name=field]','last_sale');
+        await tab.select('#tc-add-rule [name=op]','dates');
+        await tab.type('#tc-add-rule [name=bound]','2025-03-09T08:30');
+        await tab.type('#tc-add-rule [name=upper]','2025-03-09T09:30');
+        await submit('#tc-add-rule button');
+        assert.deepEqual((await rules()).last_sale,{op:'range',value:range});
+    }finally{
+        await tab.setJavaScriptEnabled(true);
+        await tab.setViewport(viewport);
+        await tab.emulateTimezone('');
+    }
+    console.log('Recipe travel states, Classic links, local calendar and no-script UTC filters passed');
     await visit('/recipe-analyzer/'+world+'?metrics=profit,job&rank=job'+query({job:{op:'eq',value:'BSM'}}));
     const jobs = await rows();
     if(process.env.TEST_PRICING==='1') assert.ok(jobs.length);

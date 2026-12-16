@@ -87,6 +87,23 @@ function widthEditor(form, list, {one, all, el}) {
         reset.type = 'button';
         reset.setAttribute('aria-label', 'Reset all column widths to automatic');
         tools.append(hint, reset);
+        const wrap=one('#tc-table-page');
+        if(wrap && one('th[data-width-key]',wrap)){
+            const adjust=el('button','Resize on table','tc-view-button');
+            adjust.type='button';
+            adjust.id='tc-adjust-widths';
+            tools.append(adjust);
+            adjust.addEventListener('click',async()=>{
+                if(!form.reportValidity())return;
+                adjust.disabled=true;
+                try{
+                    const {resize}=await import('./workspace-resize.js'+new URL(import.meta.url).search);
+                    if(form.matches(':popover-open') && wrap.isConnected)resize(form,wrap,{one,all,el});
+                }catch{
+                    hint.textContent='Table controls unavailable. Enter minimum widths below.';
+                }finally{adjust.disabled=false;}
+            });
+        }
         const first = el('div', '', 'tc-col tc-size-first');
         const label = el('label', one('#tc-table-page thead th')?.textContent.trim() || 'Item');
         label.htmlFor = 'tc-size-item';
@@ -147,30 +164,4 @@ function widthEditor(form, list, {one, all, el}) {
         });
         sync();
     }
-}
-
-// The same GET form also works on the server without these hints.
-export function setupRule(form) {
-    const {field,op,bound,upper}=form.elements;
-    const submit=form.querySelector('button[type=submit]');
-    function change(){
-        const hasField=!!field.value;
-        const text=field.selectedOptions[0]?.dataset.kind==='text';
-        for (const option of op.options) {
-            const unavailable=option.value==='contains'?!text:option.value==='range'&&text;
-            option.hidden=option.disabled=unavailable;
-        }
-        if(op.selectedOptions[0]?.disabled)op.value=text?'contains':'range';
-        const range=op.value==='range',value=hasField&&!['present','missing'].includes(op.value);
-        op.closest('label').hidden=op.disabled=!hasField;
-        bound.closest('label').hidden=bound.disabled=!value;
-        upper.closest('label').hidden=upper.disabled=!hasField||!range;
-        bound.closest('label').firstChild.textContent=range?'Min':'Value';
-        bound.required=value&&!range;
-        bound.placeholder=range?'Any':text?'Text':'Amount';
-        submit.textContent=hasField?'Apply filter':'Set history';
-    }
-    field.addEventListener('change',change);
-    op.addEventListener('change',change);
-    change();
 }

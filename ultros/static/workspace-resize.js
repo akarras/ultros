@@ -1,0 +1,159 @@
+// Optional, loaded from Columns → Widths. Preview against the visible rows
+// and commit through the same bounded GET form as the numeric editor.
+export function resize(form, wrap, {one,all,el}) {
+    const columnFields = new Map(all('.tc-size-field',form).map(n=>[n.id.slice('tc-size-'.length),n]));
+    const columns = all('thead th[data-width-key]',wrap).flatMap(header=>{
+        const key=header.dataset.widthKey;
+        const field=columnFields.get(key);
+        if(!field)return [];
+        return [{
+            field,key,header,original:header.style.minWidth,value:field.value,
+            label:header.dataset.rankLabel||header.textContent.replace(/[↑↓]/g,'').trim(),
+            grip:el('span','','tc-size-grip'),
+        }];
+    });
+    if(!columns.length || wrap.classList.contains('tc-resizing'))return;
+    const initial=wrap.style.getPropertyValue('--tc-item-min');
+    const offset=wrap.scrollLeft;
+    const density=one('#tc-dense');
+    const narrow=matchMedia('(max-width: 720px)');
+    const picker=one('button[popovertarget=tc-columns]');
+    const bar=el('div','','tc-size-bar');
+    const hint=el('span','Drag a divider or use ← →. Delete restores automatic sizing.');
+    hint.id='tc-resize-hint';
+    const live=el('strong');
+    live.setAttribute('role','status');
+    const cancel=el('button','Cancel','tc-view-button');
+    const apply=el('button','Apply columns','tc-button');
+    apply.type=cancel.type='button';
+    bar.append(hint,live,cancel,apply);
+    const life=new AbortController();
+    const opts={signal:life.signal};
+    let drag,frame;
+    const px=n=>Math.max(60,Math.min(800,Math.round(n)));
+    function name(c){
+        const now=Number(c.value)||px(c.header.getBoundingClientRect().width);
+        const pinned=c.key==='item' && density?.checked;
+        const shown=pinned && Math.round(c.header.getBoundingClientRect().width);
+        const capped=c.value && shown && shown<now-1;
+        c.grip.setAttribute('aria-valuenow',String(now));
+        const label=!c.value?'Auto':capped?now+' px · '+shown+' px here':now+' px minimum';
+        c.grip.setAttribute('aria-valuetext',!c.value?'Automatic':label.replaceAll('px','pixels'));
+        return c.label+' · '+label;
+    }
+    function preview(c,value){
+        c.value=value;
+        const size=value?value+'px':'';
+        c.header.style.minWidth=size;
+        if(c.key==='item')wrap.style.setProperty('--tc-item-min',size);
+        live.textContent=name(c);
+    }
+    function release(){
+        if(!drag)return;
+        cancelAnimationFrame(frame);
+        const {c,id}=drag;
+        drag=null;
+        if(c.grip.hasPointerCapture(id))c.grip.releasePointerCapture(id);
+    }
+    function finish(save=false,focus=true){
+        if(life.signal.aborted)return;
+        release();
+        life.abort();
+        observer.disconnect();
+        bar.remove();
+        wrap.classList.remove('tc-resizing');
+        wrap.style.setProperty('--tc-item-min',initial);
+        for(const c of columns){
+            c.header.classList.remove('tc-grip-relative');
+            c.grip.remove();
+            c.header.style.minWidth=c.original;
+            if(save && c.field.value!==c.value){
+                c.field.value=c.value;
+                c.field.dispatchEvent(new Event('input',{bubbles:true}));
+            }
+        }
+        if(save)form.requestSubmit();
+        else {
+            wrap.scrollLeft=offset;
+            if(focus)picker?.focus();
+        }
+    }
+    // Switching market inputs may replace the entire results subtree.
+    const observer=new MutationObserver(()=>{
+        if(!wrap.isConnected || !form.isConnected)finish(false,false);
+    });
+    observer.observe(one('#tc-page'),{childList:true,subtree:true});
+    form.hidePopover();
+    wrap.before(bar);
+    wrap.classList.add('tc-resizing');
+    for(const c of columns){
+        const {grip,header}=c;
+        if(getComputedStyle(header).position==='static')header.classList.add('tc-grip-relative');
+        grip.setAttribute('role','slider');
+        grip.setAttribute('aria-label','Minimum width for '+c.label);
+        grip.setAttribute('aria-describedby',hint.id);
+        grip.setAttribute('aria-valuemin','60');
+        grip.setAttribute('aria-valuemax','800');
+        grip.tabIndex=0;
+        grip.title='Drag to resize '+c.label+' · Double-click for automatic width';
+        header.append(grip);
+        preview(c,c.value);
+        grip.onfocus=()=>{
+            live.textContent=name(c);
+            if(grip.matches(':focus-visible'))grip.scrollIntoView({block:'nearest',inline:'nearest'});
+        };
+        grip.onkeydown=event=>{
+            const step=event.shiftKey?1:8;
+            const key=event.key;
+            const current=Number(c.value)||header.getBoundingClientRect().width;
+            const next={
+                ArrowLeft:current-step,ArrowRight:current+step,ArrowDown:current-step,ArrowUp:current+step,
+                PageUp:current+50,PageDown:current-50,Home:60,End:800,Delete:null,Backspace:null,
+            }[key];
+            if(key==='Enter'){event.preventDefault();finish(true);return;}
+            if(next===undefined)return;
+            event.preventDefault();
+            preview(c,next===null?'':String(px(next)));
+        };
+        grip.ondblclick=()=>preview(c,'');
+        grip.onpointerdown=event=>{
+            if(drag || event.button!==0 || !event.isPrimary)return;
+            event.preventDefault();
+            grip.focus({preventScroll:true});
+            grip.setPointerCapture(event.pointerId);
+            drag={c,id:event.pointerId,x:event.clientX,start:header.getBoundingClientRect().width,before:c.value};
+        };
+        function move(event){
+            if(drag?.id!==event.pointerId || drag.c!==c)return;
+            const dx=event.clientX-drag.x;
+            cancelAnimationFrame(frame);
+            const value=dx===0?drag.before:String(px(drag.start+dx));
+            if(event.type==='pointerup'){
+                release();
+                preview(c,value);
+            }else frame=requestAnimationFrame(()=>preview(c,value));
+        }
+        grip.onpointermove=grip.onpointerup=move;
+        grip.onlostpointercapture=grip.onpointercancel=event=>{
+            if(drag?.id!==event.pointerId)return;
+            preview(c,drag.before);
+            release();
+        };
+    }
+    cancel.onclick=()=>finish();
+    apply.onclick=()=>finish(true);
+    form.addEventListener('beforetoggle',e=>{if(e.newState==='open')finish(false,false);},opts);
+    document.addEventListener('keydown',e=>{
+        if(e.key==='Escape'){e.preventDefault();finish();}
+    },opts);
+    const check=()=>{if(narrow.matches && !density?.checked)finish();};
+    density?.addEventListener('change',check,opts);
+    narrow.addEventListener('change',check,opts);
+    window.addEventListener('pagehide',()=>finish(false,false),opts);
+    columns[0].grip.focus({preventScroll:true});
+    // Open on a complete first value column, even if the pinned name was
+    // already visible above a partially scrolled result.
+    wrap.scrollLeft=0;
+    const rect=bar.getBoundingClientRect();
+    if(rect.top<0 || rect.bottom+240>innerHeight)bar.scrollIntoView({block:'start'});
+}

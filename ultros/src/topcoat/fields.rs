@@ -7,7 +7,7 @@ use ::topcoat::{
 };
 use ultros_grid_core::{
     metrics::{FilterOp, MetricFilter, MetricFilters, ValueKind},
-    units::{Unit, format_input, parse_input},
+    units::{ChipBound, Unit, format_chip, format_input, parse_input},
 };
 
 #[derive(Clone, Copy)]
@@ -22,6 +22,26 @@ pub(super) struct Filters {
     pub query: Query,
     pub raw: MetricFilters,
     pub problem: Option<&'static str>,
+}
+
+// Enhanced forms convert a local calendar input to UTC. A plain GET can
+// supply the same minute (or second) directly, with no client time zone.
+fn absolute_time(raw: &str) -> Result<Option<String>, &'static str> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let invalid = "Use a UTC date and time like 2026-01-31T12:30.";
+    let format = match s.len() {
+        16 => "%Y-%m-%dT%H:%M",
+        19 => "%Y-%m-%dT%H:%M:%S",
+        _ => return Err(invalid),
+    };
+    let date = chrono::NaiveDateTime::parse_from_str(s, format).map_err(|_| invalid)?;
+    if date.format(format).to_string() != s {
+        return Err(invalid);
+    }
+    Ok(Some(date.and_utc().timestamp().to_string()))
 }
 
 fn form_rule(q: &Query, specs: &[Spec]) -> Result<MetricFilter, &'static str> {
@@ -42,6 +62,9 @@ fn form_rule(q: &Query, specs: &[Spec]) -> Result<MetricFilter, &'static str> {
         "eq" => FilterOp::Eq,
         "ne" => FilterOp::Ne,
         "contains" => FilterOp::Contains,
+        "lt" if unit != Unit::Timestamp => FilterOp::Lt,
+        "dates" if unit == Unit::Timestamp => FilterOp::Range,
+        "needed" if kind == ValueKind::Mixed => FilterOp::Eq,
         "range" => FilterOp::Range,
         _ => return Err("Choose a comparison."),
     };
@@ -50,6 +73,9 @@ fn form_rule(q: &Query, specs: &[Spec]) -> Result<MetricFilter, &'static str> {
             op,
             value: String::new(),
         },
+        FilterOp::Range if q.get("op") == "dates" => {
+            MetricFilter::range(absolute_time(text)?, absolute_time(q.get("upper"))?)
+        }
         FilterOp::Range => {
             if kind == ValueKind::Text {
                 return Err("Use Contains or Equals to match text.");
@@ -58,10 +84,17 @@ fn form_rule(q: &Query, specs: &[Spec]) -> Result<MetricFilter, &'static str> {
             MetricFilter::range(first()?, upper)
         }
         _ => {
-            let value = if kind == ValueKind::Text {
-                text.into()
-            } else {
-                first()?.unwrap_or_default()
+            let value = match kind {
+                ValueKind::Text => text.to_owned(),
+                ValueKind::Mixed if q.get("op") == "needed" => "needed".to_owned(),
+                ValueKind::Mixed if op == FilterOp::Contains => text.to_owned(),
+                ValueKind::Mixed
+                    if matches!(op, FilterOp::Eq | FilterOp::Ne)
+                        && text.eq_ignore_ascii_case("needed") =>
+                {
+                    "needed".to_owned()
+                }
+                _ => first()?.unwrap_or_default(),
             };
             MetricFilter { op, value }
         }
@@ -150,7 +183,15 @@ impl Filters {
                 let &Spec {
                     label: title, unit, ..
                 } = specs.iter().find(|s| s.key == key)?;
-                let format = |s: &str| format_input(unit, s);
+                let format = |s: &str| {
+                    if unit == Unit::Timestamp {
+                        return match format_chip(unit, s) {
+                            ChipBound::Within(time) => format!("{time} ago"),
+                            ChipBound::At(time) | ChipBound::Text(time) => time,
+                        };
+                    }
+                    format_input(unit, s)
+                };
                 let value = match filter.op {
                     FilterOp::Missing => "missing".into(),
                     FilterOp::Present => "present".into(),
@@ -175,15 +216,88 @@ impl Filters {
     }
 }
 
+/// Only active filters carry editor values. Use the same unit conversion
+/// as Classic, including durations stored in seconds and read as hours
+/// when entered without a suffix. Never prefill a lossy approximation.
+fn editor_values(spec: &Spec, rule: &MetricFilter) -> Option<(&'static str, String, String)> {
+    let unit = spec.unit;
+    let empty = String::new;
+    let amount = |token: &str| {
+        if unit == Unit::Timestamp && !ultros_grid_core::units::is_relative(token) {
+            // A mixed absolute and rolling range cannot be expressed on one tab.
+            return None;
+        }
+        let display = format_input(unit, token);
+        let rendered = parse_input(unit, &display).ok()??;
+        // Relative durations can have equivalent spellings, e.g. -24h and -1d.
+        let resolve = |s: &str| ultros_grid_core::units::resolve_token(s, 0.0);
+        (resolve(token)? == resolve(&rendered)?).then_some(display)
+    };
+    match rule.op {
+        FilterOp::Missing => Some(("missing", empty(), empty())),
+        FilterOp::Present => Some(("present", empty(), empty())),
+        FilterOp::Eq
+            if spec.kind == ValueKind::Mixed && rule.value.eq_ignore_ascii_case("needed") =>
+        {
+            Some(("needed", empty(), empty()))
+        }
+        FilterOp::Eq | FilterOp::Ne | FilterOp::Contains | FilterOp::Lt => {
+            if unit == Unit::Timestamp {
+                return None;
+            }
+            let op = match rule.op {
+                FilterOp::Eq => "eq",
+                FilterOp::Ne => "ne",
+                FilterOp::Contains => "contains",
+                _ => "lt",
+            };
+            let value = if spec.kind == ValueKind::Number || rule.op == FilterOp::Lt {
+                amount(&rule.value)?
+            } else {
+                rule.value.clone()
+            };
+            Some((op, value, empty()))
+        }
+        FilterOp::Range | FilterOp::Between | FilterOp::Gte | FilterOp::Lte => {
+            let (low, high) = rule.range_sides()?;
+            let dates = unit == Unit::Timestamp && !rule.has_relative();
+            let side = |s: Option<&str>| {
+                let Some(s) = s else { return Some(empty()) };
+                if dates {
+                    let date = chrono::DateTime::from_timestamp(s.parse().ok()?, 0)?;
+                    let text = date.format("%Y-%m-%dT%H:%M:%S").to_string();
+                    return (text.len() == 19).then_some(text);
+                }
+                amount(s)
+            };
+            Some((
+                if dates { "dates" } else { "range" },
+                side(low)?,
+                side(high)?,
+            ))
+        }
+    }
+}
+
 #[component]
 pub(super) async fn rule_form(
     cx: &Cx,
     q: &Query,
+    rules: &MetricFilters,
     original: &Query,
     specs: &[Spec],
     days: Option<u16>,
     invalid: bool,
 ) -> ::topcoat::Result<impl View> {
+    // A closed editor has not loaded its script yet. Its initial comparison
+    // must already work for the first field, including native GET requests.
+    let comparison = if invalid {
+        original.get("op")
+    } else if days.is_none() && specs.first().is_some_and(|s| s.kind == ValueKind::Text) {
+        "contains"
+    } else {
+        "range"
+    };
     Ok(view! {
         <form method="get" id="tc-add-rule" class="tc-controls">
             for (key,value) in &q.0{
@@ -199,17 +313,38 @@ pub(super) async fn rule_form(
             <label>"Filter by"<select name="field">
                 if days.is_some(){ <option value="">"Just set history"</option> }
                 for spec in specs {
-                    <option value=(spec.key) data-kind=(if spec.kind==ValueKind::Text{"text"}else{"number"}) selected=(spec.key==original.get("field") && invalid)>(spec.label)</option>
+                    let kind = match (spec.kind, spec.unit) {
+                        (ValueKind::Text, _) => "text",
+                        (ValueKind::Mixed, _) => "mixed",
+                        (_, Unit::Timestamp) => "time",
+                        _ => "number",
+                    };
+                    let selected=spec.key==original.get("field") && invalid;
+                    if let Some((op,lower,upper))=rules.get(spec.key).and_then(|rule|editor_values(spec,rule)){
+                        <option value=(spec.key) data-kind=(kind) selected=(selected)
+                            data-op=(op) data-lower=(lower) data-upper=(upper)>(spec.label)" · Applied"</option>
+                    } else {
+                        <option value=(spec.key) data-kind=(kind) selected=(selected)>(spec.label)</option>
+                    }
                 }
             </select></label>
             <label>"Comparison"<select name="op">
-                for (key,label) in [("range","Range"),("contains","Contains"),("eq","Equals"),("ne","Doesn’t equal"),("present","Has data"),("missing","No data")]{
-                    <option value=(key) selected=(key==original.get("op") && invalid)>(label)</option>
+                for (key,label) in [("range","Range"),("lt","Less than"),("contains","Contains"),("eq","Equals"),("ne","Doesn’t equal"),("present","Has data"),("missing","No data")]{
+                    <option value=(key) selected=(key==comparison)>(label)</option>
+                }
+                if specs.iter().any(|s|s.unit == Unit::Timestamp) {
+                    <option value="dates" selected=(comparison=="dates")>"Date range (UTC)"</option>
+                }
+                if specs.iter().any(|s|s.kind == ValueKind::Mixed) {
+                    <option value="needed" selected=(comparison=="needed")>"Travel needed"</option>
                 }
             </select></label>
             <label>"Value or min"<input name="bound" maxlength="96" placeholder="Any" value=(if invalid{original.get("bound")}else{""})></label>
             <label>"Max"<input name="upper" maxlength="96" placeholder="Any" value=(if invalid{original.get("upper")}else{""})></label>
             <button type="submit">"Apply"</button>
+            if specs.iter().any(|s|s.unit == Unit::Timestamp) {
+                <noscript>"For a date range use UTC times like 2026-01-31T12:30. Leave one end blank for an open range."</noscript>
+            }
         </form>
     })
 }
@@ -294,4 +429,134 @@ pub(super) fn columns(
         selected.push(col);
     }
     Some(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(kind: ValueKind, unit: Unit, op: &str, lower: &str, upper: &str) -> Filters {
+        let mut q = Query::parse(&"/?field=test".parse().unwrap());
+        for (key, value) in [("op", op), ("bound", lower), ("upper", upper)] {
+            q.0.insert(key.into(), value.into());
+        }
+        Filters::read(
+            &q,
+            &[Spec {
+                key: "test",
+                label: "Test",
+                kind,
+                unit,
+            }],
+            &[],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn applied_values_can_be_edited_without_changing_their_units() {
+        let edit = |unit, op, value: &str| {
+            let spec = Spec {
+                key: "metric",
+                label: "Metric",
+                kind: ValueKind::Number,
+                unit,
+            };
+            editor_values(
+                &spec,
+                &MetricFilter {
+                    op,
+                    value: value.into(),
+                },
+            )
+        };
+        for (unit, op, value, expected) in [
+            (
+                Unit::Seconds,
+                FilterOp::Range,
+                "7200,90120",
+                ("range", "2h", "1d 1h 2m"),
+            ),
+            (Unit::Hours, FilterOp::Lt, "1.5", ("lt", "1h 30m", "")),
+            (Unit::Gil, FilterOp::Gte, "2500", ("range", "2,500", "")),
+            (
+                Unit::Timestamp,
+                FilterOp::Range,
+                "-24h,",
+                ("range", "1d", ""),
+            ),
+            (
+                Unit::Timestamp,
+                FilterOp::Lte,
+                "1756684800",
+                ("dates", "", "2025-09-01T00:00:00"),
+            ),
+        ] {
+            let (op, lo, hi) = edit(unit, op, value).unwrap();
+            assert_eq!((op, lo.as_str(), hi.as_str()), expected);
+            assert!(
+                read(ValueKind::Number, unit, op, &lo, &hi)
+                    .problem
+                    .is_none()
+            );
+        }
+        assert!(edit(Unit::Timestamp, FilterOp::Range, "-24h,1756684800").is_none());
+        assert!(edit(Unit::Seconds, FilterOp::Lt, "0.025").is_none());
+    }
+
+    #[test]
+    fn timestamp_ranges_accept_unambiguous_utc_and_keep_relative_tokens() {
+        let time = |op, a, b| read(ValueKind::Number, Unit::Timestamp, op, a, b);
+        let fixed = time("dates", "2025-09-01T00:00", "2025-09-01T00:02:30");
+        assert_eq!(fixed.raw["test"].value, "1756684800,1756684950");
+        assert_eq!(
+            time("dates", "", "2025-09-01T00:00").raw["test"].value,
+            ",1756684800"
+        );
+        assert_eq!(time("range", "7d", "1d").raw["test"].value, "-7d,-1d");
+        for (lo, hi) in [
+            ("2025-02-29T10:00", ""),
+            ("", ""),
+            ("2025-09-01T00:01", "2025-09-01T00:00"),
+        ] {
+            let filter = time("dates", lo, hi);
+            assert!(filter.problem.is_some());
+            assert!(filter.raw.is_empty());
+        }
+        assert!(
+            read(
+                ValueKind::Number,
+                Unit::Gil,
+                "dates",
+                "2025-09-01T00:00",
+                ""
+            )
+            .problem
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn status_filters_are_distinct_from_numbers_and_strict_cutoffs() {
+        let mixed = |op, val| read(ValueKind::Mixed, Unit::Gil, op, val, "");
+        let status = mixed("needed", "");
+        assert_eq!(status.raw["test"].op, FilterOp::Eq);
+        assert_eq!(status.raw["test"].value, "needed");
+        assert_eq!(mixed("contains", "nee").raw["test"].value, "nee");
+        assert_eq!(mixed("eq", "1.5k").raw["test"].value, "1500");
+        let less = mixed("lt", "1.5k");
+        assert_eq!(less.raw["test"].op, FilterOp::Lt);
+        assert_eq!(less.raw["test"].value, "1500");
+        assert!(mixed("lt", "needed").problem.is_some());
+        assert!(
+            read(ValueKind::Number, Unit::Gil, "needed", "", "")
+                .problem
+                .is_some()
+        );
+        assert!(
+            read(ValueKind::Text, Unit::Plain, "lt", "50", "")
+                .problem
+                .is_some()
+        );
+    }
 }

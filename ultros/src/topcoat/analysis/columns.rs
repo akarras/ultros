@@ -38,7 +38,7 @@ impl Column {
     }
 
     pub fn class(self, value: &str) -> &'static str {
-        if matches!(value, "—" | "Required") {
+        if matches!(value, "—" | "Needed") {
             return "";
         }
         match self.kind {
@@ -64,7 +64,9 @@ impl Column {
 
 impl Column {
     pub(super) fn value_kind(self) -> ValueKind {
-        if matches!(self.kind, Text) || matches!(self.kind, Shared(f) if f.is_text()) {
+        if self.key == "travel" {
+            ValueKind::Mixed
+        } else if matches!(self.kind, Text) || matches!(self.kind, Shared(f) if f.is_text()) {
             ValueKind::Text
         } else {
             ValueKind::Number
@@ -101,6 +103,16 @@ enum Cell {
 }
 
 impl Cell {
+    // The Classic recipe grid exposes "needed" to filters when the
+    // ingredients cannot all be bought at home. It has no numeric savings
+    // in that case, so ranking still groups it with the unpriced rows.
+    fn filter_value(self) -> GridValue {
+        match self {
+            Self::Required => GridValue::Text("needed".into()),
+            other => other.grid(),
+        }
+    }
+
     fn grid(self) -> GridValue {
         match self {
             Self::Integer(n) => GridValue::Number(n as f64),
@@ -166,7 +178,7 @@ impl<T> Field<T> {
                 .map(|p| format!("{} ({})", p.0, p.1))
                 .collect::<Vec<_>>()
                 .join(", "),
-            (_, Cell::Required) => "Required".into(),
+            (_, Cell::Required) => "Needed".into(),
             (_, Cell::Missing) => "—".into(),
         }
     }
@@ -724,7 +736,7 @@ pub(super) fn grid<T: market::Reference>(
     tool: &str,
     id: fn(&T) -> i32,
 ) -> Option<GridQuery<T>> {
-    let read = |key: &str| -> Option<ValueExtractor<T>> {
+    let read = |key: &str, predicate: bool| -> Option<ValueExtractor<T>> {
         if key == "item" {
             return Some(std::sync::Arc::new(move |row| {
                 GridValue::Text(item_name(id(row)).to_owned())
@@ -736,15 +748,57 @@ pub(super) fn grid<T: market::Reference>(
         let field = fields
             .iter()
             .find(|f| f.column.key == key && !f.column.is_chart())?;
-        Some(std::sync::Arc::new(move |row| (field.read)(row).grid()))
+        Some(std::sync::Arc::new(move |row| {
+            let cell = (field.read)(row);
+            if predicate {
+                cell.filter_value()
+            } else {
+                cell.grid()
+            }
+        }))
     };
     let mut grid = GridQuery::default();
     for (key, rule) in &q.rules {
-        grid.predicates.push((read(key)?, rule.clone()));
+        grid.predicates.push((read(key, true)?, rule.clone()));
     }
     let rank = active_rank(tool, q);
     if let Some(column) = extra_sort(tool, rank, q) {
-        grid.rank = Some((read(column.key)?, ascending(rank, q)));
+        grid.rank = Some((read(column.key, false)?, ascending(rank, q)));
     }
     Some(grid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ultros_grid_core::metrics::{FilterOp, MetricFilter};
+
+    #[test]
+    fn required_travel_is_a_known_status_but_never_a_numeric_saving() {
+        let column = RECIPES
+            .iter()
+            .find(|f| f.column.key == "travel")
+            .unwrap()
+            .column;
+        assert_eq!(column.value_kind(), ValueKind::Mixed);
+        let status = Cell::Required.filter_value();
+        let missing = Cell::Missing.filter_value();
+        for (op, value, on_needed, on_missing) in [
+            (FilterOp::Eq, "Needed", true, false),
+            (FilterOp::Contains, "need", true, false),
+            (FilterOp::Present, "", true, false),
+            (FilterOp::Missing, "", false, true),
+            (FilterOp::Range, "0,", false, false),
+        ] {
+            let rule = MetricFilter {
+                op,
+                value: value.into(),
+            };
+            assert!(rule.valid(column.value_kind()));
+            assert_eq!(rule.matches(&status, false), Some(on_needed));
+            assert_eq!(rule.matches(&missing, false), Some(on_missing));
+        }
+        assert!(Cell::Required.grid().is_unknown());
+        assert_eq!(Cell::Integer(0).filter_value(), GridValue::Number(0.));
+    }
 }

@@ -39,6 +39,24 @@ test('beta filters restore the saved market and start on page one',async()=>{
     assert.equal(safe.pathname,'/flip-finder');
 });
 
+test('portable beta views follow the applied market without changing buy filters or picking another default',async()=>{
+    const {viewLink} = await views;
+    for(const [tool,path] of [
+        ['flip-finder','/flip-finder/Gilgamesh'],['vendor-sell','/vendor-sell/Gilgamesh'],
+        ['items','/items/category/10'],['currency-exchange','/currency-exchange/25']
+    ]){
+        const ctx={...context,tool,path};
+        const entry={followWorld:true,query:'?world=Faerie&source=Cactuar&page=6&lang=ja&profit=10'};
+        const url=new URL(viewLink(ctx,entry,false),base);
+        assert.equal(url.pathname,tool==='items'||tool==='currency-exchange'?path:'/'+tool);
+        assert.deepEqual(Object.fromEntries(url.searchParams),{source:'Cactuar',lang:'en',profit:'10',world:'Gilgamesh'});
+        const empty=new URL(viewLink(ctx,{followWorld:true,query:''},false),base);
+        assert.equal(empty.searchParams.get('page'),'1');
+        assert.equal(empty.searchParams.get('world'),'Gilgamesh');
+        assert.equal(new URL(viewLink(ctx,{...entry,followWorld:'false'},false),base).searchParams.get('world'),'Faerie');
+    }
+});
+
 test('advanced grids inherit current market and category even for old saved views',async()=>{
     const {viewLink} = await views;
     const input = {query:'?world=Faerie&lang=ja&gf=x&dir=desc'};
