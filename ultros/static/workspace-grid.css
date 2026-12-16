@@ -525,6 +525,12 @@
     #tc-page #tc-results .tc-title .tc-exports > :is(a,button),
     #tc-page #tc-results .tc-title .tc-csv summary { padding-inline: .2rem; }
 }
+#tc-explorer .tc-primary { container: tc-directory / inline-size; }
+@container tc-directory (width < 18.5rem) {
+    #tc-page #tc-explorer .tc-primary > .tc-title,
+    #tc-page #tc-explorer .tc-primary > .tc-title .tc-links { display: flex; flex-wrap: wrap; }
+    #tc-page #tc-explorer .tc-primary > .tc-title .tc-links > * { flex: 1 1 6rem; }
+}
 /* Compact for a mouse, keep the larger touch targets when tapping. */
 @media (min-width: 721px) and (pointer: fine) {
     #tc-page:has(#tc-dense:checked) .tc-scroll .tc-list-pick { width: 1.75rem; height: 1.75rem; }
@@ -534,6 +540,7 @@
 /* Keep a way to reach a distant result even with scripts off. */
 .tc-grid-pager { flex-wrap: wrap; gap: .5rem; font-variant-numeric: tabular-nums; }
 .tc-grid-pager :is(form, label) { display: flex; align-items: center; gap: .4rem; }
+.tc-grid-pager form { flex-wrap: wrap; justify-content: center; }
 .tc-grid-pager input[type="number"] {
     width: 5.1rem;
     padding: .35rem;

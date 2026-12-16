@@ -1,6 +1,80 @@
 'use strict';
 const assert = require('node:assert/strict');
 
+function selectedMarketFits(el) {
+    const text = el.selectedOptions[0].textContent;
+    const style = getComputedStyle(el);
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = [style.fontWeight,style.fontSize,style.fontFamily].join(' ');
+    const width = ctx.measureText(text).width + parseFloat(style.paddingLeft);
+    return width + 18 <= el.clientWidth; // native dropdown arrow
+}
+
+// Forced colors remove backgrounds and shadows. Check the selection in
+// that mode, then enlarge only the text at two layout boundaries.
+async function checkReadingModes(tab, visit, item, pricing) {
+    const session = await tab.createCDPSession();
+    try {
+        for (const width of [320,1024]) {
+            await tab.setViewport({width,height:844,isMobile:width===320,hasTouch:width===320});
+            await visit(item+'?quality=hq');
+            if (width===320) {
+                await session.send('Emulation.setEmulatedMedia',{
+                    features:[{name:'forced-colors',value:'active'}]
+                });
+                for (const group of ['.tc-quality','#history']) {
+                    assert.ok(await tab.$eval(group,nav=>{
+                        const line = link => getComputedStyle(link).textDecorationLine;
+                        return matchMedia('(forced-colors: active)').matches &&
+                            line(nav.querySelector('a[aria-current=true]')).includes('underline') &&
+                            !line(nav.querySelector('a[aria-current=false]')).includes('underline');
+                    }),group+' needs a visible selection in forced colors');
+                }
+                await session.send('Emulation.setEmulatedMedia',{features:[]});
+            }
+            await tab.evaluate(()=>{
+                document.documentElement.style.fontSize='200%';
+                document.querySelector('#history details').open=true;
+            });
+            const clipped = await tab.evaluate(()=>{
+                const selectors = ['html','.tc-tools','.tc-search','.tc-identity',
+                    '.tc-market-bar .tc-controls','.tc-quality','.tc-stats','#history'];
+                const failed = selectors.filter(selector=>{
+                    const el = document.querySelector(selector);
+                    return !el || el.scrollWidth > el.clientWidth+1;
+                });
+                for (const el of document.querySelectorAll('#history details a, #listings > .tc-scroll')) {
+                    if (el.scrollWidth > el.clientWidth+1) failed.push(el.textContent.slice(0,30));
+                }
+                return failed;
+            });
+            assert.deepEqual(clipped,[],'Clipped at '+width+'px with 200% text: '+clipped);
+            assert.ok(await tab.$eval('#overview h1',h=>{
+                const range = document.createRange();
+                range.selectNodeContents(h);
+                return range.getClientRects().length <= 2;
+            }), 'Iron Ingot should fit in at most two lines');
+            assert.ok(await tab.$eval('.tc-market-bar select',selectedMarketFits),'Clipped market');
+            if (width===320 && pricing) {
+                await tab.focus('.tc-check-price');
+                await tab.keyboard.press('Enter');
+                assert.ok(await tab.$eval('#tc-real-prices',el=>el.matches(':popover-open') &&
+                    el.scrollWidth<=el.clientWidth+1 && el.querySelector('button').getBoundingClientRect().right<=320));
+                await tab.keyboard.press('Escape');
+            }
+            await tab.focus('#tc-find');
+            assert.ok(await tab.$eval('#tc-find',el=>el.clientWidth>3*parseFloat(getComputedStyle(el).fontSize)),'No room to type a search');
+            if (width===1024) {
+                assert.ok(await tab.$$eval('#tc-site-nav .side-nav-label',labels=>
+                    labels.some(el=>el.offsetWidth>0) && labels.every(el=>el.scrollWidth<=el.clientWidth+1)));
+            }
+            await tab.evaluate(()=>document.documentElement.style.removeProperty('font-size'));
+        }
+    } finally {
+        await session.detach();
+    }
+}
+
 // Follow the rendered destinations, including with JavaScript disabled.
 // Section counts and destinations share the active market. The explicit
 // Back link restores the market that launched a regional comparison.
@@ -182,15 +256,10 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
     for (const world of ['Cactuar','Halicarnassus','Pandaemonium']) {
         await visit('/item/'+world+'/5057');
         assert.ok(await tab.$eval('.tc-quality',el=>el.scrollWidth<=el.clientWidth+1));
-        assert.ok(await tab.$eval('.tc-market-bar select',el=>{
-            const text = el.selectedOptions[0].textContent;
-            const style = getComputedStyle(el);
-            const ctx = document.createElement('canvas').getContext('2d');
-            ctx.font = [style.fontWeight,style.fontSize,style.fontFamily].join(' ');
-            const width = ctx.measureText(text).width + parseFloat(style.paddingLeft);
-            return width + 18 <= el.clientWidth; // native dropdown arrow
-        }),world+' should fit the picker at 320px');
+        assert.ok(await tab.$eval('.tc-market-bar select',selectedMarketFits),
+            world+' should fit the picker at 320px');
     }
+    if (scripting) await checkReadingModes(tab, visit, item, pricing);
     // Classic renders cards on phones. Its desktop virtual grid must be
     // visible when the following comparison scrolls through every rank.
     await tab.setViewport(originalViewport);

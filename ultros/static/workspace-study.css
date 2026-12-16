@@ -322,6 +322,10 @@
     .tc-study .tc-study-head h2 { font-size:1rem; }
     .tc-study .tc-study-facts, .tc-study .tc-probe { font-size:var(--tc-caption); }
 }
+@container tc-history (width < 16rem) {
+    .tc-study .tc-windows, .tc-study .tc-switch { flex-wrap: wrap; }
+    .tc-study .tc-windows > nav { flex: 1 0 100%; }
+}
 /* The plot keeps a readable height even when the containing card is
    narrow. Counter the resulting horizontal stretch on text only. */
 .tc-study > figure .tc-scene svg:first-child {

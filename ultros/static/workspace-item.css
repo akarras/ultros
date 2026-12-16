@@ -495,3 +495,69 @@
     #overview .tc-actions a { font-size: var(--tc-label); }
     #overview .tc-scopes { font-size: var(--tc-caption); }
 }
+
+/* Give the item name, market and amounts their own lines when enlarged
+   text leaves less room than a standard 320px phone. */
+@container tc-book (width < 18.5rem) {
+    #overview .tc-identity[data-long-name] {
+        display: grid;
+        grid-template-columns: auto minmax(0,1fr);
+        row-gap: .3rem;
+    }
+    #overview .tc-identity > div { display: contents; }
+    #overview .tc-identity > div > small { grid-area: 1/2; overflow-wrap: anywhere; }
+    #overview .tc-item-heading {
+        grid-column: 1/-1;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: .2rem;
+    }
+    #overview .tc-item-heading h1 { flex: 1 0 100%; }
+    #overview .tc-market-bar { display: flex; }
+    #overview .tc-market-bar .tc-controls { flex: 1 0 100%; }
+    #overview .tc-quality { min-width: 0; flex-wrap: wrap; }
+    #overview .tc-scopes { order: 1; }
+    #overview .tc-stats > div { grid-column: 1/-1; }
+    #overview .tc-stats dd.tc-gil { white-space: normal; }
+    #listings .tc-stack-search { grid-template-columns: minmax(0,1fr); }
+    #listings .tc-stack-search button, #listings .tc-stack-search .tc-clear-target { grid-column: 1; grid-row: auto; }
+    #tc-page #listings table:is([data-view=listings], [data-view=sales]) tr {
+        grid-template-columns: minmax(0,1.2fr) minmax(0,1fr);
+        grid-template-areas: "world quality" "unit total" "name count" "time time";
+        padding-inline: .25rem;
+    }
+    #tc-page #listings table:is([data-view=listings], [data-view=sales]) tr > :nth-child(3) { text-align: left; }
+    #tc-page :is(#tc-item-details,#tc-real-prices) {
+        width: calc(100vw - 12px);
+        padding-inline: .35rem;
+    }
+    #tc-page :is(#tc-item-details,#tc-real-prices) .tc-title {
+        display: flex;
+        flex-wrap: wrap;
+        position: static;
+        justify-content: space-between;
+        gap: .15rem;
+        padding: .3rem 0;
+    }
+    #tc-page :is(#tc-item-details,#tc-real-prices) .tc-title > :is(div,h2) { order: 1; flex-basis: 100%; }
+    #tc-page :is(#tc-item-details,#tc-real-prices) .tc-title button { margin-inline-start: auto; }
+    /* Rotate the comparison so each quality has an aligned column.
+       Keep the original rows, headers and reading order in the DOM. */
+    #tc-real-prices table {
+        display: grid;
+        grid-auto-flow: column;
+        grid-template-rows: repeat(4,auto);
+        grid-auto-columns: minmax(0,1fr);
+    }
+    #tc-real-prices table :is(thead,tbody) { display: contents; }
+    #tc-real-prices tr {
+        display: grid;
+        grid-row: 1/-1;
+        grid-template-rows: subgrid;
+    }
+    #tc-real-prices :is(th,td) { text-align: start; padding-inline: .08rem; }
+    #tc-real-prices .tc-gil::after { width: .72em; height: .72em; margin-left: .1em; vertical-align: baseline; }
+    .tc-reference-values { grid-template-columns: minmax(0,1fr); }
+    .tc-reference-values > div + div { border-left: 0; padding-left: 0; }
+}

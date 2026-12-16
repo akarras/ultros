@@ -89,7 +89,7 @@
     font-variant-numeric: tabular-nums;
     text-align: left;
 }
-#ultros-workspace { position: relative; z-index: 20; }
+#ultros-workspace { position: relative; z-index: 20; container: tc-tools / inline-size; }
 .tc-tools, .tc-title, .tc-links, .tc-actions, .tc-axis, .tc-controls, .tc-tabs, .tc-pager {
     display: flex;
     align-items: center;
@@ -359,6 +359,10 @@
     .tc-section-tabs details > div { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
     .tc-section-tabs details > div a { background: var(--tc-panel); }
 }
+@container tc-sections (width < 18.5rem) {
+    .tc-section-tabs details > div { grid-template-columns: minmax(0,1fr); }
+    #tc-page .tc-section-tabs details > div a { white-space: normal; }
+}
 
 .tc-stats, .tc-shortcuts, .tc-charts, .tc-guide-grid {
     display: grid;
@@ -471,6 +475,11 @@
     .tc-compare:not(:has(a)) label { flex-basis: 100%; }
     .tc-compare a { justify-content: center; }
     .tc-plot:has(.tc-peer) ~ .tc-observation output { flex-basis: 100%; text-align: start; min-height: 3.5rem; }
+}
+@container tc-history (width < 16rem) {
+    .tc-charts .tc-title .tc-tabs { flex-wrap: wrap; }
+    .tc-compare:has(a) { display: flex; }
+    .tc-compare:has(a) :is(label,select) { flex-basis: 100%; }
 }
 .tc-charts .tc-observation { align-items: start; }
 .tc-observation output { flex: 1 1 14rem; }
@@ -854,6 +863,10 @@
         padding: .6rem .7rem;
         gap: .35rem .65rem;
     }
+}
+/* The ad rail and text size can leave desktop users with a narrow book.
+   Size trade rows against their section, including the depth table. */
+@container tc-book (max-width: 43.5rem) {
     /* Keep a compact header (including every sort link) in the same grid as
        the rows. Unit, quantity and total share the first line of each trade. */
     #listings table:is([data-view=listings], [data-view=sales]),
@@ -899,6 +912,12 @@
     #listings table[data-view=depth] :is(th,td) { white-space: normal; padding: .58rem .35rem; overflow-wrap: anywhere; }
     #listings table[data-view=depth] thead th { vertical-align: bottom; }
     #listings table[data-view=depth] thead th:last-child { width: 31%; }
+    @media (min-width: 721px) {
+        #listings table[data-view=worlds] :is(th,td) { padding-inline: .15rem; white-space: normal; }
+        #listings table[data-view=worlds] .tc-stock { display: none; }
+    }
+}
+@media(max-width:720px) {
     #tc-trades tbody tr:first-child { border-top: 0; }
     #tc-trades tbody tr { grid-template-columns: repeat(3,minmax(0,1fr)); }
     .tc-trace { display: block; width: 4rem; height: 1rem; margin: 0 0 .15rem auto; }
@@ -1208,6 +1227,14 @@
     #tc-opportunities thead th { white-space: normal; }
 }
 
+#tc-home { container: tc-home-header / inline-size; }
+@container tc-home-header (width < 18.5rem) {
+    #tc-home .tc-shortcuts { grid-template-columns: minmax(0,1fr); }
+    #tc-home .tc-shortcuts strong { overflow-wrap: anywhere; }
+    #tc-home-market label { flex: 1 0 100%; flex-wrap: wrap; }
+    #tc-home-market select { flex: 1 0 100%; }
+}
+
 /* Keep the market visible on small screens. The search field is still the
    first focus target and expands over the tools while typing. The full GET
    form stays visible for devices without the scripted bottom menu. */
@@ -1261,13 +1288,59 @@
     .tc-tools .tc-world { line-height: 2.75rem; }
     .tc-tools .tc-mode span { display: none; }
 }
-@media (scripting: enabled) and (max-width: 380px) {
-    .tc-search:not(:focus-within) button { display: none; }
-    .tc-tools .tc-search:not(:focus-within) { flex: 0 0 2.75rem; }
-}
 @media (max-width: 355px) {
     .tc-tools .tc-world .tc-dot { display: none; }
     #ultros-workspace .tc-tools :is(.tc-mode, .tc-dock > summary) { padding-inline: .33rem; font-size: var(--tc-label); }
     #ultros-workspace .tc-tools #tc-appearance > summary { min-width: 2.3rem; }
     #ultros-workspace .tc-tools { gap: .2rem; }
+}
+
+/* Match the available width in text units too. At large text sizes the
+   normal phone layout can run out of space before a pixel breakpoint. */
+@container tc-tools (width < 34rem) {
+    @media (min-width: 881px), (scripting: none) {
+        #ultros-workspace .tc-tools { flex-wrap: wrap; }
+        .tc-tools .tc-search { flex-basis: 100%; }
+        .tc-tools .tc-world { margin-inline-end: auto; }
+    }
+}
+@container tc-tools (width < 18.5rem) {
+    #ultros-workspace .tc-tools { flex-wrap: wrap; justify-content: space-between; gap: .2rem; }
+    #ultros-workspace .tc-tools :is(.tc-mode, .tc-dock > summary) {
+        padding-inline: .28rem;
+        min-width: 44px;
+    }
+    #ultros-workspace .tc-tools #tc-appearance > summary { min-width: 44px; }
+    .tc-dock-body :is(a, .tc-controls label) { flex-wrap: wrap; }
+    .tc-dock-body .tc-controls select { min-width: 0; max-width: 100%; }
+    .tc-tools .tc-world { flex: 1 0 calc(100% - 4rem); max-width: none; }
+    .tc-tools .tc-search { padding-inline: .25rem; gap: .22rem; }
+    .tc-tools .tc-search button { padding-inline: .28rem; }
+}
+@container tc-tools (max-width: 22.25rem) {
+    .tc-tools .tc-mode span { display: none; }
+    @media (scripting: enabled) and (max-width: 880px) {
+        .tc-tools .tc-search:not(:focus-within) { flex: 0 0 2.75rem; }
+        .tc-search:not(:focus-within) button { display: none; }
+    }
+}
+
+.app-shell:not(.app-shell-collapsed) #tc-site-nav { container: tc-nav / inline-size; }
+@container tc-nav (width < 14rem) {
+    #tc-site-nav .side-nav-label { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+    #tc-site-nav .side-nav-item { padding-inline: .25rem; gap: .35rem; }
+    #tc-site-nav .side-nav-kbd { display: none; }
+    #tc-site-nav .side-nav-brand { padding-inline: .25rem; height: auto; min-height: 56px; }
+    #tc-site-nav .side-nav-brand-link { gap: .2rem; }
+    #tc-site-nav .side-nav-footer { flex-wrap: wrap; }
+}
+@media (forced-colors: active) {
+    #tc-site-nav .side-nav-item[aria-current=page],
+    #tc-page .tc-tabs a[aria-current=true],
+    #tc-page .tc-section-tabs summary[data-selected=true],
+    #tc-page [aria-pressed=true] {
+        text-decoration: underline double;
+        text-underline-offset: .16em;
+    }
+    .tc-search:focus-within { outline: 2px solid Highlight; }
 }
