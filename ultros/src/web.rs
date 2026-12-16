@@ -93,6 +93,7 @@ use self::oauth::{AuthDiscordUser, AuthUserCache};
 use crate::event::{EventSenders, EventType};
 use crate::leptos::create_leptos_app;
 use crate::search_service::SearchService;
+use crate::topcoat::rollout::Controller;
 use crate::web::api::alerts::{
     clear_alert_events, create_alert, delete_alert, list_alert_events, list_alerts,
     mark_alert_events_read, resend_alert_event, unread_alert_event_count, update_alert,
@@ -115,7 +116,7 @@ use crate::web::{
     item_card::item_card,
     oauth::{begin_login, logout},
 };
-use crate::web_metrics::{start_metrics_server, track_metrics};
+use crate::web_metrics::{start_web_metrics_server, track_metrics};
 
 fn legacy_book_help_path(path: &str) -> &'static str {
     match path.trim_end_matches(".html").trim_end_matches('/') {
@@ -193,7 +194,11 @@ async fn restore_analyzer_view(
 ) -> axum::response::Response {
     if req.method() == axum::http::Method::GET
         && req.headers().contains_key(header::COOKIE)
-        && let Some(target) = crate::topcoat::restore_view(req.uri(), req.headers())
+        && let Some(target) = crate::topcoat::restore_view(
+            req.uri(),
+            req.headers(),
+            req.extensions().get::<Controller>(),
+        )
     {
         let mut response = Redirect::temporary(&target).into_response();
         response.headers_mut().insert(
@@ -4680,6 +4685,7 @@ pub(crate) async fn start_web(
     // build our application with a route
     let worlds = state.world_helper.clone();
     let token = state.token.clone();
+    let controller = Controller::configure(&state);
     // Share one public agent rate limiter across `/mcp` and
     // `Accept: text/markdown` / `?format=md` content-negotiated routes.
     let agent_limiter = agent::rate_limit::AgentRateLimiter::default_public();
@@ -4869,7 +4875,8 @@ pub(crate) async fn start_web(
         .with_state(state.clone())
         .route_layer(middleware::from_fn(track_metrics))
         .layer(middleware::from_fn(redirect_legacy_book_host))
-        .layer(middleware::from_fn(restore_analyzer_view))
+        .layer(middleware::from_fn(restore_analyzer_view));
+    let app = Controller::attach(controller.clone(), app)
         // Mounted outer to `restore_analyzer_view` so saved-view cookie redirects never
         // intercept explicit `Accept: text/markdown` or `?format=md` requests.
         .layer(middleware::from_fn_with_state(
@@ -4980,7 +4987,8 @@ pub(crate) async fn start_web(
         .and_then(|origin| plugin::loopback_debug_address(&origin))
         .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
     let metrics_token = token.clone();
-    let (_main_app, _metrics_app) = futures::future::join(
+    let maintenance = Controller::maintain(controller.clone(), token.clone());
+    futures::future::join3(
         async move {
             let addr = SocketAddr::from((bind_ip, port));
             tracing::info!("listening on {}", addr);
@@ -4995,9 +5003,19 @@ pub(crate) async fn start_web(
             .await
             .unwrap();
         },
-        start_metrics_server(prometheus_handle, metrics_token),
+        start_web_metrics_server(
+            prometheus_handle,
+            metrics_token,
+            Controller::private_routes(controller.clone()),
+            bind_ip,
+        ),
+        maintenance,
     )
     .await;
+    if let Some(controller) = controller {
+        // Catch any completions after cancellation while the listeners drained.
+        controller.flush().await;
+    }
 }
 
 #[cfg(test)]

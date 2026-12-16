@@ -25,6 +25,7 @@ pub mod recent_sales;
 pub mod recently_updated;
 pub mod retainers;
 pub mod sales;
+pub mod topcoat;
 pub mod wakeup;
 pub mod world_data;
 

@@ -95,7 +95,7 @@ pub fn ListingsPanel(
                                 [false, true].into_iter().filter_map(|hq| {
                                     rows.with(|rows| crate::routes::item_view::cheapest_listing_for_quality(rows, hq)).map(|(listing, _)| {
                                         view! {
-                                            <div class="flex items-center gap-1.5">
+                                            <div class="flex items-center gap-1.5" data-ultros-result="price">
                                                 <span class="font-semibold">{if hq { t!(i18n, hq).into_any() } else { t!(i18n, nq).into_any() }}</span>
                                                 <crate::components::gil::Gil amount=listing.price_per_unit />
                                                 <crate::components::world_name::WorldName id=ultros_api_types::world_helper::AnySelector::World(listing.world_id) />
@@ -104,7 +104,7 @@ pub fn ListingsPanel(
                                     })
                                 }).collect_view()
                             }}
-                            {move || rows.with(|rows| rows.is_empty()).then(|| view! { <span>{t!(i18n, no_data)}</span> })}
+                            {move || rows.with(|rows| rows.is_empty()).then(|| view! { <span data-ultros-result="empty">{t!(i18n, no_data)}</span> })}
                             <crate::routes::item_view::RealPriceSummary listing_resource item_id />
                         </div>
                         {move || {

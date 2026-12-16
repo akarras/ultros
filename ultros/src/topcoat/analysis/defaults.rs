@@ -24,9 +24,23 @@ fn catalog_grid(tool: &str, path: &str) -> bool {
     }
 }
 
-pub(crate) fn redirect(uri: &Uri, headers: &HeaderMap) -> Option<String> {
+pub(crate) fn redirect(
+    uri: &Uri,
+    headers: &HeaderMap,
+    controller: Option<&crate::topcoat::rollout::Controller>,
+) -> Option<String> {
     let tool = ultros_app::last_view::analyzer(uri.path())?;
-    restore(tool, uri, headers, Rollout::configured())
+    let treatment = controller.is_some_and(|c| c.restore_view(uri, headers));
+    restore(
+        tool,
+        uri,
+        headers,
+        if treatment {
+            Rollout::Assigned
+        } else {
+            Rollout::configured()
+        },
+    )
 }
 
 fn restore(tool: &str, uri: &Uri, headers: &HeaderMap, rollout: Rollout) -> Option<String> {

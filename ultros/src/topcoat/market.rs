@@ -421,12 +421,13 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         Vec::new()
     };
     let most_units = stock.iter().map(|(_, s)| s.units).max().unwrap_or(1);
+    let listing_count = data.listings.len();
     let count = match view {
         "sales" => sales,
         "depth" => book.len(),
         "worlds" => stock.len(),
         "sources" | "basket" => 0,
-        _ => data.listings.len(),
+        _ => listing_count,
     };
     let page = q.page(count, PAGE);
     let offset = (page - 1) * PAGE;
@@ -562,7 +563,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         <div><dt>(if high{"Lowest HQ"}else{"Lowest NQ"})</dt>
                             <dd class=(if floor.is_some(){"tc-gil"}else{""})>
                                 if let Some(g)=floor.filter(|p| *p>0) {
-                                    <a class="tc-mark-price" href=(history::compare_listing(q,high,g))
+                                    <a class="tc-mark-price" data-ultros-result="price" href=(history::compare_listing(q,high,g))
                                         title="Compare this listing price with sale history"
                                         aria-label=(format!("Compare {} gil with {} sale history",gil(g),if high{"HQ"}else{"NQ"}))>(gil(g))</a>
                                 } else {"—"}
@@ -571,7 +572,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     }
                 }
                 <div><dt>"Median sale"</dt><dd class=(if median.is_some(){"tc-gil"}else{""})>(amount(median))</dd></div>
-                <div><dt>"Units listed"</dt><dd>(gil(units))</dd></div>
+                <div><dt>"Units listed"</dt><dd data-ultros-result=(if listing_count==0{"empty"}else{""})>(gil(units))</dd></div>
                 <div><dt>"NPC price"</dt><dd class=(if vendor.is_some(){"tc-gil"}else{""})>(amount(vendor))</dd></div>
             </dl>
 
@@ -586,7 +587,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     };
     // Statistics and the other tabs need the entire book, but none needs
     // the order of listings outside the visible page.
-    let listing_count = data.listings.len();
     let visible_listings = if view == "listings" {
         let key = |l: &ultros_api_types::ActiveListing| {
             (

@@ -83,6 +83,10 @@ impl InitialTheme {
 #[derive(Clone, Copy)]
 pub struct MarketBeta(pub bool);
 
+/// Only present on the first item document of an approved experiment.
+#[derive(Clone, Copy)]
+pub struct MeasureItemResult;
+
 /// Both renderers show these limitations next to the browser preference.
 pub const MARKET_BETA_SUMMARY: &str = "Try compact analyzers and interactive price charts. Your account, saved lists and preferences stay with you.";
 pub const MARKET_BETA_GAPS: [&str; 3] = [

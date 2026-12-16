@@ -74,6 +74,7 @@ mod m20261214_000001_drop_unused_active_listing_indexes;
 mod m20261214_000002_notification_event_id_indexes;
 mod m20261214_000003_native_sale_outbox;
 mod m20261214_000004_native_market_outbox;
+mod m20261216_000001_topcoat_rollout;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
@@ -149,6 +150,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261214_000002_notification_event_id_indexes::Migration),
             Box::new(m20261214_000003_native_sale_outbox::Migration),
             Box::new(m20261214_000004_native_market_outbox::Migration),
+            Box::new(m20261216_000001_topcoat_rollout::Migration),
         ]
     }
 }

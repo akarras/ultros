@@ -123,6 +123,8 @@ Run the same server with `ULTROS_TOPCOAT=cookie` and open **Settings â†’ Labs â†
 
 The [beta guide](docs/architecture/topcoat-beta.md) covers the device editor build, local test accounts, rollout and rollback. See the [route inventory](docs/architecture/topcoat-routes.md) for supported workflows and the [validation report](docs/architecture/topcoat-validation.md) for performance and remaining gaps.
 
+The optional [private release console](docs/architecture/topcoat-controls.md) compares delivery and fallback counts, previews allocations and supports manual stops. Automatic enrollment, including A/A, is locked until full feature parity passes review.
+
 ### Updating Game Data
 
 FFXIV data (item/recipe tables and item icons) ships as pre-generated packs under `data/`,
@@ -179,7 +181,8 @@ The two halves of the data come from different places:
 | `PORT` | HTTP server port | `8080` |
 | `RUST_LOG` | Log filtering configuration | `ultros=info,warn` |
 | `POSTGRES_MAX_CONNECTIONS`| Max DB connections | `50` |
-| `ULTROS_TOPCOAT` | Render supported pages with Topcoat. Use `cookie` for opt-in or `1` for default-on with a classic opt-out. | Off when unset |
+| `ULTROS_TOPCOAT` | Use `cookie` for Labs opt-in. The legacy `1` setting now has the same meaning. | Off when unset |
+| `ULTROS_TOPCOAT_OPERATOR_TOKEN` | Optional secret for the [private release console](docs/architecture/topcoat-controls.md) and aggregate observations on web replicas. | Disabled |
 
 ### Project Structure
 

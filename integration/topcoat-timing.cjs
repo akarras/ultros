@@ -5,6 +5,7 @@ const http = require('node:http');
 const {performance} = require('node:perf_hooks');
 const {gzipSync,createGunzip,createBrotliDecompress,createZstdDecompress} = require('node:zlib');
 const assert = require('node:assert/strict');
+const hasClassicStartup = require('./topcoat-startup.cjs');
 
 const origin = new URL(process.env.BASE_URL || 'http://127.0.0.1:8080');
 assert.ok(origin.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(origin.hostname));
@@ -50,7 +51,7 @@ function probe(path, beta=true) {
                     return;
                 }
                 if (response.statusCode !== 200 || !html.includes('id="tc-page"') ||
-                    !heading || /\.wasm\b|\.rkyv\b|__ULTROS_BOOTSTRAP__/.test(html)) {
+                    !heading || hasClassicStartup(html)) {
                     reject(new Error('Expected a server-rendered document at '+path));
                     return;
                 }

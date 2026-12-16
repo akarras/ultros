@@ -311,10 +311,13 @@ impl Change {
 pub(crate) async fn update(
     State(state): State<WebState>,
     user: AuthDiscordUser,
+    controller: Option<axum::Extension<crate::topcoat::rollout::Controller>>,
     headers: HeaderMap,
     Form(change): Form<Change>,
 ) -> Response {
-    if !Rollout::configured().selected(&headers) {
+    if !Rollout::configured().selected(&headers)
+        && !controller.is_some_and(|c| c.list_sharing(&headers, &change.action))
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     if preferences::save::from_site(&headers).is_none() {

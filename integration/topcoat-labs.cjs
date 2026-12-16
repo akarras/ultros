@@ -96,6 +96,10 @@ module.exports = async function labs(browser, base, artifacts) {
 
         // With scripting enabled the same sidebar moves into a modal drawer.
         await tab.setJavaScriptEnabled(true);
+        await tab.evaluateOnNewDocument(()=>{
+            addEventListener('ultros:hydrated',()=>{window.__labsHydrated=true;},{once:true});
+        });
+        const hydrated = () => tab.waitForFunction(()=>window.__labsHydrated,{timeout:90000});
         await tab.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
         await tab.setCookie({url:base.href,name:'TOPCOAT',value:'1'});
         await go('/item/Gilgamesh/5057');
@@ -104,6 +108,9 @@ module.exports = async function labs(browser, base, artifacts) {
         await tab.waitForSelector('#tc-mobile-nav[open] '+leave,{visible:true});
         await tab.screenshot({path:join(artifacts,'labs-leave-drawer.png')});
         await submit(leave,false);
+        // Classic starts its WASM download asynchronously. Check the final
+        // controls and avoid aborting compilation when exercising history.
+        await hydrated();
         await inspect(false,false);
         if (process.env.TEST_EDITORS === '1') {
             // A cached document or history entry must not put this browser
@@ -111,7 +118,9 @@ module.exports = async function labs(browser, base, artifacts) {
             await tab.goBack({waitUntil:'domcontentloaded',timeout:90000});
             assert.equal(new URL(tab.url()).pathname,'/item/Gilgamesh/5057');
             assert.equal(await tab.$('#tc-page'),null);
+            await hydrated();
             await tab.goForward({waitUntil:'load',timeout:90000});
+            await hydrated();
             await inspect(false,false);
             assert.equal((await tab.cookies()).find(c=>c.name==='TOPCOAT')?.value,'0');
         }
