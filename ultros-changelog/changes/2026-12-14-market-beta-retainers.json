@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Find your biggest undercuts",
+  "blurb": "Search your retainers across worlds, sort listings by the largest price gap and copy a new price. Live updates pause when you leave the tab.",
+  "link": "/retainers/undercuts",
+  "labs": true
+}

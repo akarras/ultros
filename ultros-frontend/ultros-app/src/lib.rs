@@ -8,7 +8,9 @@ pub(crate) use ultros_api_client::error;
 pub use ultros_ui_market::freshness;
 pub(crate) mod global_state;
 pub(crate) mod list_doc;
-pub(crate) use ultros_calc::math;
+// The plan model has no browser handles. Server views use the same target,
+// purchase and optimization calculations as the offline editor.
+pub use list_doc::craft_project;
 pub(crate) use ultros_i18n::fallback as i18n_fallback;
 pub use ultros_ui_query::last_view;
 pub(crate) mod price_basis;
@@ -23,7 +25,58 @@ pub mod social_card;
 pub(crate) mod social_meta;
 #[cfg(feature = "ssr")]
 pub use ultros_api_client::ssr_api;
+#[cfg(feature = "ssr")]
+pub use ultros_frontend_core::global_state::{craft_options, notifications::display_body};
 pub use ultros_frontend_core::ws;
+pub mod workspace;
+#[cfg(feature = "ssr")]
+pub use crate::analyzer_kit::connected_regions::{CONNECTED_REGIONS, partner_regions};
+#[cfg(feature = "ssr")]
+pub use crate::analyzer_kit::market::report as market_report;
+#[cfg(feature = "ssr")]
+pub use crate::components::job_set_grouping::JobSetGroup;
+#[cfg(feature = "ssr")]
+pub use crate::routes::api_docs::reference as api_reference;
+#[cfg(feature = "ssr")]
+pub use crate::routes::currency_exchange::{ExchangeQuote, exchange_quote};
+#[cfg(feature = "ssr")]
+pub use crate::routes::fc_crafting_analyzer::{ProjectCost, Workshop};
+#[cfg(feature = "ssr")]
+pub use crate::routes::help::{HELP_TOPICS, help_topic};
+#[cfg(feature = "ssr")]
+pub use crate::routes::item_compare::{FlipSaleEstimates, cheapest_buy};
+#[cfg(feature = "ssr")]
+pub use crate::routes::item_explorer::{order_explorer_rows, resolve_category_param};
+#[cfg(feature = "ssr")]
+pub use crate::routes::item_explorer_filters::{ExplorerRow, has_equip_level};
+pub use crate::routes::job_set_detail::{
+    MaterialEntry, aggregate_set_targets, marketable_job_sets, materials_for_targets,
+    slot_label_from_name,
+};
+#[cfg(feature = "ssr")]
+pub use crate::routes::npc_view::{collectables_for_npc, exchanges_for_npc, shops_for_npc};
+#[cfg(feature = "ssr")]
+pub use crate::routes::recipe_analyzer::market_report as recipe_report;
+#[cfg(feature = "ssr")]
+pub use crate::routes::recipe_view::planner_inputs;
+#[cfg(feature = "ssr")]
+pub use crate::routes::retainer_live::retainer_market_filter;
+#[cfg(feature = "ssr")]
+pub use crate::routes::retainers::sort_retainer_offers;
+#[cfg(feature = "ssr")]
+pub use crate::routes::scrip_sources::{ScripIngredient, ingredient_prices};
+#[cfg(feature = "ssr")]
+pub use crate::routes::vendor_resale::{
+    resale_margin, resale_summary, resale_vendor_price, sale_interval,
+};
+#[cfg(feature = "ssr")]
+pub use ultros_ui_charts::components::{chart_query, chart_toolbar::ChartView};
+#[cfg(feature = "ssr")]
+pub use ultros_ui_crafting::components::related_items::{related_item_ids, vendor_sources_in};
+#[cfg(feature = "ssr")]
+pub use ultros_ui_game::components::npc_locations::placement_text;
+#[cfg(feature = "ssr")]
+pub use ultros_ui_game::components::stats_display::item_params;
 
 // Keep existing imports stable while the generated translations compile separately.
 pub use ultros_i18n::i18n;
@@ -382,6 +435,34 @@ pub fn shell_with_ads(
     preload_ads: bool,
 ) -> impl IntoView {
     let sheet_url = ["/", options.site_pkg_dir.as_ref(), "/ultros.css"].concat();
+    let workspace = use_context::<workspace::Frame>();
+    let theme = use_context::<workspace::InitialTheme>().unwrap_or_default();
+    let hydrate = !workspace
+        .as_ref()
+        .is_some_and(workspace::Frame::server_only);
+    #[cfg(feature = "ssr")]
+    if !hydrate {
+        provide_context(crate::components::icon::IconSprite(
+            workspace::icons::reference,
+        ));
+    }
+    let use_job_icons = workspace.as_ref().is_none_or(|frame| frame.page.is_none());
+    let assets = workspace.map(|frame| {
+        let version = env!("GIT_HASH");
+        let styles = frame.page.as_ref().map(|page| page.styles).unwrap_or_default();
+        let early_script = frame.page.as_ref().is_some_and(|page|page.deferred.is_some());
+        view! {
+            <link rel="stylesheet" href=format!("/static/workspace.css?v={version}") />
+            {styles.iter().map(|name| view! {
+                <link rel="stylesheet" href=format!("/static/workspace-{name}.css?v={version}") />
+            }).collect_view()}
+            {if early_script {
+                view! { <link rel="modulepreload" href=format!("/static/workspace.js?v={version}") /> }.into_any()
+            } else {
+                view! { <script type="module" src=format!("/static/workspace.js?v={version}")></script> }.into_any()
+            }}
+        }
+    });
     let error_reporting_script = (!plugin_page).then(error_reporting_script).flatten();
     let preload_ads = preload_ads && !plugin_page;
     view! {
@@ -398,10 +479,13 @@ pub fn shell_with_ads(
         // page-level translate prompt). The class is repeated on `<body>` because
         // Translate walks the ancestor chain per text node. App has its own
         // locale switcher, so we never want the browser translating our markup.
-        <html lang="en" translate="no" class="notranslate" data-theme="dark" data-palette="ultros">
+        <html lang="en" translate="no" class="notranslate" data-theme=theme.mode data-palette=theme.palette>
             <head>
                 <meta charset="utf-8" />
                 <meta name="google" content="notranslate" />
+                {workspace::market_beta().map(|beta| view! {
+                    <meta id="ultros-market-beta" name="ultros-market-beta" content=if beta.0 {"1"} else {"0"} />
+                })}
                 {plugin_page.then(|| view! { <meta id="ultros-plugin-document" name="ultros-plugin-document" content="true" /> })}
                 {plugin_page.then(|| view! { <script inner_html=include_str!("plugin-link-bootstrap.js") /> })}
                 <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
@@ -411,18 +495,21 @@ pub fn shell_with_ads(
                 // Bootstrap data injected by the SSR handler. Reading this in
                 // hydrate() lets us skip the /world_data, /detectregion, and
                 // /current_user round-trips on every cold load.
-                <script inner_html=bootstrap_script />
+                {hydrate.then(|| view! { <script inner_html=bootstrap_script /> })}
                 <script inner_html=include_str!("theme-bootstrap.js") />
+                {hydrate.then(|| view! {
                 <style>
     "#boot-progress{position:fixed;top:0;left:0;right:0;height:2px;z-index:99999;pointer-events:none;transition:opacity .4s ease}#boot-progress-bar{height:100%;width:0%;background:linear-gradient(90deg,var(--accent,#a78bfa),var(--accent-decor,#e3a0ca));box-shadow:0 0 8px rgba(167,139,250,.55);animation:boot-progress-grow 12s cubic-bezier(.05,.7,.1,1) forwards}#boot-progress.mid #boot-progress-bar{animation:boot-progress-mid 3s cubic-bezier(.2,.6,.2,1) forwards}#boot-progress.done{opacity:0}#boot-progress.done #boot-progress-bar{width:100%!important;transition:width .25s ease;animation:none}#boot-progress.error #boot-progress-bar{background:#ef4444;width:100%;animation:none;box-shadow:0 0 8px rgba(239,68,68,.55)}#boot-progress-status{position:fixed;top:8px;right:12px;z-index:99999;font:12px/1.2 system-ui,-apple-system,sans-serif;color:rgba(255,255,255,.55);pointer-events:none;letter-spacing:.02em}#boot-progress.error~#boot-progress-status,#boot-progress.error+#boot-progress-status{color:#fca5a5;pointer-events:auto}@keyframes boot-progress-grow{0%{width:0%}30%{width:25%}60%{width:50%}100%{width:75%}}@keyframes boot-progress-mid{0%{width:75%}100%{width:92%}}@media (prefers-reduced-motion:reduce){#boot-progress-bar{animation-duration:1s!important}#boot-progress{transition:none}}"
                 </style>
                 <script inner_html=boot_progress_script() />
-                <link
+                })}
+                {use_job_icons.then(|| view! { <link
                     id="xiv-icons"
                     rel="stylesheet"
                     href="/static/classjob-icons/src/xivicon.css"
-                />
+                /> })}
                 <link id="leptos" rel="stylesheet" href=sheet_url />
+                {assets}
                 <meta name="twitter:card" content="summary_large_image" />
                 <meta name="twitter:site" content="@ultros_app" />
                 <meta
@@ -438,7 +525,7 @@ pub fn shell_with_ads(
                         view! { <script>{script}</script> }
                     })}
                 <AutoReload options=options.clone() />
-                <HydrationScripts options />
+                {hydrate.then(|| view! { <HydrationScripts options /> })}
                 <MetaTags />
                 {preload_ads.then(|| view! {
                     // Warm the AdSense connection and fetch the loader script in
@@ -495,61 +582,60 @@ pub fn Footer() -> impl IntoView {
     let git_hash = env!("GIT_HASH");
     let i18n = use_i18n();
     view! {
-        <footer class="site-footer bg-black/20 backdrop-blur-md border-t border-[color:var(--color-outline)] mt-12">
+        <footer class="site-footer bg-[color:var(--color-background)] border-t border-[color:var(--color-outline)] mt-12">
             <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 space-y-8">
                 <div class="flex flex-wrap justify-center items-center gap-x-8 gap-y-4">
                     <a
                         href=DISCORD_INVITE
                         class="btn-ghost opacity-80 hover:opacity-100"
                     >
-                        <Icon icon=i::BsDiscord width="1.2em" height="1.2em" /><span>{t!(i18n, discord)}</span>
+                        <Icon aria_hidden=true icon=i::BsDiscord width="1.2em" height="1.2em" /><span>{t!(i18n, discord)}</span>
                     </a>
                     <a
                         href="https://github.com/akarras/ultros"
                         class="btn-ghost opacity-80 hover:opacity-100"
                     >
-                        <Icon icon=i::IoLogoGithub width="1.2em" height="1.2em" /><span>{t!(i18n, github)}</span>
+                        <Icon aria_hidden=true icon=i::IoLogoGithub width="1.2em" height="1.2em" /><span>{t!(i18n, github)}</span>
                     </a>
                     <AppLink
                         href="/api-docs"
                         attr:class="btn-ghost opacity-80 hover:opacity-100"
                     >
-                        <Icon icon=i::BsCodeSlash width="1.2em" height="1.2em" /><span>{t!(i18n, api_docs)}</span>
+                        <Icon aria_hidden=true icon=i::BsCodeSlash width="1.2em" height="1.2em" /><span>{t!(i18n, api_docs)}</span>
                     </AppLink>
                     <AppLink
                         href="/help"
                         attr:class="btn-ghost opacity-80 hover:opacity-100"
                     >
-                        <Icon icon=i::BsBook width="1.2em" height="1.2em" /><span>{t!(i18n, help_label)}</span>
+                        <Icon aria_hidden=true icon=i::BsBook width="1.2em" height="1.2em" /><span>{t!(i18n, help_label)}</span>
                     </AppLink>
                     <AppLink
                         href="/about"
                         attr:class="btn-ghost opacity-80 hover:opacity-100"
                     >
-                        <Icon icon=i::BsInfoCircle width="1.2em" height="1.2em" /><span>{t!(i18n, about)}</span>
+                        <Icon aria_hidden=true icon=i::BsInfoCircle width="1.2em" height="1.2em" /><span>{t!(i18n, about)}</span>
                     </AppLink>
                 </div>
                 <div class="divider opacity-50"></div>
-                <div class="text-center space-y-3 muted text-sm max-w-3xl mx-auto opacity-75 hover:opacity-100 transition-opacity">
+                <div class="text-center space-y-3 muted text-sm max-w-3xl mx-auto">
                     <p>
                         {t!(i18n, ultros_development_suggestion)}
                     </p>
                     <p>
-                        "Made using "
                         <a
                             href="https://universalis.app/"
-                            class="text-brand-300 hover:text-[color:var(--brand-fg)] transition-colors underline decoration-dotted underline-offset-4"
+                            class="text-[color:var(--color-text)] underline decoration-dotted hover:decoration-solid underline-offset-4"
                         >
-                            <Icon icon=i::FaSpaghettiMonsterFlyingSolid width="1.2em" height="1.2em" attr:class="inline mr-1" />
-                            "universalis"
+                            <Icon aria_hidden=true icon=i::FaSpaghettiMonsterFlyingSolid width="1.2em" height="1.2em" attr:class="inline mr-1" />
+                            "Universalis"
                         </a>
-                        "' API. " {t!(i18n, made_using_universalis)}
+                        " · " {t!(i18n, made_using_universalis)}
                     </p>
                     <p>
                         {t!(i18n, version)} ": "
                         <a
                             href=format!("https://github.com/akarras/ultros/commit/{git_hash}")
-                            class="text-brand-300 hover:text-[color:var(--brand-fg)] transition-colors font-mono"
+                            class="text-[color:var(--color-text)] font-mono underline decoration-dotted hover:decoration-solid underline-offset-4"
                         >
                             {git_hash}
                         </a>
@@ -557,19 +643,19 @@ pub fn Footer() -> impl IntoView {
                     <p class="flex flex-wrap justify-center items-center gap-x-4 gap-y-1">
                         <AppLink
                             href="/privacy"
-                            attr:class="text-brand-300 hover:text-[color:var(--brand-fg)] transition-colors underline decoration-dotted underline-offset-4"
+                            attr:class="text-[color:var(--color-text)] underline decoration-dotted hover:decoration-solid underline-offset-4"
                         >
                             {t!(i18n, privacy_policy_title)}
                         </AppLink>
                         <span aria-hidden="true">"·"</span>
                         <AppLink
                             href="/cookie-policy"
-                            attr:class="text-brand-300 hover:text-[color:var(--brand-fg)] transition-colors underline decoration-dotted underline-offset-4"
+                            attr:class="text-[color:var(--color-text)] underline decoration-dotted hover:decoration-solid underline-offset-4"
                         >
                             {t!(i18n, privacy_policy_cookie_link)}
                         </AppLink>
                     </p>
-                    <p class="text-xs pt-4 opacity-50">
+                    <p class="text-xs pt-4">
                         {t!(i18n, final_fantasy_copyright)}
                     </p>
                 </div>
@@ -722,14 +808,14 @@ pub fn AppInner(cookies: Cookies) -> impl IntoView {
         // this after query/cookie/region locale selection so the preload and
         // the client's fetch use the same content-addressed language pack.
         // Fetch preloads need CORS mode even for same-origin URLs to be reused.
-        <Link
+        {(!workspace::server_only()).then(|| view! { <Link
             id="game-data-preload"
             rel="preload"
             as_="fetch"
             crossorigin="anonymous"
             fetchpriority="low"
             href=xiv_gen_db::startup_url(i18n.get_locale_untracked().as_str())
-        />
+        /> })}
         // Background gradient
         <div class="fixed inset-0 -z-10" style="background-color: var(--color-background);">
             <div class="absolute inset-0" style="background-image: radial-gradient(80% 60% at 50% 30%, var(--decor-spot), transparent 60%);" />

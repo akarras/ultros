@@ -482,14 +482,6 @@ fn estimate_sale_price(median_price: i32, current_listing_price: Option<i32>) ->
     }
 }
 
-/// Marketboard tax: the seller nets 95% of the sale price. The Flip Finder
-/// applies this by default (its `include_tax` toggle starts on), so applying
-/// it here too keeps the two surfaces quoting the same profit.
-///
-/// Retainer-city tax variation is deliberately not modeled, here or in the
-/// frontend.
-const POST_TAX_MULTIPLIER: f32 = 0.95;
-
 /// Mirrors `ROI_DISPLAY_CEILING` in `ultros-app/src/analysis.rs`. A 1-gil buy
 /// against a seven-figure sale yields an ROI in the millions of percent,
 /// which is noise wearing a percentage sign.
@@ -506,8 +498,7 @@ fn flip_profit_and_roi(est_sale_price: i32, cost: i32) -> Option<(i32, f32)> {
     if cost <= 0 {
         return None;
     }
-    let net_sale_price = (est_sale_price as f32 * POST_TAX_MULTIPLIER) as i32;
-    let profit = net_sale_price - cost;
+    let profit = ultros_calc::analysis::flip_profit(est_sale_price, cost, true);
     let roi = (profit as f32 / cost as f32 * 100.0).clamp(-ROI_CEILING, ROI_CEILING);
     Some((profit, roi))
 }
@@ -2135,20 +2126,13 @@ impl AnalyzerService {
 
         // === Phase 2 deep-scan enrichment ===
         //
-        // Sort by raw profit, take the top N, batch-fetch ClickHouse stats,
-        // suppress Unusable, downrank Low. The deep-scan pass is async and
+        // Rank by profit, take the top N, batch-fetch ClickHouse stats and
+        // suppress unusable rows. The deep-scan pass is async and
         // optional: a ClickHouse outage degrades to "all rows return at
         // ConfidenceBand::Unknown" without errors propagating to the
         // caller. We sort by profit first so the deep-scan only fires for
         // the N candidates a user would actually see.
-        const DEEP_SCAN_TOP_N: usize = 200;
-        // ⚡ Bolt: Optimization: Use select_nth_unstable_by_key to avoid O(N log N) sorting.
-        if possible_sales.len() > DEEP_SCAN_TOP_N {
-            possible_sales
-                .select_nth_unstable_by_key(DEEP_SCAN_TOP_N, |s| std::cmp::Reverse(s.profit));
-            possible_sales.truncate(DEEP_SCAN_TOP_N);
-        }
-        possible_sales.sort_unstable_by_key(|s| std::cmp::Reverse(s.profit));
+        rank_resale_candidates(&mut possible_sales);
 
         // Read the sale_world_id off `world_id` arg — `s.world_id` on the
         // stats is the *source* world (where the cheapest listing is), but
@@ -2709,6 +2693,19 @@ pub struct ResaleStats {
     pub launder_suspicion: f32,
 }
 
+/// Keep the same ties at both the scan cutoff and every page boundary.
+/// The item and quality uniquely identify each regional offer. Iteration
+/// order can differ after a refresh or on a different market replica.
+fn rank_resale_candidates(candidates: &mut Vec<ResaleStats>) {
+    const DEEP_SCAN_TOP_N: usize = 200;
+    let key = |s: &ResaleStats| (std::cmp::Reverse(s.profit), s.item_id, s.hq, s.world_id);
+    if candidates.len() > DEEP_SCAN_TOP_N {
+        candidates.select_nth_unstable_by_key(DEEP_SCAN_TOP_N, key);
+        candidates.truncate(DEEP_SCAN_TOP_N);
+    }
+    candidates.sort_unstable_by_key(key);
+}
+
 #[derive(Default)]
 pub struct ResaleOptions {
     pub minimum_profit: Option<i32>,
@@ -2948,6 +2945,11 @@ mod test {
         assert_eq!(estimate_sale_price(100, Some(1)), 1);
         assert_eq!(estimate_sale_price(1, Some(1)), 1);
         assert_eq!(estimate_sale_price(100, Some(0)), 0);
+    }
+
+    #[test]
+    fn flip_tax_agrees_with_the_item_page_above_float_precision() {
+        assert_eq!(flip_profit_and_roi(999_999_999, 1).unwrap().0, 949_999_998);
     }
 
     #[test]
@@ -4231,6 +4233,41 @@ mod tests {
         assert!(!healthy.degraded);
         assert_eq!(healthy.data.len(), 1);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn equal_profit_on_different_replicas_keeps_the_same_scan_and_page_boundaries() {
+        let mut rows: Vec<_> = (0..405)
+            .map(|id| ResaleStats {
+                profit: if id == 404 { 200 } else { 100 },
+                item_id: id / 2,
+                hq: id % 2 == 1,
+                world_id: 54,
+                sold_within: SoldWithin::Today(SoldAmount(1)),
+                return_on_investment: 100.0,
+                buy_price: 100,
+                est_sale_price: 211,
+                velocity_per_day: None,
+                buffer_sale_count: 1,
+                recent_price_low: 211,
+                recent_price_high: 211,
+                confidence_band: ultros_api_types::trends::ConfidenceBand::Unknown,
+                vwap_30d: 0,
+                sample_size_30d: 0,
+                launder_suspicion: 0.0,
+            })
+            .collect();
+        for _ in 0..3 {
+            rows.rotate_left(67);
+            rows.reverse();
+            let mut ranked = rows.clone();
+            rank_resale_candidates(&mut ranked);
+            let ids: Vec<_> = ranked
+                .into_iter()
+                .map(|s| s.item_id * 2 + i32::from(s.hq))
+                .collect();
+            assert_eq!(ids, std::iter::once(404).chain(0..199).collect::<Vec<_>>());
+        }
     }
 
     #[tokio::test]

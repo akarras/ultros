@@ -51,9 +51,14 @@ function fixture({ entries = new Map(), transform = source => source } = {}) {
       },
     },
     caches: cacheStorage,
-    fetch: async request => {
+    fetch: async (request,options) => {
+      if(typeof request==='string')request=new Request(key(request),options);
       fetched.push(request);
       if (!online || new URL(key(request)).pathname === failPath) throw new Error('offline');
+      if(new URL(key(request)).pathname.includes('/device/')){
+        const mime=request.url.endsWith('.wasm')?'application/wasm':request.url.endsWith('.css')?'text/css':'text/javascript';
+        return new Response(assetBody,{headers:{'Content-Type':mime}});
+      }
       return new Response(new URL(key(request)).pathname === '/api/v1/world_data'
         ? JSON.stringify({ worlds: [], malicious: '</script><script>private</script>' })
         : assetBody);
@@ -340,4 +345,63 @@ test('manifest metadata is never served by the fetch handler', async () => {
   f.offline();
   assert.equal(await f.request('/__ultros_guest_offline_manifest__', 'cors'), undefined);
   assert.equal(await f.request('/__ultros_guest_offline_manifest__'), undefined);
+});
+
+const editor={type:'ULTROS_PREPARE_DEVICE_EDITOR',path:'/pkg/1bad1dea/device/'};
+test('the device editor stages only the complete, credential-free public bundle',async()=>{
+  const f=fixture();
+  for(const path of ['/pkg/short/device/','/pkg/1bad1dea/device/?v=1','/api/v1/list/',
+    'https://other.test/pkg/1bad1dea/device/','/pkg/1bad1dea/device/../']){
+    assert.equal((await f.prepare({...editor,path})).ready,false);
+  }
+  assert.equal(f.fetched.length,0);
+  assert.equal((await f.prepare(editor)).ready,true);
+  assert.equal((await f.prepare(editor)).ready,true);
+  assert.equal(f.fetched.length,7);
+  const paths=f.fetched.map(request=>new URL(request.url).pathname);
+  assert.ok(paths.includes(editor.path+'device-crafting.js'));
+  assert.ok(paths.every(path=>path.startsWith(editor.path)));
+  assert.ok(f.fetched.every(req=>req.credentials==='omit' && req.redirect==='error'));
+  f.offline();
+  const shell=await (await f.request('/list/device/device%3Aabc')).text();
+  assert.match(shell,/data-offline-editor/);
+  assert.doesNotMatch(shell,/current_user|__ULTROS_BOOTSTRAP__|\.rkyv|device%3Aabc/);
+  assert.equal((await f.request('/list/device/device:abc')).status,200);
+  assert.equal((await f.request('/list?full=1')).type,'error');
+  for(const path of paths)assert.equal((await f.request(path,'cors')).status,200);
+  assert.equal(await f.request('/market-beta/device-items','cors'),undefined);
+  assert.equal(await f.request('/list/21'),undefined);
+  assert.equal((await f.request('/pkg/1bad1dea/device/secret.js','cors')).type,'error');
+});
+
+test('an interrupted editor update preserves both offline readers and never publishes a partial build',async()=>{
+  const f=fixture();
+  await f.prepare();
+  await f.prepare(editor);
+  const next={...editor,path:'/pkg/badcafe/device/'};
+  f.failPut((_,key)=>key.endsWith(next.path+'device_lists_bg.wasm'));
+  assert.equal((await f.prepare(next)).ready,false);
+  f.offline();
+  assert.match(await (await f.request('/list/device/device:abc')).text(),/1bad1dea/);
+  assert.match(await (await f.request('/list/device/device:abc?full=1')).text(),/ultros\.123\.js/);
+  const upgraded=fixture({entries:f.entries});
+  assert.equal((await upgraded.prepare(next)).ready,true);
+  assert.equal([...f.entries.keys()].filter(name=>name.startsWith('ultros-device-editor-v1-')).length,1);
+  upgraded.offline();
+  assert.match(await (await upgraded.request('/list/device/device:abc')).text(),/badcafe/);
+  assert.match(await (await upgraded.request('/list')).text(),/ultros\.123\.js/);
+});
+
+test('a partially evicted editor does not claim to be available and is repaired on the next visit',async()=>{
+  const f=fixture();
+  assert.equal((await f.prepare(editor)).ready,true);
+  const staged=[...f.entries].find(([name])=>name.startsWith('ultros-device-editor-v1-'))[1];
+  staged.delete('https://ultros.test'+editor.path+'editor.js');
+  f.offline();
+  assert.equal((await f.request('/list')).type,'error');
+  const next=fixture({entries:f.entries});
+  assert.equal((await next.prepare(editor)).ready,true);
+  assert.equal(next.fetched.length,7);
+  next.offline();
+  assert.match(await (await next.request('/list')).text(),/data-offline-editor/);
 });

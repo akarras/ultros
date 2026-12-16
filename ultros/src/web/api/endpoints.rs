@@ -151,25 +151,31 @@ pub(crate) async fn list_endpoints(
     user: AuthDiscordUser,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Vec<Endpoint>>, ApiError> {
+    let include_game = headers
+        .get("x-ultros-capabilities")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|v| v.trim() == "in-game-endpoints-v1"));
+    read_endpoints(&db, user.id as i64, include_game)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn read_endpoints(
+    db: &UltrosDb,
+    owner: i64,
+    include_game: bool,
+) -> Result<Vec<Endpoint>, ApiError> {
     // Every user has an inbox, even one that has never touched /api/v1/endpoints
     // before — create it lazily on first list rather than at signup so there is
     // one place that guarantees its existence.
-    db.get_or_create_inapp_endpoint(user.id as i64, "This site")
+    db.get_or_create_inapp_endpoint(owner, "This site")
         .await
         .map_err(ApiError::from)?;
-    let rows = db
-        .list_endpoints(user.id as i64)
-        .await
-        .map_err(ApiError::from)?;
+    let rows = db.list_endpoints(owner).await.map_err(ApiError::from)?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         // Existing cached clients cannot deserialize the new enum variant.
-        if r.method == "InGame"
-            && !headers
-                .get("x-ultros-capabilities")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.split(',').any(|v| v.trim() == "in-game-endpoints-v1"))
-        {
+        if r.method == "InGame" && !include_game {
             continue;
         }
         let method = db_to_method(&r.method, &r.config).map_err(ApiError::from)?;
@@ -184,7 +190,7 @@ pub(crate) async fn list_endpoints(
             disabled_reason,
         });
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 pub(crate) async fn list_discord_writable_guilds(

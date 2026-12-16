@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Plan whole stacks from your shopping list",
+  "blurb": "In the market beta, open an online list to see which units are still missing a price. Choose Plan stacks to compare buying on one world with splitting the order across worlds.",
+  "link": "/list",
+  "labs": true
+}

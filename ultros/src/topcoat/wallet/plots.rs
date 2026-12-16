@@ -1,0 +1,366 @@
+//! Small server-rendered charts. Balance points come from the same
+//! carry-forward series as the full profile. Only group daily flow when
+//! needed, preserving every day's contribution to income and expenditure.
+use super::*;
+use chrono::NaiveDate;
+use std::fmt::Write;
+use ultros_api_types::gil::{GilBalancePoint, GilDailyNet};
+
+struct Mark {
+    x: i64,
+    y: i64,
+    label: String,
+}
+
+struct Line<'a> {
+    id: &'a str,
+    name: &'a str,
+    color: &'static str,
+    hidden: bool,
+    link: String,
+    points: String,
+}
+
+const COLORS: [&str; 4] = ["tc-alt-a", "tc-alt-b", "tc-alt-c", "tc-alt-d"];
+
+fn x_position(value: i64, start: i64, end: i64) -> i64 {
+    if start == end {
+        return 400;
+    }
+    6 + 788 * (value - start) / (end - start)
+}
+
+fn project(value: i64, low: i64, high: i64) -> i64 {
+    if high == low {
+        return 92;
+    }
+    let v = i128::from(value) - i128::from(low);
+    172 - (160 * v / (i128::from(high) - i128::from(low))) as i64
+}
+
+fn toggle(q: &Query, hidden: &[&str], id: &str) -> String {
+    let mut next = hidden.to_vec();
+    if hidden.contains(&id) {
+        next.retain(|key| *key != id);
+    } else {
+        next.push(id);
+    }
+    format!("{}#tc-wallet-charts", q.url(&[("hide", &next.join(","))]))
+}
+
+struct Balances<'a> {
+    lines: Vec<Line<'a>>,
+    marks: Vec<Mark>,
+    low: i64,
+    high: i64,
+    limits: [String; 2],
+}
+
+fn balance<'a>(q: &Query, data: &'a GilDashboardResponse) -> Balances<'a> {
+    let mut sources: Vec<(&str, &str, &str, &[GilBalancePoint])> =
+        vec![("total", "Total", "tc-alt-total", &data.account_series)];
+    // A one-character total is already that character's balance.
+    if data.character_series.len() > 1 {
+        for (i, c) in data.character_series.iter().enumerate() {
+            if !c.points.is_empty() {
+                sources.push((
+                    &c.character_id,
+                    &c.name,
+                    COLORS[i % COLORS.len()],
+                    &c.points,
+                ));
+            }
+        }
+    }
+    let hidden: Vec<&str> = sources
+        .iter()
+        .filter(|(id, _, _, _)| q.get("hide").split(',').any(|v| v == *id))
+        .map(|s| s.0)
+        .collect();
+    let points = sources
+        .iter()
+        .filter(|s| !hidden.contains(&s.0))
+        .flat_map(|s| s.3);
+    let low = points.clone().map(|p| p.total_gil).min().unwrap_or(0);
+    let high = points.clone().map(|p| p.total_gil).max().unwrap_or(0);
+    let start = points
+        .clone()
+        .map(|p| p.timestamp.timestamp_millis())
+        .min()
+        .unwrap_or(0);
+    let end = points
+        .map(|p| p.timestamp.timestamp_millis())
+        .max()
+        .unwrap_or(0);
+    let mut marks = Vec::new();
+    let lines = sources
+        .into_iter()
+        .map(|(id, name, color, series)| {
+            let mut path = String::with_capacity(series.len() * 8);
+            if !hidden.contains(&id) {
+                let focus = marks.is_empty();
+                for p in series {
+                    let x = x_position(p.timestamp.timestamp_millis(), start, end);
+                    let y = project(p.total_gil, low, high);
+                    write!(path, "{x},{y} ").unwrap();
+                    if focus {
+                        marks.push(Mark {
+                            x,
+                            y,
+                            label: format!(
+                                "{} UTC · {name} {} gil · {} pocket · {} retainers",
+                                p.timestamp.format("%b %d, %Y %H:%M"),
+                                gil(p.total_gil),
+                                gil(p.pocket_gil),
+                                gil(p.retainer_gil)
+                            ),
+                        });
+                    }
+                }
+                if series.len() == 1 {
+                    path.push_str(&path.clone());
+                }
+            }
+            Line {
+                id,
+                name,
+                color,
+                hidden: hidden.contains(&id),
+                link: toggle(q, &hidden, id),
+                points: path,
+            }
+        })
+        .collect();
+    Balances {
+        lines,
+        marks,
+        low,
+        high,
+        limits: [start, end].map(|when| {
+            chrono::DateTime::from_timestamp_millis(when)
+                .map(|d| {
+                    d.format(if end - start < 86_400_000 {
+                        "%H:%M"
+                    } else {
+                        "%b %d, %Y"
+                    })
+                    .to_string()
+                })
+                .unwrap_or_default()
+        }),
+    }
+}
+
+#[derive(Default)]
+struct Flow {
+    earned: i128,
+    spent: i128,
+    net: i128,
+}
+
+struct Bars {
+    marks: Vec<Mark>,
+    gains: String,
+    losses: String,
+    width: i64,
+    days: i64,
+    peak: i128,
+}
+
+/// Bin long timelines into equal calendar spans, never one bar per
+/// observed day irrespective of gaps. Empty spans have no bar or reading.
+fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
+    let date = |row: &GilDailyNet| NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").ok();
+    let from = date(daily.first()?)?;
+    let to = date(daily.last()?)?;
+    let count = (to - from).num_days() + 1;
+    let days = (count + 89) / 90;
+    let last = (count - 1) / days;
+    let mut bins = BTreeMap::<i64, Flow>::new();
+    for row in daily {
+        let bin = bins
+            .entry((date(row)? - from).num_days() / days)
+            .or_default();
+        bin.net += i128::from(row.net);
+        bin.earned += i128::from(row.earned);
+        bin.spent += i128::from(row.spent);
+    }
+    let peak = bins.values().map(|b| b.net.abs()).max().unwrap_or(1).max(1);
+    let mut marks = Vec::new();
+    let mut gains = String::new();
+    let mut losses = String::new();
+    let width = (560 / (last + 1)).clamp(2, 16);
+    for (slot, flow) in bins {
+        let x = if last == 0 {
+            400
+        } else {
+            10 + 780 * slot / last
+        };
+        let h = if flow.net == 0 {
+            0
+        } else {
+            ((flow.net.abs() * 80 / peak).max(1) * flow.net.signum()) as i64
+        };
+        let a = from + chrono::Duration::days(slot * days);
+        let b = to.min(a + chrono::Duration::days(days - 1));
+        let when = if a == b {
+            a.to_string()
+        } else {
+            format!("{a} – {b}")
+        };
+        marks.push(Mark {
+            x,
+            y: 92 - h,
+            label: format!(
+                "{when} · {} net · {} earned · {} spent",
+                gil(flow.net),
+                gil(flow.earned),
+                gil(flow.spent)
+            ),
+        });
+        if h != 0 {
+            let path = if h < 0 { &mut losses } else { &mut gains };
+            write!(path, "M{x} 92v{}", -h).unwrap();
+        }
+    }
+    Some(Bars {
+        marks,
+        gains,
+        losses,
+        width,
+        days,
+        peak,
+    })
+}
+
+pub(super) async fn charts(q: &Query, data: &GilDashboardResponse) -> Option<String> {
+    let Balances {
+        lines,
+        marks,
+        low,
+        high,
+        limits,
+    } = balance(q, data);
+    let bars = flows(&data.daily_net);
+    Some(markup! {
+        <div class="tc-charts" id="tc-wallet-charts">
+            <section>
+                <div class="tc-title"><h2>"Balance over time"</h2>
+                    if !q.get("hide").is_empty() {<a href=(q.url(&[("hide","")]))>"Show all"</a>}
+                </div>
+                if lines.len()>1 {
+                    <nav class="tc-series" aria-label="Toggle balance series">
+                        for line in &lines {
+                            <a class=(line.color) href=(&line.link) data-series=(line.id)
+                                aria-label=(format!("{} {} series",if line.hidden{"Show"}else{"Hide"},line.name))
+                                data-hidden=(line.hidden.to_string())>
+                                (line.name)
+                            </a>
+                        }
+                    </nav>
+                }
+                if !marks.is_empty() {
+                    <div class="tc-axis"><span>"High "<span class="tc-gil">(gil(high))</span></span><span>"Low "<span class="tc-gil">(gil(low))</span></span></div>
+                    <svg class="tc-plot" role="img" aria-label="Gil balances over time. See chart values for the first visible series." viewBox="0 0 800 185" preserveAspectRatio="none">
+                        <path d="M0 12H800 M0 92H800 M0 172H800" stroke="currentColor" opacity=".16"></path>
+                        for line in &lines {
+                            if !line.points.is_empty() {
+                                <polyline class=(line.color) points=(&line.points) stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke">
+                                    <title>(line.name)</title>
+                                </polyline>
+                            }
+                        }
+                    </svg>
+                    <div class="tc-axis tc-time"><span>(&limits[0])</span><span>"UTC"</span><span>(&limits[1])</span></div>
+                    <output class="tc-reading" aria-live="off">(marks.last().map(|m|m.label.as_str()).unwrap_or_default())</output>
+                    <details class="tc-chart-table"><summary>"Chart values"</summary>
+                        <ol>for m in &marks {<li data-x=(m.x) data-y=(m.y)>(&m.label)</li>}</ol>
+                    </details>
+                } else {
+                    <p class="tc-note">"No visible balances. Show a series or select a different period."</p>
+                }
+            </section>
+            <section>
+                <div class="tc-title"><h2>"Net income"</h2>
+                    if let Some(chart)=&bars {
+                        <span class="tc-dim">(if chart.days==1{"Per day".into()}else{format!("Per {} days",chart.days)})</span>
+                    }
+                </div>
+                if let Some(chart)=&bars {
+                    <div class="tc-axis"><span>"Scale ±"<span class="tc-gil">(gil(chart.peak))</span></span>
+                        <span class="tc-gain">"↑ Gain"</span><span class="tc-loss">"↓ Loss"</span>
+                    </div>
+                    <svg class="tc-plot" role="img" aria-label="Net income. Gains above zero, losses below. See chart values for exact amounts." viewBox="0 0 800 185" preserveAspectRatio="none">
+                        <path d="M0 12H800 M0 172H800" stroke="currentColor" opacity=".16"></path>
+                        <path d="M0 92H800" stroke="currentColor" opacity=".6"></path>
+                        if !chart.gains.is_empty() {<path class="tc-gain" fill="none" stroke="currentColor" stroke-width=(chart.width) d=(&chart.gains)></path>}
+                        if !chart.losses.is_empty() {<path class="tc-loss" fill="none" stroke="currentColor" stroke-width=(chart.width) d=(&chart.losses)></path>}
+                    </svg>
+                    <div class="tc-axis tc-time">
+                        <span>(data.daily_net.first().map(|d|d.day.as_str()).unwrap_or_default())</span>
+                        <span>"UTC"</span>
+                        <span>(data.daily_net.last().map(|d|d.day.as_str()).unwrap_or_default())</span>
+                    </div>
+                    <output class="tc-reading" aria-live="off">(chart.marks.last().map(|m|m.label.as_str()).unwrap_or_default())</output>
+                    <details class="tc-chart-table"><summary>"Chart values"</summary>
+                        <ol>for m in &chart.marks {<li data-x=(m.x) data-y=(m.y)>(&m.label)</li>}</ol>
+                    </details>
+                } else {
+                    <p class="tc-note">"No daily activity in this period."</p>
+                }
+            </section>
+        </div>
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(date: &str, net: i64) -> GilDailyNet {
+        GilDailyNet {
+            day: date.into(),
+            net,
+            earned: net.max(0),
+            spent: (-net).max(0),
+            transfer_net: 0,
+        }
+    }
+
+    #[test]
+    fn daily_flows_keep_real_gaps_and_directions() {
+        assert!(flows(&[]).is_none());
+        let chart = flows(&[
+            day("2026-01-01", -30),
+            day("2026-01-02", 0),
+            day("2026-01-11", 10),
+        ])
+        .unwrap();
+        assert_eq!(chart.marks.len(), 3);
+        assert_eq!(chart.marks[1].x, 88);
+        assert_eq!(chart.marks[1].y, 92);
+        assert!(chart.marks[0].y > 92 && chart.marks[2].y < 92);
+        assert_eq!(project(i64::MIN, i64::MIN, i64::MAX), 172);
+        assert_eq!(project(i64::MAX, i64::MIN, i64::MAX), 12);
+        assert_eq!(project(998, 998, 998), 92);
+    }
+
+    #[test]
+    fn bucketed_days_preserve_both_gross_flows_and_partial_intervals() {
+        let chart = flows(&[
+            day("2026-01-01", 500),
+            day("2026-01-02", -450),
+            day("2026-04-01", 42),
+        ])
+        .unwrap();
+        assert_eq!(chart.days, 2);
+        assert_eq!(chart.marks.len(), 2);
+        assert_eq!(chart.peak, 50);
+        assert!(
+            chart.marks[0]
+                .label
+                .contains("50 net · 500 earned · 450 spent")
+        );
+        assert!(chart.marks[1].label.starts_with("2026-04-01 · 42 net"));
+    }
+}

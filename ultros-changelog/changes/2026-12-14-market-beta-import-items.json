@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Preview a MakePlace shopping list",
+  "blurb": "Paste furniture and dyes or your own item names and quantities. Check the matches, adjust counts, then add them to an account list or a list on this device.",
+  "link": "/list",
+  "labs": true
+}

@@ -542,10 +542,10 @@ fn Recipe(recipe: &'static Recipe, item_id: ItemId) -> impl IntoView {
 /// One NPC that offers one shop stocking the item, with how reachable that
 /// particular row is.
 #[derive(Clone, Copy, PartialEq)]
-struct VendorSource {
-    shop: GilShopId,
-    npc: &'static xiv_gen::ENpcResident,
-    availability: VendorAvailability,
+pub struct VendorSource {
+    pub shop: GilShopId,
+    pub npc: &'static xiv_gen::ENpcResident,
+    pub availability: VendorAvailability,
 }
 
 /// Resolved shop/NPC pairs, shared by the source panel and its navigation count.
@@ -559,7 +559,11 @@ struct VendorSource {
 /// is the true answer — hiding it would leave the panel emptier and no more
 /// honest.
 fn vendor_sources_for_item(item_id: i32) -> Vec<VendorSource> {
-    let data = tracked_data();
+    vendor_sources_in(tracked_data(), item_id)
+}
+
+/// Resolve shops using the caller's localized pack, without requiring a UI context.
+pub fn vendor_sources_in(data: &'static xiv_gen::Data, item_id: i32) -> Vec<VendorSource> {
     if !data.items.contains_key(&ItemId(item_id)) {
         return Vec::new();
     }

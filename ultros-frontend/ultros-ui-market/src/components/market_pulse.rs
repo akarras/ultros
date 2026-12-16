@@ -85,22 +85,22 @@ pub fn MarketPulse(world: Signal<Option<String>>) -> impl IntoView {
                             <div class="grid grid-cols-2 sm:grid-cols-4 divide-x divide-[color:var(--line)]">
                                 <KpiCard
                                     label=t!(i18n, market_pulse_active_listings).into_any()
-                                    value=compact_number(p.active_listings)
+                                    value=if p.listings_unavailable { "—".into() } else { compact_number(p.active_listings) }
                                     delta_pct=None
                                 />
                                 <KpiCard
                                     label=t!(i18n, market_pulse_sales_24h).into_any()
-                                    value=compact_number(p.sales_today)
+                                    value=if p.sales_unavailable { "—".into() } else { compact_number(p.sales_today) }
                                     delta_pct=p.sales_delta_pct()
                                 />
                                 <KpiCard
                                     label=t!(i18n, market_pulse_gil_volume).into_any()
-                                    value=compact_number(p.gil_volume_today)
+                                    value=if p.sales_unavailable { "—".into() } else { compact_number(p.gil_volume_today) }
                                     delta_pct=p.gil_volume_delta_pct()
                                 />
                                 <KpiCard
                                     label=t!(i18n, market_pulse_unit_volume).into_any()
-                                    value=compact_number(p.unit_volume_today)
+                                    value=if p.sales_unavailable { "—".into() } else { compact_number(p.unit_volume_today) }
                                     delta_pct=p.unit_volume_delta_pct()
                                 />
                             </div>

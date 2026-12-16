@@ -1,0 +1,50 @@
+const assert = require('node:assert/strict');
+
+module.exports = async function classicView(tab, visit, world) {
+    const savedKey = 'ultros.grid.vendor-sell-grid.views';
+    const saved = JSON.stringify([{name:'Sell <here>',query:'?profit=-30000000&cols=margin,listing,profit,vendor-price&sort=listing&col-order=profit.margin&col-widths=vendor-price.175&gf=' +
+        encodeURIComponent(JSON.stringify({hq:{op:'eq',value:'NQ'}}))}]);
+    await visit('/vendor-sell/'+world);
+    await tab.evaluate((key,data)=>localStorage.setItem(key,data),savedKey,saved);
+    try {
+        await tab.click('#tc-analysis button[aria-haspopup=dialog]');
+        const pair = '#tc-views .tc-view-pair';
+        await tab.waitForSelector(pair);
+        const [advanced,here] = await tab.$$eval(pair+' a', links=>links.map(a=>a.href));
+        const destination = new URL(here);
+        assert.equal(destination.pathname, '/vendor-sell/'+world);
+        assert.equal(destination.searchParams.has('full'),false);
+        assert.equal(new URL(advanced).searchParams.get('full'),'1');
+        assert.equal(destination.searchParams.get('v'),'1');
+        assert.equal(await tab.$('#tc-views here'),null);
+        const [response] = await Promise.all([
+            tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(pair+' a:last-child')
+        ]);
+        assert.equal(response.headers()['x-ultros-renderer'],'server');
+        assert.equal(await tab.evaluate(key=>localStorage.getItem(key),savedKey),saved);
+        const form = '#tc-filter-fold form';
+        assert.equal(await tab.$eval(form+' [name=metrics]', n=>n.value),'profit,roi,listing,price');
+        assert.equal(await tab.$eval(form+' [name=dir]',n=>n.value),'asc');
+        assert.deepEqual(await tab.$eval(form+' [name=gf]',n=>JSON.parse(n.value)),{quality:{op:'eq',value:'NQ'}});
+        if(process.env.TEST_PRICING==='1'){
+            assert.equal(await tab.$eval('#tc-trades th[aria-sort]',c=>c.innerText),'Listed');
+            assert.equal(await tab.$eval('#tc-trades thead th:nth-child(5)',c=>c.style.minWidth),'175px');
+            const page = await tab.$eval('#tc-results .tc-pager a:last-child',a=>a.href);
+            const url = new URL(page);
+            assert.equal(url.searchParams.get('metrics'),'profit,roi,listing,price');
+            assert.equal(url.searchParams.get('col-widths'),'price.175');
+            assert.equal(url.searchParams.has('cols'),false);
+        }
+    } finally {
+        await tab.evaluate(k=>localStorage.removeItem(k),savedKey);
+    }
+    const price = '/recipe-analyzer/'+world+'?v=1&buy-scope=world&sell-scope=region&cols=scope-vs-home,hop-worlds,rev-gil&cost-basis=sale-avg&window=30&sort=profit-per-day';
+    await visit(price);
+    assert.equal(await tab.$eval('#tc-model [name=sell-scope]',n=>n.value),'region');
+    assert.equal(await tab.$eval('#tc-filter-fold [name=buy]',n=>n.value),'world');
+    assert.equal(await tab.$eval('#tc-filter-fold [name=rank]',n=>n.value),'profit_per_day');
+    assert.equal(await tab.$eval('#tc-filter-fold [name=metrics]', n=>n.value),
+        'profit,roi,cost,price,daily_sales,average,trip_worlds,scope_delta,rev_gil');
+    const original = new URL(await tab.$eval('#tc-analysis .tc-title a',a=>a.href));
+    assert.equal(original.searchParams.get('sell-scope'),'region');
+};

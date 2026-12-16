@@ -29,7 +29,7 @@ use ultros_api_types::world_helper::AnySelector;
 use ultros_api_types::{ActiveListing, CurrentlyShownItem};
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct FlipVerdict {
+pub struct FlipVerdict {
     pub hq: bool,
     /// Cheapest buy-world listing for this quality.
     pub buy_listing: ActiveListing,
@@ -46,7 +46,7 @@ pub(crate) struct FlipVerdict {
 /// used by the buy cell when no quality produced a [`FlipVerdict`] (e.g. the
 /// buy world only lists HQ while the sell world only sold NQ), so the cell
 /// can still show *something* to buy instead of rendering empty.
-fn cheapest_buy(buy: &CurrentlyShownItem, hq: Option<bool>) -> Option<&ActiveListing> {
+pub fn cheapest_buy(buy: &CurrentlyShownItem, hq: Option<bool>) -> Option<&ActiveListing> {
     buy.listings
         .iter()
         .map(|(listing, _)| listing)
@@ -79,7 +79,7 @@ fn sell_floor(sell: &CurrentlyShownItem, hq: bool) -> Option<i32> {
 
 /// Estimated sale price for one quality on the sell world, or `None` when
 /// there are no recent sales of that quality to base an estimate on. Shares
-/// the median/floor math with [`verdict_for_quality`] but doesn't require a
+/// the median/floor math with [`FlipSaleEstimates`] but doesn't require a
 /// buy-side listing, so the sell cell can show an honest estimate for the
 /// cheapest buy listing's quality even when that quality never produced a
 /// full [`FlipVerdict`].
@@ -95,29 +95,36 @@ fn sell_estimate_for_quality(
     Some(flip_estimated_sale_price(median, sell_floor(sell, hq)))
 }
 
-fn verdict_for_quality(
-    buy: &CurrentlyShownItem,
-    sell: &CurrentlyShownItem,
-    hq: bool,
-    vendor_price: Option<i32>,
-) -> Option<FlipVerdict> {
-    let buy_listing = cheapest_buy(buy, Some(hq))?.clone();
-    let median = sell_median(sell, hq, vendor_price);
-    if median == 0 {
-        // No recent sales of this quality on the sell world — no estimate,
-        // no verdict. Mirrors the flip-finder, whose rows come from sales.
-        return None;
+/// The two sell-side numbers are all that verification needs to retain
+/// while the buy-world data is loading on a streamed page.
+#[derive(Clone, Copy)]
+pub struct FlipSaleEstimates([Option<i32>; 2]);
+
+impl FlipSaleEstimates {
+    pub fn from_market(sell: &CurrentlyShownItem, vendor_price: Option<i32>) -> Self {
+        Self([false, true].map(|hq| sell_estimate_for_quality(sell, hq, vendor_price)))
     }
-    let estimated_sale_price = flip_estimated_sale_price(median, sell_floor(sell, hq));
-    let profit_per_unit = flip_profit(estimated_sale_price, buy_listing.price_per_unit, true);
-    let stack_profit = profit_per_unit.saturating_mul(buy_listing.quantity);
-    Some(FlipVerdict {
-        hq,
-        buy_listing,
-        estimated_sale_price,
-        profit_per_unit,
-        stack_profit,
-    })
+
+    /// Compare like qualities. Losses are useful information, so keep them.
+    pub fn best_trade(&self, buy: &CurrentlyShownItem) -> Option<FlipVerdict> {
+        [false, true]
+            .into_iter()
+            .filter_map(|hq| {
+                let estimated_sale_price = self.0[usize::from(hq)]?;
+                let buy_listing = cheapest_buy(buy, Some(hq))?.clone();
+                let profit_per_unit =
+                    flip_profit(estimated_sale_price, buy_listing.price_per_unit, true);
+                let stack_profit = profit_per_unit.saturating_mul(buy_listing.quantity);
+                Some(FlipVerdict {
+                    hq,
+                    buy_listing,
+                    estimated_sale_price,
+                    profit_per_unit,
+                    stack_profit,
+                })
+            })
+            .max_by_key(|verdict| verdict.profit_per_unit)
+    }
 }
 
 /// Best-profit verdict across NQ/HQ, or `None` when neither quality has both
@@ -127,10 +134,7 @@ pub(crate) fn flip_verdict(
     sell: &CurrentlyShownItem,
     vendor_price: Option<i32>,
 ) -> Option<FlipVerdict> {
-    [false, true]
-        .into_iter()
-        .filter_map(|hq| verdict_for_quality(buy, sell, hq, vendor_price))
-        .max_by_key(|verdict| verdict.profit_per_unit)
+    FlipSaleEstimates::from_market(sell, vendor_price).best_trade(buy)
 }
 
 /// Resolves `?compare-buy-from=` into `(buy_world_id, sell_world_id,

@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Save your market filters",
+  "blurb": "In the market beta, save a set of filters and its world on this device. Saved views also lets you reopen your existing advanced tables with their original filters.",
+  "link": "/flip-finder",
+  "labs": true
+}

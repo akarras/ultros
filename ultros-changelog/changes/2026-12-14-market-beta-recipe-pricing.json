@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Check a craft against actual sales",
+  "blurb": "Price ingredients and finished items separately using listings or past sales. The recipe analyzer now uses your saved crafting levels and the same profit calculation as the advanced table.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

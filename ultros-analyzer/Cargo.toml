@@ -21,6 +21,7 @@ tokio = { workspace = true }
 tokio-util = { version = "0.7.18" }
 tracing = { workspace = true }
 ultros-api-types = { path = "../ultros-api-types", features = ["rkyv"] }
+ultros-calc = { path = "../ultros-frontend/ultros-calc" }
 ultros-clickhouse = { path = "../ultros-clickhouse" }
 ultros-db = { path = "../ultros-db", features = ["rkyv"] }
 ultros-server-core = { path = "../ultros-server-core" }

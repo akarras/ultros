@@ -13,6 +13,7 @@ mod pkg_archive;
 pub mod profiling;
 mod roles;
 mod ssr_drain;
+mod topcoat;
 pub(crate) mod utils;
 mod wakeup_bridge;
 mod web;

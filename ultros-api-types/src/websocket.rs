@@ -358,6 +358,10 @@ pub enum ClientMessage {
     SubscribeNotifications {
         #[serde(default)]
         subscription_id: Option<u64>,
+        /// Browser-rendered account at subscription time. A decimal string
+        /// avoids losing precision for Discord IDs in JavaScript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_user_id: Option<String>,
     },
 }
 
@@ -875,14 +879,15 @@ mod tests {
     fn notification_messages_round_trip() {
         let subscribe = ClientMessage::SubscribeNotifications {
             subscription_id: Some(3),
+            expected_user_id: Some("812741005137670005".into()),
         };
         let text = serde_json::to_string(&subscribe).unwrap();
         let back: ClientMessage = serde_json::from_str(&text).unwrap();
         assert!(matches!(
             back,
             ClientMessage::SubscribeNotifications {
-                subscription_id: Some(3)
-            }
+                subscription_id: Some(3),expected_user_id:Some(id)
+            } if id=="812741005137670005"
         ));
 
         // subscription_id defaults when omitted.
@@ -890,7 +895,8 @@ mod tests {
         assert!(matches!(
             back,
             ClientMessage::SubscribeNotifications {
-                subscription_id: None
+                subscription_id: None,
+                expected_user_id: None
             }
         ));
 

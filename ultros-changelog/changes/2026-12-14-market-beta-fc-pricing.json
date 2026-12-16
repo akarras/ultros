@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Check workshop costs against recent sales",
+  "blurb": "Pick separate prices for materials and finished projects. Spot missing prices, include crystals, and see which materials cost the most.",
+  "link": "/fc-crafting-analyzer",
+  "labs": true
+}

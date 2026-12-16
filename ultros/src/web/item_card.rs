@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use super::{PriceSeriesArgs, WebState, build_price_series, error::WebError};
+use super::{PriceSeriesArgs, build_price_series, error::WebError};
 use anyhow::{Result, anyhow};
 use axum::{
     extract::{Path, Query, State},
@@ -43,6 +43,8 @@ pub(crate) async fn generate_price_history_chart(
         analytics,
         world_cache,
         PriceSeriesArgs {
+            buckets_only: false,
+            against: None,
             world,
             item_id: item.key_id.0,
             from,
@@ -89,7 +91,7 @@ fn svg_to_png(svg: &str) -> Result<Vec<u8>> {
     Ok(pixmap.encode_png()?)
 }
 
-#[axum_macros::debug_handler(state = WebState)]
+#[axum_macros::debug_handler(state = super::WebState)]
 pub(crate) async fn item_card(
     Path((world, item_id)): Path<(String, i32)>,
     State(world_helper): State<Arc<WorldHelper>>,

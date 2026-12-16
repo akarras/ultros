@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep pages responsive after changing your ad setting",
+  "blurb": "Changing your ad preference in one tab could freeze a shopping list or another page that was still loading in a second tab.",
+  "link": "/settings#ad-settings"
+}

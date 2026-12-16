@@ -136,6 +136,11 @@ async function main() {
     const readerPage = await readerContext.newPage();
     for (const p of [ownerPage, readerPage]) {
       p.setDefaultTimeout(TIMEOUT_MS);
+      // A deliberately offline ad network triggers the dismissible notice
+      // over the last row. Exercise the cart with the player's ad opt-out.
+      if (process.env.E2E_BLOCK_EXTERNAL === "1") {
+        await p.setCookie({ name: "HIDE_ADS", value: "true", url: BASE_URL, path: "/" });
+      }
       // This scenario deliberately reloads after editing and follows bookmarks.
       p.on("dialog", dialog => dialog.type() === "beforeunload" ? dialog.accept() : dialog.dismiss());
       // Force desktop viewport so the list-toolbar buttons render in their

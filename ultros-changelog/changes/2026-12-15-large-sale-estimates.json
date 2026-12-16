@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "More accurate estimates for expensive sales",
+  "blurb": "Check the tax and profit on high-value flips and vendor resales without losing gil to rounding. Large stacks also keep their full value in venture and leve results.",
+  "link": "/flip-finder"
+}

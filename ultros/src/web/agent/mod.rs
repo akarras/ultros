@@ -12,6 +12,7 @@ pub(crate) mod markdown;
 pub(crate) mod mcp;
 pub(crate) mod openapi;
 pub(crate) mod rate_limit;
+pub(crate) mod table;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
@@ -23,7 +24,9 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 use tower_http::cors::{Any, CorsLayer};
-use ultros_api_types::cheapest_listings::{CheapestListings, CheapestListingsMap};
+use ultros_api_types::cheapest_listings::{
+    CheapestListingData, CheapestListingMapKey, CheapestListingsColumnar, CheapestListingsMap,
+};
 use ultros_api_types::world_helper::{AnyResult, WorldHelper};
 use ultros_calc::recipe_planner;
 use ultros_crafting::cost::CRYSTAL_SEARCH_CATEGORY;
@@ -270,7 +273,7 @@ pub(crate) fn static_planner_graph() -> &'static StaticPlannerGraph {
 }
 
 /// Lowercased exact item name -> ItemId (preferring marketable items on collisions).
-fn item_name_index() -> &'static HashMap<String, i32> {
+pub(crate) fn item_name_index() -> &'static HashMap<String, i32> {
     static MAP: OnceLock<HashMap<String, i32>> = OnceLock::new();
     MAP.get_or_init(|| {
         let data = xiv_gen_db::data();
@@ -398,19 +401,66 @@ pub(crate) async fn snapshot_cheapest_map(
     selector: &DbAnySelector,
 ) -> Result<CheapestListingsMap, WebError> {
     let scope = state.world_cache.lookup_selector(selector)?;
-    let response = state
-        .market_client
-        .cheapest(scope.get_name(), None, &Default::default())
-        .await
-        .map_err(|_| WebError::TemporarilyUnavailable)?;
-    Ok(decode_market_json::<CheapestListings>(response)
-        .await?
-        .into())
+    snapshot_map(
+        state
+            .market_client
+            .price_snapshot(scope.get_name(), None)
+            .await?,
+    )
+}
+
+/// Quote both qualities, deduplicating shared pieces before crossing the
+/// market service boundary. An empty selection never expands to all items.
+pub(crate) async fn prices_for_items(
+    state: &WebState,
+    market: &str,
+    mut ids: Vec<i32>,
+) -> Result<CheapestListingsMap, WebError> {
+    if ids.is_empty() {
+        return snapshot_map(CheapestListingsColumnar::default());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let selection = (ids.len() <= crate::market_client::MAX_PRICE_IDS).then_some(ids.as_slice());
+    snapshot_map(
+        state
+            .market_client
+            .price_snapshot(market, selection)
+            .await?,
+    )
+}
+
+// Avoid building a second vector of row structs, and never treat a partial
+// snapshot as complete.
+fn snapshot_map(columns: CheapestListingsColumnar) -> Result<CheapestListingsMap, WebError> {
+    let CheapestListingsColumnar {
+        item_id,
+        hq,
+        price,
+        world_id,
+    } = columns;
+    let n = item_id.len();
+    if hq.len() != n || price.len() != n || world_id.len() != n {
+        return Err(WebError::TemporarilyUnavailable);
+    }
+    let map = item_id
+        .into_iter()
+        .zip(hq)
+        .zip(price)
+        .zip(world_id)
+        .map(|(((item_id, hq), price), world_id)| {
+            (
+                CheapestListingMapKey { item_id, hq },
+                CheapestListingData { price, world_id },
+            )
+        })
+        .collect();
+    Ok(CheapestListingsMap { map })
 }
 
 /// Every agent surface may cache a successful result. Propagate degraded market
 /// responses as temporary failures rather than caching warm-up or fallback data.
-async fn decode_market_json<T: serde::de::DeserializeOwned>(
+pub(crate) async fn decode_market_json<T: serde::de::DeserializeOwned>(
     response: axum::response::Response,
 ) -> Result<T, WebError> {
     if !response.status().is_success()
@@ -435,6 +485,40 @@ async fn decode_market_json<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_keep_qualities_and_reject_incomplete_columns() {
+        let mut columns = CheapestListingsColumnar {
+            item_id: vec![5, 5],
+            hq: vec![true, false],
+            price: vec![47, 56],
+            world_id: vec![8, 9],
+        };
+        let map = snapshot_map(columns.clone()).unwrap();
+        let offers = map.find_matching_listings(5);
+        assert_eq!(
+            offers.lq,
+            Some(CheapestListingData {
+                price: 56,
+                world_id: 9
+            })
+        );
+        assert_eq!(
+            offers.hq,
+            Some(CheapestListingData {
+                price: 47,
+                world_id: 8
+            })
+        );
+        columns.world_id.pop();
+        assert!(snapshot_map(columns).is_err());
+        assert!(
+            snapshot_map(CheapestListingsColumnar::default())
+                .unwrap()
+                .map
+                .is_empty()
+        );
+    }
 
     #[tokio::test]
     async fn market_warmup_is_not_a_cacheable_empty_result() {

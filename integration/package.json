@@ -8,6 +8,7 @@
     "test:npc-map-preview": "node ./npc-map-preview.cjs",
     "test:accessibility": "node ./accessibility.cjs",
     "test:analyzer-actions": "node ./analyzer-actions.cjs",
+    "test:ad-preference-hydration": "node ./ad-preference-hydration.cjs",
     "test:game-data-startup": "node ./game-data-startup.cjs",
     "test:search-responsiveness": "node ./search-responsiveness.cjs",
     "test:virtual-grid": "node ./virtual-grid.cjs",
@@ -15,6 +16,9 @@
     "test:analyzer-consistency": "node ./analyzer-consistency.cjs",
     "test:listing-history-api": "node ./listing-history-api.cjs",
     "test:market-window": "node ./market-window.cjs",
+    "test:topcoat": "node ./topcoat.cjs",
+    "test:topcoat-priced-shopping": "node ./topcoat-priced-shopping.cjs",
+    "test:topcoat-themes": "node ./topcoat-themes.cjs",
     "test:undercut-pressure": "node ./undercut-pressure.cjs",
     "test:item-explorer-grid": "node ./item-explorer-grid.cjs",
     "test:shared-analyzer-data": "node ./shared-analyzer-data.cjs",
@@ -100,6 +104,7 @@
     "test:recipe-worker": "node ./recipe-worker.cjs"
   },
   "devDependencies": {
+    "axe-core": "4.14.1",
     "cross-env": "^7.0.3",
     "puppeteer": "^25.10.0"
   }

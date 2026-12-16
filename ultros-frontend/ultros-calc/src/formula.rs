@@ -209,13 +209,12 @@ pub enum TaxPolicy {
 pub enum TaxMath {
     /// `net = gross * 95 / 100` in integer math: the *net* is floored, so
     /// the tax itself rounds up (5% of 3,911 shows as 196, not 195). The
-    /// flip finder and vendor pages truncate an f32 instead; the two agree
-    /// below 2,207,541 gil.
+    /// calculation uses a widened integer so the same rule holds for large sales.
     IntegerFloor,
 }
 
-/// How ROI is computed. The recipe analyzer's unclamped f64 division is
-/// kept here so Phase A changes no number; Phase C adopts the clamp.
+/// How ROI is computed. All recipe views use the same ceiling for their
+/// rows, filters, rankings and exports.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RoiMath {
     UnclampedF64,
@@ -263,7 +262,7 @@ impl ProfitFormula {
             buy_scope: Term::Select(scope.unwrap_or_default()),
             tax: Term::Fixed(TaxPolicy::MarketBoard),
             tax_math: TaxMath::IntegerFloor,
-            roi: RoiMath::UnclampedF64,
+            roi: RoiMath::ClampedF64,
             drop: DropRule::CostAtOrAboveNet,
         }
     }
@@ -549,8 +548,9 @@ mod tests {
     }
 
     #[test]
-    fn profit_line_roi_matches_todays_unclamped_math() {
-        let f = recipe_default();
+    fn profit_line_can_still_request_an_unclamped_ratio() {
+        let mut f = recipe_default();
+        f.roi = RoiMath::UnclampedF64;
         // Terminus Putty class: 999,999 gross, 261 cost.
         let (line, _) = profit_line(999_999, 261, &f);
         assert_eq!(line.revenue - line.tax, 949_999);
@@ -563,13 +563,22 @@ mod tests {
     }
 
     #[test]
-    fn roi_is_clamped_at_display_ceiling_when_asked() {
-        let mut f = recipe_default();
-        f.roi = RoiMath::ClampedF64;
+    fn all_recipe_price_signals_cap_roi_before_filtering_or_sorting() {
+        let f = recipe_default();
         let (line, _) = profit_line(999_999, 261, &f);
-        assert_eq!(line.roi, 100_000);
+        assert_eq!(line.roi, crate::analysis::ROI_DISPLAY_CEILING);
         let (line, _) = profit_line(12_560, 11_300, &f);
         assert_eq!(line.roi, 5);
+        let historical = ProfitFormula::recipe_from_query(
+            Some(PriceSignal::SaleAvg),
+            Some(PriceSignal::SaleMedian),
+            None,
+        );
+        for recipe in [historical, historical.effective(false, false)] {
+            let (line, _) = profit_line(9_499, 6, &recipe);
+            assert_eq!(line.profit, 9_018);
+            assert_eq!(line.roi, crate::analysis::ROI_DISPLAY_CEILING);
+        }
     }
 
     #[test]

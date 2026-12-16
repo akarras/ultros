@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Jump to an item's rank",
+  "blurb": "Open a venture or scrip result from search to see its rank and the options immediately above and below it.",
+  "link": "/scrip-sources",
+  "labs": true
+}

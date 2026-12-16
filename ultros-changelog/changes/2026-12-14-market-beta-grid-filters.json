@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Filter on any analyzer column",
+  "blurb": "Narrow a report by price, job, quality or missing data, even on hidden columns. Rank every match by any field and export the same filtered results.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

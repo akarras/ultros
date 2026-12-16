@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Update several shopping items together",
+  "blurb": "Select items to mark as bought or reset their progress. On lists without recipe targets, you can also change quality or remove several rows after reviewing the changes.",
+  "link": "/list",
+  "labs": true
+}

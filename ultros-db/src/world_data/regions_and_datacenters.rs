@@ -46,6 +46,26 @@ impl PartialOrd<world::Model> for WorldView {
     }
 }
 
+// The two feeds are separate snapshots. A test world or a newly introduced
+// world may have no placement yet. Wait for a real mapping on a later refresh
+// instead of inventing a region or aborting startup for all other worlds.
+fn new_world(
+    world: &WorldView,
+    feed: &DataCentersView,
+    stored: &[datacenter::Model],
+) -> Option<world::ActiveModel> {
+    let placement = feed.0.iter().find(|dc| dc.worlds.contains(&world.id))?;
+    let Some(dc) = stored.iter().find(|dc| dc.name == placement.name.0) else {
+        error!(world=?world.id, datacenter=?placement.name, "Missing stored datacenter for world");
+        return None;
+    };
+    Some(world::ActiveModel {
+        id: Set(world.id.0),
+        name: Set(world.name.0.clone()),
+        datacenter_id: Set(dc.id),
+    })
+}
+
 impl UltrosDb {
     #[instrument]
     pub async fn update_datacenters(
@@ -141,21 +161,7 @@ impl UltrosDb {
                 .flat_map(|m| match m {
                     crate::common::partial_diff_iterator::DiffItem::Same(_, _) => None,
                     crate::common::partial_diff_iterator::DiffItem::Left(left) => {
-                        Some(world::ActiveModel {
-                            id: Set(left.id.0),
-                            name: Set(left.name.0.clone()),
-                            datacenter_id: Set(datacenter
-                                .0
-                                .iter()
-                                .find(|d| d.worlds.iter().contains(&left.id))
-                                .and_then(|m| {
-                                    datacenters
-                                        .iter()
-                                        .find(|dc| dc.name == m.name.0)
-                                        .map(|m| m.id)
-                                })
-                                .expect("Should have a valid datacenter id available")),
-                        })
+                        new_world(left, datacenter, &datacenters)
                     }
                     crate::common::partial_diff_iterator::DiffItem::Right(_right) => None,
                 })
@@ -171,5 +177,34 @@ impl UltrosDb {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use universalis::{DataCenterName, WorldId, WorldName};
+
+    #[test]
+    fn unplaced_world_can_join_on_later_refresh() {
+        let world = WorldView {
+            id: WorldId(3000),
+            name: WorldName("Cloudtest01".into()),
+        };
+        let stored = [datacenter::Model {
+            id: 12,
+            region_id: 3,
+            name: "Example".into(),
+        }];
+        let mut feed = DataCentersView(vec![DataCenterView {
+            name: DataCenterName("Example".into()),
+            region: RegionName("Test".into()),
+            worlds: vec![WorldId(42)],
+        }]);
+        assert!(new_world(&world, &feed, &stored).is_none());
+        feed.0[0].worlds.push(world.id);
+        let inserted = new_world(&world, &feed, &stored).unwrap();
+        assert_eq!(inserted.datacenter_id, Set(12));
+        assert_eq!(inserted.id, Set(3000));
     }
 }

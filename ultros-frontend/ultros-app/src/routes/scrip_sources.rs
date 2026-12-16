@@ -39,7 +39,6 @@ use crate::{
     },
 };
 use leptos::prelude::*;
-use leptos_i18n::I18nContext;
 use std::{collections::HashSet, sync::Arc};
 use thousands::Separable;
 use ultros_api_types::cheapest_listings::{CheapestListings, CheapestListingsMap};
@@ -48,6 +47,68 @@ use xiv_gen::{ItemId, Recipe};
 
 use crate::i18n::*;
 use crate::query_defaults::query_signal;
+
+/// A collectable cannot be traded. Both tables use the largest priced
+/// ingredient line as its market reference. Lower item ID breaks ties.
+#[derive(Debug, Clone, Copy)]
+pub struct ScripIngredient {
+    pub item_id: i32,
+    pub hq: bool,
+    pub world_id: Option<i32>,
+    pub listing: Option<i32>,
+}
+
+pub struct IngredientPrices {
+    pub cost: i32,
+    pub priced: u32,
+    pub total: u32,
+    pub fallback: bool,
+    pub reference: ScripIngredient,
+}
+
+pub fn ingredient_prices(
+    recipe: &Recipe,
+    prices: &CheapestListingsMap,
+    stats: Option<&ultros_calc::pricing::StatsIndex>,
+    basis: PriceSignal,
+    include: impl Fn(ItemId) -> bool,
+) -> Option<IngredientPrices> {
+    let (mut cost, mut priced, mut total, mut fallback) = (0i32, 0, 0, false);
+    let mut reference = None;
+    for (id, amount) in recipe.ingredient.into_iter().zip(recipe.amount_ingredient) {
+        if id <= 0 || amount <= 0 || !include(ItemId(id)) {
+            continue;
+        }
+        total += 1;
+        // Keep partial recipes visible in the advanced grid, with coverage.
+        let Some(price) = resolve_price(prices, stats, id, None, basis) else {
+            continue;
+        };
+        priced += 1;
+        fallback |= price.fallback;
+        let line = price.price.saturating_mul(amount);
+        cost = cost.saturating_add(line);
+        if reference.is_none_or(|(largest, key, _)| line > largest || (line == largest && id < key))
+        {
+            reference = Some((line, id, price.hq));
+        }
+    }
+    let (_, item_id, hq) = reference?;
+    let listings = prices.find_matching_listings(item_id);
+    let listing = if hq { listings.hq } else { listings.lq };
+    Some(IngredientPrices {
+        cost,
+        priced,
+        total,
+        fallback,
+        reference: ScripIngredient {
+            item_id,
+            hq,
+            world_id: listing.map(|l| l.world_id),
+            listing: listing.map(|l| l.price),
+        },
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct ScripSourceData {
@@ -58,7 +119,7 @@ struct ScripSourceData {
     scrip_type: ScripType,
     scrip_amount: u32,
     cost: i32,
-    cost_per_scrip: f32,
+    cost_per_scrip: f64,
     /// Ingredients that had at least one market listing to price from.
     priced_ingredients: u32,
     /// Ingredients the recipe actually uses.
@@ -197,14 +258,14 @@ const FILTER_COMPLETE_PRICES: &str = "complete-prices";
 
 /// The page's built-in views, offered above the reader's own saved ones.
 ///
-/// Queries only: the labels live in [`scrip_sources_presets`] because `t_string!`
+/// Queries only: the labels live in [`scrip_sources_presets`] because `td_string!`
 /// needs a literal key. Every key used here is pinned by a test below.
 const PRESET_QUERIES: [&str; 2] = ["?sort=efficiency", "?scrip=OrangeCrafters&sort=efficiency"];
 
-fn scrip_sources_presets(i18n: I18nContext<Locale, I18nKeys>) -> Vec<GridPresetView> {
+pub(crate) fn scrip_sources_presets(locale: Locale) -> Vec<GridPresetView> {
     [
-        t_string!(i18n, scrip_sources_preset_best_value).to_string(),
-        t_string!(i18n, scrip_sources_preset_orange_crafters).to_string(),
+        td_string!(locale, scrip_sources_preset_best_value).to_string(),
+        td_string!(locale, scrip_sources_preset_orange_crafters).to_string(),
     ]
     .into_iter()
     .zip(PRESET_QUERIES)
@@ -404,61 +465,17 @@ fn ScripSourceTable(
                 }
             }
 
-            // Cost Calculation. An ingredient with no market listing used
-            // to be priced at zero, which *understated* the cost and
-            // floated exactly the least trustworthy rows to the top of
-            // the best-efficiency sort. Instead, track how many
-            // ingredients could actually be priced: rows with partial
-            // coverage stay visible (badged, ranked below fully-priced
-            // rows), rows with *no* priced ingredient are dropped.
-            let mut cost = 0;
-            let mut priced_ingredients = 0u32;
-            let mut total_ingredients = 0u32;
-            let mut pricing_fallback = false;
-            // The collectable cannot be sold. Market context belongs to its
-            // largest-cost ingredient, named explicitly alongside the metrics.
-            let mut market_ingredient = None;
-
-            if let Some(r) = recipe {
-                // Sum ingredients
-                for i in 0..8 {
-                    let ing_id = r.ingredient[i];
-                    let amount = r.amount_ingredient[i];
-                    if ing_id == 0 || amount == 0 {
-                        continue;
-                    }
-                    total_ingredients += 1;
-                    if let Some(price) =
-                        resolve_price(&prices, stats.as_deref(), ing_id, None, basis)
-                    {
-                        priced_ingredients += 1;
-                        pricing_fallback |= price.fallback;
-                        let line_cost = price.price.saturating_mul(amount);
-                        cost = i32::saturating_add(cost, line_cost);
-                        if market_ingredient.as_ref().is_none_or(|(largest, id, _)| {
-                            line_cost > *largest || (line_cost == *largest && ing_id < *id)
-                        }) {
-                            market_ingredient = Some((line_cost, ing_id, price));
-                        }
-                    }
-                }
-            } else {
-                // Skip non-craftables for now
+            let Some(r) = recipe else { continue };
+            let Some(quote) = ingredient_prices(r, &prices, stats.as_deref(), basis, |_| true)
+            else {
+                continue;
+            };
+            let cost = quote.cost;
+            if cost == 0 {
                 continue;
             }
-
-            if priced_ingredients == 0 || cost == 0 {
-                continue;
-            } // Nothing priceable, or free items: no cost to compare
-            let cost_per_scrip = cost as f32 / scrip_amount as f32;
-            let (_, market_item_id, market_price) =
-                market_ingredient.expect("priced ingredients establish market context");
-            let listings = prices.find_matching_listings(market_item_id);
-            let listing = if market_price.hq {
-                listings.hq
-            } else {
-                listings.lq
-            };
+            let cost_per_scrip = f64::from(cost) / f64::from(scrip_amount);
+            let market_item_id = quote.reference.item_id;
 
             results.push(ScripSourceData {
                 item_id: ItemId(item_id),
@@ -469,17 +486,17 @@ fn ScripSourceTable(
                 scrip_amount,
                 cost,
                 cost_per_scrip,
-                priced_ingredients,
-                total_ingredients,
-                cheapest_world_id: listing.map(|entry| entry.world_id).unwrap_or(0),
+                priced_ingredients: quote.priced,
+                total_ingredients: quote.total,
+                cheapest_world_id: quote.reference.world_id.unwrap_or(0),
                 market_item_id,
                 market_item_name: items
                     .get(&ItemId(market_item_id))
                     .map(|item| item.name.to_string())
                     .unwrap_or_else(|| market_item_id.to_string()),
-                market_hq: market_price.hq,
-                listing_price: listing.map(|entry| entry.price),
-                pricing_fallback,
+                market_hq: quote.reference.hq,
+                listing_price: quote.reference.listing,
+                pricing_fallback: quote.fallback,
                 pricing_pending,
                 recipe,
             });
@@ -600,7 +617,7 @@ fn ScripSourceTable(
         }),
     );
 
-    let presets = Signal::derive(move || scrip_sources_presets(i18n));
+    let presets = Signal::derive(move || scrip_sources_presets(i18n.get_locale()));
 
     let calculation = Calculation::provide(
         filters,
@@ -684,7 +701,7 @@ fn ScripSourceTable(
      metrics=with_units(vec![
          GridMetric::text("item", |(_, row): &(usize, Arc<ScripSourceData>)| GridValue::Text(row.item_name.clone())).tier(|(_, row): &(usize, Arc<ScripSourceData>)| row.coverage_tier()),
          GridMetric::text("market-ingredient", |(_, row): &(usize, Arc<ScripSourceData>)| GridValue::Text(row.market_item_name.clone())).tier(|(_, row): &(usize, Arc<ScripSourceData>)| row.coverage_tier()),
-         GridMetric::number("cost-per-scrip", |(_, row): &(usize, Arc<ScripSourceData>)| if row.pricing_pending { GridValue::Pending } else { GridValue::Number(row.cost_per_scrip as f64) }).tier(|(_, row): &(usize, Arc<ScripSourceData>)| row.coverage_tier()),
+         GridMetric::number("cost-per-scrip", |(_, row): &(usize, Arc<ScripSourceData>)| if row.pricing_pending { GridValue::Pending } else { GridValue::Number(row.cost_per_scrip) }).tier(|(_, row): &(usize, Arc<ScripSourceData>)| row.coverage_tier()),
          GridMetric::number("scrip-amount", |(_, row): &(usize, Arc<ScripSourceData>)| GridValue::Number(row.scrip_amount as f64)).tier(|(_, row): &(usize, Arc<ScripSourceData>)| row.coverage_tier()),
          GridMetric::number("cost", |(_, row): &(usize, Arc<ScripSourceData>)| if row.pricing_pending { GridValue::Pending } else { GridValue::Number(row.cost as f64) }).tier(|(_, row): &(usize, Arc<ScripSourceData>)| row.coverage_tier()),
          GridMetric::text("scrip-type", move |(_, row): &(usize, Arc<ScripSourceData>)| GridValue::Set(vec![scrip_label(row.scrip_type), format!("{:?}", row.scrip_type)])).tier(|(_, row): &(usize, Arc<ScripSourceData>)| row.coverage_tier()),
@@ -776,11 +793,7 @@ fn ScripSourceTable(
                                         <div class="flex flex-row items-center">
                                             <GilIcon />
                                             <div>
-                                                {if data.cost_per_scrip < 10.0 {
-                                                    format!("{:.1}", data.cost_per_scrip)
-                                                } else {
-                                                    (data.cost_per_scrip as i32).separate_with_commas()
-                                                }}
+                                                {format!("{:.1}", data.cost_per_scrip)}
                                             </div>
                                         </div>
                                     </div>}.into_any(),
@@ -963,7 +976,7 @@ mod tests {
             scrip_type: ScripType::PurpleCrafters,
             scrip_amount,
             cost,
-            cost_per_scrip: cost as f32 / scrip_amount as f32,
+            cost_per_scrip: f64::from(cost) / f64::from(scrip_amount),
             priced_ingredients: 3,
             total_ingredients: 3,
             cheapest_world_id: 0,

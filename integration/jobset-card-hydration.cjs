@@ -17,7 +17,9 @@
 // If they disagree, hydration dropped the values. The check is deliberately
 // data-independent: against a server with no market data both paths render
 // "—" and the probe passes rather than failing spuriously.
+const assert = require('node:assert/strict');
 const puppeteer = require('puppeteer');
+const COMPARE_TOPCOAT = process.argv.includes('--compare-topcoat');
 
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:8080';
 const JOBSET = process.env.JOBSET || 'SAM';
@@ -32,33 +34,84 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Scrape one row per gear-set card: its heading plus the rendered NQ/HQ
- * totals. Keyed on the card's stem so a differing set order between the two
- * loads can't produce a false mismatch.
+ * totals. Match on the set detail URL. The number of chips before the set
+ * name varies, and several different sets have the same piece count.
  */
 function readCards() {
   const heading = [...document.querySelectorAll('h4')].find((el) =>
     /gear sets/i.test(el.textContent || ''),
   );
   if (!heading || !heading.nextElementSibling) return null;
+  const seen = new Set();
   return [...heading.nextElementSibling.children].map((card) => {
+    const link = card.querySelector('a[href^="/items/jobset/"][href*="/set/"]');
+    const path = link?.pathname;
+    if (!path || seen.has(path)) throw new Error('Missing or duplicate gear set URL: ' + path);
+    seen.add(path);
     const lines = (card.innerText || '')
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean);
     const totalAfter = (label) => {
       const i = lines.findIndex((l) => l.toUpperCase() === label);
-      return i >= 0 && i + 1 < lines.length ? lines[i + 1] : '?';
+      if (i < 0 || !lines[i + 1]) throw new Error('Missing ' + label + ' on ' + path);
+      return lines[i + 1];
     };
     return {
-      // The set name sits after the "iLvl N" and "N pieces" chips.
-      stem: lines[2] || '?',
+      path,
+      name: link.innerText.trim(),
       nq: totalAfter('NQ TOTAL'),
       hq: totalAfter('HQ TOTAL'),
     };
   });
 }
 
+// On a local seeded server, compare the same job, market and quality
+// totals with the server document, before client code can change a row.
+async function compareTopcoat(page, classic) {
+  await page.setCookie({ name: 'TOPCOAT', value: '1', url: BASE_URL });
+  await page.setJavaScriptEnabled(false);
+  const cards = [];
+  const seen = new Set();
+  let next = new URL(ROUTE, BASE_URL);
+  while (next) {
+    assert.equal(next.origin, new URL(BASE_URL).origin);
+    assert.equal(next.pathname, new URL(ROUTE, BASE_URL).pathname);
+    assert.ok(!seen.has(next.href), 'Gear page repeated');
+    seen.add(next.href);
+    const response = await page.goto(next.href, { waitUntil: 'domcontentloaded' });
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()['x-ultros-renderer'], 'server');
+    const result = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('#tc-page tbody tr')];
+      // The beta adds “(priced pieces/total pieces)” after partial costs.
+      const price = (cell) => cell.innerText.trim().replace(/ \(\d+\/\d+\)$/, '');
+      const cards = rows.map((row) => {
+        const link = row.querySelector('th a[href*="/set/"]');
+        return {
+          path: link.pathname,
+          name: link.innerText.trim(),
+          nq: price(row.cells[4]),
+          hq: price(row.cells[5]),
+        };
+      });
+      const next = [...document.querySelectorAll('nav[aria-label="Gear pages"] a')]
+        .find((link) => link.innerText.includes('Next'));
+      return { cards, next: next?.href };
+    });
+    cards.push(...result.cards);
+    assert.ok(result.cards.length && cards.length <= classic.length, 'Unexpected set count');
+    next = result.next ? new URL(result.next) : null;
+  }
+  const byPath = (a, b) => a.path.localeCompare(b.path);
+  assert.deepEqual(cards.sort(byPath), classic.slice().sort(byPath));
+  console.log('[done] Topcoat and classic matched for ' + cards.length + ' gear sets');
+}
+
 async function main() {
+  if (COMPARE_TOPCOAT) {
+    assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(new URL(BASE_URL).hostname));
+  }
   const browser = await puppeteer.launch({
     headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
@@ -70,6 +123,13 @@ async function main() {
     page.setDefaultTimeout(TIMEOUT_MS);
     const { hostname } = new URL(BASE_URL);
     await page.setCookie({ name: 'HIDE_ADS', value: 'true', domain: hostname, path: '/' });
+    if (COMPARE_TOPCOAT) {
+      await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US' });
+      await page.setCookie(
+        { name: 'TOPCOAT', value: '0', url: BASE_URL },
+        { name: 'PRICE_ZONE', value: WORLD, url: BASE_URL },
+      );
+    }
 
     // 1. Direct load: SSR markup, hydrated in place. This is the path that regressed.
     await page.goto(`${BASE_URL}${ROUTE}`, { waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS });
@@ -113,25 +173,30 @@ async function main() {
       throw new Error(`"Gear sets" section rendered no cards after client-side nav`);
     }
 
-    // 3. Differential. Every set present on both paths must show the same totals.
-    const freshByStem = new Map(fresh.map((c) => [c.stem, c]));
+    // 3. Both visits must show the same sets and prices in any order.
+    const freshByPath = new Map(fresh.map((c) => [c.path, c]));
     for (const card of hydrated) {
-      const other = freshByStem.get(card.stem);
-      if (!other) continue;
+      const other = freshByPath.get(card.path);
+      if (!other) {
+        failures.push(card.path + ' was missing after client-side navigation');
+        continue;
+      }
+      freshByPath.delete(card.path);
       if (card.nq !== other.nq || card.hq !== other.hq) {
         failures.push(
-          `"${card.stem}": direct load showed NQ=${card.nq} HQ=${card.hq}, ` +
-            `client-side nav showed NQ=${other.nq} HQ=${other.hq} ` +
-            `— hydration dropped the totals`,
+          `"${card.name}" (${card.path}) direct load showed NQ=${card.nq} HQ=${card.hq}, ` +
+            `client-side nav showed NQ=${other.nq} HQ=${other.hq}`,
         );
       }
     }
+    for (const path of freshByPath.keys()) failures.push(path + ' was missing on direct load');
 
     const withPrices = fresh.filter((c) => c.nq !== '—' || c.hq !== '—').length;
     console.log(
       `[info] ${hydrated.length} card(s) on direct load, ${fresh.length} after client-side nav, ` +
         `${withPrices} with price data`,
     );
+    if (COMPARE_TOPCOAT) await compareTopcoat(page, fresh);
     if (!withPrices) {
       console.log('[info] no market data for this job set — differential is vacuous here');
     }
@@ -140,7 +205,7 @@ async function main() {
   }
 
   if (failures.length) {
-    console.error(`[fail] ${failures.length} gear-set card(s) lost their totals on hydration:`);
+    console.error(`[fail] ${failures.length} gear-set card(s) differed across visits`);
     for (const f of failures) console.error(`  - ${f}`);
     process.exit(1);
   }

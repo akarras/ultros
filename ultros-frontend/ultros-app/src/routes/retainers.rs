@@ -63,13 +63,18 @@ struct ItemSortKey(u8, i32, i32, bool, i32);
 
 impl From<(ItemId, bool)> for ItemSortKey {
     fn from((item_id, hq): (ItemId, bool)) -> Self {
+        Self::for_data(tracked_data(), item_id, hq)
+    }
+}
+
+impl ItemSortKey {
+    fn for_data(data: &xiv_gen::Data, item_id: ItemId, hq: bool) -> Self {
         let inner = move || {
-            let data = tracked_data();
             let items = &data.items;
             let sort_category = &data.item_sort_categorys;
             let item = items.get(&item_id)?;
             let sort_weight = sort_category
-                .get(&ItemSortCategoryId(item.item_sort_category as i32))
+                .get(&ItemSortCategoryId(item.item_sort_category))
                 .map(|category| category.param)?;
             Some(Self(
                 sort_weight as u8,
@@ -81,6 +86,13 @@ impl From<(ItemId, bool)> for ItemSortKey {
         };
         inner().unwrap_or(Self(u8::MAX, i32::MAX, i32::MAX, hq, i32::MAX))
     }
+}
+
+/// Use exactly the same in-game ordering in the server retainer table. It
+/// has a data pack but no reactive Leptos owner.
+#[cfg(feature = "ssr")]
+pub fn sort_retainer_offers(data: &xiv_gen::Data, listings: &mut [RetainerListing]) {
+    listings.sort_by_key(|l| ItemSortKey::for_data(data, ItemId(l.item_id), l.hq));
 }
 
 impl From<&RetainerListing> for ItemSortKey {
@@ -547,7 +559,13 @@ pub fn RetainerUndercuts() -> impl IntoView {
             .and_then(|result| result.ok().map(|report| report.undercuts))
             .unwrap_or_default()
     });
-    let (drawer_visible, set_drawer_visible) = signal(false);
+    let (drawer_visible, set_drawer_visible) = signal(
+        crate::components::app_link::use_query_map_or_default()
+            .get_untracked()
+            .get("alert")
+            .as_deref()
+            == Some("1"),
+    );
     view! {
         <MetaTitle title=t_string!(i18n, retainers_undercuts_title).to_string() />
         <Transition fallback=move || {
@@ -722,7 +740,13 @@ pub fn RetainerListings() -> impl IntoView {
             }
         },
     );
-    let (drawer_visible, set_drawer_visible) = signal(false);
+    let (drawer_visible, set_drawer_visible) = signal(
+        crate::components::app_link::use_query_map_or_default()
+            .get_untracked()
+            .get("alert")
+            .as_deref()
+            == Some("1"),
+    );
     let listed_pairs = Memo::new(move |_| {
         retainers.get().and_then(|result| {
             result.ok().map(|data| {

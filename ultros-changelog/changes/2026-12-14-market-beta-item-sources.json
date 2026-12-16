@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare equipment stats and find more item sources",
+  "blurb": "Open Details to compare NQ and HQ attributes. The Sources tab now shows exchange costs, vendors, levequest rewards and quest givers.",
+  "link": "/item/38890",
+  "labs": true
+}

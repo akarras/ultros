@@ -10,12 +10,14 @@ use sea_orm::{
     QueryOrder, Set, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
+use ultros_api_types::websocket::ListingEventData;
 use ultros_db::{
     UltrosDb,
     entity::{active_listing, datacenter, retainer, retainer_city, world},
 };
 
 use super::{error::ApiError, oauth::AuthDiscordUser, state::WebState};
+use crate::event::{EventSenders, EventType};
 
 const ITEMS: [i32; 2] = [5056, 5057];
 
@@ -35,6 +37,9 @@ struct Request {
     token: String,
     region_id: i32,
     scenario: Scenario,
+    /// Other suites deliberately control the moment a fresh price is read.
+    #[serde(default)]
+    notify: bool,
 }
 
 #[derive(Serialize)]
@@ -57,12 +62,18 @@ fn fixture_name(owner: u64, token: &str) -> Result<String, &'static str> {
 
 async fn seed(
     State(db): State<UltrosDb>,
+    State(senders): State<EventSenders>,
     user: AuthDiscordUser,
     Json(request): Json<Request>,
 ) -> Result<Json<Manifest>, ApiError> {
     if !crate::test_market_isolation::enabled() {
         return Err(ApiError::BadRequest(
             "Market fixtures require ULTROS_TEST_MARKET_ISOLATION=true at startup",
+        ));
+    }
+    if request.notify && !matches!(request.scenario, Scenario::Changed | Scenario::Disappeared) {
+        return Err(ApiError::BadRequest(
+            "Only changes to an existing fixture can send a listing event",
         ));
     }
     let name = fixture_name(user.id, &request.token).map_err(ApiError::BadRequest)?;
@@ -176,6 +187,7 @@ async fn seed(
         existing
     };
     let retainer_ids: Vec<_> = retainers.iter().map(|retainer| retainer.id).collect();
+    let mut notification = None;
     if matches!(request.scenario, Scenario::Changed | Scenario::Disappeared) {
         let row = active_listing::Entity::find()
             .filter(active_listing::Column::RetainerId.is_in(retainer_ids.clone()))
@@ -185,14 +197,31 @@ async fn seed(
             .ok_or(ApiError::BadRequest(
                 "The fixture has no listing left to change",
             ))?;
-        if request.scenario == Scenario::Changed {
+        let record = if request.scenario == Scenario::Changed {
             let mut model: active_listing::ActiveModel = row.into();
             model.price_per_unit = Set(30);
-            model.update(&txn).await?;
+            model.update(&txn).await?
         } else {
             active_listing::Entity::delete_by_id(row.id)
                 .exec(&txn)
                 .await?;
+            row
+        };
+        if request.notify {
+            let seller = retainers
+                .iter()
+                .find(|r| r.id == record.retainer_id)
+                .ok_or(ApiError::BadRequest("Fixture retainer is missing"))?;
+            let data = ListingEventData {
+                item_id: record.item_id,
+                world_id: record.world_id,
+                listings: vec![(record.into(), seller.clone().into())],
+            };
+            notification = Some(if request.scenario == Scenario::Changed {
+                EventType::updated(data)
+            } else {
+                EventType::removed(data)
+            });
         }
     } else {
         active_listing::Entity::delete_many()
@@ -245,6 +274,11 @@ async fn seed(
         .all(&txn)
         .await?;
     txn.commit().await?;
+    // The normal browser subscription re-reads the database on receipt.
+    // Publish only after the writer commits, never from an untrusted payload.
+    if let Some(change) = notification {
+        let _ = senders.listings.send(change);
+    }
     Ok(Json(Manifest {
         token: request.token,
         region_id: request.region_id,

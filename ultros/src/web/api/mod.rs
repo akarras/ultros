@@ -23,7 +23,8 @@ pub(crate) use archives::{get_sales_archive_file, get_sales_archive_manifest};
 pub(crate) use best_deals::{BestDealsQuery, ResaleStatsDto, get_best_deals, serve_best_deals};
 pub(crate) use changelog::get_changelog;
 pub(crate) use cheapest_per_world::{
-    CheapestCache, CheapestFormat, cheapest_per_world, new_cheapest_cache, serve_cheapest_per_world,
+    CheapestCache, CheapestFormat, cheapest_per_world, new_cheapest_cache, select_prices,
+    serve_cheapest_per_world,
 };
 pub(crate) use item_stats::{get_item_stats, load_item_stats_data, serve_item_stats};
 pub(crate) use listing_stats::{ListingStatsQuery, get_listing_stats, serve_listing_stats};

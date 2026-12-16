@@ -379,13 +379,42 @@ fn LanguageSettings() -> impl IntoView {
 
 #[component]
 fn LabsSettings() -> impl IntoView {
+    use crate::workspace::{MARKET_BETA_EXIT, MARKET_BETA_GAPS, MARKET_BETA_SUMMARY};
     let i18n = use_i18n();
     let (dalamud, set_dalamud) = use_dalamud_labs();
     let plugin_available = ultros_frontend_core::plugin_browser::use_setup_available();
     view! {
-        <section id="labs" class="panel p-6 rounded-xl space-y-4">
+        <section id="labs" tabindex="-1" class="panel p-6 rounded-xl space-y-4">
             <h2 class="text-2xl font-bold text-[color:var(--brand-fg)]">{t!(i18n, labs_title)}</h2>
             <p>{t!(i18n, labs_intro)}</p>
+            {crate::workspace::market_beta().map(|beta|view! {
+                <Show when=move || beta.0 || i18n.get_locale() == Locale::en>
+                    <form action="/market-beta/preferences" method="post" class="market-beta-setting" data-testid="market-beta-setting">
+                        <input type="hidden" name="section" value=if beta.0 {"classic"} else {"topcoat"} />
+                        <div class="market-beta-header">
+                            <h3 id="market-beta-title">"Topcoat beta"</h3>
+                            <button type="submit" class="market-beta-switch" role="switch"
+                                aria-checked=if beta.0 {"true"} else {"false"}
+                                aria-labelledby="market-beta-title" aria-describedby="market-beta-action market-beta-help">
+                                <span class="market-beta-track" aria-hidden="true"></span>
+                                <span id="market-beta-action">{move || if beta.0 {
+                                    t_string!(i18n, labs_topcoat_return).to_string()
+                                } else {
+                                    "Try Topcoat".to_string()
+                                }}</span>
+                            </button>
+                        </div>
+                        <Show when=move || i18n.get_locale() == Locale::en>
+                            <p>{MARKET_BETA_SUMMARY}</p>
+                            <div class="market-beta-gaps">
+                                <h4>"What still opens in classic"</h4>
+                                <ul>{MARKET_BETA_GAPS.into_iter().map(|gap|view!{<li>{gap}</li>}).collect_view()}</ul>
+                            </div>
+                            <p id="market-beta-help">{MARKET_BETA_EXIT}</p>
+                        </Show>
+                    </form>
+                </Show>
+            })}
             <div class="space-y-3" data-testid="dalamud-labs-setting">
                 <Toggle checked=dalamud set_checked=set_dalamud
                     checked_label=t_string!(i18n, labs_dalamud)
@@ -419,6 +448,11 @@ pub fn Settings() -> impl IntoView {
                         context=t_string!(i18n, settings_tool_context).to_string()
                     />
                 }}
+                {crate::workspace::market_beta().map(|beta|view! {
+                    <Show when=move || beta.0 || i18n.get_locale() == Locale::en>
+                        <a class="market-beta-link" href="#labs">{t!(i18n, labs_title)}" · Topcoat beta ↓"</a>
+                    </Show>
+                })}
                 <LanguageSettings />
                 <HomeWorldPicker />
                 <CrafterSettings />

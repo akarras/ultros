@@ -20,9 +20,15 @@ pub struct MarketPulseDto {
     pub unit_volume_today: u64,
     pub unit_volume_yesterday: u64,
     /// Snapshot count of active marketboard listings on this world.
-    /// Filled from Postgres at request time — separate from the
-    /// time-series fields above which come from ClickHouse rollups.
+    /// Filled from the listing_alive snapshot, independently of the sales rollup.
     pub active_listings: u64,
+    /// Older clients expect numeric fields even on a partial outage. Mark
+    /// placeholders explicitly so current clients can distinguish a real zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sales_unavailable: bool,
+    /// The active listings snapshot is missing or stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listings_unavailable: bool,
 }
 
 impl MarketPulseDto {
@@ -87,6 +93,8 @@ mod tests {
             unit_volume_today: 0,
             unit_volume_yesterday: 0,
             active_listings: 100,
+            sales_unavailable: false,
+            listings_unavailable: false,
         };
 
         assert_eq!(dto.sales_delta_pct(), Some(20.0));

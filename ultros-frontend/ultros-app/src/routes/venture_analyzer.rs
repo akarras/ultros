@@ -40,7 +40,6 @@ use crate::{
 };
 use itertools::Itertools;
 use leptos::prelude::*;
-use leptos_i18n::I18nContext;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
@@ -64,7 +63,7 @@ struct VentureProfitData {
     listing_price: Option<i32>,
     price_fallback: bool,
     pricing_pending: bool,
-    profit: i32,
+    profit: i64,
     avg_price: i32,
     daily_sales: f32,
     sales_available: bool,
@@ -124,7 +123,7 @@ const FILTER_OUTLIERS: &str = "filter-outliers";
 
 /// The page's built-in views, offered above the reader's own saved ones.
 ///
-/// Queries only: the labels live in [`venture_analyzer_presets`] because `t_string!`
+/// Queries only: the labels live in [`venture_analyzer_presets`] because `td_string!`
 /// needs a literal key. Every key used here is pinned by a test below.
 const PRESET_QUERIES: [&str; 3] = [
     "?filter-outliers=true&sort=profit",
@@ -132,11 +131,11 @@ const PRESET_QUERIES: [&str; 3] = [
     "?filter-outliers=true&profit=50000&sort=profit",
 ];
 
-fn venture_analyzer_presets(i18n: I18nContext<Locale, I18nKeys>) -> Vec<GridPresetView> {
+pub(crate) fn venture_analyzer_presets(locale: Locale) -> Vec<GridPresetView> {
     [
-        t_string!(i18n, venture_analyzer_preset_best_profit).to_string(),
-        t_string!(i18n, venture_analyzer_preset_fast_movers).to_string(),
-        t_string!(i18n, venture_analyzer_preset_high_value).to_string(),
+        td_string!(locale, venture_analyzer_preset_best_profit).to_string(),
+        td_string!(locale, venture_analyzer_preset_fast_movers).to_string(),
+        td_string!(locale, venture_analyzer_preset_high_value).to_string(),
     ]
     .into_iter()
     .zip(PRESET_QUERIES)
@@ -166,7 +165,7 @@ fn compare_ventures(mode: SortMode, a: &VentureProfitData, b: &VentureProfitData
 
 /// A listing fallback is displayable while history loads, but it cannot decide
 /// eligibility for a filter on the selected sale-based calculation.
-fn financial_value(value: i32, pending: bool) -> GridValue {
+fn financial_value(value: i64, pending: bool) -> GridValue {
     if pending {
         GridValue::Pending
     } else {
@@ -196,7 +195,7 @@ fn venture_metrics() -> Vec<GridMetric<(usize, Arc<VentureProfitData>)>> {
         GridMetric::number(
             "unit-price",
             |(_, row): &(usize, Arc<VentureProfitData>)| {
-                financial_value(row.market_price, row.pricing_pending)
+                financial_value(i64::from(row.market_price), row.pricing_pending)
             },
         ),
         GridMetric::number("avg-price", |(_, row): &(usize, Arc<VentureProfitData>)| {
@@ -381,8 +380,7 @@ fn VentureAnalyzerTable(
 
             // Ventures cost venture coins (not gil), so "profit" here is gross revenue.
             // If we ever convert ventures to a gil-equivalent cost, subtract it here.
-            let revenue = market_price * quantity;
-            let profit = revenue;
+            let profit = i64::from(market_price) * i64::from(quantity);
 
             results.push(VentureProfitData {
                 task_id: task_id.0,
@@ -407,6 +405,15 @@ fn VentureAnalyzerTable(
         let mode = sort_mode().unwrap_or_else(SortMode::fallback);
         let dir = sort_dir().unwrap_or_else(|| mode.default_dir());
         results.sort_by(|a, b| {
+            // No sample is displayed as a dash, never as the lowest measured sale.
+            if matches!(mode, SortMode::AvgPrice | SortMode::DailySales) {
+                let missing =
+                    |row: &VentureProfitData| !row.sales_available || row.total_sales == 0;
+                let group = missing(a).cmp(&missing(b));
+                if !group.is_eq() {
+                    return group;
+                }
+            }
             let order = compare_ventures(mode, a, b);
             let order = if dir == SortDir::Asc {
                 order
@@ -462,7 +469,7 @@ fn VentureAnalyzerTable(
         }),
     );
 
-    let presets = Signal::derive(move || venture_analyzer_presets(i18n));
+    let presets = Signal::derive(move || venture_analyzer_presets(i18n.get_locale()));
 
     let calculation = Calculation::provide(
         filters,
@@ -597,7 +604,7 @@ fn VentureAnalyzerTable(
                                     <ItemActions item_id item_name=item />
                                     </div>}.into_any(),
     "profit" => view! {<div  class="text-right w-full min-w-0">
-                                        <Gil amount=data.profit />
+                                        <GilTotal amount=data.profit />
                                     </div>}.into_any(),
     "unit-price" => view! {<div  class="text-right w-full min-w-0">
                                         <Gil amount=data.market_price />
@@ -829,7 +836,7 @@ mod test {
             listing_price: Some(profit),
             price_fallback: false,
             pricing_pending: false,
-            profit,
+            profit: i64::from(profit),
             avg_price: profit,
             daily_sales,
             sales_available: true,

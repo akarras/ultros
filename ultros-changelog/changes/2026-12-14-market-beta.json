@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Try the market beta",
+  "blurb": "Turn on the market beta in Settings under Labs for lighter item pages and analyzers. In Compare worlds, enter how many units you need to find the cheapest single stack that covers your purchase.",
+  "link": "/settings#labs",
+  "labs": true
+}

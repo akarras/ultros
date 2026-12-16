@@ -7,6 +7,9 @@ use axum::{
 use hyper::header::USER_AGENT;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 
+mod documents;
+pub(crate) use documents::DocumentSample;
+
 pub(crate) async fn track_metrics(req: Request, next: Next) -> impl IntoResponse {
     let start = Instant::now();
     let path = if let Some(matched_path) = req.extensions().get::<MatchedPath>() {
@@ -22,14 +25,22 @@ pub(crate) async fn track_metrics(req: Request, next: Next) -> impl IntoResponse
         .and_then(|value| value.to_str().ok())
         .map(user_agent_family)
         .unwrap_or("missing");
-    let response = next.run(req).await;
+    let mut response = next.run(req).await;
 
     let latency = start.elapsed().as_secs_f64();
     let status = response.status().as_u16().to_string();
 
     record_request(method.as_str(), &path, &status, user_agent, latency);
 
-    response
+    // This layer is outside the SSR drain and inside response compression.
+    // No wrapper on assets, APIs or when the rollout is disabled.
+    if response.status().is_success()
+        && let Some(sample) = response.extensions_mut().remove::<DocumentSample>()
+    {
+        response.map(|body| sample.observe(body, start))
+    } else {
+        response
+    }
 }
 
 fn record_request(method: &str, path: &str, status: &str, agent: &'static str, latency: f64) {
@@ -110,6 +121,11 @@ pub(crate) fn setup_metrics_recorder() -> PrometheusHandle {
     PrometheusBuilder::new()
         .set_buckets_for_metric(
             Matcher::Full("ultros_http_requests_duration_seconds".to_string()),
+            EXPONENTIAL_SECONDS,
+        )
+        .unwrap()
+        .set_buckets_for_metric(
+            Matcher::Prefix("ultros_document_".to_string()),
             EXPONENTIAL_SECONDS,
         )
         .unwrap()

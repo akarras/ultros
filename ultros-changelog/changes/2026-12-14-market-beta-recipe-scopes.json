@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare a craft with prices beyond your world",
+  "blurb": "Choose a data center or region as a sale reference, compare it with your home price and see which worlds have the cheapest ingredients.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

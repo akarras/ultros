@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Search your full gil ledger",
+  "blurb": "Find older sales by item, character or retainer, and jump from a spending category to its transactions. Compare balances over time and inspect daily gains and losses with the arrow keys.",
+  "link": "/profile/gil",
+  "labs": true
+}

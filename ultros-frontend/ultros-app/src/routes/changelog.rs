@@ -116,7 +116,7 @@ pub fn Changelog() -> impl IntoView {
                                                                                         attr:class="text-sm text-brand-300 hover:text-[color:var(--brand-fg)] inline-flex items-center gap-1.5 self-start"
                                                                                     >
                                                                                         {t!(i18n, changelog_try_it)}
-                                                                                        <Icon icon=i::FaArrowRightSolid width="0.8em" height="0.8em" />
+                                                                                        <Icon aria_hidden=true icon=i::FaArrowRightSolid width="0.8em" height="0.8em" />
                                                                                     </AppLink>
                                                                                 })}
                                                                             </li>

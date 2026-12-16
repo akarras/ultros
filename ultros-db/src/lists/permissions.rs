@@ -4,7 +4,8 @@
 use super::ListError;
 use crate::{
     UltrosDb,
-    entity::{list, list_item},
+    entity::{list, list_doc, list_item},
+    list_doc::StoredDoc,
 };
 use anyhow::Result;
 use sea_orm::{
@@ -50,6 +51,23 @@ struct AuthorizedRow {
     permission: i32,
 }
 
+/// One directory entry. A direct share can be removed independently of
+/// membership in groups or roles granting access to the same list.
+#[derive(FromQueryResult)]
+pub struct DirectoryEntry {
+    #[sea_orm(nested)]
+    pub list: list::Model,
+    pub owner_name: Option<String>,
+    permission: i32,
+    pub direct: bool,
+}
+
+impl DirectoryEntry {
+    pub fn permission(&self) -> ListPermission {
+        ListPermission::from(self.permission as i16)
+    }
+}
+
 pub struct AuthorizedList {
     pub list: list::Model,
     pub owner_name: String,
@@ -58,6 +76,72 @@ pub struct AuthorizedList {
 }
 
 impl UltrosDb {
+    /// A saved project purchase needs the projected quantity and the
+    /// document version that produced it. Read both in one statement
+    /// without loading every other item or the document's history.
+    pub async fn project_purchase_row(
+        &self,
+        user: i64,
+        list_id: i32,
+        row_id: i32,
+    ) -> Result<(list_item::Model, Vec<u8>)> {
+        #[derive(FromQueryResult)]
+        struct Purchase {
+            #[sea_orm(nested)]
+            item: list_item::Model,
+            version: Vec<u8>,
+            permission: i32,
+        }
+        let statement = Statement::from_sql_and_values(
+            self.db.get_database_backend(),
+            format!(
+                r#"SELECT i.*, d.version, ({EFFECTIVE_PERMISSION}) AS permission
+                   FROM list_item i JOIN "list" l ON l.id=i.list_id
+                   JOIN list_doc d ON d.list_id=l.id
+                   WHERE i.list_id=$2 AND i.id=$3"#
+            ),
+            [user.into(), list_id.into(), row_id.into()],
+        );
+        let row = Purchase::find_by_statement(statement)
+            .one(&self.db)
+            .await?
+            .ok_or(ListError::BadRequest("Shopping row changed"))?;
+        if ListPermission::from(row.permission as i16) < ListPermission::Write {
+            return Err(ListError::Forbidden("Project write access required").into());
+        }
+        Ok((row.item, row.version))
+    }
+
+    /// Fetch only the causal versions needed to check this browser's cached
+    /// copies. Apply the same effective grant in the query that reads them,
+    /// and never fetch document bytes or a list the user can no longer see.
+    pub async fn authorized_list_versions(
+        &self,
+        ids: Vec<i32>,
+        user: i64,
+    ) -> Result<HashMap<i32, Vec<u8>>> {
+        #[derive(FromQueryResult)]
+        struct Version {
+            list_id: i32,
+            version: Vec<u8>,
+        }
+        let statement = Statement::from_sql_and_values(
+            self.db.get_database_backend(),
+            format!(
+                r#"SELECT d.list_id,d.version
+                   FROM list_doc d JOIN "list" l ON l.id=d.list_id
+                   WHERE d.list_id=ANY($2::integer[]) AND ({EFFECTIVE_PERMISSION}) >= 1"#
+            ),
+            [user.into(), ids.into()],
+        );
+        Ok(Version::find_by_statement(statement)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(|row| (row.list_id, row.version))
+            .collect())
+    }
+
     pub async fn get_permissions(
         &self,
         ids: &[i32],
@@ -89,21 +173,50 @@ impl UltrosDb {
         Ok(result)
     }
 
-    /// Preserve the existing candidate visibility while batching its grants.
+    /// Discover candidates and evaluate their grants in a single snapshot.
+    /// Group ownership alone has never made lists appear in the directory.
+    /// It still contributes to effective access for an otherwise visible list.
+    pub async fn list_directory(&self, user: i64) -> Result<Vec<DirectoryEntry>> {
+        let statement = Statement::from_sql_and_values(
+            self.db.get_database_backend(),
+            format!(
+                r#"SELECT l.*, u.username AS owner_name, ({EFFECTIVE_PERMISSION}) AS permission,
+                       EXISTS(SELECT 1 FROM list_shared_user s
+                              WHERE s.list_id=l.id AND s.user_id=$1 AND s.permission IN (1,2)) AS direct
+                   FROM (
+                       SELECT id FROM "list" WHERE owner=$1
+                       UNION SELECT list_id FROM list_shared_user WHERE user_id=$1
+                       UNION SELECT s.list_id FROM list_shared_group s
+                           JOIN user_group_member m ON s.group_id=m.group_id WHERE m.user_id=$1
+                       UNION SELECT s.list_id FROM list_shared_role s
+                           JOIN group_role_member m ON s.role_id=m.role_id WHERE m.user_id=$1
+                   ) visible
+                   JOIN "list" l ON l.id=visible.id
+                   LEFT JOIN discord_user u ON u.id=l.owner
+                   ORDER BY l.id"#
+            ),
+            [user.into()],
+        );
+        let mut rows = DirectoryEntry::find_by_statement(statement)
+            .all(&self.db)
+            .await?;
+        rows.retain(|entry| entry.permission() >= ListPermission::Read);
+        Ok(rows)
+    }
+
     pub async fn get_lists_with_permissions(
         &self,
         user: i64,
     ) -> Result<Vec<(list::Model, Option<String>, ListPermission)>> {
-        let lists = self.get_lists_for_user(user).await?;
-        let ids = lists.iter().map(|(list, _)| list.id).collect::<Vec<_>>();
-        let mut permissions = self.get_permissions(&ids, user).await?;
-        lists
+        Ok(self
+            .list_directory(user)
+            .await?
             .into_iter()
-            .map(|(list, name)| {
-                let permission = permissions.remove(&list.id).ok_or(ListError::NotFound)?;
-                Ok((list, name, permission))
+            .map(|entry| {
+                let grant = entry.permission();
+                (entry.list, entry.owner_name, grant)
             })
-            .collect()
+            .collect())
     }
 
     pub async fn get_permission(&self, id: i32, user: i64) -> Result<ListPermission> {
@@ -116,6 +229,27 @@ impl UltrosDb {
     /// Read the authorization, metadata and items in one request-local snapshot.
     /// The caller supplies only an authenticated user ID, never a permission proof.
     pub async fn get_authorized_list(&self, id: i32, user: i64) -> Result<AuthorizedList> {
+        self.read_authorized_list(id, user, false)
+            .await
+            .map(|(list, _)| list)
+    }
+
+    /// Capture a project's sources and its projected shopping rows in the
+    /// same read-only snapshot. Ordinary API reads skip the document entirely.
+    pub async fn get_authorized_list_for_editor(
+        &self,
+        id: i32,
+        user: i64,
+    ) -> Result<(AuthorizedList, Option<StoredDoc>)> {
+        self.read_authorized_list(id, user, true).await
+    }
+
+    async fn read_authorized_list(
+        &self,
+        id: i32,
+        user: i64,
+        include_document: bool,
+    ) -> Result<(AuthorizedList, Option<StoredDoc>)> {
         let tx = self
             .db
             .begin_with_config(
@@ -142,13 +276,27 @@ impl UltrosDb {
             .filter(list_item::Column::ListId.eq(id))
             .all(&tx)
             .await?;
+        let doc = if include_document {
+            list_doc::Entity::find_by_id(id)
+                .one(&tx)
+                .await?
+                .map(|row| StoredDoc {
+                    snapshot: row.snapshot,
+                    version: row.version,
+                })
+        } else {
+            None
+        };
         tx.commit().await?;
-        Ok(AuthorizedList {
-            owner_name: row.owner_name.unwrap_or_else(|| row.list.owner.to_string()),
-            list: row.list,
-            permission,
-            items,
-        })
+        Ok((
+            AuthorizedList {
+                owner_name: row.owner_name.unwrap_or_else(|| row.list.owner.to_string()),
+                list: row.list,
+                permission,
+                items,
+            },
+            doc,
+        ))
     }
 }
 
@@ -253,6 +401,19 @@ mod tests {
         .insert(&db.db)
         .await
         .unwrap();
+        // A replay must match the row *and* the list, and only a writer
+        // can obtain its projected quantity and causal version together.
+        let stored = db.list_doc_snapshot(list.id, owner).await.unwrap();
+        assert!(
+            db.project_purchase_row(owner, i32::MAX, item.id)
+                .await
+                .is_err()
+        );
+        assert!(
+            db.project_purchase_row(owner, list.id, i32::MAX)
+                .await
+                .is_err()
+        );
         for (user, expected) in [
             (owner, ListPermission::Owner),
             (direct, ListPermission::Read),
@@ -266,6 +427,26 @@ mod tests {
                 db.get_permissions(&[list.id], user).await.unwrap()[&list.id],
                 expected
             );
+            let entries = db.list_directory(user).await.unwrap();
+            if user == outsider || user == group_owner {
+                assert!(entries.is_empty());
+            } else {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].list.id, list.id);
+                assert_eq!(entries[0].permission(), expected);
+                assert_eq!(entries[0].direct, user == direct);
+            }
+            let purchase = db.project_purchase_row(user, list.id, item.id).await;
+            if expected >= ListPermission::Write {
+                let (row, version) = purchase.unwrap();
+                assert_eq!(row, item);
+                assert_eq!(version, stored.version);
+            } else {
+                assert!(matches!(
+                    purchase.unwrap_err().downcast_ref::<ListError>(),
+                    Some(ListError::Forbidden(_))
+                ));
+            }
             let result = db.get_authorized_list(list.id, user).await;
             if expected >= ListPermission::Read {
                 let result = result.unwrap();
@@ -291,6 +472,11 @@ mod tests {
         assert_eq!(
             db.get_permission(list.id, group_owner).await.unwrap(),
             ListPermission::None
+        );
+        assert!(
+            db.project_purchase_row(member, list.id, item.id)
+                .await
+                .is_err()
         );
         // Invalid stored grants cannot mask a valid role grant, and a fresh
         // authorization observes revocation without a process-global cache.
@@ -319,6 +505,7 @@ mod tests {
             ListPermission::None
         );
         assert!(db.get_authorized_list(list.id, role_member).await.is_err());
+        assert!(db.list_directory(role_member).await.unwrap().is_empty());
         db.db
             .execute_raw(Statement::from_sql_and_values(
                 db.db.get_database_backend(),
@@ -370,11 +557,12 @@ mod tests {
         });
         let lists = db.get_lists_with_permissions(owner).await.unwrap();
         assert_eq!(lists.len(), 1001);
+        assert!(lists.windows(2).all(|pair| pair[0].0.id < pair[1].0.id));
         assert!(lists.iter().all(|(_, _, p)| *p == ListPermission::Owner));
         assert_eq!(
             selects.swap(0, Ordering::SeqCst),
-            7,
-            "four candidate reads and three 500-ID batches"
+            1,
+            "directory and effective permissions share one statement"
         );
         let detail = db.get_authorized_list(list.id, owner).await.unwrap();
         assert_eq!(detail.items, vec![item]);
@@ -382,6 +570,17 @@ mod tests {
             selects.swap(0, Ordering::SeqCst),
             2,
             "one authorized header and one item read"
+        );
+        let (row, version) = db
+            .project_purchase_row(owner, list.id, detail.items[0].id)
+            .await
+            .unwrap();
+        assert_eq!(row, detail.items[0]);
+        assert_eq!(version, stored.version);
+        assert_eq!(
+            selects.swap(0, Ordering::SeqCst),
+            1,
+            "project replay reads authorization, a single row and its version together"
         );
         assert!(db.get_permissions(&[], owner).await.unwrap().is_empty());
         assert_eq!(selects.load(Ordering::SeqCst), 0);

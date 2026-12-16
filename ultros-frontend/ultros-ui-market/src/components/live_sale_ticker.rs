@@ -129,7 +129,12 @@ pub fn LiveSaleTicker(
             #[allow(clippy::collapsible_if)]
             if let Some(world) = scope_name {
                 #[allow(clippy::collapsible_if)]
-                if let Ok(recent_sales) = crate::api::get_recent_sales_for_world(&world).await {
+                if let Ok(recent_sales) =
+                    crate::api::fetch_api::<ultros_api_types::recent_sales::RecentSales>(&format!(
+                        "/api/v1/recentSales/{world}?format=ticker"
+                    ))
+                    .await
+                {
                     let mut first_sales = recent_sales
                         .sales
                         .into_iter()

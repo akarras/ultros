@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Compare extreme recipe returns consistently",
+  "blurb": "Recipes with unusually cheap ingredients now use the same 100,000% return limit in both recipe analyzers, including when you filter, rank or export them. The gil profit stays visible.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

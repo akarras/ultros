@@ -70,9 +70,14 @@ function validateRecord(record) {
   return record;
 }
 
-function checkRevision(record, expectedRevision) {
+function checkRevision(record, expectedRevision, deviceOnly) {
   if (!record) fail("missing", "The device list no longer exists.");
   validateRecord(record);
+  // Starting an online continuation sets the binding without incrementing
+  // the document revision. A standalone editor in an older tab must stop.
+  if (deviceOnly && record.online) {
+    fail('conflict', 'This list has been connected to an account. Reopen it in the full editor.');
+  }
   if (record.revision !== expectedRevision) {
     fail("conflict", "Another window changed this list. Merge it before saving again.");
   }
@@ -165,7 +170,7 @@ export async function openGuestListStore() {
       });
     },
 
-    async save(id, expectedRevision, document) {
+    async save(id, expectedRevision, document, deviceOnly = false) {
       validateDocument(document);
       // Snapshot the input before the first asynchronous boundary.
       const snapshot = document.snapshot.slice();
@@ -173,7 +178,7 @@ export async function openGuestListStore() {
       return transaction(db, "readwrite", (store, done, guard) => {
         store.get(id).onsuccess = guard((event) => {
           const previous = event.target.result;
-          checkRevision(previous, expectedRevision);
+          checkRevision(previous, expectedRevision, deviceOnly);
           const record = { ...previous, id, revision: previous.revision + 1, name, snapshot };
           store.put(record);
           done(record);
@@ -181,21 +186,24 @@ export async function openGuestListStore() {
       });
     },
 
-    async remove(id, expectedRevision) {
+    async remove(id, expectedRevision, deviceOnly = false) {
       return transaction(db, "readwrite", (store, done, guard) => {
         store.get(id).onsuccess = guard((event) => {
-          checkRevision(event.target.result, expectedRevision);
+          checkRevision(event.target.result, expectedRevision, deviceOnly);
           store.delete(id);
           done();
         });
       });
     },
 
-    async connect(id, owner, scope) {
+    async connect(id, owner, scope, expectedRevision) {
       if (!/^\d+$/.test(owner) || !scope) fail('invalid', 'Invalid online destination.');
       return transaction(db, 'readwrite', (store, done, guard) => {
         store.get(id).onsuccess = guard(event => {
           const record = validateRecord(event.target.result);
+          // The standalone editor cannot merge changes made since consent.
+          // Refuse the binding and send no bytes if another tab committed.
+          if (expectedRevision !== undefined) checkRevision(record, expectedRevision, true);
           if (record.online && record.online.owner !== owner) {
             fail('account', 'Sign in to the account connected to this list.');
           }
@@ -289,9 +297,9 @@ function announce(id) {
 export async function guestListRecords() { return JSON.stringify(await (await db()).list()); }
 export async function guestLoad(id) { return (await db()).load(id); }
 export async function guestCreate(name, snapshot) { const r = await (await db()).create({name, snapshot}); announce(r.id); return r; }
-export async function guestSave(id, revision, name, snapshot) { const r = await (await db()).save(id, revision, {name, snapshot}); announce(id); return r; }
-export async function guestRemove(id, revision) { await (await db()).remove(id, revision); announce(id); }
-export async function guestConnect(id, owner, scope) { const r = await (await db()).connect(id, owner, JSON.parse(scope)); announce(id); return r; }
+export async function guestSave(id, revision, name, snapshot, deviceOnly = false) { const r = await (await db()).save(id, revision, {name, snapshot}, deviceOnly); announce(id); return r; }
+export async function guestRemove(id, revision, deviceOnly = false) { await (await db()).remove(id, revision, deviceOnly); announce(id); }
+export async function guestConnect(id, owner, scope, expectedRevision) { const r = await (await db()).connect(id, owner, JSON.parse(scope), expectedRevision); announce(id); return r; }
 export async function guestAcknowledge(id, owner, listId, revision) { const r = await (await db()).acknowledge(id, owner, listId, revision); announce(id); return r; }
 export async function guestContinueLegacy(id, owner, listId) { const r = await (await db()).continueLegacy(id, owner, listId); announce(id); return r; }
 export async function guestEncode(name, snapshot) { return encodeGuestListBackup({name, snapshot}); }

@@ -26,7 +26,7 @@ pub fn About() -> impl IntoView {
                         target="_blank"
                         rel="noopener noreferrer"
                     >
-                        <Icon icon=i::BsDiscord width="1.2em" height="1.2em" />
+                        <Icon aria_hidden=true icon=i::BsDiscord width="1.2em" height="1.2em" />
                         {t!(i18n, join_discord)}
                     </a>
                     <a
@@ -35,7 +35,7 @@ pub fn About() -> impl IntoView {
                         target="_blank"
                         rel="noopener noreferrer"
                     >
-                        <Icon icon=i::IoLogoGithub width="1.2em" height="1.2em" />
+                        <Icon aria_hidden=true icon=i::IoLogoGithub width="1.2em" height="1.2em" />
                         {t!(i18n, view_on_github)}
                     </a>
                 </div>

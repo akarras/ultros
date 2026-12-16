@@ -86,7 +86,7 @@ pub(crate) fn materials_total(
 /// Patterns are checked most-specific-first so accessory keywords don't
 /// swallow matching armour names (e.g. "Temple Chain of Striking" is a
 /// helmet despite the "chain" keyword).
-pub(crate) fn slot_label_from_name(name: &str) -> Option<&'static str> {
+pub fn slot_label_from_name(name: &str) -> Option<&'static str> {
     let lower = name.to_lowercase();
 
     // Two-handed weapons / off-hands first — "shield" is unambiguous.
@@ -279,10 +279,27 @@ where
     groups.into_iter().next()
 }
 
+/// Use the same grouping for the sitemap and server-rendered gear browser.
+pub fn marketable_job_sets(data: &xiv_gen::Data, job: &str) -> Option<(String, Vec<JobSetGroup>)> {
+    use crate::routes::item_explorer::{collect_job_items_sorted, resolve_jobset_param};
+    let abbr = resolve_jobset_param(data, job)?;
+    let projections = collect_job_items_sorted(data, &abbr, true)
+        .into_iter()
+        .filter(|(_, item)| item.level_item > 0)
+        .map(|(id, item)| GroupableItem {
+            id: *id,
+            name: item.name.clone(),
+            ilvl: item.level_item,
+            level_equip: item.level_equip,
+        })
+        .collect();
+    Some((abbr, group_into_sets(projections).0))
+}
+
 /// Every `/items/jobset/{ACRONYM}/set/{ilvl}` path that resolves to a non-empty
 /// marketable gear set, sorted deterministically for sitemap generation.
 pub fn job_set_sitemap_paths(data: &xiv_gen::Data) -> Vec<String> {
-    use crate::routes::item_explorer::{canonical_job_acronym, collect_job_items_sorted};
+    use crate::routes::item_explorer::canonical_job_acronym;
     let mut acronyms: Vec<&'static str> = data
         .class_jobs
         .keys()
@@ -293,17 +310,9 @@ pub fn job_set_sitemap_paths(data: &xiv_gen::Data) -> Vec<String> {
 
     let mut paths = Vec::new();
     for abbr in acronyms {
-        let projections: Vec<GroupableItem> = collect_job_items_sorted(data, abbr, true)
-            .into_iter()
-            .filter(|(_, item)| item.level_item > 0)
-            .map(|(id, item)| GroupableItem {
-                id: *id,
-                name: item.name.clone(),
-                ilvl: item.level_item,
-                level_equip: item.level_equip,
-            })
-            .collect();
-        let (groups, _) = group_into_sets(projections);
+        let Some((_, groups)) = marketable_job_sets(data, abbr) else {
+            continue;
+        };
         let mut ilvls: Vec<i32> = groups.into_iter().map(|g| g.ilvl).collect();
         ilvls.sort_unstable();
         ilvls.dedup();
@@ -315,11 +324,9 @@ pub fn job_set_sitemap_paths(data: &xiv_gen::Data) -> Vec<String> {
 }
 
 /// Aggregated crafting material entry across every craftable item in
-/// the set. `amount` is the sum of `recipe.amount_ingredient` across
-/// every recipe whose `item_result` lands in the set, so the user sees
-/// "the total stack I need to buy/farm to make every piece."
+/// the set. Each piece contributes its selected recipe once per craft.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MaterialEntry {
+pub struct MaterialEntry {
     pub id: ItemId,
     pub name: String,
     pub amount: i32,
@@ -329,23 +336,37 @@ pub(crate) struct MaterialEntry {
     pub is_shard: bool,
 }
 
-/// Sum ingredients across every recipe in `recipes` whose output
-/// item_result is one of the items in `set`. Returns entries sorted
+/// Sum ingredients for the same recipe per wearable piece as Add Project.
+/// Several jobs can make the same item. Adding every alternative would
+/// overstate the bill of materials. Returns entries sorted
 /// non-shards first, then by descending total amount so the busiest
 /// material rises to the top.
-pub(crate) fn aggregate_materials(
+pub fn aggregate_materials(
     set: &JobSetGroup,
     recipes: &xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
     items: &xiv_gen::IdMap<ItemId, xiv_gen::Item>,
 ) -> Vec<MaterialEntry> {
-    let set_ids: HashSet<i32> = set.items.iter().map(|i| i.id.0).collect();
+    let targets = aggregate_set_targets(set, recipes);
+    materials_for_targets(&targets, recipes, items)
+}
+
+pub fn materials_for_targets(
+    targets: &[(i32, i32)],
+    recipes: &xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
+    items: &xiv_gen::IdMap<ItemId, xiv_gen::Item>,
+) -> Vec<MaterialEntry> {
     let mut totals: BTreeMap<i32, i32> = BTreeMap::new();
-    for recipe in recipes.values() {
-        if !set_ids.contains(&recipe.item_result) {
+    for &(rid, quantity) in targets {
+        let Some(recipe) = recipes.get(&xiv_gen::RecipeId(rid)) else {
+            continue;
+        };
+        if quantity <= 0 {
             continue;
         }
+        let yield_amount = recipe.amount_result.max(1);
+        let runs = (quantity - 1) / yield_amount + 1;
         for (id, amount) in IngredientsIter::new(recipe) {
-            *totals.entry(id.0).or_insert(0) += amount;
+            *totals.entry(id.0).or_insert(0) += amount * runs;
         }
     }
     let mut entries: Vec<MaterialEntry> = totals
@@ -369,13 +390,14 @@ pub(crate) fn aggregate_materials(
     entries
 }
 
-pub(crate) fn aggregate_set_targets(
+pub fn aggregate_set_targets(
     set: &JobSetGroup,
     recipes: &xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
 ) -> Vec<(i32, i32)> {
+    let selected: HashSet<_> = set.items.iter().map(|p| p.id.0).collect();
     let mut by_item: BTreeMap<i32, i32> = BTreeMap::new();
     for recipe in recipes.values() {
-        if recipe.item_result <= 0 {
+        if recipe.item_result <= 0 || !selected.contains(&recipe.item_result) {
             continue;
         }
         by_item
@@ -1262,6 +1284,8 @@ mod tests {
             (RecipeId(10), make_recipe(10, 1, &[(100, 2), (59, 3)])),
             (RecipeId(11), make_recipe(11, 2, &[(100, 1), (59, 5)])),
             (RecipeId(12), make_recipe(12, 99, &[(100, 1000)])),
+            // A second recipe for the same piece must not double-charge it.
+            (RecipeId(13), make_recipe(13, 1, &[(100, 999)])),
         ]
         .into_iter()
         .collect();

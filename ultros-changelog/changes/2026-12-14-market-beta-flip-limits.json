@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Filter out extreme returns in Flip Finder",
+  "blurb": "Set a maximum ROI in the market beta to leave out implausibly high returns before Flip Finder ranks deals. Equal-profit trades now keep their order between pages.",
+  "link": "/flip-finder",
+  "labs": true
+}

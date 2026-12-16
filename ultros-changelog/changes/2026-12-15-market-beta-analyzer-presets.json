@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Pick a ready-made analyzer view",
+  "blurb": "Open Presets in the market analyzers for quick starting points like high-volume crafts, fast-moving ventures and cheaper leve turn-ins. Check the filters before you switch.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

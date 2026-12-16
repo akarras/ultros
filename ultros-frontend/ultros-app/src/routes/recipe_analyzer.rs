@@ -1,4 +1,6 @@
 mod breakdown;
+#[cfg(feature = "ssr")]
+pub mod market_report;
 
 use super::world_nav::use_analyzer_world;
 use crate::analyzer_kit::cells::{CellNote, CellValue, Enrich};
@@ -13,7 +15,7 @@ use crate::analyzer_kit::enrichment::{
 };
 use crate::analyzer_kit::filters::{register_filters, toggle_control};
 use crate::analyzer_kit::formula::{
-    FormulaMarks, PriceSignal, ProfitFormula, ProfitLine, RoiMath, Scope, SellScope, per_unit_cost,
+    FormulaMarks, PriceSignal, ProfitFormula, ProfitLine, Scope, SellScope, per_unit_cost,
     profit_line,
 };
 use crate::analyzer_kit::grid::{
@@ -34,12 +36,11 @@ use crate::analyzer_kit::strip::{FormulaStrip, StripSelect, StripTerm};
 use crate::analyzer_kit::window::{MarketWindow, MarketWindowControl};
 use crate::columnar_wire::columnar_resource;
 use crate::components::crafting_cost::{
-    CostBreakdown, CraftingCostOptions, EmptyOnHand, OnHand, ShardsMode, compute_cost,
-    vendor_price_map,
+    CostBreakdown, CraftingCostOptions, ShardsMode, compute_cost, vendor_price_map,
 };
 use crate::components::item_actions::ItemActions;
 use crate::components::meta::{MetaCanonical, MetaDescription, MetaTitle, canonical_tool_href};
-use crate::components::on_hand_input::{ActiveListBanner, LocalOnHand, OnHandMap, on_hand_ready};
+use crate::components::on_hand_input::{ActiveListBanner, OnHandMap, on_hand_ready};
 use crate::components::related_items::shard_item_ids;
 use crate::components::term_badge::TermRole;
 use crate::components::virtual_grid::ColumnFilter;
@@ -557,7 +558,7 @@ const FILTER_LAST_SOLD: &str = "last-sold";
 
 /// The page's built-in views, offered above the reader's own saved ones.
 ///
-/// Queries only: the labels live in [`recipe_analyzer_presets`] because `t_string!`
+/// Queries only: the labels live in [`recipe_analyzer_presets`] because `td_string!`
 /// needs a literal key. Every key used here is pinned by a test below.
 const PRESET_QUERIES: [&str; 3] = [
     "?min-sales=1&roi=30&sort=profit",
@@ -565,11 +566,11 @@ const PRESET_QUERIES: [&str; 3] = [
     "?min-sales=5&sort=velocity",
 ];
 
-fn recipe_analyzer_presets(i18n: I18nContext<Locale, I18nKeys>) -> Vec<GridPresetView> {
+pub(crate) fn recipe_analyzer_presets(locale: Locale) -> Vec<GridPresetView> {
     [
-        t_string!(i18n, recipe_analyzer_preset_realistic).to_string(),
-        t_string!(i18n, recipe_analyzer_preset_big_ticket).to_string(),
-        t_string!(i18n, recipe_analyzer_preset_volume).to_string(),
+        td_string!(locale, recipe_analyzer_preset_realistic).to_string(),
+        td_string!(locale, recipe_analyzer_preset_big_ticket).to_string(),
+        td_string!(locale, recipe_analyzer_preset_volume).to_string(),
     ]
     .into_iter()
     .zip(PRESET_QUERIES)
@@ -2622,6 +2623,16 @@ fn last_sold_within_secs(raw: Option<&str>) -> Option<u64> {
 /// selected formula. Unprofitable rows are dropped here (the formula's
 /// drop rule); thresholds and sorting happen in [`filter_and_sort`].
 fn price_rows(inp: &PriceInputs<'_>) -> (Vec<RecipeProfitData>, u32) {
+    price_rows_with(inp, Some)
+}
+
+// The server table needs the very same decisions as the interactive grid,
+// but retaining a full ingredient tree for every recipe would dominate its
+// memory use. Project each row as it is priced, before the next cost run.
+fn price_rows_with<T>(
+    inp: &PriceInputs<'_>,
+    mut project: impl FnMut(RecipeProfitData) -> Option<T>,
+) -> (Vec<T>, u32) {
     let mut results = Vec::new();
 
     // If no levels set, return empty (but we'll show a message)
@@ -2833,15 +2844,12 @@ fn price_rows(inp: &PriceInputs<'_>) -> (Vec<RecipeProfitData>, u32) {
         // user's stockpile. `runs_done` feeds the debug timing log.
         let cost_run = |view: &SignalView<'_>| -> CostBreakdown {
             runs_done.set(runs_done.get() + 1);
-            let active: Box<dyn OnHand> = match inp.on_hand {
-                Some(map) => Box::new(LocalOnHand::from_map(map.clone())),
-                None => Box::new(EmptyOnHand),
-            };
+            let active = ultros_crafting::cost::StockSnapshot::new(inp.on_hand);
             let opts = CraftingCostOptions {
                 require_hq: inp.require_hq,
                 max_subcraft_depth: if inp.use_subcrafts { 2 } else { 0 },
                 shards: inp.shards,
-                on_hand: active.as_ref(),
+                on_hand: &active,
                 vendor_prices: Some(vendor_price_map()),
             };
             compute_cost(recipe, view, inp.recipes_by_output, &opts, &is_shard)
@@ -3045,7 +3053,7 @@ fn price_rows(inp: &PriceInputs<'_>) -> (Vec<RecipeProfitData>, u32) {
         );
         let unpriced_lines = breakdown.unpriced_market_lines;
 
-        results.push(RecipeProfitData {
+        if let Some(result) = project(RecipeProfitData {
             listing_assessment,
             stats_failed: inp.stats_failed,
             recipe,
@@ -3090,7 +3098,9 @@ fn price_rows(inp: &PriceInputs<'_>) -> (Vec<RecipeProfitData>, u32) {
             rev_gil,
             cost_gil,
             revenue_world_id,
-        });
+        }) {
+            results.push(result);
+        }
     }
 
     (results, runs_done.get())
@@ -3678,13 +3688,11 @@ fn RecipeAnalyzerTable(
         // The page's `formula_page` answers fetch keys; THIS one prices
         // every row, and a scope seated only on the first is a column of
         // dashes that no unit test can see (Phase E2's median tell).
-        let mut f = seat_sell_scope(
+        seat_sell_scope(
             ProfitFormula::recipe_from_query(cost_basis(), revenue_metric(), buy_scope()),
             sell_scope,
         )
-        .effective(buy_stats_loaded, revenue_stats_loaded);
-        f.roi = RoiMath::ClampedF64;
-        f
+        .effective(buy_stats_loaded, revenue_stats_loaded)
     });
 
     // Header marks come from the *effective* formula above, never from the
@@ -4351,7 +4359,7 @@ fn RecipeAnalyzerTable(
     // Built outside `ControlBar`'s `actions` closure: that closure runs
     // in a render effect and `t_string!` is tracked, so resolving the
     // labels there would rebuild the whole slot on a language switch.
-    let presets = Signal::derive(move || recipe_analyzer_presets(i18n));
+    let presets = Signal::derive(move || recipe_analyzer_presets(i18n.get_locale()));
     // Resolve the reactive provider once, then borrow it during O(n log n)
     // domain comparisons rather than cloning the scope and Arc each time.
     let comparison_stats = Memo::new(move |_| sell_market.stats(Window::D30));

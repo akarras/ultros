@@ -1,4 +1,3 @@
-use futures::future::try_join_all;
 use itertools::Itertools;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
@@ -13,7 +12,7 @@ use ultros_api_types::{
         ResendResult, UnreadAlertEventCount, UpdateAlertRequest, UpdateEndpointRequest,
         VapidPublicKey,
     },
-    cheapest_listings::{CheapestListings, CheapestListingsColumnar, CheapestListingsMap},
+    cheapest_listings::{CheapestListings, CheapestListingsColumnar},
     floor_history::{FloorHistoryBatch, FloorHistoryRequest},
     gil::{GilConsentUpdate, GilDashboardResponse, GilOverview, GilTimeframe},
     item_stats::ItemStatsResponse,
@@ -613,84 +612,7 @@ pub struct UndercutReport {
 }
 
 pub async fn get_retainer_undercuts() -> AppResult<UndercutReport> {
-    // get our retainer data
-    let retainer_data = get_user_retainer_listings().await?;
-    let listed: Vec<(i32, i32)> = retainer_data
-        .retainers
-        .iter()
-        .flat_map(|(_, retainers)| retainers.iter())
-        .flat_map(|(_, listings)| listings.iter())
-        .map(|listing| (listing.world_id, listing.item_id))
-        .collect();
-    // build a unique list of worlds and item ids so we can fetch additional info about them
-    // optimized: use cheapest listings for each world & avoid looking up literally every retainer
-    let worlds: Vec<i32> = retainer_data
-        .retainers
-        .iter()
-        .flat_map(|(_, r)| r.iter().flat_map(|(_, l)| l.iter().map(|l| l.world_id)))
-        .unique()
-        .collect();
-    let listings = try_join_all(worlds.into_iter().map(|world| async move {
-        get_cheapest_listings(&world.to_string())
-            .await
-            // include the world id in the returned value
-            .map(|listings| (world, listings))
-    }))
-    .await?;
-    // flatten the listings down so it's more usable
-    let listings_map: HashMap<i32, CheapestListingsMap> =
-        listings
-            .into_iter()
-            .fold(HashMap::new(), |mut world_map, (world_id, item_data)| {
-                if world_map.insert(world_id, item_data.into()).is_some() {
-                    unreachable!("Should only be one world id from the set above.");
-                }
-                world_map
-            });
-    // Now remove every listing from the user retainer listings that is already the cheapest listing per world
-    let retainer_data = retainer_data
-        .retainers
-        .into_iter()
-        .map(|(c, retainers)| {
-            (
-                c,
-                retainers
-                    .into_iter()
-                    .map(|(r, listings)| {
-                        let new_listings = listings
-                            .iter()
-                            .filter_map(|listing| {
-                                // use the world/item_id as keys to lookup the rest of the listings that match this retainer
-                                listings_map
-                                    .get(&listing.world_id)
-                                    .and_then(|world_map| {
-                                        let summary =
-                                            world_map.find_matching_listings(listing.item_id);
-                                        if listing.hq {
-                                            summary.hq.map(|l| l.price)
-                                        } else {
-                                            summary.lowest_gil()
-                                        }
-                                    })
-                                    .and_then(|cheapest| {
-                                        (listing.price_per_unit > cheapest).then(|| UndercutData {
-                                            current: listing.clone(),
-                                            cheapest,
-                                        })
-                                    })
-                            })
-                            .collect();
-                        (r, new_listings)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect::<Vec<_>>();
-
-    Ok(UndercutReport {
-        undercuts: retainer_data,
-        listed,
-    })
+    fetch_api("/api/v2/user/retainer/undercuts").await
 }
 
 /// Searches retainers based on their name
@@ -714,6 +636,10 @@ pub async fn unclaim_retainer(owned_retainer_id: i32) -> AppResult<()> {
 /// Gets the characters for this user
 pub async fn get_characters() -> AppResult<Vec<FfxivCharacter>> {
     fetch_api("/api/v1/characters").await
+}
+
+pub async fn has_gil_history() -> AppResult<bool> {
+    fetch_api("/api/v1/user/gil/available").await
 }
 
 pub async fn get_gil_overview() -> AppResult<GilOverview> {

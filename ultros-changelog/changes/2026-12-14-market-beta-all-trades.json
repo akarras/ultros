@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Search every trade before ranking flips",
+  "blurb": "Switch from Quick picks to All trades to look beyond the top 200 candidates. Choose a buying world, compare recent sale prices and rank by gil per day.",
+  "link": "/flip-finder?scan=all",
+  "labs": true
+}

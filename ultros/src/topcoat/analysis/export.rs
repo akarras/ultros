@@ -1,0 +1,285 @@
+//! A fresh, single ranking for a browser download. Keep the visible-page
+//! export entirely local for users who want the exact earlier snapshot.
+use super::{ResultWindow, Row, Table, calculate, supports};
+use crate::{
+    topcoat::{Query, Rollout},
+    web::{WebState, agent::item_url},
+};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
+use std::borrow::Cow;
+use tokio::sync::Semaphore;
+
+// The result rows remain in memory until the download finishes. Put a bound
+// on simultaneous exports per replica without making page loads queue for one.
+static EXPORTS: Semaphore = Semaphore::const_new(2);
+const CHUNK: usize = 128;
+
+pub(crate) async fn download(
+    State(state): State<WebState>,
+    Path(tool): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    send(&state, &tool, &uri, &headers, None).await
+}
+
+pub(in crate::topcoat) async fn send(
+    state: &WebState,
+    tool: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    stock: Option<super::Stock>,
+) -> Response {
+    let response = export(state, tool, uri, headers, stock).await;
+    (
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::VARY, "Cookie"),
+        ],
+        response,
+    )
+        .into_response()
+}
+
+async fn export(
+    state: &WebState,
+    tool: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    stock: Option<super::Stock>,
+) -> Response {
+    if !Rollout::configured().selected(headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut q = Query::parse(uri);
+    let levels = super::recipes::preferences(tool, &mut q, headers);
+    if (q.get("on-hand") == "1") != stock.is_some()
+        || !supports(tool, &q)
+        || q.get("full") == "1"
+        || !matches!(q.get("lang"), "" | "en")
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Open an analyzer and reapply its filters.",
+        )
+            .into_response();
+    }
+    let Some(world) = state
+        .world_helper
+        .lookup_world_by_name(q.get("world"))
+        .and_then(|s| s.as_world())
+    else {
+        return (StatusCode::BAD_REQUEST, "Choose a world in the analyzer.").into_response();
+    };
+    if super::signals::travel_options(state, &world.name, tool, &q).is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "This world has no connected regions.",
+        )
+            .into_response();
+    }
+    let Ok(permit) = EXPORTS.try_acquire() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "5")],
+            "Exports are busy. Try again shortly.",
+        )
+            .into_response();
+    };
+    let Some(table) = calculate(
+        state,
+        &q,
+        tool,
+        &world.name,
+        ResultWindow::Export,
+        super::Pricing { levels, stock },
+    )
+    .await
+    .filter(|table| table.rows.len() == table.total) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "A complete ranking is unavailable. Try again shortly.",
+        )
+            .into_response();
+    };
+
+    let Table { columns, rows, .. } = table;
+    let world = world.name.clone();
+    let mut columns = Some(columns.into_iter().map(|column| column.label).collect());
+    let mut rows = rows.into_iter();
+    let chunks = std::iter::from_fn(move || {
+        let _keep_permit = &permit;
+        if rows.len() == 0 && columns.is_none() {
+            return None;
+        }
+        Some(chunk(columns.take(), rows.by_ref().take(CHUNK), &world))
+    });
+    // Only a registered analyzer key can pass supports(). The file name never
+    // contains a market name or a user-entered filter.
+    let filename = format!("attachment; filename=\"ultros-{tool}.csv\"");
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, &filename),
+        ],
+        Body::from_stream(futures::stream::iter(chunks)),
+    )
+        .into_response()
+}
+
+fn chunk(
+    columns: Option<Vec<&str>>,
+    rows: impl Iterator<Item = Row>,
+    world: &str,
+) -> Result<Vec<u8>, csv::Error> {
+    let mut buf = Vec::new();
+    if columns.is_some() {
+        buf.extend_from_slice(b"\xef\xbb\xbf");
+    }
+    let mut writer = csv::WriterBuilder::new()
+        .terminator(csv::Terminator::CRLF)
+        .from_writer(&mut buf);
+    if let Some(columns) = columns {
+        writer.write_record(
+            ["Item", "Context"]
+                .into_iter()
+                .chain(columns)
+                .chain(["Details", "Market URL"]),
+        )?;
+    }
+    for mut row in rows {
+        row.meta.push_str(&row.warning);
+        let name = row.item_label();
+        let (source, quality) = row.market_target(world);
+        let mut url = item_url(source, row.item);
+        url.push_str(quality);
+        let record = [text(&name), text(&row.meta)]
+            .into_iter()
+            .chain(row.values.iter().map(|cell| value(cell)))
+            .chain([text(&row.detail), Cow::Owned(url)]);
+        writer.write_record(record.map(|field| match field {
+            Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
+            Cow::Owned(s) => Cow::Owned(s.into_bytes()),
+        }))?;
+    }
+    writer.flush()?;
+    drop(writer);
+    Ok(buf)
+}
+
+// Quoting a field containing a formula does not stop a spreadsheet executing
+// it. Treat names and notes as text. Only ungroup genuine numeric values.
+fn text(input: &str) -> Cow<'_, str> {
+    let input = input.trim();
+    if input.starts_with(['=', '+', '-', '@']) {
+        Cow::Owned(format!("'{input}"))
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
+fn value(input: &str) -> Cow<'_, str> {
+    let input = input.trim();
+    if input == "—" {
+        return Cow::Borrowed("");
+    }
+    let n = input.strip_suffix('%').unwrap_or(input);
+    let n = n.strip_prefix(['+', '−', '-']).unwrap_or(n);
+    let (whole, fraction) = n.split_once('.').map_or((n, None), |(i, f)| (i, Some(f)));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut groups = whole.split(',');
+    let first = groups.next().unwrap_or_default();
+    if digits(first)
+        && (!whole.contains(',') || first.len() <= 3)
+        && groups.all(|s| s.len() == 3 && digits(s))
+        && fraction.is_none_or(digits)
+    {
+        Cow::Owned(
+            input
+                .trim_start_matches('+')
+                .replace(',', "")
+                .replace('−', "-"),
+        )
+    } else {
+        text(input)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spreadsheet_cells_distinguish_numbers_from_formulas() {
+        for (raw, expected) in [
+            ("−1,234.5", "-1234.5"),
+            ("+2.0%", "2.0%"),
+            ("—", ""),
+            ("@import", "'@import"),
+            (" -3+4", "'-3+4"),
+            ("\t=1+1", "'=1+1"),
+            ("+1,2", "'+1,2"),
+            ("+1,000,001", "1000001"),
+            ("42 × 2", "42 × 2"),
+        ] {
+            assert_eq!(value(raw), expected);
+        }
+        assert_eq!(text("-42"), "'-42");
+    }
+
+    #[test]
+    fn chunks_round_trip_quotes_newlines_and_one_header() {
+        let rows = || {
+            std::iter::once(Row {
+                item: 5057,
+                hq: Some(false),
+                warning: super::super::partial_warning(2),
+                meta: "NQ, Gilgamesh".into(),
+                values: ["1,200", "—", "+1.5%", "−300"].map(String::from).to_vec(),
+                detail: "a \"quote\"\nand a new line".into(),
+                listing_world: None,
+                action: None,
+                trace: None,
+            })
+        };
+        let mut data = chunk(Some(vec!["A", "B", "C", "D"]), rows(), "Gilgamesh").unwrap();
+        data.extend(chunk(None, rows(), "Gilgamesh").unwrap());
+        assert!(data.starts_with(b"\xef\xbb\xbfItem,Context,"));
+        let mut missing = rows().next().unwrap();
+        missing.item = 9_999_999;
+        assert_eq!(missing.item_label(), "#9999999");
+        let missing = chunk(None, std::iter::once(missing), "Gilgamesh").unwrap();
+        assert!(missing.starts_with(b"#9999999,"));
+        let mut reader = csv::Reader::from_reader(data.as_slice());
+        let records = reader.records().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0], records[1]);
+        assert_eq!(
+            &records[0][1],
+            "NQ, Gilgamesh · Partial · 2 unpriced inputs"
+        );
+        assert_eq!(&records[0][2], "1200");
+        assert_eq!(&records[0][6], "a \"quote\"\nand a new line");
+        assert!(records[0][7].ends_with("/item/Gilgamesh/5057"));
+
+        let mut offer = rows().next().unwrap();
+        offer.listing_world = Some("Faerie".into());
+        offer.hq = Some(true);
+        offer.meta = "HQ".into();
+        offer.warning.clear();
+        assert_eq!(
+            offer.market_path("Gilgamesh"),
+            "/item/Faerie/5057?quality=hq"
+        );
+        let csv = chunk(None, std::iter::once(offer), "Gilgamesh").unwrap();
+        let text = std::str::from_utf8(&csv).unwrap();
+        assert!(text.contains(",HQ,1200,"));
+        assert!(text.trim_end().ends_with("/item/Faerie/5057?quality=hq"));
+    }
+}

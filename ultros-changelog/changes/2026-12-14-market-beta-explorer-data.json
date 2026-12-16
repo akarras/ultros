@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare sales and stock in Item Explorer",
+  "blurb": "Filter items by recent sales, listing age or undercut activity. Compare prices over 1, 7, 30 and 90 days and reopen your saved grid views.",
+  "link": "/items?research=1",
+  "labs": true
+}

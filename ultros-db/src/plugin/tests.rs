@@ -479,6 +479,18 @@ async fn plugin_connected_flows_postgres() {
     let private = db.website_retainer_listings(owner).await.unwrap();
     let private_rows = &private.retainers[0].1[0].1;
     assert_eq!(private_rows.len(), 1);
+    for viewer in [Some(owner), Some(other), None] {
+        let (seller, rows) = db
+            .website_retainer_detail(viewer, public_retainer)
+            .await
+            .unwrap();
+        assert_eq!(seller.id, public_retainer);
+        if viewer == Some(owner) {
+            assert_eq!(&rows, private_rows);
+        } else {
+            assert!(rows.is_empty(), "Only the owner may see pending captures");
+        }
+    }
     assert!(matches!(
         private_rows[0].id,
         ultros_api_types::user::RetainerListingId::InGame { slot: 0, .. }

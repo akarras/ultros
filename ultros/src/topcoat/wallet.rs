@@ -1,0 +1,384 @@
+//! Private Gil History. Keep account permissions and series calculations
+//! in the same database service as the hydrated profile page.
+use super::*;
+use ultros_api_types::gil::{GilCategory, GilDashboardResponse, GilTimeframe};
+use ultros_db::plugin::GilLedgerPage;
+
+mod plots;
+const LEDGER_PAGE: i64 = 40;
+
+fn category_name(category: GilCategory) -> &'static str {
+    use GilCategory::*;
+    match category {
+        RetainerSale => "Retainer sale",
+        MarketPurchase => "Market purchase",
+        VendorBuy => "Vendor purchase",
+        VendorSell => "Vendor sale",
+        Teleport => "Teleport",
+        Repair => "Repair",
+        Meld => "Melding",
+        QuestDuty => "Quest or duty",
+        Trade => "Trade",
+        Mail => "Mail",
+        RetainerTransfer => "Retainer transfer",
+        FcChest => "FC chest",
+        Other => "Other",
+    }
+}
+
+pub(super) fn money_style(value: i64) -> &'static str {
+    match value.cmp(&0) {
+        std::cmp::Ordering::Greater => "tc-gil tc-gain",
+        std::cmp::Ordering::Less => "tc-gil tc-loss",
+        _ => "tc-gil",
+    }
+}
+
+pub(super) fn signed(value: i64) -> String {
+    if value > 0 {
+        format!("+{}", gil(value))
+    } else {
+        gil(value)
+    }
+}
+
+fn ledger_link(q: &Query, changes: &[(&str, &str)]) -> String {
+    format!("{}#tc-ledger", q.url(changes))
+}
+
+pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Option<Page> {
+    let q = &site.query;
+    if !q.supports(&[
+        "range",
+        "character_id",
+        "include_transfers",
+        "hide",
+        "category",
+        "q",
+        "page",
+    ]) || !matches!(q.get("include_transfers"), "" | "true" | "false")
+        || q.get("q").len() > 320
+    {
+        return None;
+    }
+    let title = "Gil history";
+    let description = "Your private balances, income, spending and transaction history.";
+    let header = markup! {
+        <header class="tc-title">
+            <div><span class="tc-dim">"Private · "<a href="/profile">"My profile"</a></span>
+                 <h1>(title)</h1></div>
+            if user.is_some() {
+                <nav class="tc-tabs" aria-label="Gil history">
+                    <a href="#tc-balances">"Balances"</a>
+                    <a href="#tc-ledger">"Ledger"</a>
+                    <a href="#tc-characters">"Characters & uploads"</a>
+                </nav>
+            } else {
+                <p class="tc-note"><a href="/login?next=/profile/gil">"Sign in with Discord"</a>" to see your balances and gil history."</p>
+            }
+        </header>
+    };
+    let Some(user) = user else {
+        return Some(site.page(title.into(), description.into(), header));
+    };
+    let range = match q.get("range") {
+        "" => GilTimeframe::Month,
+        s => GilTimeframe::parse_str(s)?,
+    };
+    let owner = user.id as i64;
+    let selected = match q.get("character_id") {
+        "" => None,
+        id => Some(id.parse::<i64>().ok().filter(|&n| n > 0)?),
+    };
+    let category = match q.get("category") {
+        "" => None,
+        cat => Some(GilCategory::from_db_str(cat)?),
+    };
+    let transfers = q.get("include_transfers") == "true";
+    let search = q.get("q").trim().to_lowercase();
+    // Vendor-only items have no market category, but can still be in the
+    // ledger. Match every item and keep the game data on the server.
+    let item_ids = if search.is_empty() {
+        Vec::new()
+    } else {
+        xiv_gen_db::data()
+            .items
+            .iter()
+            .filter(|(_, item)| item.name.to_lowercase().contains(&search))
+            .map(|(id, _)| id.0)
+            .collect()
+    };
+    let page = q.get("page").parse::<u32>().unwrap_or(1).max(1);
+    let ledger = GilLedgerPage {
+        limit: LEDGER_PAGE,
+        offset: i64::from(page - 1) * LEDGER_PAGE,
+        category,
+        search,
+        item_ids,
+    };
+    let data = site
+        .state
+        .db
+        .user_gil_dashboard_filtered(owner, range, selected, transfers, ledger)
+        .await
+        .ok()?;
+    let data = &data;
+    let char_id = selected.map(|id| id.to_string()).unwrap_or_default();
+    let character = data.characters.iter().find(|c| c.id == char_id);
+    let chosen = character
+        .map(|c| format!("{} · {}", c.name, site.world(c.home_world)))
+        .unwrap_or_else(|| "All characters".into());
+    let amount_visible = character.map_or(data.has_data, |c| c.last_observed_at.is_some());
+    let mut content = header;
+    content.push_str(&markup!{
+        <section id="tc-balances" aria-label="Gil summary">
+            <div class="tc-title">
+                <nav class="tc-tabs" aria-label="Time range">
+                    for window in GilTimeframe::ALL {
+                        <a aria-current=((*window==range).to_string()) href=(q.url(&[("range",window.as_str()),("page","")]))>
+                            (if *window==GilTimeframe::All {"All time"}else{window.as_str()})
+                        </a>
+                    }
+                </nav>
+                <form class="tc-controls" method="get">
+                    <input type="hidden" name="range" value=(range.as_str())>
+                    <label>"Character"
+                        <select name="character_id">
+                            <option value="">"All characters"</option>
+                            for c in &data.characters {
+                                if c.id==char_id {
+                                    <option value=(&c.id) selected="selected">(&c.name)" · "(site.world(c.home_world))</option>
+                                } else {
+                                    <option value=(&c.id)>(&c.name)" · "(site.world(c.home_world))</option>
+                                }
+                            }
+                        </select>
+                    </label>
+                    <label class="tc-toggle">
+                        if transfers {
+                            <input type="checkbox" name="include_transfers" value="true" checked="checked">
+                        } else {
+                            <input type="checkbox" name="include_transfers" value="true">
+                        }
+                        "Include transfers"
+                    </label>
+                    <button type="submit">"Update"</button>
+                </form>
+            </div>
+            if selected.is_some() && character.is_none() {
+                <p class="tc-note">"That character isn’t available. "<a href="/profile/gil">"Show my characters"</a></p>
+            } else if !amount_visible {
+                <p class="tc-note">"No balances recorded here yet. "<a href="/plugin">"Connect the Ultros plug-in"</a>" and enable gil uploads for a character to get started."</p>
+            } else {
+                <dl class="tc-stats">
+                    <div><dt>"Total balance"</dt><dd class="tc-gil">(gil(data.total_gil))</dd></div>
+                    <div><dt>"Balance change"</dt><dd class=(money_style(data.period_net))>(signed(data.period_net))</dd></div>
+                    <div><dt>"Earned"</dt><dd class="tc-gil">(gil(data.period_earned))</dd></div>
+                    <div><dt>"Spent"</dt><dd class="tc-gil">(gil(data.period_spent))</dd></div>
+                    <div><dt>"Daily average"</dt><dd class=(money_style(data.daily_avg_net))>(signed(data.daily_avg_net))</dd></div>
+                </dl>
+                <div class="tc-axis tc-wallet-split">
+                    <span>(&chosen)</span>
+                    <span>"Pocket "<strong class="tc-gil">(gil(data.pocket_gil))</strong></span>
+                    <span>"Retainers "<strong class="tc-gil">(gil(data.retainer_gil))</strong></span>
+                </div>
+            }
+        </section>
+    });
+    if amount_visible && (character.is_some() || selected.is_none()) {
+        content.push_str(&plots::charts(q, data).await?);
+        content.push_str(&categories(q, data).await?);
+    }
+    content.push_str(&transactions(site, data, page, category).await?);
+    content.push_str(&characters(site, data).await?);
+    Some(site.page(title.into(), description.into(), content))
+}
+
+async fn categories(q: &Query, data: &GilDashboardResponse) -> Option<String> {
+    if data.categories.is_empty() {
+        return Some(String::new());
+    }
+    let peak = data
+        .categories
+        .iter()
+        .map(|row| row.earned.max(row.spent))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    Some(markup! {
+        <section class="tc-wallet-block" id="tc-categories">
+            <div class="tc-title"><h2>"Income & spending"</h2><span class="tc-dim">"Select a category to see its transactions."</span></div>
+            <p class="tc-chart-hint">"Income and spending use recorded transactions. Balance changes can include activity between uploads."</p>
+            <div class="tc-scroll">
+                <table class="tc-compact" aria-label="Gil by category">
+                    <thead><tr><th>"Category"</th><th>"Events"</th><th>"Earned"</th><th>"Spent"</th><th>"Net"</th></tr></thead>
+                    <tbody>
+                        for c in &data.categories {
+                            <tr>
+                                <th scope="row"><a href=(ledger_link(q,&[("category",c.category.as_str()),("q",""),("page","")]))>(category_name(c.category))</a></th>
+                                <td data-column="Events">(gil(c.count))</td>
+                                <td data-column="Earned">
+                                    <meter min="0" max=(peak) value=(c.earned) aria-label=(format!("{} income",category_name(c.category)))></meter>
+                                    <span class="tc-gil">(gil(c.earned))</span>
+                                </td>
+                                <td data-column="Spent">
+                                    <meter min="0" max=(peak) value=(c.spent) aria-label=(format!("{} spending",category_name(c.category)))></meter>
+                                    <span class="tc-gil">(gil(c.spent))</span>
+                                </td>
+                                <td data-column="Net"><span class=(money_style(c.net))>(signed(c.net))</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    })
+}
+
+async fn transactions(
+    site: &Site<'_>,
+    data: &GilDashboardResponse,
+    page: u32,
+    category: Option<GilCategory>,
+) -> Option<String> {
+    let q = &site.query;
+    let filtered = category.is_some() || !q.get("q").trim().is_empty();
+    Some(markup! {
+        <section id="tc-ledger" class="tc-wallet-block">
+            <div class="tc-title">
+                <h2>"Transaction ledger"</h2>
+                <form class="tc-controls" method="get" action="#tc-ledger">
+                    for k in ["range","character_id","include_transfers","hide"] {
+                        if !q.get(k).is_empty() {<input type="hidden" name=(k) value=(q.get(k))>}
+                    }
+                    <label>"Item, retainer or character"
+                        <input type="search" name="q" value=(q.get("q")) maxlength="120" placeholder="Search transactions">
+                    </label>
+                    <label>"Category"
+                        <select name="category">
+                            <option value="">"All categories"</option>
+                            for &kind in GilCategory::ALL {
+                                if category==Some(kind) {
+                                    <option value=(kind.as_str()) selected="selected">(category_name(kind))</option>
+                                } else if !kind.is_transfer() || q.get("include_transfers")=="true" {
+                                    <option value=(kind.as_str())>(category_name(kind))</option>
+                                }
+                            }
+                        </select>
+                    </label>
+                    <button type="submit">"Search"</button>
+                    if filtered {
+                        <a href=(ledger_link(q,&[("q",""),("category",""),("page","")]))>"Clear"</a>
+                    }
+                </form>
+            </div>
+            if filtered { <p class="tc-dim">"These filters apply to transactions only. The charts show the full period."</p> }
+            if data.events.is_empty() {
+                <p class="tc-note">"No transactions found. Try a longer period or include transfers."</p>
+            } else {
+                <div class="tc-scroll">
+                    <table class="tc-compact" aria-label="Gil transactions">
+                        <thead><tr><th>"Activity"</th><th>"Character"</th><th>"Date · UTC"</th><th>"Pocket"</th><th>"Retainers"</th><th>"Net"</th></tr></thead>
+                        <tbody>
+                            for event in &data.events {
+                                <tr data-category=(event.category.as_str())>
+                                    <th scope="row">
+                                        if let Some(item) = event.item_id {
+                                            <a href=(format!("/item/{}/{}",site.world(event.home_world),item))>
+                                                <img loading="lazy" width="28" height="28" alt="" src=(icon(item))>
+                                                (item_name(item))
+                                                if event.hq==Some(true) {" HQ"}
+                                                if let Some(n)=event.quantity {" × "(gil(n))}
+                                            </a>
+                                            <small>(category_name(event.category))</small>
+                                        } else { (category_name(event.category)) }
+                                        if let Some(seller)=&event.retainer_name {<small>(seller)</small>}
+                                    </th>
+                                    <td data-column="Character">(&event.character_name)<small>(site.world(event.home_world))</small></td>
+                                    <td data-column="Date · UTC">(event.observed_at.format("%b %d, %Y %H:%M").to_string())</td>
+                                    <td data-column="Pocket"><span class=(money_style(event.pocket_delta))>(signed(event.pocket_delta))</span></td>
+                                    <td data-column="Retainers"><span class=(money_style(event.retainer_delta))>(signed(event.retainer_delta))</span></td>
+                                    <td data-column="Net"><span class=(money_style(event.net_delta))>(signed(event.net_delta))</span></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            if page>1 || data.has_more_events {
+                <nav class="tc-pager" aria-label="Transaction pages">
+                    if page>1 { <a rel="prev" href=(ledger_link(q,&[("page",&(page-1).to_string())]))>"← Newer"</a> }
+                    <span>"Page "(gil(page))</span>
+                    if data.has_more_events { <a rel="next" href=(ledger_link(q,&[("page",&page.saturating_add(1).to_string())]))>"Older →"</a> }
+                </nav>
+            }
+        </section>
+    })
+}
+
+async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<String> {
+    let q = &site.query;
+    Some(markup! {
+        <section id="tc-characters" class="tc-wallet-block">
+            <div class="tc-title">
+                <h2>"Characters & uploads"</h2>
+                <a href="/plugin">"Connect a device"</a>
+            </div>
+            if !data.characters.is_empty() {
+                <p class="tc-chart-hint">"Pausing uploads keeps your existing history. Deleting history also pauses uploads."</p>
+                <div class="tc-scroll">
+                    <table class="tc-compact" aria-label="Character balances and upload settings">
+                        <thead><tr><th>"Character"</th><th>"Pocket"</th><th>"Retainers"</th><th>"Balance"</th><th>"Earned"</th><th>"Spent"</th><th>"Net"</th><th>"Uploads"</th></tr></thead>
+                        <tbody>
+                            for c in &data.characters {
+                                <tr data-character=(&c.id)>
+                                    <th scope="row">
+                                        <a href=(q.url(&[("character_id",&c.id),("page",""),("hide","")]))>(&c.name)" · "(site.world(c.home_world))</a>
+                                        if c.claimed_character_id.is_some() {<small>"Verified"</small>}
+                                        if let Some(last)=c.last_observed_at {<small>(last.format("%b %d, %Y %H:%M UTC").to_string())</small>}
+                                        else {<small>"No uploads yet"</small>}
+                                        if !c.retainers.is_empty() {
+                                            <details>
+                                                <summary>"Retainers ("(c.retainers.len())")"</summary>
+                                                <ul>for seller in &c.retainers {
+                                                    <li>(&seller.name)" · "<span class="tc-gil">(gil(seller.gil))</span>
+                                                    <small>(seller.observed_at.format("%b %d %H:%M UTC").to_string())</small></li>
+                                                }</ul>
+                                            </details>
+                                        }
+                                    </th>
+                                    <td data-column="Pocket"><span class="tc-gil">(gil(c.pocket_gil))</span></td>
+                                    <td data-column="Retainers"><span class="tc-gil">(gil(c.retainer_gil))</span></td>
+                                    <td data-column="Balance"><span class="tc-gil tc-price">(gil(c.total_gil))</span></td>
+                                    <td data-column="Earned"><span class="tc-gil">(gil(c.period_earned))</span></td>
+                                    <td data-column="Spent"><span class="tc-gil">(gil(c.period_spent))</span></td>
+                                    <td data-column="Net"><span class=(money_style(c.period_net))>(signed(c.period_net))</span></td>
+                                    <td data-column="Uploads">
+                                        <span>(if c.gil_enabled{"On"}else{"Paused"})</span>
+                                        <button type="button" class="tc-view-button" data-consent=(if c.gil_enabled{"pause"}else{"resume"}) hidden="hidden">
+                                            (if c.gil_enabled{"Pause"}else{"Resume"})
+                                        </button>
+                                        <button type="button" class="tc-view-button" data-consent="delete" hidden="hidden">"Delete history"</button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <p class="tc-note" id="tc-consent-fallback"><a href="?full=1">"Open upload controls and data deletion"</a></p>
+                <button type="button" class="tc-view-button" data-consent="all" hidden="hidden">"Delete all gil history"</button>
+                <dialog id="tc-consent" class="tc-consent-dialog" aria-labelledby="tc-consent-title" aria-describedby="tc-consent-info">
+                    <h2 id="tc-consent-title">"Gil history"</h2>
+                    <p id="tc-consent-info"></p>
+                    <output role="status" aria-live="polite"></output>
+                    <div class="tc-controls">
+                        <button type="button" value="cancel" autofocus="autofocus">"Cancel"</button>
+                        <button type="button" value="confirm">"Confirm"</button>
+                    </div>
+                </dialog>
+            } else {
+                <p class="tc-note">"Connect a character to see its balance here."</p>
+            }
+        </section>
+    })
+}

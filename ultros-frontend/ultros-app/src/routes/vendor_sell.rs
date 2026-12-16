@@ -42,7 +42,6 @@ use crate::{
     global_state::LocalWorldData,
 };
 use leptos::prelude::*;
-use leptos_i18n::I18nContext;
 use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 use thousands::Separable;
 use ultros_api_types::cheapest_listings::CheapestListings;
@@ -197,14 +196,14 @@ fn sort_rows(
 const FILTER_PROFIT: &str = "profit";
 const FILTER_CATEGORY: &str = "category";
 
-/// Queries only: labels live in [`vendor_sell_presets`] because `t_string!`
+/// Queries only: labels live in [`vendor_sell_presets`] because `td_string!`
 /// needs a literal key. Every key used here is pinned by a test below.
 const PRESET_QUERIES: [&str; 2] = ["?sort=profit", "?sort=margin"];
 
-fn vendor_sell_presets(i18n: I18nContext<Locale, I18nKeys>) -> Vec<GridPresetView> {
+pub(crate) fn vendor_sell_presets(locale: Locale) -> Vec<GridPresetView> {
     [
-        t_string!(i18n, vendor_sell_preset_best_profit).to_string(),
-        t_string!(i18n, vendor_sell_preset_best_margin).to_string(),
+        td_string!(locale, vendor_sell_preset_best_profit).to_string(),
+        td_string!(locale, vendor_sell_preset_best_margin).to_string(),
     ]
     .into_iter()
     .zip(PRESET_QUERIES)
@@ -357,7 +356,7 @@ fn VendorSellTable(
         }),
     );
 
-    let presets = Signal::derive(move || vendor_sell_presets(i18n));
+    let presets = Signal::derive(move || vendor_sell_presets(i18n.get_locale()));
 
     let calculation = Calculation::provide(
         filters,

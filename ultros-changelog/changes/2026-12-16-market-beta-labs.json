@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "high",
+  "title": "Try Topcoat in Labs",
+  "blurb": "Explore compact market tables, interactive price charts and faster page loads in the English beta. Check which tools still open in classic under Settings → Labs. Choose Leave beta in the sidebar to switch back on this browser.",
+  "link": "/settings#labs",
+  "labs": true
+}

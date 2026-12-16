@@ -121,7 +121,7 @@ fn CommandGroup(
     commands: Vec<(&'static str, String)>,
 ) -> impl IntoView {
     view! {
-        <div class="flex flex-col gap-3 rounded-lg border border-brand-500/20 bg-black/20 p-5">
+        <div class="flex flex-col gap-3 rounded-lg border border-brand-500/20 bg-[color:var(--color-background-panel)] p-5">
             <div class="flex flex-col gap-1">
                 <h3 class="text-xl font-semibold text-brand-200">{title}</h3>
                 <p class="text-sm text-[color:var(--color-text-muted)]">{description}</p>
@@ -129,7 +129,7 @@ fn CommandGroup(
             <ul class="flex flex-col gap-2">
                 {commands.into_iter().map(|(sig, desc)| view! {
                     <li class="flex flex-col gap-0.5">
-                        <code class="text-sm rounded bg-black/40 px-2 py-1 self-start">{sig}</code>
+                        <code class="text-sm rounded bg-[color:var(--color-background-muted)] px-2 py-1 self-start max-w-full break-words">{sig}</code>
                         <span class="text-sm text-[color:var(--color-text-muted)] pl-1">{desc}</span>
                     </li>
                 }).collect_view()}

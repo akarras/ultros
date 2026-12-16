@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Compare fully priced turn-ins first",
+  "blurb": "Scrip recipes with missing ingredient prices stay below complete quotes, even when you reverse the sort. See the cost per scrip to one decimal place.",
+  "link": "/scrip-sources",
+  "labs": true
+}

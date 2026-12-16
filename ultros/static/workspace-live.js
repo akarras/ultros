@@ -1,0 +1,389 @@
+// A listing delta can't tell us the new cheapest price after a removal.
+// Subscribe to just the markets on the page, then ask the server to reprice
+// after bursts. No polling, and no sockets for hidden or paused pages.
+export function watchMarkets({subscriptions, relevant, update, toggle, status, initial = false, resync, onToggle, rejected}) {
+    if (!window.WebSocket || !subscriptions.length) return;
+    let socket, retry, expiry, scheduled, request;
+    let paused = false, hidden = document.hidden, stopped = false;
+    let dirty = initial, next = 0, backoff = 1000;
+    const active = () => !stopped && !hidden && !paused && navigator.onLine;
+    function state(text, live = false) {
+        status.textContent = text;
+        status.classList.toggle('tc-online',live);
+    }
+
+    function schedule() {
+        dirty = true;
+        if (!active() || request || scheduled) return;
+        scheduled = setTimeout(refresh,Math.max(600,next-Date.now()));
+    }
+    async function refresh() {
+        scheduled = null;
+        if (!active()) return;
+        dirty = false;
+        const current = request = new AbortController();
+        const timeout = setTimeout(()=>current.abort(),15000);
+        try {
+            const result = await update(current.signal);
+            if (request !== current || !active()) return;
+            if (result === 'held') {
+                // A full-editor draft pauses rendering, not the permission
+                // subscription. Resume on storage changes or invalidation.
+                state('Local edits pending');
+                return;
+            }
+            if (result === 'busy') {
+                dirty = true;
+                next = Date.now()+1500;
+                state('Update pending');
+                return;
+            }
+            if (result === 'stop') {
+                stopped = true;
+                disconnect();
+                toggle.hidden = true;
+                return;
+            }
+            if (result === 'changed') {
+                disconnect();
+                connect();
+            }
+            if (socket?.readyState === WebSocket.OPEN && result !== 'changed') {
+                state('Live · ' + new Date().toLocaleTimeString(),true);
+            }
+            next = Date.now()+2500;
+        } catch {
+            if (request !== current || !active()) return;
+            state('Refresh failed · Retrying');
+            next = Date.now()+10000;
+            dirty = true;
+        } finally {
+            clearTimeout(timeout);
+            if (request === current) {
+                request = null;
+                if (dirty) schedule();
+            }
+        }
+    }
+    function disconnect() {
+        clearTimeout(scheduled);
+        clearTimeout(expiry);
+        clearTimeout(retry);
+        scheduled = retry = null;
+        request?.abort();
+        request = null;
+        const current = socket;
+        socket = null;
+        current?.close();
+    }
+    function reconnect() {
+        disconnect();
+        if (!active()) return;
+        resync?.();
+        dirty = true; // We may have missed a market update while disconnected.
+        state('Reconnecting…');
+        retry = setTimeout(connect,backoff);
+        backoff = Math.min(30000,backoff*2);
+    }
+    function connect() {
+        if (!active() || socket) return;
+        if (!subscriptions.length) {
+            toggle.hidden = true;
+            state('Market snapshot');
+            return;
+        }
+        state('Connecting…');
+        const url = new URL('/api/v1/realtime/events',location.href);
+        url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        try { socket = new WebSocket(url); }
+        catch { reconnect(); return; }
+        const channel = socket;
+        const pending = new Set(subscriptions.map(x=>x.AddSubscribe?.subscription_id ?? x.SubscribeList?.subscription_id));
+        expiry = setTimeout(reconnect,15000);
+        channel.onopen = ()=>{
+            if (socket !== channel) return;
+            for (const subscription of subscriptions) channel.send(JSON.stringify(subscription));
+        };
+        channel.onclose = ()=>{ if (socket === channel) reconnect(); };
+        channel.onmessage = event=>{
+            if (socket !== channel) return;
+            let message;
+            try { message = JSON.parse(event.data); } catch { return; }
+            if (message?.Subscribed && pending.delete(message.Subscribed.subscription_id) && !pending.size) {
+                clearTimeout(expiry);
+                state('Live',true);
+                backoff = 1000;
+                if (dirty) schedule();
+            }
+            const change = message?.SubscriptionEvent;
+            if (message?.Error || change?.event?.Error) {
+                if (!rejected) { reconnect(); return; }
+                stopped=true;
+                disconnect();
+                toggle.hidden=true;
+                rejected();
+                return;
+            }
+            if (message?.Stale || change?.event?.Stale) {
+                resync?.();
+                schedule();
+            } else if (change && relevant(change.event)) schedule();
+        };
+    }
+    function resume() {
+        disconnect();
+        resync?.();
+        dirty = true;
+        if (paused || hidden) state('Paused');
+        else if (!navigator.onLine) state('Offline');
+        else connect();
+    }
+    toggle.hidden = false;
+    toggle.addEventListener('click',()=>{
+        paused = !paused;
+        onToggle?.(!paused);
+        toggle.textContent = paused ? 'Resume' : 'Pause';
+        resume();
+    });
+    document.addEventListener('visibilitychange',()=>{hidden = document.hidden; resume();});
+    window.addEventListener('pagehide',()=>{hidden = true; disconnect();});
+    window.addEventListener('pageshow',e=>{if(e.persisted) {hidden = document.hidden; resume();}});
+    window.addEventListener('online',resume);
+    window.addEventListener('offline',resume);
+    if (active()) connect();
+    else resume();
+    // An acknowledged local write can race the next socket subscription.
+    // Use the same coalescing, visibility and pause rules for its refresh.
+    return () => {
+        if (stopped) return;
+        resync?.();
+        schedule();
+        return active();
+    };
+}
+
+export function watchRetainers({one,enhanceCopy}) {
+    let report = one('#tc-retainer-report');
+    const seller = report?.dataset.seller;
+    const viewer = one('.tc-tools').dataset.viewer || (seller ? 'guest' : '');
+    if (!viewer || !report?.dataset.subscription) return;
+    const status = one('#tc-live-status');
+    const endpoint = one('.tc-live').dataset.report + location.search;
+    const subscriptions = [];
+    let pairs, last;
+    function readWatch() {
+        const {subscription,pairs:watch} = report.dataset;
+        subscriptions.length = 0;
+        if (subscription) subscriptions.push(JSON.parse(subscription));
+        // The wire filter combines the set of worlds with the set of items.
+        // For multi-world sellers, discard events outside the actual pairs.
+        pairs = watch ? new Set(JSON.parse(watch).map(([world,item])=>world+':'+item)) : null;
+    }
+    readWatch();
+    watchMarkets({subscriptions, status, toggle:one('#tc-live-toggle'),
+        relevant(event) {
+            const data = event?.Listings;
+            const listing = data?.Added || data?.Removed || data?.Updated;
+            return !!listing && (!pairs || pairs.has(listing.world_id+':'+listing.item_id));
+        },
+        async update(signal) {
+            const response = await fetch(endpoint, {signal,cache:'no-store',redirect:'error',
+                headers:{'X-Ultros-Viewer':viewer}});
+            if (signal.aborted) return;
+            if ([401,403,409].includes(response.status)) {
+                report.replaceChildren();
+                one('#tc-add')?.close();
+                one('#tc-copy-status')?.replaceChildren();
+                status.textContent = 'Account changed. Reload this page.';
+                status.classList.remove('tc-online');
+                return 'stop';
+            }
+            if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
+            const html = await response.text();
+            if (signal.aborted || html === last) return;
+            // Only accept our same-origin, server-rendered report. Never use
+            // event data or account-supplied strings as markup.
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            const replacement = template.content.firstElementChild;
+            if (replacement?.id !== 'tc-retainer-report' || replacement.dataset.seller !== seller ||
+                template.content.childElementCount !== 1 || one('script,iframe',replacement)) throw new Error();
+            const changed = replacement.dataset.subscription !== report.dataset.subscription;
+            const scroller = one('.tc-scroll',report);
+            const left = scroller?.scrollLeft || 0;
+            const details = one('details',replacement);
+            if (details) details.open = !!one('details[open]',report);
+            const focus = document.activeElement;
+            const row = focus?.closest('#tc-retainer-report tr[data-item]');
+            let nextFocus;
+            if (row) {
+                // Group duplicates by seller, item and quality, so a reorder
+                // doesn't silently move keyboard focus to a different price.
+                const {retainer,item,hq} = row.dataset;
+                const key = 'tr[data-retainer="'+retainer+'"][data-item="'+item+'"][data-hq="'+hq+'"]';
+                const index = [...report.querySelectorAll(key)].indexOf(row);
+                const nextRow = replacement.querySelectorAll(key)[index];
+                const control = [...row.querySelectorAll('a,button')].indexOf(focus);
+                nextFocus = ()=>nextRow?.querySelectorAll('a,button')[control];
+            } else if (focus?.matches('summary')) {
+                nextFocus = ()=>one('summary',replacement);
+            }
+            const hadFocus = report.contains(focus);
+            report.replaceWith(replacement);
+            report = replacement;
+            const next = one('.tc-scroll',report);
+            if (next) next.scrollLeft = left;
+            enhanceCopy(report);
+            report.dispatchEvent(new Event('ultros:offers',{bubbles:true}));
+            if (hadFocus) (nextFocus?.() || one('#tc-live-toggle')).focus({preventScroll:true});
+            readWatch();
+            last = html;
+            if (changed) return 'changed';
+        }
+    });
+}
+
+// Follow one item without rerunning the document shell, history queries,
+// third-party scripts or toolbar. Live mode is a local preference. A user
+// comparing prices can pause and keep their position in a stable book.
+export function watchItem({one,all,exploreChart,remember}) {
+    const controls = one('#tc-watch');
+    const status = one('#tc-live-status');
+    const toggle = one('#tc-live-toggle');
+    const root = one('#overview');
+    const filter = JSON.parse(controls.dataset.filter);
+    const subscriptions = ['Listings','Sales'].map((msg_type,index)=>({
+        AddSubscribe:{filter,msg_type,subscription_id:index+1}
+    }));
+    let sales = true, lastBook, lastChart;
+    let pressing = false;
+    const table = one('#listings');
+    const dynamic = node=>!node.matches('#history, .tc-stack-search, .tc-links');
+    const rows = node=>[...node.children].filter(dynamic);
+    // An in-flight update must not move a retainer link under a pointer
+    // or discard a text selection. A focused table catches up after blur.
+    table.addEventListener('pointerdown',()=>{pressing = true;});
+    for (const event of ['pointerup','pointercancel','blur']) {
+        window.addEventListener(event,()=>{pressing = false;});
+    }
+    const inUse = ()=>{
+        const selection = window.getSelection();
+        const selected = selection && !selection.isCollapsed && table.contains(selection.anchorNode);
+        return pressing || selected || rows(table).some(row=>row.contains(document.activeElement)) ||
+            !!one('#tc-market-series:focus-within');
+    };
+    toggle.textContent = 'Pause';
+    remember(true);
+    watchMarkets({subscriptions,status,toggle,initial:true,
+        resync(){ sales=true; },
+        onToggle:remember,
+        relevant(event) {
+            if (event?.Sales) sales=true;
+            return !!(event?.Listings || event?.Sales);
+        },
+        async update(signal) {
+            if (inUse()) return 'busy';
+            const full = sales && controls.dataset.recent==='true';
+            sales = false;
+            try {
+                const result=await fetch(location.href,{signal,cache:'no-store',redirect:'error',
+                    headers:{'X-Ultros-Market':full?'recent':'book'}});
+                if (signal.aborted) return;
+                if (result.status===409) {
+                    status.textContent='Refresh to resume live prices';
+                    status.classList.remove('tc-online');
+                    return 'stop';
+                }
+                if (!result.ok || !result.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
+                const html = await result.text();
+                if (signal.aborted) return;
+                const template = document.createElement('template');
+                template.innerHTML = html;
+                const fragment = template.content;
+                const summary = one('#overview',fragment);
+                const next = one('#listings',fragment);
+                const stats = one('.tc-stats',summary);
+                const depth = one('#tc-market-depth',fragment);
+                const chart = one('#tc-market-series',fragment);
+                const stamp = one('#tc-updated',fragment);
+                if (!stats || !next || !depth || !stamp || (full && !chart) ||
+                    summary.dataset.item!==root.dataset.item || summary.dataset.scope!==root.dataset.scope) {
+                    throw new Error();
+                }
+                if (inUse()) { sales ||= full; return 'busy'; }
+                if (lastBook!==next.innerHTML) {
+                    const scroller = one('.tc-scroll',table);
+                    const left = scroller?.scrollLeft || 0;
+                    const tabs = all('#history a',table);
+                    all('#history a',next).forEach((tab,i)=>{
+                        if (tabs[i]) tabs[i].textContent = tab.textContent;
+                    });
+                    lastBook=next.innerHTML;
+                    rows(table).forEach(node=>node.remove());
+                    const end = one('nav.tc-links',table);
+                    for (const node of rows(next)) table.insertBefore(node,end);
+                    const moved = one('.tc-scroll',table);
+                    if (moved) moved.scrollLeft=left;
+                }
+                one('#tc-updated').textContent=stamp.textContent;
+                if (one('.tc-stats',root).innerHTML!==stats.innerHTML) one('.tc-stats',root).replaceWith(stats);
+                const currentDepth = one('#tc-market-depth');
+                if (currentDepth && currentDepth.innerHTML!==depth.innerHTML) currentDepth.replaceWith(depth);
+                if (chart && lastChart!==chart.innerHTML) {
+                    const previous=one('#tc-market-series');
+                    const details=one('details',chart);
+                    if (details && previous) details.open = !!one('details[open]',previous);
+                    lastChart=chart.innerHTML;
+                    if (previous) {
+                        previous.replaceWith(chart);
+                        exploreChart(one,all,chart);
+                    }
+                }
+            } catch(error) {
+                sales ||= full;
+                throw error;
+            }
+        }
+    });
+}
+
+// The Live sales tab subscribes only to sales in its selected market. The
+// notification carries no trusted markup. Refresh eight server-rendered rows
+// and leave other feeds, controls and ad frames mounted.
+export function watchSales({one}) {
+    const toggle=one('#tc-live-toggle[data-feed]');
+    const status=one('#tc-live-status');
+    const {world,feed}=toggle.dataset;
+    const filter=JSON.parse(feed);
+    let table=one('#tc-ticker');
+    const inUse=()=>table.matches(':focus-within, :active') ||
+        (getSelection()?.isCollapsed===false && table.contains(getSelection().anchorNode));
+    watchMarkets({toggle,status,initial:true,
+        subscriptions:[{AddSubscribe:{msg_type:'Sales',subscription_id:1,filter}}],
+        relevant:event=>!!event?.Sales,
+        async update(signal) {
+            if (inUse()) return 'busy';
+            const response=await fetch('/market-beta/sales/'+encodeURIComponent(world),{
+                signal,redirect:'error',cache:'no-store'
+            });
+            if (response.status===404) {
+                status.textContent='Refresh to resume live sales';
+                status.classList.remove('tc-online');
+                return 'stop';
+            }
+            if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
+            const body=await response.text();
+            if (signal.aborted) return;
+            const template=document.createElement('template');
+            template.innerHTML=body;
+            const next=template.content.firstElementChild;
+            if (next?.id!=='tc-ticker' || next.dataset.world!==world ||
+                template.content.childElementCount!==1) throw new Error();
+            if (inUse()) return 'busy';
+            if (!table.isEqualNode(next)) {
+                table.replaceWith(next);
+                table=next;
+            }
+        }
+    });
+}

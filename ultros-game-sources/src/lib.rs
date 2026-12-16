@@ -11,9 +11,67 @@
 //! the page's logic instead of calling it.
 
 use xiv_gen::{
-    ClassJobCategoryId, Data, ENpcResidentId, ItemId, ItemUiCategoryId, MapId, NpcPlacement,
-    PlaceNameId, RetainerTaskId, RetainerTaskNormalId, TerritoryTypeId,
+    ClassJobCategoryId, Data, ENpcResidentId, ItemId, ItemUiCategoryId, LeveRewardItemGroupId,
+    LeveRewardItemId, MapId, NpcPlacement, PlaceNameId, RetainerTaskId, RetainerTaskNormalId,
+    TerritoryTypeId,
 };
+
+/// Probability-weighted value of the item rewards for one leve. The page
+/// and API choose their own price signals and final rounding. Each group
+/// contributes the sum of its listed rewards times the group probability.
+pub fn leve_reward_value(
+    data: &Data,
+    reward_item_id: i32,
+    mut price: impl FnMut(i32) -> i32,
+) -> f64 {
+    let Some(entry) = data
+        .leve_reward_items
+        .get(&LeveRewardItemId(reward_item_id))
+    else {
+        return 0.0;
+    };
+    let groups = [
+        (entry.leve_reward_item_group_0, entry.probability_percent_0),
+        (entry.leve_reward_item_group_1, entry.probability_percent_1),
+        (entry.leve_reward_item_group_2, entry.probability_percent_2),
+        (entry.leve_reward_item_group_3, entry.probability_percent_3),
+        (entry.leve_reward_item_group_4, entry.probability_percent_4),
+        (entry.leve_reward_item_group_5, entry.probability_percent_5),
+        (entry.leve_reward_item_group_6, entry.probability_percent_6),
+        (entry.leve_reward_item_group_7, entry.probability_percent_7),
+    ];
+    let mut expected = 0.0_f64;
+    for (group_id, probability) in groups {
+        if group_id == 0 || probability == 0 {
+            continue;
+        }
+        let Some(group) = data
+            .leve_reward_item_groups
+            .get(&LeveRewardItemGroupId(group_id.into()))
+        else {
+            continue;
+        };
+        let group_items = [
+            (group.item_0, group.count_0),
+            (group.item_1, group.count_1),
+            (group.item_2, group.count_2),
+            (group.item_3, group.count_3),
+            (group.item_4, group.count_4),
+            (group.item_5, group.count_5),
+            (group.item_6, group.count_6),
+            (group.item_7, group.count_7),
+            (group.item_8, group.count_8),
+        ];
+        for (item_id, count) in group_items {
+            if item_id == 0 || count == 0 {
+                continue;
+            }
+            let unit_price = price(item_id.into());
+            expected += (unit_price as f64) * (count as f64) * (probability as f64 / 100.0);
+        }
+    }
+    expected
+}
 
 /// `ItemUICategory` rows a special-shop cost can sit in and still count as a
 /// currency: Currency = 100, Miscellany = 61, Other = 63. Row ids are stable
@@ -173,8 +231,8 @@ pub fn placement_label(data: &Data, placement: &NpcPlacement) -> String {
         .get(&MapId(placement.map.0))
         .and_then(|m| name(m.place_name_sub));
     match (zone, sub) {
-        (Some(zone), Some(sub)) => format!("{zone} · {sub}"),
-        (Some(zone), None) => zone.to_string(),
+        (Some(zone), Some(sub)) if zone != sub => format!("{zone} · {sub}"),
+        (Some(zone), _) => zone.to_string(),
         (None, Some(sub)) => sub.to_string(),
         (None, None) => String::new(),
     }

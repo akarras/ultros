@@ -131,7 +131,23 @@ async function main() {
     assert(world && secondWorld, "two worlds required for scope replacement");
     await page.setCookie(...[["HIDE_ADS", "true"], ["i18n_pref_locale", "en"], ["HOME_WORLD", world.name], ["PRICE_ZONE", world.name]].map(([name, value]) => ({ name, value, url: base, path: "/" })));
     await load(`${base}/list`);
-    await page.click(tid("list-new")); await replace(tid("device-list-name"), `Device prices ${Date.now()}`); await page.click(tid("device-list-create"));
+    await page.click(tid("list-new"));
+    await replace(tid("device-list-name"), `Device prices ${Date.now()}`);
+    // Start typing as soon as the editor mounts. A delayed route-focus
+    // callback must not steal Enter from a search the user already started.
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const input = document.querySelector('#list-cart-add-input');
+        if (!input?.offsetWidth) return;
+        input.focus();
+        if (document.activeElement !== input) return;
+        observer.disconnect();
+        input.value = "Bronze Ingot";
+        input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      });
+      observer.observe(document, { subtree: true, childList: true, attributes: true });
+    });
+    await page.click(tid("device-list-create"));
     await page.waitForSelector(tid("device-list-editor")); const deviceUrl = page.url();
     console.log("Device editor ready; adding catalog items");
     // Build prices itself as soon as the list has a row. Fault that first
@@ -139,7 +155,12 @@ async function main() {
     // manual retry: a failed lookup is not retried until the list changes.
     assert.equal(requests, 0, "an empty list has nothing to price");
     failBulk = true;
-    await addItem("Bronze Ingot"); await page.waitForSelector(row(item));
+    await page.waitForSelector('button[aria-label="Add Bronze Ingot"]');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "list-cart-add-input",
+      "Navigation must leave focus in the new editor's search field");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(row(item));
     await page.waitForSelector(tid("device-prices-error"));
     assert.equal(await text(tid("device-prices-error")), "Could not load prices. Try again.");
     assert.equal(requests, 1, "Build looks prices up on its own once a row lands");

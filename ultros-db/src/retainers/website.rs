@@ -12,6 +12,7 @@ use ultros_api_types::user::{
 use ultros_api_types::{ActiveListing, FfxivCharacter, Retainer};
 
 struct Snapshot {
+    owner: i64,
     id: i64,
     revision: i64,
     observed_at: DateTime<Utc>,
@@ -120,40 +121,52 @@ impl UltrosDb {
         })
     }
 
+    /// One retainer link must not materialize the viewer's other characters,
+    /// public listings or private captures. Guests need only the public read.
+    pub async fn website_retainer_detail(
+        &self,
+        viewer: Option<i64>,
+        id: i32,
+    ) -> Result<(Retainer, Vec<RetainerListing>)> {
+        let (retainer, listings) = self.get_retainer_listings(id).await?;
+        let retainer = Retainer::from(retainer);
+        let public = listings.into_iter().map(ActiveListing::from).collect();
+        let snapshot = match viewer {
+            Some(user) => self.website_snapshots(user, Some(id)).await?.remove(&id),
+            None => None,
+        };
+        let rows = self
+            .project_website_listings(&retainer, public, snapshot)
+            .await?;
+        Ok((retainer, rows))
+    }
+
     pub async fn website_retainer_listings(&self, owner: i64) -> Result<UserRetainerListings> {
+        use crate::entity::active_listing;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
         let disabled = self.disabled_game_retainer_ids(owner).await?;
         let groups = self.website_retainers(owner).await?;
-        let mut public: HashMap<_, _> = self
-            .get_retainer_listings_for_discord_user(owner as u64)
-            .await?
-            .into_iter()
-            .map(|(_, retainer, listings)| {
-                (
-                    retainer.id,
-                    listings
-                        .into_iter()
-                        .map(ActiveListing::from)
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        let mut snapshots = HashMap::new();
-        // Both the registration and owned-row joins are owner-bound: removing a
-        // retainer from the website also removes its private listing projection.
-        for row in query(&self.db,
-            "SELECT DISTINCT ON(p.public_retainer_id) s.*,p.public_retainer_id FROM plugin_snapshot s
-             JOIN plugin_retainer p ON p.id=s.retainer_id AND p.owner=s.owner
-             JOIN plugin_character c ON c.id=p.registered_character AND c.owner=p.owner AND c.registered
-             JOIN owned_retainers o ON o.retainer_id=p.public_retainer_id AND o.discord_id=p.owner
-             WHERE s.owner=$1 ORDER BY p.public_retainer_id,s.revision DESC", vec![owner.into()]).await? {
-            snapshots.insert(row.try_get::<i32>("", "public_retainer_id")?, Snapshot {
-                id: row.try_get("", "id")?,
-                revision: row.try_get("", "revision")?,
-                observed_at: row.try_get("", "observed_at")?,
-                listings: serde_json::from_value(row.try_get::<Json>("", "listings")?)?,
-                confirmed_slots: serde_json::from_value(row.try_get::<Json>("", "confirmed_slots")?)?,
-            });
+        // These are already the owner's grouped, ordered retainers. Reusing
+        // their ids avoids a second ownership query and disabled-id lookup.
+        let ids = groups
+            .retainers
+            .iter()
+            .flat_map(|(_, group)| group.iter().map(|(_, r)| r.id))
+            .filter(|id| !disabled.contains(id))
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(UserRetainerListings { retainers: vec![] });
         }
+        let mut public: HashMap<i32, Vec<ActiveListing>> = HashMap::new();
+        for row in active_listing::Entity::find()
+            .filter(active_listing::Column::RetainerId.is_in(ids))
+            .all(&self.db)
+            .await?
+        {
+            public.entry(row.retainer_id).or_default().push(row.into());
+        }
+        let mut snapshots = self.website_snapshots(owner, None).await?;
         let mut result = Vec::new();
         for (character, retainers) in groups.retainers {
             let mut listings = Vec::new();
@@ -161,20 +174,13 @@ impl UltrosDb {
                 if disabled.contains(&retainer.id) {
                     continue;
                 }
-                let public = public.remove(&retainer.id).unwrap_or_default();
-                let rows = if let Some(snapshot) = snapshots.get_mut(&retainer.id) {
-                    let before = snapshot.confirmed_slots.len();
-                    let view = listing_view(&retainer, public, snapshot);
-                    if snapshot.confirmed_slots.len() != before {
-                        // Merge concurrent readers' confirmations, never overwrite.
-                        exec(&self.db,
-                            "UPDATE plugin_snapshot SET confirmed_slots=(SELECT jsonb_agg(DISTINCT value) FROM jsonb_array_elements(confirmed_slots || $3)) WHERE owner=$1 AND id=$2",
-                            vec![owner.into(),snapshot.id.into(),serde_json::json!(snapshot.confirmed_slots).into()]).await?;
-                    }
-                    view
-                } else {
-                    public.into_iter().map(RetainerListing::from).collect()
-                };
+                let rows = self
+                    .project_website_listings(
+                        &retainer,
+                        public.remove(&retainer.id).unwrap_or_default(),
+                        snapshots.remove(&retainer.id),
+                    )
+                    .await?;
                 listings.push((retainer, rows));
             }
             if !listings.is_empty() {
@@ -182,6 +188,58 @@ impl UltrosDb {
             }
         }
         Ok(UserRetainerListings { retainers: result })
+    }
+
+    async fn website_snapshots(
+        &self,
+        owner: i64,
+        id: Option<i32>,
+    ) -> Result<HashMap<i32, Snapshot>> {
+        let mut snapshots = HashMap::new();
+        // Both the registration and owned-row joins are owner-bound. Check
+        // disabled public ids here too, including for a direct detail link.
+        for row in query(&self.db,
+            "SELECT DISTINCT ON(p.public_retainer_id)
+                s.id,s.owner,s.revision,s.observed_at,s.listings,s.confirmed_slots,p.public_retainer_id
+             FROM plugin_snapshot s
+             JOIN plugin_retainer p ON p.id=s.retainer_id AND p.owner=s.owner
+             JOIN plugin_character c ON c.id=p.registered_character AND c.owner=p.owner AND c.registered
+             JOIN owned_retainers o ON o.retainer_id=p.public_retainer_id AND o.discord_id=p.owner
+             WHERE s.owner=$1 AND ($2::integer IS NULL OR p.public_retainer_id=$2)
+               AND NOT EXISTS(SELECT 1 FROM plugin_retainer d
+                 WHERE d.owner=p.owner AND d.public_retainer_id=p.public_retainer_id
+                   AND d.registered_character IS NOT NULL AND d.disabled)
+             ORDER BY p.public_retainer_id,s.revision DESC", vec![owner.into(),id.into()]).await? {
+            snapshots.insert(row.try_get::<i32>("", "public_retainer_id")?, Snapshot {
+                id: row.try_get("", "id")?,
+                owner: row.try_get("", "owner")?,
+                revision: row.try_get("", "revision")?,
+                observed_at: row.try_get("", "observed_at")?,
+                listings: serde_json::from_value(row.try_get::<Json>("", "listings")?)?,
+                confirmed_slots: serde_json::from_value(row.try_get::<Json>("", "confirmed_slots")?)?,
+            });
+        }
+        Ok(snapshots)
+    }
+
+    async fn project_website_listings(
+        &self,
+        retainer: &Retainer,
+        public: Vec<ActiveListing>,
+        snapshot: Option<Snapshot>,
+    ) -> Result<Vec<RetainerListing>> {
+        let Some(mut snapshot) = snapshot else {
+            return Ok(public.into_iter().map(RetainerListing::from).collect());
+        };
+        let before = snapshot.confirmed_slots.len();
+        let view = listing_view(retainer, public, &mut snapshot);
+        if snapshot.confirmed_slots.len() != before {
+            // Merge concurrent readers' confirmations, never overwrite.
+            exec(&self.db,
+                "UPDATE plugin_snapshot SET confirmed_slots=(SELECT jsonb_agg(DISTINCT value) FROM jsonb_array_elements(confirmed_slots || $3)) WHERE owner=$1 AND id=$2",
+                vec![snapshot.owner.into(),snapshot.id.into(),serde_json::json!(snapshot.confirmed_slots).into()]).await?;
+        }
+        Ok(view)
     }
 }
 
@@ -210,6 +268,7 @@ mod tests {
             retainer_city_id: 1,
         };
         let mut snapshot = Snapshot {
+            owner: 1,
             id: 1,
             revision: 1,
             observed_at: time,
@@ -293,6 +352,7 @@ mod tests {
             retainer_city_id: 1,
         };
         let mut snapshot = Snapshot {
+            owner: 1,
             id: 1,
             revision: 1,
             observed_at: time,

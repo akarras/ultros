@@ -36,7 +36,7 @@ pub fn MobileBar() -> impl IntoView {
                 aria-expanded=move || if nav.drawer_open.get() { "true" } else { "false" }
                 on:click=move |_| nav.drawer_open.update(|v| *v = !*v)
             >
-                <Icon icon=i::AiMenuOutlined width="1.4em" height="1.4em" />
+                <Icon aria_hidden=true icon=i::AiMenuOutlined width="1.4em" height="1.4em" />
                 <span class="mobile-bar-label">{t!(i18n, menu)}</span>
             </button>
 
@@ -45,12 +45,12 @@ pub fn MobileBar() -> impl IntoView {
                 aria-label=t_string!(i18n, search).to_string()
                 on:click=move |_| search_overlay.toggle()
             >
-                <Icon icon=i::AiSearchOutlined width="1.4em" height="1.4em" />
+                <Icon aria_hidden=true icon=i::AiSearchOutlined width="1.4em" height="1.4em" />
                 <span class="mobile-bar-label">{t!(i18n, search)}</span>
             </button>
 
             <AppLink href="/items" attr:class="mobile-bar-slot">
-                <Icon icon=i::FaCompassSolid width="1.4em" height="1.4em" />
+                <Icon aria_hidden=true icon=i::FaCompassSolid width="1.4em" height="1.4em" />
                 <span class="mobile-bar-label">{t!(i18n, items)}</span>
             </AppLink>
         </nav>

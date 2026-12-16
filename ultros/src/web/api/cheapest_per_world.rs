@@ -78,6 +78,31 @@ fn columnar_from_map(listings: &CheapestListings) -> CheapestListingsColumnar {
     out
 }
 
+/// Paged SSR callers usually need the quote for only a few dozen visible
+/// items. Take both qualities under one read lock and use the same winning
+/// world and tie-breaking as the bulk snapshot.
+pub(crate) fn select_prices(
+    listings: &CheapestListings,
+    selection: Option<&[i32]>,
+) -> CheapestListingsColumnar {
+    use crate::analyzer_service::ItemKey;
+    let Some(ids) = selection else {
+        return columnar_from_map(listings);
+    };
+    let mut out = CheapestListingsColumnar::default();
+    for &item_id in ids {
+        for hq in [false, true] {
+            if let Some(value) = listings.item_map.get(&ItemKey { item_id, hq }) {
+                out.item_id.push(item_id);
+                out.hq.push(hq);
+                out.price.push(value.price);
+                out.world_id.push(value.world_id);
+            }
+        }
+    }
+    out
+}
+
 fn rows_from_map(listings: &CheapestListings) -> CheapestPerWorld {
     CheapestPerWorld {
         cheapest_listings: listings
@@ -197,6 +222,16 @@ mod tests {
         assert_eq!(columnar.hq, vec![false, true, false]);
         assert_eq!(columnar.price, vec![12, 300, 7]);
         assert_eq!(columnar.world_id, vec![73, 74, 34]);
+        assert_eq!(select_prices(&listings, None), columnar);
+        assert_eq!(
+            select_prices(&listings, Some(&[])),
+            CheapestListingsColumnar::default()
+        );
+        let slice = select_prices(&listings, Some(&[2, 4]));
+        assert_eq!(slice.item_id, vec![2, 2]);
+        assert_eq!(slice.hq, vec![false, true]);
+        assert_eq!(slice.price, vec![12, 300]);
+        assert_eq!(slice.world_id, vec![73, 74]);
     }
 
     #[test]

@@ -6,20 +6,26 @@ use crate::i18n::*;
 use leptos::prelude::*;
 use xiv_gen::{BaseParam, BaseParamId, Item, ItemId};
 
-struct ParamData {
-    base_param: &'static BaseParam,
-    normal_value: i16,
-    special_value: Option<i16>,
+/// Normal values and HQ bonuses shared by item tooltips and the market page.
+pub struct ParamData {
+    pub base_param: &'static BaseParam,
+    pub normal_value: i16,
+    pub special_value: Option<i16>,
 }
 
 struct ParamIterator {
     index: u8,
     item: &'static Item,
+    data: &'static xiv_gen::Data,
 }
 
 impl ParamIterator {
-    fn new(item: &'static Item) -> Self {
-        Self { index: 0, item }
+    fn new(item: &'static Item, data: &'static xiv_gen::Data) -> Self {
+        Self {
+            index: 0,
+            item,
+            data,
+        }
     }
 }
 
@@ -43,22 +49,21 @@ impl Iterator for ParamIterator {
                 return None;
             };
             self.index += 1;
-            if let Some(base_param) = tracked_data().base_params.get(&BaseParamId(param as i32)) {
+            if let Some(base_param) = self.data.base_params.get(&BaseParamId(param as i32)) {
                 return Some((base_param, self.index > 6, value));
             }
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, Some(10))
+        (0, Some(usize::from(12 - self.index)))
     }
 }
 
-fn get_param_data_for_item(item: ItemId) -> Option<Vec<ParamData>> {
-    let item = tracked_data().items.get(&item)?;
-    let mut params = ParamIterator::new(item)
+pub fn item_params(data: &'static xiv_gen::Data, item: ItemId) -> Option<Vec<ParamData>> {
+    let item = data.items.get(&item)?;
+    let mut params = ParamIterator::new(item, data)
         .map(|(param, hq, value)| ((param.key_id, hq), (param, value)))
-        // .filter(|((_, _), (_, v))| *v > 0)
         .fold(HashMap::new(), |mut acc, ((bp, hq), (param, value))| {
             let entry = acc.entry(bp).or_insert(ParamData {
                 base_param: param,
@@ -75,7 +80,7 @@ fn get_param_data_for_item(item: ItemId) -> Option<Vec<ParamData>> {
         .into_values()
         .collect::<Vec<_>>();
 
-    params.sort_by_key(|param| param.base_param.order_priority);
+    params.sort_by_key(|param| (param.base_param.order_priority, param.base_param.key_id.0));
     Some(params)
 }
 
@@ -98,7 +103,7 @@ fn ParamView(data: ParamData) -> impl IntoView {
                                 view! {
                                     <span class="text-brand-400 text-xs whitespace-nowrap">
                                         {t!(i18n, stats_hq_prefix)}
-                                        {data.normal_value + special}
+                                        {i32::from(data.normal_value) + i32::from(special)}
                                         ")"
                                     </span>
                                 }
@@ -112,7 +117,7 @@ fn ParamView(data: ParamData) -> impl IntoView {
 
 #[component]
 pub fn ItemStats(item_id: ItemId) -> impl IntoView {
-    let params = get_param_data_for_item(item_id);
+    let params = item_params(tracked_data(), item_id);
     params
         .map(|p| {
             view! {

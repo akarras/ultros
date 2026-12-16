@@ -75,6 +75,7 @@ services:
         condition: service_healthy
     environment:
       ULTROS_ROLES: web
+      ULTROS_TOPCOAT: "${ULTROS_TOPCOAT:-off}"
       PORT: "8080"
       ULTROS_MARKET_URL: http://ultros-market:8081
       ULTROS_MARKET_TOKEN: ${ULTROS_MARKET_TOKEN:?ULTROS_MARKET_TOKEN must be set in .env}
@@ -99,6 +100,7 @@ services:
         condition: service_healthy
     environment:
       ULTROS_ROLES: web
+      ULTROS_TOPCOAT: "${ULTROS_TOPCOAT:-off}"
       PORT: "8080"
       ULTROS_MARKET_URL: http://ultros-market:8081
       ULTROS_MARKET_TOKEN: ${ULTROS_MARKET_TOKEN:?ULTROS_MARKET_TOKEN must be set in .env}

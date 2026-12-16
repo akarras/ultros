@@ -9,6 +9,8 @@
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CacheKey {
+    pub buckets_only: bool,
+    pub against: Option<String>,
     pub item_id: i32,
     pub scope: String,
     pub from: i64,
@@ -39,6 +41,8 @@ mod tests {
 
     fn key(item: i32) -> CacheKey {
         CacheKey {
+            buckets_only: false,
+            against: None,
             item_id: item,
             scope: "Gilgamesh".to_string(),
             from: 0,
@@ -134,7 +138,7 @@ mod tests {
             ..key(1)
         };
         let mut variants = vec![base.clone()];
-        for index in 0..8 {
+        for index in 0..10 {
             let mut next = base.clone();
             match index {
                 0 => next.group = "floor",
@@ -144,7 +148,9 @@ mod tests {
                 4 => next.to = 101,
                 5 => next.scope = "Aether".into(),
                 6 => next.default_from = true,
-                _ => next.default_to = true,
+                7 => next.default_to = true,
+                8 => next.buckets_only = true,
+                _ => next.against = Some("Faerie".to_owned()),
             }
             variants.push(next);
         }

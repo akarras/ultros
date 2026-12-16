@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "See the range of typical sale prices",
+  "blurb": "On longer price charts in the market beta, a shaded band shows the middle half of sale prices. Use the arrow keys or open Chart values to read the numbers.",
+  "link": "/item/5057?period=7",
+  "labs": true
+}

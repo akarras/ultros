@@ -4,6 +4,8 @@ use crate::i18n::{t_string, use_i18n};
 use icondata as i;
 use leptos::leptos_dom::helpers::set_timeout;
 use leptos::prelude::*;
+#[cfg(feature = "hydrate")]
+use wasm_bindgen::JsCast;
 
 pub fn toast_color_class(level: &ToastLevel) -> &'static str {
     match level {
@@ -37,6 +39,8 @@ pub fn ToastItem(toast: Toast) -> impl IntoView {
 
     let message = toast.message.clone();
     let id = toast.id;
+    #[cfg(feature = "hydrate")]
+    let previous = StoredValue::new_local(None::<web_sys::HtmlElement>);
 
     view! {
         <div
@@ -48,7 +52,11 @@ pub fn ToastItem(toast: Toast) -> impl IntoView {
             role=if toast.level == ToastLevel::Error { "alert" } else { "status" }
             aria-atomic="true"
             on:mouseenter=move |_| toasts.persist(id)
-            on:focusin=move |_| toasts.persist(id)
+            on:focusin=move |_event: web_sys::FocusEvent| {
+                toasts.persist(id);
+                #[cfg(feature = "hydrate")]
+                previous.set_value(_event.related_target().and_then(|el| el.dyn_into().ok()));
+            }
         >
             <Icon icon width="1.2em" height="1.2em" aria_hidden=true />
             <div class="flex-1">{message}</div>
@@ -56,7 +64,23 @@ pub fn ToastItem(toast: Toast) -> impl IntoView {
                 type="button"
                 class="opacity-70 hover:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-ring)] rounded"
                 aria-label=t_string!(i18n, close)
-                on:click=move |_| {
+                on:click=move |_event: web_sys::MouseEvent| {
+                    // Removing the focused button would leave focus on the body, outside
+                    // the modal's Tab handler. Only restore it inside the same open dialog.
+                    #[cfg(feature = "hydrate")]
+                    if let Some(button) = _event.target()
+                        .and_then(|el| el.dyn_into::<web_sys::Element>().ok())
+                        .and_then(|el| el.closest("button:focus").ok().flatten())
+                        && let Ok(Some(panel)) = button.closest("dialog[open]")
+                        && let Ok(panel) = panel.dyn_into::<web_sys::HtmlElement>()
+                    {
+                        if let Some(target) = previous.get_value().filter(|el| panel.contains(Some(el))) {
+                            let _ = target.focus();
+                        }
+                        if button.matches(":focus").unwrap_or(false) {
+                            let _ = panel.focus();
+                        }
+                    }
                     set_is_exiting(true);
                     set_timeout(move || {
                         toasts.remove(id);

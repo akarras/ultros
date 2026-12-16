@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Manage alerts wherever you shop",
+  "blurb": "Start a price alert from an item, follow target prices across a list or watch your retainers. Review recent notifications and adjust delivery in Alerts.",
+  "link": "/alerts",
+  "labs": true
+}

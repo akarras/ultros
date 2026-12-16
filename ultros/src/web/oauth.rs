@@ -437,6 +437,10 @@ pub(crate) async fn revoke_discord_token_best_effort(
     config: &DiscordAuthConfig,
     token_value: String,
 ) {
+    #[cfg(feature = "test-auth")]
+    if test_auth::is_fixture(&token_value) {
+        return;
+    }
     let token = AccessToken::new(token_value);
     if let Ok(revocable_token) = config
         .inner
@@ -463,7 +467,7 @@ async fn invalidate_session_on_logout(
     cache.remove_token(token).await;
 }
 
-/// Positive authentication results are valid for at most 60 seconds. Reads
+/// Positive Discord results are valid for at most 60 seconds. Reads
 /// never extend this deadline, so active sessions revalidate frequently and
 /// worst-case staleness stays tightly bounded even if a cross-replica wake-up
 /// is delayed.
@@ -536,11 +540,18 @@ impl AuthUserCache {
                 users.remove(&oldest);
             }
         }
+        let ttl = AUTH_CACHE_TTL;
+        #[cfg(feature = "test-auth")]
+        let ttl = if test_auth::is_fixture(token) {
+            test_auth::FIXTURE_TTL
+        } else {
+            ttl
+        };
         users.insert(
             token_hash,
             CachedAuthUser {
                 user,
-                expires_at: now + AUTH_CACHE_TTL,
+                expires_at: now + ttl,
             },
         );
     }
@@ -627,6 +638,13 @@ where
         let validation_generation = user_cache.invalidation.load(Ordering::Relaxed);
         if let Some(user) = user_cache.get_user(discord_auth.value()).await {
             return Ok(user);
+        }
+
+        // A synthetic login is valid only while its explicit cache entry
+        // exists. Never send a missing or expired fixture to Discord.
+        #[cfg(feature = "test-auth")]
+        if test_auth::is_fixture(discord_auth.value()) {
+            return Err(ApiError::DiscordTokenInvalid(Box::new(cookie_jar)));
         }
 
         let token_hash = ultros_db::auth_revocation::hash_auth_token(discord_auth.value());
@@ -778,6 +796,17 @@ pub mod test_auth {
 
     use crate::web::error::WebError;
 
+    // Multi-tab adoption and reconnect scenarios can take several minutes
+    // on a debug build. Fixture sessions have no upstream token to refresh.
+    pub(super) const FIXTURE_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+    const TOKEN_PREFIX: &str = "test-token-";
+
+    pub(super) fn is_fixture(token: &str) -> bool {
+        token
+            .strip_prefix(TOKEN_PREFIX)
+            .is_some_and(|id| id.parse::<u64>().is_ok())
+    }
+
     #[derive(Deserialize)]
     pub struct TestLoginParams {
         pub user_id: u64,
@@ -804,7 +833,7 @@ pub mod test_auth {
         db.get_or_create_discord_user(params.user_id, params.username.clone())
             .await?;
 
-        let token = format!("test-token-{}", params.user_id);
+        let token = format!("{TOKEN_PREFIX}{}", params.user_id);
         let token_hash = ultros_db::auth_revocation::hash_auth_token(&token);
         db.clear_auth_token_revocation(&token_hash).await?;
         let user = AuthDiscordUser {
@@ -843,6 +872,24 @@ mod tests {
             name: format!("user-{id}"),
             avatar_url: String::new(),
         }
+    }
+
+    #[cfg(feature = "test-auth")]
+    #[tokio::test(start_paused = true)]
+    async fn synthetic_sessions_outlast_a_slow_list_test_but_still_expire_or_revoke() {
+        let cache = AuthUserCache::new();
+        cache.store_user("test-token-1", cached_user(1)).await;
+        cache.store_user("test-token-2", cached_user(2)).await;
+        cache
+            .store_user("test-token-unrelated", cached_user(3))
+            .await;
+        tokio::time::advance(AUTH_CACHE_TTL).await;
+        assert!(cache.get_user("test-token-unrelated").await.is_none());
+        assert_eq!(cache.get_user("test-token-1").await.unwrap().id, 1);
+        cache.remove_user(1).await;
+        assert!(cache.get_user("test-token-1").await.is_none());
+        tokio::time::advance(test_auth::FIXTURE_TTL - AUTH_CACHE_TTL).await;
+        assert!(cache.get_user("test-token-2").await.is_none());
     }
 
     #[tokio::test(start_paused = true)]

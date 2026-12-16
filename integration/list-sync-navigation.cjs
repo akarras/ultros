@@ -28,7 +28,14 @@ module.exports = async function navigationRace({ page, baseUrl, userId, worldId,
     const errors = [];
     const onError = error => errors.push(error.stack || String(error));
     const onConsole = message => {
-      if (message.type() === "error") errors.push(message.text());
+      if (message.type() !== "error") return;
+      // Offline E2E runs deliberately block avatar and analytics hosts.
+      // Keep every first-party failure and all application errors visible.
+      const url = message.location().url || "";
+      if (process.env.E2E_BLOCK_EXTERNAL === "1" &&
+          message.text() === "Failed to load resource: net::ERR_NAME_NOT_RESOLVED" &&
+          /^https:\/\/(cdn\.discordapp\.com|www\.googletagmanager\.com)\//.test(url)) return;
+      errors.push(message.text() + (url ? " at " + url.split("?")[0] : ""));
     };
     page.on("pageerror", onError);
     page.on("console", onConsole);

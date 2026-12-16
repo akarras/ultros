@@ -100,6 +100,14 @@ pub struct ListingAllocation {
     pub units: i32,
 }
 
+/// Normal-quality units purchasable individually from an NPC vendor.
+/// These are independent of finite board capacity and have no world ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShopAllocation {
+    pub units: i32,
+    pub price_per_unit: i32,
+}
+
 /// One row's estimate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineEstimate {
@@ -117,8 +125,10 @@ pub struct LineEstimate {
     /// Cheapest unit available to this row after earlier allocations.
     pub unit_price: Option<i32>,
     pub status: LineStatus,
-    /// The same allocated units that contribute to `total`, cheapest first.
+    /// Market units that contribute to `total`, cheapest first.
     pub allocations: Vec<ListingAllocation>,
+    /// The part of this row's total covered by NPC shops.
+    pub shop: Option<ShopAllocation>,
 }
 
 /// Coverage of the whole cart.
@@ -178,6 +188,7 @@ impl CartEstimate {
     /// world first. Sums the same allocations as [`Self::total`], so the
     /// entries add back up to the cart total (unless it saturated). The
     /// presentation layer groups these worlds under their datacenters.
+    /// For vendor-enabled estimates, add the separate shop subtotal.
     pub fn world_totals(&self) -> Vec<WorldTotal> {
         let mut by_world: BTreeMap<i32, WorldTotal> = BTreeMap::new();
         for line in &self.lines {
@@ -234,18 +245,28 @@ struct Capacity<'a> {
     left: i32,
 }
 
-fn allocate_line(request: LineRequest, listings: &mut [Capacity<'_>]) -> LineEstimate {
+fn allocate_line(
+    request: LineRequest,
+    listings: &mut [Capacity<'_>],
+    shop_price: Option<i32>,
+) -> LineEstimate {
     let remaining = request.remaining();
     let mut matching = listings
         .iter_mut()
         .filter(|offer| offer.left > 0 && request.hq.is_none_or(|hq| offer.listing.hq == hq))
         .peekable();
-    let unit_price = matching.peek().map(|offer| offer.listing.price_per_unit);
+    let shop_price = shop_price.filter(|&v| v > 0 && request.hq != Some(true) && remaining > 0);
+    let unit_price = matching
+        .peek()
+        .map(|offer| offer.listing.price_per_unit)
+        .into_iter()
+        .chain(shop_price)
+        .min();
     let mut left = remaining;
     let mut total: i64 = 0;
     let mut allocations = Vec::new();
     for offer in matching {
-        if left == 0 {
+        if left == 0 || shop_price.is_some_and(|v| v <= offer.listing.price_per_unit) {
             break;
         }
         let listing = offer.listing;
@@ -263,6 +284,15 @@ fn allocate_line(request: LineRequest, listings: &mut [Capacity<'_>]) -> LineEst
             units: take,
         });
     }
+    let shop = shop_price.filter(|_| left > 0).map(|price_per_unit| {
+        let units = left;
+        total += i64::from(price_per_unit) * i64::from(units);
+        left = 0;
+        ShopAllocation {
+            units,
+            price_per_unit,
+        }
+    });
     let unpriced_units = left;
     let priced_units = remaining - unpriced_units;
     let status = if remaining == 0 {
@@ -286,6 +316,7 @@ fn allocate_line(request: LineRequest, listings: &mut [Capacity<'_>]) -> LineEst
         unit_price,
         status,
         allocations,
+        shop,
     }
 }
 
@@ -294,6 +325,15 @@ fn allocate_line(request: LineRequest, listings: &mut [Capacity<'_>]) -> LineEst
 /// break ties; input order and UI filtering must not decide who gets supply.
 /// Results retain input order so callers can associate them with their rows.
 pub fn estimate_cart<'a, I>(rows: I) -> CartEstimate
+where
+    I: IntoIterator<Item = (LineRequest, &'a [ActiveListing])>,
+{
+    estimate_cart_with_shops(rows, |_| None)
+}
+
+/// Apply an optional normal-quality NPC price to remaining demand after
+/// cheaper market units. The caller controls whether its list includes shops.
+pub fn estimate_cart_with_shops<'a, I>(rows: I, price: impl Fn(i32) -> Option<i32>) -> CartEstimate
 where
     I: IntoIterator<Item = (LineRequest, &'a [ActiveListing])>,
 {
@@ -364,7 +404,7 @@ where
     for index in order {
         let request = rows[index].0;
         let offers = supply.entry(request.item_id).or_default();
-        allocated[index] = Some(allocate_line(request, offers));
+        allocated[index] = Some(allocate_line(request, offers, price(request.item_id)));
     }
     let mut cart = CartEstimate::default();
     for line in allocated.into_iter().flatten() {
@@ -729,6 +769,43 @@ mod tests {
         let unfetched = estimate_list_items_with_coverage(&rows, &HashSet::new());
         assert_eq!(unfetched.lines_not_requested(), 2);
         assert_eq!(unfetched.total, 0);
+    }
+
+    #[test]
+    fn shops_cover_only_remaining_normal_units_after_cheaper_listings() {
+        let offers = [
+            listing(1, 10, false, 8, 3),
+            listing(2, 10, false, 42, 8),
+            listing(3, 10, true, 99, 1),
+        ];
+        let rows = [
+            (request(1, 10, None, 6, 1), offers.as_slice()),
+            (request(2, 10, Some(false), 2, 0), offers.as_slice()),
+            (request(3, 10, Some(true), 2, 0), offers.as_slice()),
+            (request(4, 11, None, 1, 1), &[]),
+            (request(5, 12, None, 1, 0), &[]),
+        ];
+        let quote = estimate_cart_with_shops(rows, |_| Some(18));
+        assert_eq!(quote.total, 3 * 8 + 5 * 18 + 99);
+        assert_eq!(quote.unpriced_units, 1);
+        assert_eq!(
+            quote.lines[0].shop,
+            Some(ShopAllocation {
+                units: 4,
+                price_per_unit: 18
+            })
+        );
+        assert_eq!(quote.lines[0].allocations[0].units, 1);
+        assert_eq!(quote.lines[0].unit_price, Some(8));
+        assert_eq!(quote.lines[1].shop, None);
+        assert_eq!(quote.lines[2].shop, None);
+        assert_eq!(quote.lines[3].shop, None);
+        assert_eq!(quote.lines[4].unit_price, Some(18));
+        assert_eq!(quote.world_totals().iter().map(|w| w.units).sum::<i64>(), 4);
+        assert_eq!(
+            estimate_cart(rows),
+            estimate_cart_with_shops(rows, |_| Some(0))
+        );
     }
 
     fn line(request: LineRequest, listings: &[ActiveListing]) -> LineEstimate {

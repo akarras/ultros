@@ -10362,6 +10362,158 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
+name = "topcoat"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16bfbdbedee481dc7a9e89ed7c5be0a8fda008d6170fe9012c220590297eb4b9"
+dependencies = [
+ "serde",
+ "topcoat-asset",
+ "topcoat-core",
+ "topcoat-core-macro",
+ "topcoat-font",
+ "topcoat-l10n",
+ "topcoat-metadata",
+ "topcoat-view",
+ "topcoat-view-macro",
+]
+
+[[package]]
+name = "topcoat-asset"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14de3c5734f7bb8ffc85ae33baa00e7dafee22978d02ef13e2ce3ad992fb1bc8"
+dependencies = [
+ "http 1.6.0",
+ "memchr",
+ "percent-encoding",
+ "serde",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "topcoat-core",
+ "topcoat-view",
+]
+
+[[package]]
+name = "topcoat-core"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "121a7616ec29bc5525a4a580554c3d5330ce4314655a13d0d8d10cc1a083fc7a"
+dependencies = [
+ "base64 0.22.1",
+ "elsa",
+ "http 1.6.0",
+ "pin-project-lite",
+ "siphasher 1.0.4",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "topcoat-core-grammar"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d2326406a37c4eb212d60bc421589f3b600f50ca440b8e39dbdb7f7d032cb8a"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "topcoat-core-macro"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "020d81b3dfe852b7b5e44bbb2079c6b1346d6dfe50bc267e5d5a05c40bf5d9a4"
+dependencies = [
+ "quote",
+ "syn 3.0.10",
+ "topcoat-core-grammar",
+]
+
+[[package]]
+name = "topcoat-font"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e4382e452ddefff5b03cee1b3c84bcd36783e50afd2fea1e21fc9b41807142e"
+dependencies = [
+ "heck 0.5.0",
+ "serde",
+ "serde_json",
+ "topcoat-asset",
+ "topcoat-core",
+ "topcoat-view",
+ "topcoat-view-macro",
+]
+
+[[package]]
+name = "topcoat-l10n"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d877822424504842f90d9f018dbaa61be2d52071653bc0f0921652ef925fdabd"
+dependencies = [
+ "icu_locale",
+ "icu_locale_core",
+ "topcoat-core",
+ "topcoat-view",
+]
+
+[[package]]
+name = "topcoat-metadata"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf250ddbaea17bd63c7d6f124ce8f883dee44ece584cfab979ec33a87a030875"
+dependencies = [
+ "topcoat-asset",
+ "topcoat-core",
+ "topcoat-core-macro",
+ "topcoat-view",
+ "topcoat-view-macro",
+]
+
+[[package]]
+name = "topcoat-view"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "654e102f97a4c26ba9b7deb72bdac45c8587ced30480b431155a56a935d12e86"
+dependencies = [
+ "futures-core",
+ "futures-util",
+ "memchr",
+ "pin-project-lite",
+ "siphasher 1.0.4",
+ "smallvec",
+ "topcoat-core",
+]
+
+[[package]]
+name = "topcoat-view-grammar"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28e348a794d04565ee00e7899f215c02db9acf0711bb8eefbba2ffa14bc72a5c"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "topcoat-core-grammar",
+ "topcoat-view",
+]
+
+[[package]]
+name = "topcoat-view-macro"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed1edf71f2fe9f5edf9dcfa2ec3e55b9bae443c015497f80347f82cf6b7af8d"
+dependencies = [
+ "quote",
+ "syn 3.0.10",
+ "topcoat-view-grammar",
+]
+
+[[package]]
 name = "tower"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10717,6 +10869,7 @@ dependencies = [
  "chrono",
  "clickhouse",
  "cookie",
+ "csv",
  "dotenvy",
  "envy",
  "flate2",
@@ -10733,6 +10886,7 @@ dependencies = [
  "jiff 0.2.46",
  "leptos",
  "leptos_axum",
+ "leptos_i18n",
  "leptos_meta",
  "leptos_router",
  "libc",
@@ -10760,6 +10914,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "topcoat",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -10777,6 +10932,7 @@ dependencies = [
  "ultros-db",
  "ultros-discord",
  "ultros-game-sources",
+ "ultros-grid-core",
  "ultros-group-sync",
  "ultros-ingest",
  "ultros-item-card",
@@ -10844,6 +11000,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "ultros-api-types",
+ "ultros-calc",
  "ultros-clickhouse",
  "ultros-db",
  "ultros-server-core",
@@ -10949,6 +11106,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ultros-api-types",
+ "ultros-list-doc",
 ]
 
 [[package]]
@@ -11072,6 +11230,18 @@ dependencies = [
  "ultros-list-doc",
  "universalis",
  "yoke",
+]
+
+[[package]]
+name = "ultros-device-lists"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ultros-api-types",
+ "ultros-calc",
+ "ultros-list-doc",
+ "wasm-bindgen",
 ]
 
 [[package]]

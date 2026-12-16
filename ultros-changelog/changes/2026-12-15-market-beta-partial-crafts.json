@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Check recipes with missing material prices",
+  "blurb": "Recipe Analyzer shows how many crafts have incomplete costs. Include partial estimates to inspect them, see how many inputs lack a price and decide what to check before you craft.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

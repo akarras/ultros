@@ -63,6 +63,8 @@ const BASE = process.env.BASE_URL || 'http://127.0.0.1:8080';
       'modal notifications can receive keyboard focus');
     await page.keyboard.press('Enter');
     await page.waitForSelector('.toast-error', {hidden: true});
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'fixture-dialog-error',
+      'dismissing a modal notification restores the control that had focus');
     for (let i = 0; i < 12; i++) {
       await page.keyboard.press('Tab');
       assert(await page.evaluate(() => !!document.activeElement.closest('dialog[open]')), 'Tab stays in the task dialog');

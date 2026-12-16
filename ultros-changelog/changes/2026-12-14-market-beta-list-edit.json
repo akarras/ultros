@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Finish your shopping run in the market beta",
+  "blurb": "Find items inside an online list, hide completed rows and adjust quantities, quality or a target price. If someone else changes an item first, you’ll be prompted to check the update before saving.",
+  "link": "/list",
+  "labs": true
+}

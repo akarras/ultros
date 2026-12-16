@@ -46,7 +46,6 @@ use chrono::{Duration, Utc};
 use humantime::parse_duration;
 use icondata as i;
 use leptos::{either::Either, prelude::*};
-use leptos_i18n::I18nContext;
 use leptos_router::{
     NavigateOptions,
     hooks::{use_location, use_navigate, use_params_map},
@@ -121,9 +120,45 @@ enum SortMode {
 #[derive(Clone, Debug)]
 struct VendorProfitTable(Vec<Arc<VendorProfitData>>);
 
-fn compute_summary(sale: SaleData) -> SaleSummary {
+/// Match the displayed margin exactly, including truncation of both the sale
+/// proceeds and the final percentage. Shared by the grid and SSR reports.
+pub fn resale_margin(price: i32, vendor_price: i32, include_tax: bool) -> (i32, i32) {
+    let profit = ultros_calc::analysis::flip_profit(price, vendor_price, include_tax);
+    let roi = if vendor_price > 0 {
+        (i64::from(profit) * 100 / i64::from(vendor_price))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    } else {
+        0
+    };
+    (profit, roi)
+}
+
+/// A gil-shop entry alone does not mean the item can be sold on the board.
+/// Validate the item as well as the availability of the particular shop.
+pub fn resale_vendor_price(item: &xiv_gen::Item) -> Option<i32> {
+    let price = i32::try_from(item.price_mid).ok()?;
+    (item.item_search_category != 0 && price > 0).then_some(price)
+}
+
+#[cfg(feature = "ssr")]
+pub fn resale_summary(sale: Option<&SaleData>, market_price: i32) -> (Option<SaleSummary>, bool) {
+    let summary = sale.filter(|s| !s.sales.is_empty()).map(compute_summary);
+    let flagged = is_suspicious_market_price(market_price, summary.as_ref());
+    (summary, flagged)
+}
+
+#[cfg(feature = "ssr")]
+pub fn sale_interval(raw: &str) -> Option<f64> {
+    parse_duration(raw).ok().map(|d| d.as_secs_f64())
+}
+
+fn compute_summary(sale: &SaleData) -> SaleSummary {
     let now = Utc::now().naive_utc();
-    let SaleData { item_id, hq, sales } = sale;
+    let SaleData {
+        item_id,
+        hq,
+        ref sales,
+    } = *sale;
     let min_price = sales
         .iter()
         .map(|price| price.price_per_unit)
@@ -246,11 +281,11 @@ const PRESET_QUERIES: [&str; 3] = [
     "?profit=50000&show-suspicious=false",
 ];
 
-fn vendor_resale_presets(i18n: I18nContext<Locale, I18nKeys>) -> Vec<GridPresetView> {
+pub(crate) fn vendor_resale_presets(locale: Locale) -> Vec<GridPresetView> {
     [
-        t_string!(i18n, vendor_resale_preset_100_roi).to_string(),
-        t_string!(i18n, vendor_resale_preset_500_roi).to_string(),
-        t_string!(i18n, vendor_resale_preset_50k_profit).to_string(),
+        td_string!(locale, vendor_resale_preset_100_roi).to_string(),
+        td_string!(locale, vendor_resale_preset_500_roi).to_string(),
+        td_string!(locale, vendor_resale_preset_50k_profit).to_string(),
     ]
     .into_iter()
     .zip(PRESET_QUERIES)
@@ -379,8 +414,12 @@ impl VendorProfitTable {
                 if !shop_item.availability.is_obtainable() {
                     continue;
                 }
-                if let Some(item_def) = data.items.get(&ItemId(shop_item.item)) {
-                    vendor_prices.insert(shop_item.item, item_def.price_mid as i32);
+                if let Some(price) = data
+                    .items
+                    .get(&ItemId(shop_item.item))
+                    .and_then(resale_vendor_price)
+                {
+                    vendor_prices.insert(shop_item.item, price);
                 }
             }
         }
@@ -403,7 +442,7 @@ impl VendorProfitTable {
                         item_id: sale.item_id,
                         hq: false,
                     },
-                    compute_summary(sale),
+                    compute_summary(&sale),
                 )
             })
             .collect();
@@ -515,17 +554,8 @@ fn VendorResaleTable(
                     selected_revenue.get(),
                     market.selected_stats().as_deref(),
                 );
-                let estimated_revenue = if include_tax {
-                    (data.market_price as f32 * 0.95) as i32
-                } else {
-                    data.market_price
-                };
-                let profit = estimated_revenue - data.vendor_price;
-                let return_on_investment = if data.vendor_price > 0 {
-                    ((profit as f32 / data.vendor_price as f32) * 100.0) as i32
-                } else {
-                    0
-                };
+                let (profit, return_on_investment) =
+                    resale_margin(data.market_price, data.vendor_price, include_tax);
                 CalculatedVendorProfitData {
                     inner: data.clone(),
                     profit,
@@ -690,7 +720,7 @@ fn VendorResaleTable(
         }),
     );
 
-    let presets = Signal::derive(move || vendor_resale_presets(i18n));
+    let presets = Signal::derive(move || vendor_resale_presets(i18n.get_locale()));
 
     let calculation = Calculation::provide(
         filters,
@@ -1094,6 +1124,16 @@ pub fn VendorResale() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resale_uses_whole_gil_and_truncates_return_only_once() {
+        assert_eq!(resale_margin(153, 100, false), (53, 53));
+        assert_eq!(resale_margin(129, 100, false), (29, 29));
+        assert_eq!(resale_margin(21, 30, true), (-11, -36));
+        assert_eq!(resale_margin(1, 1, true), (-1, -100));
+        assert_eq!(resale_margin(999_999_999, 1, true), (949_999_998, i32::MAX));
+        assert_eq!(resale_margin(100, 0, true), (95, 0));
+    }
 
     #[test]
     fn duration_bookmarks_keep_strict_bounds_and_canonical_precedence() {

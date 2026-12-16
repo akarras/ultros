@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep close matches in your market results",
+  "blurb": "Sales and return filters now check the full value before rounding it for display. For example, 13 sales in 30 days clears a 0.432 sales per day minimum even though the table shows 0.43.",
+  "link": "/trends",
+  "labs": true
+}

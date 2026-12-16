@@ -62,5 +62,8 @@ test('storage wins over stale cookies, including empty values', () => {
 test('SSR includes the tested bootstrap and the canonical default', () => {
   const shell = readFileSync(join(app, 'lib.rs'), 'utf8');
   assert.match(shell, /<script inner_html=include_str!\("theme-bootstrap\.js"\) \/>/);
-  assert.match(shell, /<html[^>]*data-palette="ultros"/);
+  const theme = readFileSync(join(app, 'workspace.rs'), 'utf8');
+  assert.match(shell, /let theme = use_context::<workspace::InitialTheme>\(\)\.unwrap_or_default\(\)/);
+  assert.match(shell, /<html[^>]*data-theme=theme\.mode[^>]*data-palette=theme\.palette/);
+  assert.match(theme, /impl Default for InitialTheme[\s\S]*?mode: "dark",\s*palette: "ultros"/);
 });

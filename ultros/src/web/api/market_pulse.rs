@@ -93,6 +93,8 @@ pub(crate) async fn serve_market_pulse(
                     unit_volume_today: p.unit_volume_today,
                     unit_volume_yesterday: p.unit_volume_yesterday,
                     active_listings,
+                    sales_unavailable: false,
+                    listings_unavailable: !listings_ready,
                 },
                 Err(e) => {
                     tracing::warn!(
@@ -109,6 +111,8 @@ pub(crate) async fn serve_market_pulse(
                         unit_volume_today: 0,
                         unit_volume_yesterday: 0,
                         active_listings,
+                        sales_unavailable: true,
+                        listings_unavailable: !listings_ready,
                     }
                 }
             };
@@ -370,6 +374,8 @@ mod tests {
         let dto: MarketPulseDto = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(dto.sales_today, 100);
         assert_eq!(dto.active_listings, 0);
+        assert!(dto.listings_unavailable);
+        assert!(!dto.sales_unavailable);
         server.await.unwrap();
     }
 
@@ -409,6 +415,8 @@ mod tests {
         let dto: MarketPulseDto = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(dto.sales_today, 0);
         assert_eq!(dto.active_listings, 12_345);
+        assert!(!dto.listings_unavailable);
+        assert!(dto.sales_unavailable);
         server.await.unwrap();
     }
 

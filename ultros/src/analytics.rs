@@ -39,8 +39,9 @@ use ultros_clickhouse::{
     floor_history::{FloorAnchors, WindowChange},
     queries::{
         ActiveListingCount, BulkConfidenceRow, BulkListingAliveRow, BulkSaleStatsRow,
-        CategoryHeatRow, DeepScan, LISTING_ALIVE_MAX_STALENESS_SECS, MarketPulse, MoverDirection,
-        MoverRow, MoverScope, PriceDensityRow, PriceSeriesRow, RawSaleRow, SparklineRow,
+        CategoryHeatRow, DeepScan, FlipQuality, LISTING_ALIVE_MAX_STALENESS_SECS, MarketPulse,
+        MoverDirection, MoverRow, MoverScope, PriceDensityRow, PriceSeriesRow, RawSaleRow,
+        SparklineRow,
     },
     undercut_pressure::PressureParams,
 };
@@ -423,6 +424,58 @@ impl AnalyticsBackend {
                 units_sold: r.units_sold,
                 vwap: rounded_price(r.gil_volume, r.units_sold),
                 gil_volume: r.gil_volume,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn flip_quality(
+        &self,
+        world_id: i32,
+    ) -> Result<Vec<FlipQuality>, ClickHouseError> {
+        match self.readers.rollups {
+            AnalyticsMode::ClickHouse => {
+                ultros_clickhouse::queries::flip_quality(&self.ch, world_id).await
+            }
+            AnalyticsMode::Native => {
+                let backend = self.clone();
+                disk_read(move || backend.native_flip_quality(world_id)).await
+            }
+            AnalyticsMode::Shadow => {
+                let t0 = Instant::now();
+                let primary = ultros_clickhouse::queries::flip_quality(&self.ch, world_id).await;
+                record_shadow_latency("clickhouse", "flip_quality", t0.elapsed());
+                if let Some(sample) = self.shadow.sample("flip_quality", &primary) {
+                    let backend = self.clone();
+                    sample.blocking(move || backend.native_flip_quality(world_id));
+                }
+                primary
+            }
+        }
+    }
+
+    fn native_flip_quality(&self, world_id: i32) -> Result<Vec<FlipQuality>, ClickHouseError> {
+        let store = self.require_window(30)?;
+        let Ok(world) = u16::try_from(world_id) else {
+            return Ok(Vec::new());
+        };
+        // The 30-day rollup publishes a world-sorted quality row for each
+        // item stat. Use that index instead of scanning every world's stats.
+        let keys = store
+            .bulk_confidence(world)
+            .into_iter()
+            .map(|row| (row.item_key.item_id(), row.item_key.hq_u8(), world))
+            .collect::<Vec<_>>();
+        Ok(store
+            .deep_scan_batch(30, &keys)
+            .map_err(Self::map_store_err)?
+            .into_iter()
+            .map(|row| FlipQuality {
+                item_id: row.item_key.item_id(),
+                hq: row.item_key.hq_u8(),
+                vwap: row.vwap,
+                sample_size: row.sample_size,
+                confidence_band_raw: confidence_code_to_str(row.confidence_band).to_string(),
+                suspicion: row.launder_suspicion_pct,
             })
             .collect())
     }
@@ -1817,6 +1870,14 @@ mod tests {
 
         let conf = backend.bulk_confidence(40).await.unwrap();
         assert_eq!(conf.len(), 1);
+        let quality = backend.flip_quality(40).await.unwrap();
+        assert_eq!(quality.len(), 1);
+        assert_eq!(quality[0].item_id, scans[0].item_id);
+        assert_eq!(quality[0].hq, scans[0].hq);
+        assert_eq!(quality[0].vwap, scans[0].vwap);
+        assert_eq!(quality[0].sample_size, scans[0].sample_size);
+        assert_eq!(quality[0].confidence_band_raw, conf[0].confidence_band_raw);
+        assert!(backend.flip_quality(41).await.unwrap().is_empty());
 
         let alive_cnt = backend.active_listing_count(&[40]).await.unwrap();
         assert_eq!(alive_cnt, ActiveListingCount::Ready(7));

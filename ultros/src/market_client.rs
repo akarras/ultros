@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use ultros_api_types::{
+    cheapest_listings::CheapestListingsColumnar,
     floor_history::FloorHistoryRequest,
     item_stats::ItemStatsResponse,
     resale_quality::ResaleQualityRequest,
@@ -28,7 +29,11 @@ use ultros_api_types::{
     websocket::{ListingEventData, SaleEventData},
     world_helper::WorldHelper,
 };
-use ultros_db::{UltrosDb, world_data::world_cache::WorldCache};
+use ultros_clickhouse::queries::{FlipQuality, SparklineRow};
+use ultros_db::{
+    UltrosDb,
+    world_data::world_cache::{AnySelector, WorldCache},
+};
 use universalis::UniversalisClient;
 use url::Url;
 
@@ -90,9 +95,29 @@ pub(crate) enum MarketStreamEvent {
     Keepalive,
 }
 
+/// Keep arbitrary item sets out of shared caches. Larger selections use
+/// the normal cached bulk transfer between the web and market services.
+pub(crate) const MAX_PRICE_IDS: usize = 512;
+
 /// Typed boundary for market reads, sitemap sale summaries, and manual
 /// refreshes owned by the `market` role.
 pub(crate) trait MarketClient: Send + Sync {
+    /// One query for all visible (item, quality, world) keys on a report.
+    fn weekly_sparklines<'a>(
+        &'a self,
+        keys: &'a [(i32, u8, i32)],
+    ) -> BoxFuture<'a, Result<Vec<SparklineRow>, WebError>>;
+
+    /// Thirty-day quality inputs used to rank a whole board before paging.
+    fn flip_quality(&self, world_id: i32) -> BoxFuture<'_, Result<Vec<FlipQuality>, WebError>>;
+
+    /// A page of selected item ids, or a complete snapshot for global rankings.
+    fn price_snapshot<'a>(
+        &'a self,
+        world: &'a str,
+        ids: Option<&'a [i32]>,
+    ) -> BoxFuture<'a, Result<CheapestListingsColumnar, WebError>>;
+
     fn cheapest<'a>(
         &'a self,
         world: &'a str,
@@ -254,6 +279,47 @@ impl InProcessMarketClient {
 }
 
 impl MarketClient for InProcessMarketClient {
+    fn weekly_sparklines<'a>(
+        &'a self,
+        keys: &'a [(i32, u8, i32)],
+    ) -> BoxFuture<'a, Result<Vec<SparklineRow>, WebError>> {
+        Box::pin(async move {
+            self.services
+                .analytics
+                .sparklines_batch(keys, 168)
+                .await
+                .map_err(|e| {
+                    crate::web::error::ClickHouseQueryError::new("sparklines_batch", e).into()
+                })
+        })
+    }
+
+    fn flip_quality(&self, world_id: i32) -> BoxFuture<'_, Result<Vec<FlipQuality>, WebError>> {
+        Box::pin(async move {
+            self.services
+                .analytics
+                .flip_quality(world_id)
+                .await
+                .map_err(|e| crate::web::error::ClickHouseQueryError::new("flip_quality", e).into())
+        })
+    }
+
+    fn price_snapshot<'a>(
+        &'a self,
+        world: &'a str,
+        ids: Option<&'a [i32]>,
+    ) -> BoxFuture<'a, Result<CheapestListingsColumnar, WebError>> {
+        Box::pin(async move {
+            let scope = self.services.world_cache.lookup_value_by_name(world)?;
+            let selector = AnySelector::from(&scope);
+            self.services
+                .analyzer_service
+                .read_cheapest_items(&selector, |map| crate::web::api::select_prices(map, ids))
+                .await
+                .map_err(Into::into)
+        })
+    }
+
     fn cheapest<'a>(
         &'a self,
         world: &'a str,
@@ -620,6 +686,29 @@ const MAX_ACCEPT_ENCODING_LEN: usize = 1024;
 const MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 impl HttpMarketClient {
+    async fn internal_read<T: Serialize + ?Sized, R: serde::de::DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        body: &T,
+    ) -> Result<R, WebError> {
+        let url = self.endpoint_url(segments, &[])?;
+        let mut req = self.client.post(url).json(body);
+        if let Some(auth) = &self.bearer_auth {
+            req = req.header(header::AUTHORIZATION, auth.clone());
+        }
+        let response = req.send().await.map_err(|error| {
+            warn!(?error, path = ?segments, "ultros-market read failed");
+            WebError::TemporarilyUnavailable
+        })?;
+        if response.status() != StatusCode::OK {
+            return Err(map_upstream_status(response.status(), segments));
+        }
+        response.json().await.map_err(|error| {
+            warn!(?error, path = ?segments, "ultros-market JSON decode failed");
+            WebError::TemporarilyUnavailable
+        })
+    }
+
     pub(crate) fn new(base_url: Url, bearer_token: Option<&str>) -> anyhow::Result<Self> {
         let build_client = |total_timeout: Option<Duration>| -> anyhow::Result<reqwest::Client> {
             let mut builder = reqwest::Client::builder()
@@ -1087,6 +1176,45 @@ fn map_upstream_status(status: StatusCode, segments: &[&str]) -> WebError {
 }
 
 impl MarketClient for HttpMarketClient {
+    fn weekly_sparklines<'a>(
+        &'a self,
+        keys: &'a [(i32, u8, i32)],
+    ) -> BoxFuture<'a, Result<Vec<SparklineRow>, WebError>> {
+        Box::pin(async move {
+            self.internal_read(&["internal", "market", "weekly-sparklines"], keys)
+                .await
+        })
+    }
+
+    fn flip_quality(&self, world_id: i32) -> BoxFuture<'_, Result<Vec<FlipQuality>, WebError>> {
+        Box::pin(async move {
+            self.internal_read(&["internal", "market", "flip-quality"], &world_id)
+                .await
+        })
+    }
+
+    fn price_snapshot<'a>(
+        &'a self,
+        world: &'a str,
+        ids: Option<&'a [i32]>,
+    ) -> BoxFuture<'a, Result<CheapestListingsColumnar, WebError>> {
+        Box::pin(async move {
+            if let Some(ids) = ids {
+                let segments = ["internal", "market", "prices", world];
+                match self.internal_read(&segments, ids).await {
+                    // A web replica can roll out before the new market route.
+                    Err(WebError::NotFound) => {}
+                    result => return result,
+                }
+            }
+            let response = self
+                .cheapest(world, Some("columnar"), &HeaderMap::new())
+                .await
+                .map_err(|_| WebError::TemporarilyUnavailable)?;
+            crate::web::agent::decode_market_json(response).await
+        })
+    }
+
     fn cheapest<'a>(
         &'a self,
         world: &'a str,
@@ -1239,6 +1367,12 @@ impl MarketClient for HttpMarketClient {
             }
             if let Some(v) = &q.hq {
                 query.push(("hq", v.clone()));
+            }
+            if q.buckets_only {
+                query.push(("buckets_only", "true".into()));
+            }
+            if let Some(v) = &q.against {
+                query.push(("against", v.clone()));
             }
             self.proxy_json_get(
                 &["api", "v1", "price_series", world, &item_seg],

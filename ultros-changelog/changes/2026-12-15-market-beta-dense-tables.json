@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Fit more market rows on screen",
+  "blurb": "Turn on Dense to compare more offers in the analyzers, Item Explorer and Currency Exchange. On a phone, swipe across a table while the item names stay in view.",
+  "link": "/items",
+  "labs": true
+}

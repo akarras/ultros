@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "See what your currency can buy",
+  "blurb": "Compare shop costs, extra rewards, leftover tokens and likely resale value. Add sales history to check how often a reward sells.",
+  "link": "/currency-exchange",
+  "labs": true
+}

@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Keep a shopping list on this device",
+  "blurb": "Save items without signing in. Check them off offline, undo mistakes, and load current prices when you reconnect.",
+  "link": "/list",
+  "labs": true
+}

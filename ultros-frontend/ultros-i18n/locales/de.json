@@ -2371,6 +2371,7 @@
     "changelog_bug_fixes": "Fehlerbehebungen",
     "changelog_try_it": "Ausprobieren",
     "labs_title": "Experimente",
+    "labs_topcoat_return": "Zurück zum klassischen Ultros",
     "labs_intro": "Probiere Funktionen aus, die sich noch in der Testphase befinden. Änderungen gelten nur für diesen Browser.",
     "labs_dalamud": "Dalamud-Spiel-Plugin",
     "labs_dalamud_description": "Teste Markt-Tools, geteilte Einkaufslisten, Gehilfen-Uploads und Benachrichtigungen direkt im Spiel. Dieses Plugin ist experimentell und noch nicht vollständig im Spiel getestet.",

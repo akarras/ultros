@@ -27,6 +27,7 @@
 const fs = require("fs");
 const path = require("path");
 const { capture } = require("./capture.cjs");
+const { createClassicNavigator } = require("./classic-navigation.cjs");
 
 // Puppeteer 23 dropped the `headless: "new"` spelling: `true` is now the new
 // headless mode and `"shell"` selects the old chrome-headless-shell binary.
@@ -213,16 +214,6 @@ function getRoutes() {
     "/privacy",
     "/cookie-policy",
   ];
-}
-
-async function navigateWithHydration(page, url, timeout) {
-  // Live polling can prevent network idle on a healthy page. Require the app's
-  // actual hydration event before inspecting it, including on streamed routes.
-  const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout });
-  if (response?.ok()) {
-    await page.waitForFunction(() => window.__e2eHydrated === true, { timeout });
-  }
-  return response;
 }
 
 async function runAsserts(page, route, asserts) {
@@ -423,10 +414,7 @@ async function main() {
     const worker = async (id) => {
       const page = await browser.newPage();
       await page.setViewport(viewport);
-      await page.evaluateOnNewDocument(() => {
-        window.__e2eHydrated = false;
-        window.addEventListener("ultros:hydrated", () => { window.__e2eHydrated = true; });
-      });
+      const navigate = await createClassicNavigator(page);
 
       // Per-page error sinks — re-bound on each navigation since handlers stick across navigations.
       let currentRoute = null;
@@ -457,7 +445,7 @@ async function main() {
         const beforeConsole = consoleErrors.length;
         const beforePage = pageErrors.length;
 
-        const resp = await navigateWithHydration(page, url, TIMEOUT_MS);
+        const resp = await navigate(url, TIMEOUT_MS);
         const status = resp ? resp.status() : -1;
         if (!resp || status >= 400) {
           failures.push(`${r}: bad status ${status}`);

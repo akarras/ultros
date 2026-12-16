@@ -33,6 +33,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { createClassicNavigator } = require("./classic-navigation.cjs");
 
 function sanitize(s) {
   return s.replace(/[\\/?%*:|"<>]/g, "_").replace(/__+/g, "_") || "_root";
@@ -120,21 +121,13 @@ const DEFAULT_CONSOLE_ALLOW = [
   ...(process.env.E2E_BLOCK_EXTERNAL === "1" ? ["net::ERR_NAME_NOT_RESOLVED"] : []),
 ];
 
-async function navigateWithFallback(page, url, timeout) {
-  try {
-    return await page.goto(url, { waitUntil: "networkidle0", timeout });
-  } catch (_e) {
-    console.warn(`[warn] networkidle0 timed out, retrying domcontentloaded: ${url}`);
-    return await page.goto(url, { waitUntil: "domcontentloaded", timeout });
-  }
-}
-
 async function captureOneSurface(
   browser,
   surface,
   { baseUrl, world, viewport, deviceLabel, outdir, timeout, consoleAllow },
 ) {
   const page = await browser.newPage();
+  const navigate = await createClassicNavigator(page);
   await page.setCookie({ name: "HIDE_ADS", value: "true", url: baseUrl });
   await page.setViewport(viewport);
 
@@ -174,7 +167,7 @@ async function captureOneSurface(
   console.log(`[step] ${deviceLabel} ${surface.label} → ${url}`);
 
   const failures = [];
-  const resp = await navigateWithFallback(page, url, timeout);
+  const resp = await navigate(url, timeout);
   const status = resp ? resp.status() : -1;
   if (!resp || status >= 400) {
     failures.push(`${surface.label} (${deviceLabel}): bad status ${status}`);
@@ -182,14 +175,8 @@ async function captureOneSurface(
     return failures;
   }
 
-  await page.waitForSelector("body", { timeout: 10000 }).catch(() => {});
-  // Hydration churn: dynamic islands (LiveSaleTicker, MarketPulse, the
-  // item-view ConfidenceBadge) are LocalResource-driven and only fire
-  // client-side after WASM loads. networkidle0 alone misses them, so we
-  // poll for the assertion text up to 8s and screenshot only once it
-  // appears (or we time out).
-  await new Promise((r) => setTimeout(r, 1000));
-
+  // Market Pulse and confidence badges load asynchronously after hydration.
+  // Check the rendered values in this document before capturing it.
   if (surface.bodyIncludesAny && surface.bodyIncludesAny.length) {
     const wanted = surface.bodyIncludesAny;
     try {

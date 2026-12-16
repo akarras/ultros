@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "See unusual recipe prices with a warning",
+  "blurb": "Recipe Analyzer now flags unusually high listings in your results. Choose Hide flagged prices under Pricing & crafting to leave them out.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Choose how your market tables open",
+  "blurb": "Set default filters and columns in Saved views for analyzers, Item Explorer and Currency Exchange. They follow the world you open. Shared links and your classic defaults stay intact.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

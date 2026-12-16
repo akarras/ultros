@@ -242,6 +242,15 @@ impl Row for BulkSaleStatsRow {
         estimates!(self, b, d, median_price);
     }
 }
+impl Row for FlipQuality {
+    type Key = (i32, u8);
+    fn key(&self) -> Self::Key {
+        (self.item_id, self.hq)
+    }
+    fn estimates(&mut self, b: &Self, d: &mut Diff) {
+        d.confidence |= self.confidence_band_raw != b.confidence_band_raw;
+    }
+}
 impl Row for BulkConfidenceRow {
     type Key = (i32, u8);
     fn key(&self) -> Self::Key {

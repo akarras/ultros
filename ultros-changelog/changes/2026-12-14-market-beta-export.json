@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Download matching analyzer results",
+  "blurb": "Choose Export all in a market beta analyzer to download a new CSV with every match for your filters, or Export page to keep just the numbers on screen.",
+  "link": "/scrip-sources",
+  "labs": true
+}

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Find an item in a long shopping list",
+  "blurb": "Filter your account list by item name or ID without changing the totals. If a saved count needs review, jump straight to that row even when it’s on another page.",
+  "link": "/list",
+  "labs": true
+}

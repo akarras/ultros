@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Plan and track shared crafting projects",
+  "blurb": "Add recipe targets, compare buying and crafting intermediates, and mark completed steps. Your shopping list combines shared materials with manual orders.",
+  "link": "/list",
+  "labs": true
+}

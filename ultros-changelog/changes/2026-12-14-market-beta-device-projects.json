@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Craft offline and bring your project online",
+  "blurb": "Save a recipe or gear set on this device, track purchases and crafts offline, then connect the project to your account without re-entering progress.",
+  "link": "/list",
+  "labs": true
+}

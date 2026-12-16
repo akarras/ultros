@@ -14,13 +14,15 @@ use icondata as i;
 use leptos::prelude::*;
 use leptos_router::hooks::use_location;
 
-/// First path segment of `path` — the section of the app a URL belongs to.
-/// `"/"` maps to `""`, `"/items/jobset/PLD"` to `"items"`.
+/// Group world-specific links under the same tool. Gil and profile have
+/// separate destinations in the sidebar even though they share a prefix.
 fn section_of(path: &str) -> &str {
-    path.trim_start_matches('/')
-        .split('/')
-        .next()
-        .unwrap_or_default()
+    let path = path.trim_matches('/');
+    match path {
+        "profile/gil" => "profile/gil",
+        _ if path.starts_with("group/invite/") => "groups",
+        _ => path.split('/').next().unwrap_or_default(),
+    }
 }
 
 /// One sidebar entry, highlighted whenever the current page belongs to
@@ -81,7 +83,7 @@ fn SideNavItem(
 
     view! {
         <a href=move || href.get() class=class aria-current=current>
-            <Icon icon=icon />
+            <Icon aria_hidden=true icon=icon />
             <span class="side-nav-label">{children()}</span>
             {badge_view}
         </a>
@@ -97,6 +99,7 @@ fn SideNavItem(
 #[component]
 pub fn SideNav() -> impl IntoView {
     let i18n = use_i18n();
+    let server_only = crate::workspace::server_only();
     let nav = use_side_nav_settings();
     let search_overlay = use_search_overlay_state();
     let apple_hotkeys = use_platform_hotkeys().apple;
@@ -114,10 +117,7 @@ pub fn SideNav() -> impl IntoView {
             if labs {
                 return true;
             }
-            crate::api::get_gil_overview()
-                .await
-                .map(|o| o.has_data)
-                .unwrap_or(false)
+            crate::api::has_gil_history().await.unwrap_or(false)
         },
     );
 
@@ -137,19 +137,24 @@ pub fn SideNav() -> impl IntoView {
     let git_hash = env!("GIT_HASH");
 
     view! {
-        <aside class="side-nav" aria-label=t_string!(i18n, side_nav_aria_primary)>
+        <aside class="side-nav" aria-label=t_string!(i18n, side_nav_aria_primary)
+            id=server_only.then_some("tc-site-nav")
+            tabindex=server_only.then_some("-1")>
             <div class="side-nav-brand">
                 <AppLink href="/" attr:class="side-nav-brand-link" attr:aria-label=move || format!("Ultros {}", t_string!(i18n, home))>
-                    <Icon icon=i::MdiJellyfish width="1.6em" height="1.6em" />
+                    <Icon aria_hidden=true icon=i::MdiJellyfish width="1.6em" height="1.6em" />
                     <span class="side-nav-brand-text">"ULTROS"</span>
                 </AppLink>
+                {server_only.then(|| view! {
+                    <a href="#main-content" class="tc-menu-return">"Back to page"</a>
+                })}
                 <button
                     class="side-nav-collapse hidden lg:inline-flex"
                     aria-label=t_string!(i18n, side_nav_toggle_sidebar).to_string()
                     aria-pressed=move || if nav.collapsed.get() { "true" } else { "false" }
                     on:click=move |_| nav.collapsed.update(|v| *v = !*v)
                 >
-                    <Icon icon=i::BiChevronLeftSolid />
+                    <Icon aria_hidden=true icon=i::BiChevronLeftSolid />
                 </button>
             </div>
 
@@ -163,7 +168,7 @@ pub fn SideNav() -> impl IntoView {
                     aria-label=t_string!(i18n, search).to_string()
                     on:click=move |_| search_overlay.toggle()
                 >
-                    <Icon icon=i::AiSearchOutlined />
+                    <Icon aria_hidden=true icon=i::AiSearchOutlined />
                     <span class="side-nav-label">{t!(i18n, search)}</span>
                     <span class="side-nav-kbd">
                         {move || {
@@ -277,7 +282,7 @@ pub fn SideNav() -> impl IntoView {
                     <Show when=move || gil_nav_visible.get().unwrap_or(false)>
                         <SideNavItem
                             href="/profile/gil".to_string()
-                            section="profile"
+                            section="profile/gil"
                             icon=i::FaCoinsSolid
                         >
                             {t!(i18n, gil_nav)}
@@ -317,10 +322,36 @@ pub fn SideNav() -> impl IntoView {
                 </SideNavItem>
             </nav>
 
-            <NotificationInbox />
-            <HomeWorldMenu />
-            <RegionMenu />
-            <AccountMenu />
+            {if server_only {
+                let active=use_location().pathname.with(|path|section_of(path).to_owned());
+                let signed_in = use_context::<crate::BootstrapUser>().is_some_and(|user| user.0.is_some());
+                view! {
+                    <div class="tc-nav-account">
+                        <form method="post" action="/market-beta/preferences" data-testid="leave-market-beta">
+                            <input type="hidden" name="section" value="classic" />
+                            <button class="side-nav-item" type="submit" title="Return to classic Ultros on this browser" aria-label="Leave beta and return to classic Ultros">
+                                <Icon aria_hidden=true icon=i::BsArrowLeftCircle /><span class="side-nav-label">"Leave beta"</span>
+                            </button>
+                        </form>
+                        <a class="side-nav-item" aria-current=(active=="alerts").then_some("page") href="/alerts" title="Alerts">
+                            <Icon aria_hidden=true icon=i::BsBell /><span class="side-nav-label">"Alerts"</span>
+                        </a>
+                        <a class="side-nav-item" aria-current=(active=="settings").then_some("page") href="/settings" title="World, language and theme">
+                            <Icon aria_hidden=true icon=i::BsGear /><span class="side-nav-label">"Settings"</span>
+                        </a>
+                        <a class="side-nav-item" aria-current=(signed_in && active=="profile").then_some("page") href=if signed_in { "/profile" } else { "/login" }>
+                            <Icon aria_hidden=true icon=i::BsPerson /><span class="side-nav-label">{if signed_in {"Profile"} else {"Sign in with Discord"}}</span>
+                        </a>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <NotificationInbox />
+                    <HomeWorldMenu />
+                    <RegionMenu />
+                    <AccountMenu />
+                }.into_any()
+            }}
 
             // Footer sits BELOW the inbox + home-world + region + account
             // rows — the social links and commit hash are ambient
@@ -335,10 +366,10 @@ pub fn SideNav() -> impl IntoView {
             // the footer contributes no height there.
             <div class="side-nav-footer">
                 <a href=crate::DISCORD_INVITE class="side-nav-icon-link" aria-label="Discord">
-                    <Icon icon=i::BsDiscord />
+                    <Icon aria_hidden=true icon=i::BsDiscord />
                 </a>
                 <a href="https://github.com/akarras/ultros" class="side-nav-icon-link" aria-label="GitHub">
-                    <Icon icon=i::IoLogoGithub />
+                    <Icon aria_hidden=true icon=i::IoLogoGithub />
                 </a>
                 <a
                     href=format!("https://github.com/akarras/ultros/commit/{git_hash}")

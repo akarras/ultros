@@ -49,6 +49,14 @@ const LANGUAGE_OPTIONS: [LanguageOption; 7] = [
     },
 ];
 
+/// Share the supported locale codes and labels with server-only forms.
+#[cfg(feature = "ssr")]
+pub fn language_options() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    LANGUAGE_OPTIONS
+        .iter()
+        .map(|option| (option.locale.as_str(), option.native_name, option.name))
+}
+
 pub fn reload_locale_data(new_locale: Locale) {
     #[cfg(feature = "ssr")]
     let _ = new_locale;

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Follow changing prices on the item page",
+  "blurb": "Select Go live to follow new listings and sales. Pause while comparing stacks. The market beta remembers your choice, and updates stop when you leave the tab.",
+  "link": "/items",
+  "labs": true
+}

@@ -1,0 +1,63 @@
+/* API explorer. The index remains a normal list of deep links. */
+#tc-reference { overflow-wrap:anywhere; }
+#tc-reference [hidden] { display:none !important; }
+#tc-reference :is(p,summary,legend,label) { font-size:var(--tc-body); }
+#tc-reference summary { cursor:pointer; padding:.55rem 0; color:var(--tc-link); }
+#tc-reference p { margin:.45rem 0; white-space: pre-line; }
+#tc-reference small { color:var(--tc-dim); display:block; font-size:var(--tc-label); }
+#tc-reference code { font-family:ui-monospace,Consolas,monospace; font-size:.95em; }
+#tc-reference pre { padding:.7rem; margin:.6rem 0; border-radius:.45rem; background:var(--tc-page);
+    max-height:27rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--tc-body); }
+.tc-api-layout { display:grid; grid-template-columns:minmax(15rem,29%) minmax(0,1fr); gap:.8rem; align-items:start; }
+#tc-api-index,#tc-reference-detail { min-width:0; background:var(--tc-panel); border:1px solid var(--tc-line);
+    border-radius:var(--tc-radius); scroll-margin-block-start:4.8rem; }
+#tc-api-index { display:grid; padding:.45rem; gap:.12rem; max-height:calc(100dvh - 7rem); position:sticky; top:5rem; overflow:auto; }
+#tc-api-index a { display:flex; align-items:baseline; gap:.5rem; padding:.5rem; border-radius:.4rem;
+    font-size:var(--tc-label); min-width:0; color:var(--tc-ink); }
+#tc-api-index h2 { color:var(--tc-link); font-size:var(--tc-body); font-weight:600; padding:.55rem .5rem .25rem; }
+#tc-api-index a[aria-current=true],#tc-api-index a:hover { background:var(--tc-tint); }
+#tc-api-index a[aria-current=true] { box-shadow: inset 2px 0 var(--tc-link); }
+#tc-reference-detail { padding:1rem; }
+#tc-reference-detail h2 { display:flex; align-items:baseline; gap:.5rem; font-weight:600; font-size:1.15rem; margin:.2rem 0 .75rem; }
+#tc-reference-detail h3 { font-weight:600; margin:.5rem 0; }
+.tc-verb { font-size:var(--tc-caption); color:var(--tc-green); display:inline-block; font-weight:700; flex:0 0 2.35rem; }
+.tc-verb[data-method=POST] { color:var(--tc-gold); }
+.tc-verb[data-method=WS] { color:var(--tc-link); }
+#tc-runner { margin:1rem 0; }
+#tc-runner legend { font-weight:600; margin:.3rem 0; }
+#tc-runner fieldset { min-width:0; }
+#tc-runner label { display:grid; grid-template-columns:minmax(0,1fr) minmax(9rem,30%); gap:.6rem; align-items:center;
+    border-top:1px solid var(--tc-line); padding:.6rem 0; }
+#tc-runner label span span { display:block; margin-top:.25rem; }
+#tc-runner label code { color:var(--tc-link); font-weight:600; }
+#tc-runner :is(input,select,textarea) { background:var(--tc-page); color:var(--tc-ink); padding:.48rem;
+    width:100%; min-width:0; border:1px solid var(--tc-line); border-radius:.4rem; }
+#tc-runner label.tc-body-editor { grid-template-columns:minmax(0,1fr); }
+#tc-runner textarea { font-family:ui-monospace,Consolas,monospace; resize:vertical; min-height:6rem; }
+#tc-runner .tc-controls { flex-wrap:wrap; }
+#tc-result-status:not(:empty) { font-weight:600; color:var(--tc-link); }
+#tc-result .tc-controls button, #tc-runner [data-copy-code] { color:var(--tc-link); background:var(--tc-tint); }
+.tc-response { border-top:1px solid var(--tc-line); }
+.tc-schema { padding-block:.55rem; }
+.tc-schema .tc-access-tags { margin:.7rem 0; gap:.45rem; }
+.tc-properties { display:grid; grid-template-columns:minmax(6rem,28%) minmax(0,1fr); margin-top:.55rem; }
+.tc-properties :is(dt,dd) { padding:.45rem; border-top:1px solid var(--tc-line); }
+.tc-properties dt { font-weight:600; }
+.tc-properties dd code { color:var(--tc-link); }
+.tc-back-index { display:none; }
+@media(max-width:910px) {
+    .tc-api-layout { grid-template-columns:minmax(0,1fr); }
+    #tc-api-index { max-height: 19rem; position:static; }
+    #tc-api-index a,#tc-reference summary { min-height:44px; }
+    #tc-page #tc-reference-detail { padding:.7rem; scroll-margin-top:.5rem; }
+    #tc-reference-detail h2 { font-size:1rem; }
+    #tc-runner label { grid-template-columns:minmax(0,1fr); }
+    #tc-runner :is(input,select,textarea) { font-size:1rem; min-height:44px; }
+    .tc-back-index { display:inline-block; margin-bottom:.7rem; }
+}
+@media(max-width:520px) {
+    .tc-properties { display:block; }
+    .tc-properties dt { padding:.5rem 0 0; }
+    .tc-properties dd { border-top:0; padding:.25rem 0 .5rem; }
+    #tc-reference .tc-properties dt small { display:inline; margin-inline-start:.5rem; }
+}

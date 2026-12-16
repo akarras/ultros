@@ -152,8 +152,9 @@ fn material_exchange_groups(data: &xiv_gen::Data) -> HashSet<i32> {
     exchange_only
 }
 
-/// Every turn-in the collectables shops offer, before any UI filtering or
-/// pricing.
+/// Every distinct turn-in reward before filtering and pricing. More than one
+/// shop group can contain the exact same item, currency and amount. Only
+/// collapse those identical offers so different rewards remain discoverable.
 ///
 /// Material-exchange trades are dropped here: they populate the same
 /// `CollectablesShopRewardScrip.Currency` column the real turn-ins do, so
@@ -162,6 +163,7 @@ fn material_exchange_groups(data: &xiv_gen::Data) -> HashSet<i32> {
 pub fn scrip_turn_ins(data: &xiv_gen::Data) -> Vec<ScripTurnIn> {
     let exchange_only = material_exchange_groups(data);
     let mut turn_ins = Vec::new();
+    let mut seen = HashSet::new();
 
     for (group, item_vec) in &data.collectables_shop_items {
         if exchange_only.contains(&group.0) {
@@ -182,7 +184,7 @@ pub fn scrip_turn_ins(data: &xiv_gen::Data) -> Vec<ScripTurnIn> {
             };
 
             let scrip_amount = reward.high_reward as u32;
-            if scrip_amount == 0 {
+            if scrip_amount == 0 || !seen.insert((item_entry.item, reward.currency, scrip_amount)) {
                 continue;
             }
 
@@ -200,6 +202,25 @@ pub fn scrip_turn_ins(data: &xiv_gen::Data) -> Vec<ScripTurnIn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_in_listed_by_two_shop_groups_only_appears_once() {
+        let rewards = scrip_turn_ins(xiv_gen_db::data());
+        // Titanium Ingot has multiple shop entries and two crafting jobs.
+        // The same reward must not multiply each of those recipes twice.
+        assert_eq!(
+            rewards
+                .iter()
+                .filter(|r| r.item_id == 12525
+                    && r.scrip_type == ScripType::PurpleCrafters
+                    && r.scrip_amount == 12)
+                .count(),
+            1
+        );
+        for (index, row) in rewards.iter().enumerate() {
+            assert!(!rewards[..index].contains(row), "duplicate reward {row:?}");
+        }
+    }
 
     /// Every `Currency` value that actually occurs in `CollectablesShopRewardScrip`
     /// (7.55: `0`, `2`, `4`, `6`, `7` — `0` being the null row, which is already

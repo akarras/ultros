@@ -1,0 +1,2035 @@
+//! The page asks the same services as markdown/MCP, including their tax,
+//! outlier and velocity rules. Sorting and filters apply to the whole
+//! candidate set before slicing. The inspector only needs this page of rows.
+use super::*;
+use crate::web::agent::{
+    AgentEnvelope,
+    analyzers::*,
+    table::{GridQuery, TableRequest},
+};
+
+mod advanced;
+mod choose;
+mod columns;
+pub(crate) mod defaults;
+mod flips;
+use flips::controls as flip_controls;
+mod legacy;
+mod market;
+mod quotes;
+mod recipe_feeds;
+mod signals;
+use quotes::Quote;
+use signals::{category_control, controls as price_controls};
+use traces::chart_cell;
+pub(super) mod recipes;
+use inventory::Stock;
+
+/// Both interactive results and CSV exports calculate with this exact input.
+#[derive(Default)]
+struct Pricing {
+    levels: CrafterLevels,
+    stock: Option<Stock>,
+}
+use ultros_app::recipe_report::CrafterLevels;
+pub(super) mod export;
+use columns::{Column, Field};
+
+pub(super) const TOOLS: [(&str, &str); 9] = [
+    ("flip-finder", "Flip Finder"),
+    ("vendor-resale", "Vendor Resale"),
+    ("recipe-analyzer", "Recipes"),
+    ("leve-analyzer", "Leves"),
+    ("venture-analyzer", "Ventures"),
+    ("scrip-sources", "Scrips"),
+    ("trends", "Trends"),
+    ("vendor-sell", "Vendor Sell"),
+    ("fc-crafting-analyzer", "FC Crafting"),
+];
+const SIZE: usize = 40;
+
+struct Row {
+    item: i32,
+    hq: Option<bool>,
+    meta: String,
+    /// A suffix kept separate for visual emphasis and joined back into CSV context.
+    warning: String,
+    values: Vec<String>,
+    detail: String,
+    /// A purchase tied to a particular listing can be on a different
+    /// world from the home market that ran the report.
+    listing_world: Option<String>,
+    action: Option<(String, &'static str)>,
+    trace: Option<PriceTrace>,
+}
+
+impl Row {
+    fn market_target<'a>(&'a self, home: &'a str) -> (&'a str, &'static str) {
+        match (&self.listing_world, self.hq) {
+            (Some(world), Some(true)) => (world, "?quality=hq"),
+            (Some(world), Some(false)) => (world, "?quality=nq"),
+            _ => (home, ""),
+        }
+    }
+
+    fn market_path(&self, home: &str) -> String {
+        let (world, query) = self.market_target(home);
+        format!("/item/{world}/{}{query}", self.item)
+    }
+
+    // A market feed can be ahead of the names pack. Preserve the item
+    // identity in the table, add-to-list controls and CSV in that case.
+    fn item_label(&self) -> std::borrow::Cow<'static, str> {
+        match item_name(self.item).trim() {
+            "" | "Unknown Item" => format!("#{}", self.item).into(),
+            name => name.into(),
+        }
+    }
+}
+
+/// The market service pads missing hours with zero. Start a new segment
+/// after each gap. Drawing to the baseline would suggest a real price drop.
+struct PriceTrace {
+    path: String,
+    label: String,
+}
+
+fn price_trace(points: &[u32]) -> Option<PriceTrace> {
+    use std::fmt::Write;
+
+    if points.len() != 24 {
+        return None;
+    }
+    let mut known = points.iter().copied().filter(|p| *p > 0);
+    let first = known.next()?;
+    let last = known.next_back()?;
+    let (low, high) = known.fold((first.min(last), first.max(last)), |(lo, hi), p| {
+        (lo.min(p), hi.max(p))
+    });
+    let mut path = String::with_capacity(160);
+    let mut connected = false;
+    let mut count = 0;
+    for (hour, price) in points.iter().copied().enumerate() {
+        if price == 0 {
+            connected = false;
+            continue;
+        }
+        let x = hour * 4 + 2;
+        let y = if low == high {
+            12
+        } else {
+            22 - u64::from(price - low) * 20 / u64::from(high - low)
+        };
+        if connected {
+            write!(path, "L{x} {y}").ok()?;
+        } else {
+            // Round caps keep even an isolated hour visible.
+            write!(path, "M{x} {y}h0").ok()?;
+        }
+        connected = true;
+        count += 1;
+    }
+    let label = format!(
+        "Hourly VWAP in gil for {count} of 24 hours. First {}, last {}, low {}, high {}.",
+        gil(first),
+        gil(last),
+        gil(low),
+        gil(high)
+    );
+    Some(PriceTrace { path, label })
+}
+
+fn partial_warning(missing: usize) -> String {
+    match missing {
+        0 => String::new(),
+        1 => " · Partial · 1 unpriced input".to_owned(),
+        n => format!(" · Partial · {n} unpriced inputs"),
+    }
+}
+
+fn sale_basis(basis: &str) -> &str {
+    match basis {
+        "nq_listing" => "Lowest NQ listing",
+        other => other,
+    }
+}
+
+fn acquisition(method: &str) -> &str {
+    match method {
+        "buy_hq" => "Buy HQ",
+        "buy_nq" => "Buy NQ",
+        "craft_hq_estimate" => "Estimate for crafting HQ",
+        "craft" => "Craft",
+        other => other,
+    }
+}
+
+struct Table {
+    // Absolute rank of a search destination, before slicing the page.
+    revealed: Option<usize>,
+    columns: Vec<Column>,
+    available: Vec<Column>,
+    subjects: Vec<Option<report::Subject>>,
+    notice: Option<String>,
+    hidden_estimates: usize,
+    rows: Vec<Row>,
+    total: usize,
+}
+
+impl Table {
+    fn choices(&self) -> impl Iterator<Item = (Column, bool)> + '_ {
+        let hidden = self
+            .available
+            .iter()
+            .filter(|col| !self.columns.iter().any(|v| v.key == col.key));
+        self.columns
+            .iter()
+            .map(|&col| (col, true))
+            .chain(hidden.map(|&col| (col, false)))
+    }
+}
+
+fn table<T: market::Reference>(
+    data: AgentEnvelope<Vec<T>>,
+    q: &market::Scan,
+    fields: &'static [Field<T>],
+    map: impl Fn(T, Vec<String>) -> Row,
+) -> Option<Table> {
+    let total = data.total_matches.unwrap_or(data.data.len());
+    render_rows(data.data, total, q, fields, map)
+}
+
+fn located_table<T: market::Reference>(
+    data: LocatedRows<T>,
+    q: &market::Scan,
+    fields: &'static [Field<T>],
+    map: impl Fn(T, Vec<String>) -> Row,
+) -> Option<Table> {
+    let mut table = table(data.response, q, fields, map)?;
+    table.revealed = data.position;
+    Some(table)
+}
+
+fn render_rows<T: market::Reference>(
+    data: Vec<T>,
+    total: usize,
+    q: &market::Scan,
+    fields: &'static [Field<T>],
+    map: impl Fn(T, Vec<String>) -> Row,
+) -> Option<Table> {
+    let mut selected = columns::select(fields, q)?;
+    // Sparkline history covers only the visible page. CSV exports carry
+    // all and only the selected scalar fields, in the same order.
+    if q.export {
+        selected.retain(|c| !c.is_chart());
+    }
+    let native = selected
+        .iter()
+        .map(|col| fields.iter().find(|f| f.column.key == col.key))
+        .collect::<Vec<_>>();
+    let mut available = fields.iter().map(|f| f.column).collect::<Vec<_>>();
+    if market::expanded(q) {
+        available.extend(columns::market_columns());
+    }
+    let mut subjects = Vec::new();
+    let need_traces = selected.iter().any(|c| traces::is_chart(c.key));
+    let rows = data
+        .into_iter()
+        .map(|r| {
+            let subject = q.subject(&r);
+            if need_traces {
+                subjects.push(subject);
+            }
+            let cells = selected
+                .iter()
+                .zip(&native)
+                .map(|(c, field)| {
+                    if c.is_chart() {
+                        return String::new();
+                    }
+                    if let Some(field) = field {
+                        return field.format(&r);
+                    }
+                    match (&q.snapshot, subject) {
+                        (Some(snapshot), Some(subject)) => snapshot.format(subject, c.key).0,
+                        _ => "—".to_string(),
+                    }
+                })
+                .collect();
+            map(r, cells)
+        })
+        .collect();
+    Some(Table {
+        revealed: None,
+        columns: selected,
+        available,
+        notice: None,
+        hidden_estimates: 0,
+        subjects,
+        rows,
+        total,
+    })
+}
+
+fn sorts(tool: &str) -> &'static [(&'static str, &'static str)] {
+    match tool {
+        "scrip-sources" => &[
+            ("efficiency", "Lowest gil per scrip"),
+            ("cost", "Lowest cost"),
+            ("amount", "Most scrips"),
+        ],
+        "trends" => &[
+            ("gil_volume", "Gil volume"),
+            ("unit_volume", "Units traded"),
+            ("pct_change", "Price vs VWAP"),
+            ("sales_per_day", "Sales/day"),
+            ("price", "Current price"),
+            ("vwap", "VWAP"),
+        ],
+        "vendor-resale" => &[
+            ("profit", "Profit"),
+            ("roi", "Return"),
+            ("daily_sales", "Sales/day"),
+            ("sales", "Recent sales"),
+            ("cost", "Lowest cost"),
+            ("price", "Sell price"),
+            ("sale_time", "Avg sale time"),
+        ],
+        "flip-finder" => &[
+            ("profit", "Profit"),
+            ("roi", "Return"),
+            ("daily_sales", "Sales/day"),
+            ("sales", "Recent sales"),
+            ("cost", "Lowest cost"),
+            ("price", "Sell price"),
+        ],
+        "recipe-analyzer" => &[
+            ("profit", "Profit"),
+            ("roi", "Return"),
+            ("profit_per_day", "Profit/day"),
+            ("daily_sales", "Sales/day"),
+            ("cost", "Lowest cost"),
+            ("price", "Sell price"),
+            ("sales", "Recent sales"),
+            ("level", "Level"),
+            ("units", "7d units"),
+        ],
+        "venture-analyzer" => &[
+            ("value", "Total value"),
+            ("daily_sales", "Sales/day"),
+            ("level", "Level"),
+            ("price", "Unit price"),
+            ("average", "Recent mean"),
+            ("qty", "Quantity"),
+            ("sales", "Recent sales"),
+        ],
+        "leve-analyzer" => &[
+            ("profit", "Profit"),
+            ("level", "Level"),
+            ("cost", "Lowest cost"),
+            ("reward", "Reward value"),
+            ("gil", "Gil reward"),
+            ("average", "Recent mean"),
+            ("daily_sales", "Sales/day"),
+        ],
+        "vendor-sell" | "fc-crafting-analyzer" => &[
+            ("profit", "Profit"),
+            ("roi", "Return"),
+            ("cost", "Lowest cost"),
+            ("price", "Sell price"),
+        ],
+        _ => &[],
+    }
+}
+
+const VENTURE_JOBS: &[(&str, &str)] = &[
+    ("Disciples of War or Magic", "Combat"),
+    ("BTN", "Botanist"),
+    ("MIN", "Miner"),
+    ("FSH", "Fisher"),
+];
+
+const SCRIPS: &[(&str, &str)] = &[
+    ("OrangeCrafters", "Orange crafters"),
+    ("PurpleCrafters", "Purple crafters"),
+    ("OrangeGatherers", "Orange gatherers"),
+    ("PurpleGatherers", "Purple gatherers"),
+    ("WhiteCrafters", "White crafters"),
+    ("WhiteGatherers", "White gatherers"),
+];
+
+fn scrip_label(key: &str) -> Option<&'static str> {
+    SCRIPS
+        .iter()
+        .find(|(value, _)| *value == key)
+        .map(|(_, label)| *label)
+}
+
+// An advanced grid link must never quietly lose filters because another
+// analyzer happens to understand a key with the same name.
+fn supports(tool: &str, q: &Query) -> bool {
+    let filters: &[&str] = match tool {
+        "flip-finder" => &[
+            "profit",
+            "sales",
+            "vel",
+            "sold",
+            "max-roi",
+            "quality",
+            "suspicious",
+            "max-cost",
+        ],
+        "recipe-analyzer" => &[
+            "profit",
+            "sales",
+            "roi",
+            "job",
+            "buy",
+            "subcrafts",
+            "hq",
+            "crystals",
+            "max-cost",
+            "min-level",
+            "max-level",
+            "all-levels",
+            "vel",
+            "cost-basis",
+            "sell-scope",
+            "revenue",
+            "window",
+            "suspicious",
+            "sold-only",
+            "partial",
+            "last-sold",
+            "outliers",
+            "on-hand",
+        ],
+        "vendor-resale" => &[
+            "category",
+            "revenue",
+            "profit",
+            "sales",
+            "roi",
+            "vel",
+            "suspicious",
+            "tax",
+            "max-cost",
+        ],
+        "vendor-sell" => &["buy", "profit", "roi", "max-cost", "quality", "category"],
+        "fc-crafting-analyzer" => &[
+            "buy",
+            "profit",
+            "roi",
+            "max-cost",
+            "on-hand",
+            "crystals",
+            "partial",
+            "revenue",
+            "cost-basis",
+            "vel",
+        ],
+        "leve-analyzer" => &[
+            "sell-scope",
+            "method",
+            "revenue",
+            "cost-basis",
+            "outliers",
+            "vel",
+            "profit",
+            "job",
+            "buy",
+            "hq",
+            "min-level",
+            "max-level",
+            "max-cost",
+        ],
+        "venture-analyzer" => &[
+            "sell-scope",
+            "item",
+            "reward",
+            "revenue",
+            "outliers",
+            "profit",
+            "min-level",
+            "max-level",
+            "vel",
+            "tax",
+            "suspicious",
+            "retainer-job",
+        ],
+        "scrip-sources" => &[
+            "item",
+            "cost-basis",
+            "partial",
+            "scrip",
+            "job",
+            "buy",
+            "subcrafts",
+            "prices",
+            "crystals",
+            "max-cost",
+        ],
+        "trends" => &["window", "quality", "vel", "suspicious", "category"],
+        _ => return false,
+    };
+    q.0.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "lang"
+                | "full"
+                | "world"
+                | "page"
+                | "metrics"
+                | "q"
+                | "rank"
+                | "dir"
+                | "gf"
+                | "col-widths"
+                | "research"
+                | "window"
+        ) || filters.contains(&key.as_str())
+            || signals::purchase_scope(tool)
+                && ultros_app::CONNECTED_REGIONS.contains(&key.as_str())
+                && matches!(q.get(key), "" | "true" | "false")
+            || tool == "flip-finder"
+                && (flips::KEYS.contains(&key.as_str())
+                    || ultros_app::CONNECTED_REGIONS.contains(&key.as_str()))
+    }) && (tool != "flip-finder" || flips::supports(q))
+        && (q.get("item").is_empty() || q.get("item").parse::<i32>().is_ok_and(|n| n > 0))
+        && q.get("q").chars().count() <= 80
+        && (q.get("category").is_empty() || signals::category_name(q.get("category")).is_some())
+        && matches!(q.get("reward"), "" | "nq" | "any")
+        && matches!(q.get("method"), "" | "best" | "market" | "craft")
+        && (matches!(q.get("hq"), "" | "0" | "1")
+            || (tool == "leve-analyzer" && q.get("hq") == "any"))
+        && (q.get("retainer-job").is_empty()
+            || q.get("retainer-job").split(',').count() <= VENTURE_JOBS.len()
+                && q.get("retainer-job")
+                    .split(',')
+                    .all(|job| VENTURE_JOBS.iter().any(|(key, _)| *key == job)))
+        && matches!(q.get("dir"), "" | "asc" | "desc")
+        && matches!(q.get("quality"), "" | "hq" | "nq")
+        && ["cost-basis", "revenue"].into_iter().all(|key| {
+            q.get(key).is_empty()
+                || recipes::SIGNALS
+                    .iter()
+                    .any(|(value, _)| *value == q.get(key))
+        })
+        && ["min-level", "max-level"].into_iter().all(|key| {
+            q.get(key).is_empty()
+                || q.get(key)
+                    .parse::<u8>()
+                    .is_ok_and(|n| (1..=127).contains(&n))
+        })
+        && (q.get("max-cost").is_empty() || q.get("max-cost").parse::<u32>().is_ok())
+        && (q.get("last-sold").is_empty()
+            || q.get("last-sold").len() <= 48
+                && ultros_app::recipe_report::last_sold_seconds(q.get("last-sold"))
+                    .is_some_and(|s| (1..=90 * 86400).contains(&s)))
+        && columns::supports(tool, q)
+        && (q.get("job").is_empty()
+            || crate::web::agent::normalize_crafter_job(q.get("job")).is_some())
+        && matches!(q.get("sold"), "" | "Day" | "Week" | "Month")
+        && ["vel", "max-roi"].into_iter().all(|key| {
+            q.get(key).is_empty()
+                || q.get(key)
+                    .parse::<f32>()
+                    .is_ok_and(|n| n.is_finite() && n >= 0.0)
+        })
+        && (q.get("sales").is_empty()
+            || q.get("sales")
+                .parse::<u32>()
+                .is_ok_and(|n| tool != "flip-finder" || n <= 255))
+        && (q.get("profit").is_empty() || q.get("profit").parse::<i32>().is_ok())
+        && (q.get("roi").is_empty() || q.get("roi").parse::<i32>().is_ok_and(|n| n >= 0))
+        && (q.get("scrip").is_empty() || scrip_label(q.get("scrip")).is_some())
+        && ["buy", "sell-scope"].into_iter().all(|key| {
+            matches!(q.get(key), "" | "world" | "datacenter" | "region")
+                || key == "buy" && q.get(key) == "connected" && signals::purchase_scope(tool)
+        })
+        && matches!(q.get("prices"), "" | "mixed" | "listings")
+        && (matches!(q.get("window"), "" | "7" | "30" | "90")
+            || (tool != "trends" && q.get("window") == "1"))
+        && [
+            "research",
+            "subcrafts",
+            "crystals",
+            "all-levels",
+            "partial",
+            "suspicious",
+            "tax",
+            "sold-only",
+            "outliers",
+            "on-hand",
+        ]
+        .into_iter()
+        .all(|key| matches!(q.get(key), "" | "0" | "1"))
+}
+
+fn active_rank<'a>(tool: &str, q: &'a Query) -> &'a str {
+    if tool == "flip-finder" && flips::full(q) && q.get("rank").is_empty() {
+        "profit_per_day"
+    } else if q.get("rank").is_empty() {
+        sorts(tool).first().map(|r| r.0).unwrap_or_default()
+    } else {
+        q.get("rank")
+    }
+}
+
+fn ascending(rank: &str, q: &Query) -> bool {
+    match q.get("dir") {
+        "asc" => true,
+        "desc" => false,
+        _ => matches!(
+            rank,
+            "cost"
+                | "efficiency"
+                | "item"
+                | "quality"
+                | "source"
+                | "job"
+                | "leve"
+                | "currency"
+                | "sale_time"
+                | "sold"
+                | "trip_worlds"
+                | "list_cost"
+                | "min_cost"
+                | "median_cost"
+                | "avg_cost"
+        ),
+    }
+}
+
+// The recipe grid warns by default. Tools with an "Include flagged prices"
+// control keep their opt-in default, including on direct beta URLs.
+fn show_suspicious(tool: &str, q: &Query) -> bool {
+    if tool == "recipe-analyzer" {
+        q.get("suspicious") != "0"
+    } else {
+        q.get("suspicious") == "1"
+    }
+}
+
+fn table_filter(tool: &str, q: &Query) -> TableFilter {
+    let rank = active_rank(tool, q);
+    TableFilter {
+        category: q.get("category").parse().ok(),
+        model: PriceModel {
+            revenue: q.get("revenue").parse().unwrap_or_default(),
+            stats: None,
+            outliers: q.get("outliers") == "1",
+            cheaper_quality: q.get("reward") == "any" || q.get("hq") == "any",
+            cost: q.get("cost-basis").parse().unwrap_or_default(),
+            partial: q.get("partial") == "1",
+            compare: match q.get("method") {
+                "market" => TurnIn::Market,
+                "craft" => TurnIn::Craft,
+                _ => TurnIn::Best,
+            },
+            ..Default::default()
+        },
+        market_columns: market::expanded(q),
+        terms: q
+            .get("q")
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        reverse: ascending(rank, q) != matches!(rank, "cost" | "efficiency" | "sale_time"),
+        max_cost: q.get("max-cost").parse().ok(),
+        min_velocity: q.get("vel").parse().ok(),
+        quality: match q.get("quality") {
+            "hq" => Some(true),
+            "nq" => Some(false),
+            _ => None,
+        },
+        flip_rank: rank.to_owned(),
+        show_suspicious: show_suspicious(tool, q),
+        skip_tax: q.get("tax") == "0",
+        venture_job: q.get("retainer-job").to_owned(),
+    }
+}
+
+async fn calculate(
+    state: &WebState,
+    q: &Query,
+    tool: &str,
+    world: &str,
+    window: ResultWindow,
+    pricing: Pricing,
+) -> Option<Table> {
+    let scan = market::Scan::load(state, q, tool, world, window).await?;
+    let q = &scan;
+    let mut filters = table_filter(tool, q);
+    signals::prepare(state, world, q, tool, &mut filters).await?;
+    let tax_note = if filters.skip_tax {
+        "tax excluded"
+    } else {
+        "includes 5% tax"
+    };
+    let limit = Some(SIZE);
+    let min_profit = q.get("profit").parse::<i32>().ok();
+    let job = (!q.get("job").is_empty()).then(|| q.get("job").to_owned());
+    let sort = sorts(tool)
+        .iter()
+        .find(|(k, _)| *k == q.get("rank"))
+        .map(|(k, _)| (*k).to_owned());
+    let hq = Some(q.get("hq") == "1");
+    let min_sales = q.get("sales").parse::<usize>().ok();
+    let min_roi = q.get("roi").parse::<i32>().ok();
+    let buy_scope = Some(
+        match q.get("buy") {
+            "region" | "connected" => "region",
+            "world" => "world",
+            _ => "datacenter",
+        }
+        .to_owned(),
+    );
+    let use_subcrafts = Some(q.get("subcrafts") == "1");
+    let hourly = tool == "trends"
+        && !q.export
+        && (q.get("metrics").is_empty() || q.get("metrics").split(',').any(|key| key == "trend"));
+    let mut table = match tool {
+        "vendor-sell" | "fc-crafting-analyzer" => {
+            quotes::quotes(
+                state,
+                q,
+                world,
+                tool == "vendor-sell",
+                pricing.stock,
+                window,
+                filters,
+            )
+            .await
+        }
+        "flip-finder" if flips::full(q) => flips::calculate(state, q, world, window, filters).await,
+        "flip-finder" => table(
+            query_flips_page(
+                state,
+                world,
+                PublicFlipsQuery {
+                    limit,
+                    min_profit,
+                    min_buffer_sales: q.get("sales").parse().ok(),
+                    filter_sale: Some(q.get("sold").to_owned()),
+                    min_velocity: q.get("vel").parse().ok(),
+                    max_roi: q.get("max-roi").parse().ok(),
+                    show_suspicious: Some(filters.show_suspicious),
+                },
+                columns::request(columns::FLIPS, q, tool, window, filters, |r| r.item_id)?,
+            )
+            .await
+            .ok()?,
+            q,
+            columns::FLIPS,
+            |r, values| Row {
+                item: r.item_id,
+                hq: Some(r.hq),
+                warning: String::new(),
+                meta: format!("{} · {}", quality(r.hq), r.buy_world),
+                values,
+                detail: format!(
+                    "Buy on {} and list on {}. {:.1}% return after 5% tax · {} recent sales · {}",
+                    r.buy_world,
+                    r.sell_world,
+                    r.roi_pct,
+                    r.recent_sales_count,
+                    if r.vwap_30d > 0 {
+                        format!("30-day VWAP {} gil", gil(r.vwap_30d))
+                    } else {
+                        "30-day VWAP unavailable".to_owned()
+                    }
+                ),
+                trace: None,
+                listing_world: None,
+                action: Some((
+                    format!(
+                        "/item/{world}/{}?compare-buy-from={}&quality={}#tc-trade",
+                        r.item_id,
+                        r.buy_world,
+                        if r.hq { "hq" } else { "nq" }
+                    ),
+                    "Verify trade",
+                )),
+            },
+        ),
+        "vendor-resale" => table(
+            query_vendor_resale_page(
+                state,
+                world,
+                PublicVendorResaleQuery {
+                    limit,
+                    min_profit: if q.0.contains_key("profit") {
+                        min_profit
+                    } else {
+                        Some(1)
+                    },
+                    min_roi,
+                    min_sales,
+                    sort,
+                    show_suspicious: Some(filters.show_suspicious),
+                    tax: Some(!filters.skip_tax),
+                },
+                columns::request(columns::RESALE, q, tool, window, filters, |r| r.item_id)?,
+            )
+            .await
+            .ok()?,
+            q,
+            columns::RESALE,
+            |r, values| Row {
+                item: r.item_id,
+                hq: None,
+                warning: String::new(),
+                meta: r.category.unwrap_or_default(),
+                values,
+                detail: format!(
+                    "{}% return · {} recent sales · {} · {tax_note}",
+                    r.roi_pct,
+                    r.recent_sales_count,
+                    sale_basis(r.price_basis)
+                ),
+                trace: None,
+                listing_world: None,
+                action: None,
+            },
+        ),
+        "recipe-analyzer" => recipes::calculate(state, world, q, window, pricing, filters).await,
+        "leve-analyzer" => table(
+            query_leves_page(
+                state,
+                world,
+                PublicLevesQuery {
+                    limit,
+                    min_profit,
+                    sort,
+                    job,
+                    buy_scope,
+                    hq,
+                    min_level: q.get("min-level").parse().ok(),
+                    max_level: q.get("max-level").parse().ok(),
+                },
+                columns::request(columns::LEVES, q, tool, window, filters, |r| r.item_id)?,
+            )
+            .await
+            .ok()?,
+            q,
+            columns::LEVES,
+            |r, values| Row {
+                item: r.item_id,
+                hq: Some(r.hq),
+                warning: String::new(),
+                meta: format!(
+                    "{} {} · {}{}",
+                    r.job,
+                    r.level,
+                    quality(r.hq),
+                    if r.price_fallback {
+                        " · Listing fallback"
+                    } else {
+                        ""
+                    }
+                ),
+                values,
+                detail: format!(
+                    "{} · {} · {} gil plus an estimated {} gil in item rewards",
+                    r.leve_name,
+                    acquisition(r.best_method),
+                    gil(r.gil_reward),
+                    gil(r.expected_item_reward_value)
+                ),
+                trace: None,
+                listing_world: None,
+                action: None,
+            },
+        ),
+        "venture-analyzer" => located_table(
+            query_ventures_page(
+                state,
+                world,
+                PublicVenturesQuery {
+                    limit,
+                    min_profit: min_profit.map(i64::from),
+                    sort,
+                    min_level: q.get("min-level").parse().ok(),
+                    max_level: q.get("max-level").parse().ok(),
+                },
+                columns::request(columns::VENTURES, q, tool, window, filters, |r| r.item_id)?,
+            )
+            .await
+            .ok()?,
+            q,
+            columns::VENTURES,
+            |r, values| Row {
+                item: r.item_id,
+                hq: Some(r.hq),
+                warning: String::new(),
+                meta: format!("{} · Lv {} · {}", r.job_category, r.level, quality(r.hq)),
+                values,
+                detail: format!(
+                    "{} recent sales · {} · {tax_note}",
+                    r.recent_sales_count,
+                    sale_basis(r.price_basis)
+                ),
+                trace: None,
+                listing_world: None,
+                action: None,
+            },
+        ),
+        "scrip-sources" => located_table(
+            query_scrips_page(
+                state,
+                world,
+                PublicScripsQuery {
+                    scrip: Some(q.get("scrip").to_owned()),
+                    limit,
+                    buy_scope,
+                    use_subcrafts,
+                    job,
+                },
+                columns::request(columns::SCRIPS, q, tool, window, filters, |r| r.item_id)?,
+                ScripOptions {
+                    listings_only: q.get("prices") == "listings",
+                    include_crystals: q.get("crystals") == "1",
+                    rank: match q.get("rank") {
+                        "cost" => ScripRank::Cost,
+                        "amount" => ScripRank::Amount,
+                        _ => ScripRank::Efficiency,
+                    },
+                },
+            )
+            .await
+            .ok()?,
+            q,
+            columns::SCRIPS,
+            |r, values| Row {
+                item: r.item_id,
+                hq: None,
+                warning: partial_warning(r.missing as usize),
+                meta: {
+                    let mut text = scrip_label(&r.scrip_type)
+                        .unwrap_or(&r.scrip_type)
+                        .to_owned();
+                    if let Some(ingredient) = r.ingredient {
+                        text.push_str(&format!(
+                            " · {} {}",
+                            item_name(ingredient.item_id),
+                            quality(ingredient.hq)
+                        ));
+                    }
+                    if r.fallback {
+                        text.push_str(" · Listing fallback");
+                    }
+                    text
+                },
+                values,
+                detail: if r.acquisition == "gathered" {
+                    "Gathered at maximum collectability. No crafting cost.".into()
+                } else {
+                    format!(
+                        "{} at maximum collectability · {} · {} crystals · {} subcrafts",
+                        r.job.unwrap_or("Crafted"),
+                        if q.get("prices") == "listings" {
+                            "Market only"
+                        } else {
+                            "Market and NPC prices"
+                        },
+                        if q.get("crystals") == "1" {
+                            "includes"
+                        } else {
+                            "excludes"
+                        },
+                        if q.get("subcrafts") == "1" {
+                            "includes"
+                        } else {
+                            "excludes"
+                        },
+                    )
+                },
+                trace: None,
+                listing_world: None,
+                action: r
+                    .recipe_id
+                    .map(|id| (format!("/recipe/{id}"), "Plan craft")),
+            },
+        ),
+        "trends" => table(
+            query_trends_page(
+                state,
+                world,
+                PublicTrendsQuery {
+                    limit,
+                    sort,
+                    window: q.get("window").parse().ok(),
+                    show_suspicious: Some(filters.show_suspicious),
+                },
+                columns::request(columns::TRENDS, q, tool, window, filters, |r| r.item_id)?,
+            )
+            .await
+            .ok()?,
+            q,
+            columns::TRENDS,
+            |r, values| Row {
+                item: r.item_id,
+                hq: Some(r.hq),
+                warning: String::new(),
+                meta: format!("{} · {}", quality(r.hq), r.category.unwrap_or_default()),
+                values,
+                detail: format!(
+                    "{} units · {} gil traded in this window",
+                    gil(r.unit_volume_window),
+                    gil(r.gil_volume_window)
+                ),
+                trace: if hourly {
+                    price_trace(&r.sparkline_24h)
+                } else {
+                    None
+                },
+                listing_world: None,
+                action: None,
+            },
+        ),
+        _ => None,
+    }?;
+    if let Some(snapshot) = &q.snapshot {
+        let missing = snapshot.warnings();
+        if !missing.is_empty() {
+            let existing = table.notice.take().unwrap_or_default();
+            table.notice = Some(
+                format!(
+                    "{existing} Market data unavailable for {}. A dash means no observation.",
+                    missing.join(", ")
+                )
+                .trim()
+                .to_owned(),
+            );
+        }
+    }
+    Some(table)
+}
+
+/// Keep the applied ranking and constraints visible above the results when
+/// a narrow screen folds the form. The world is already in the heading.
+fn filter_summary(tool: &str, q: &Query) -> String {
+    let choices = sorts(tool);
+    let rank = choices
+        .iter()
+        .find(|(k, _)| *k == q.get("rank"))
+        .or_else(|| choices.first())
+        .map(|(_, label)| *label)
+        .unwrap_or("Profit after tax");
+    let rank = columns::extra_sort(tool, active_rank(tool, q), q)
+        .map(|c| c.label)
+        .unwrap_or(rank);
+    let rank = if tool == "flip-finder" && q.get("tax") != "0" && active_rank(tool, q) == "profit" {
+        "Profit after tax"
+    } else {
+        rank
+    };
+    let mut parts = vec![if q.get("dir").is_empty() {
+        rank.to_owned()
+    } else {
+        format!(
+            "{} {}",
+            rank.trim_start_matches("Lowest ")
+                .trim_start_matches("Most "),
+            if q.get("dir") == "asc" { "↑" } else { "↓" }
+        )
+    }];
+    if !q.get("q").trim().is_empty() {
+        parts.push(format!("“{}”", q.get("q").trim()));
+    }
+    for &(_, job) in VENTURE_JOBS
+        .iter()
+        .filter(|(key, _)| q.get("retainer-job").split(',').any(|j| j == *key))
+    {
+        parts.push(job.to_string());
+    }
+    if let Some(name) = signals::category_name(q.get("category")) {
+        parts.push(name.to_owned());
+    }
+    if signals::supports(tool)
+        && (tool == "leve-analyzer"
+            || q.get("partial") == "1"
+            || q.get("revenue").starts_with("sale-")
+            || q.get("cost-basis").starts_with("sale-"))
+    {
+        parts.push(signals::label(q, tool));
+    }
+    if tool == "leve-analyzer" && q.get("hq") == "any" {
+        parts.push("Cheaper quality · Base gil".into());
+    }
+    if q.get("reward") == "any" {
+        parts.push("Cheaper quality".into());
+    }
+    if !q.get("quality").is_empty() {
+        parts.push(q.get("quality").to_uppercase());
+    }
+    if !q.get("max-cost").is_empty() {
+        parts.push(format!("≤ {} gil cost", q.get("max-cost")));
+    }
+    if !q.get("min-level").is_empty() || !q.get("max-level").is_empty() {
+        parts.push(format!(
+            "Lv {}–{}",
+            q.get("min-level").parse::<u8>().unwrap_or(1),
+            q.get("max-level")
+                .parse::<u8>()
+                .map_or("max".into(), |level| level.to_string())
+        ));
+    }
+    if tool == "vendor-resale" && q.0.get("profit").is_some_and(String::is_empty) {
+        parts.push("Includes losses".into());
+    }
+    if q.get("tax") == "0" {
+        parts.push("Before tax".into());
+    }
+    if q.get("suspicious") == "1" {
+        parts.push("Includes flagged prices".into());
+    } else if tool == "recipe-analyzer" && !show_suspicious(tool, q) {
+        parts.push("Flagged prices hidden".into());
+    }
+    if tool == "recipe-analyzer" {
+        parts.push(recipe_summary(q));
+    }
+    if tool == "trends" {
+        let days = q.get("window").parse::<u8>().unwrap_or(30);
+        parts.push(format!("{days} days"));
+    }
+    if let Some(label) = scrip_label(q.get("scrip")) {
+        parts.push(label.to_owned());
+    }
+    if let Some((job, _)) = crate::web::agent::normalize_crafter_job(q.get("job")) {
+        parts.push(job.to_owned());
+    }
+    if signals::purchase_scope(tool) || tool == "recipe-analyzer" {
+        parts.push(
+            match q.get("buy") {
+                "" if matches!(tool, "vendor-sell" | "fc-crafting-analyzer") => "World",
+                "connected" => "Connected regions",
+                "region" => "Region",
+                "world" => "World",
+                _ => "Data center",
+            }
+            .to_owned(),
+        );
+    }
+    if tool == "scrip-sources" && !q.get("scrip").ends_with("Gatherers") {
+        parts.push(
+            if q.get("prices") == "listings" {
+                "Listings only"
+            } else {
+                "Listings + NPCs"
+            }
+            .to_owned(),
+        );
+    }
+    for (key, label) in [
+        ("crystals", "Crystals"),
+        ("subcrafts", "Subcrafts"),
+        ("hq", "HQ"),
+    ] {
+        if q.get(key) == "1" {
+            parts.push(label.to_owned());
+        }
+    }
+    for (key, unit) in [
+        ("profit", "gil"),
+        ("sales", "sales"),
+        ("vel", "sales/day"),
+        ("roi", "% ROI"),
+    ] {
+        if !q.get(key).is_empty() {
+            let amount = q
+                .get(key)
+                .parse::<i32>()
+                .map(gil)
+                .unwrap_or_else(|_| q.get(key).to_owned());
+            parts.push(if key == "roi" {
+                format!("≥ {amount}% ROI")
+            } else if amount.starts_with('−') {
+                format!("≥ {amount} {unit}")
+            } else {
+                format!("{amount}+ {unit}")
+            });
+        }
+    }
+    if tool == "flip-finder" && flips::full(q) {
+        parts.push(flips::summary(q));
+    }
+    if !q.get("max-roi").is_empty() {
+        parts.push(format!("≤ {}% ROI", q.get("max-roi")));
+    }
+    if !q.get("sold").is_empty() {
+        parts.push(format!(
+            "Sold in the past {}",
+            q.get("sold").to_ascii_lowercase()
+        ));
+    }
+    parts.join(" · ")
+}
+
+fn recipe_summary(q: &Query) -> String {
+    let signal = |key| {
+        recipes::SIGNALS
+            .iter()
+            .find(|(value, _)| *value == q.get(key))
+            .map_or(recipes::SIGNALS[0].1, |(_, label)| *label)
+    };
+    let days = q.get("window").parse::<u16>().unwrap_or(7);
+    let mut parts = vec![
+        format!("{} → {}", signal("cost-basis"), signal("revenue")),
+        format!("{days}d"),
+    ];
+    match q.get("sell-scope") {
+        "datacenter" => parts.push("DC sale estimate".into()),
+        "region" => parts.push("Regional sale estimate".into()),
+        _ => {}
+    }
+    if q.get("sold-only") == "1" {
+        parts.push("Sold only".into());
+    }
+    if q.get("partial") == "1" {
+        parts.push("Partial estimates".into());
+    }
+    if !q.get("last-sold").is_empty() {
+        let duration = q.get("last-sold").trim();
+        let unit = if duration.parse::<u64>().is_ok() {
+            "d"
+        } else {
+            ""
+        };
+        parts.push(format!("Sold within {duration}{unit}"));
+    }
+    if q.get("outliers") == "1" {
+        parts.push("Filter outliers".into());
+    }
+    if q.get("all-levels") == "1" {
+        parts.push("All crafter levels".into());
+    }
+    parts.join(" · ")
+}
+
+pub(super) async fn render(
+    site: &Site<'_>,
+    tool: &str,
+    world: Option<&str>,
+    zone: &str,
+) -> Option<Page> {
+    let &(tool, title) = TOOLS.iter().find(|(key, _)| *key == tool)?;
+    let mut query = site.query.clone();
+    legacy::translate(tool, &mut query)?;
+    let levels = recipes::preferences(tool, &mut query, site.headers);
+    let schema = columns::menu(tool, &query);
+    let specs = columns::specs(&schema);
+    let applied = fields::Filters::read(&query, &specs, &[])?;
+    let chips = applied.chips(&specs);
+    let applied_count = chips.len();
+    let problem = applied.problem;
+    let query = applied.query;
+    let q = &query;
+    if !supports(tool, q) {
+        return None;
+    }
+    let world = if q.get("world").is_empty() {
+        world.unwrap_or("")
+    } else {
+        q.get("world")
+    };
+    if world.is_empty() {
+        return choose::market(site, tool, title, q, zone).await;
+    }
+    let name = site.worlds().find(|w| w.eq_ignore_ascii_case(world))?;
+    let presets = legacy::starting_views(tool);
+    let job_filter = matches!(tool, "recipe-analyzer" | "scrip-sources" | "leve-analyzer");
+    let partners = signals::travel_options(site.state, name, tool, q)?;
+    let selected_job = crate::web::agent::normalize_crafter_job(q.get("job"));
+    let job_code = selected_job.map(|(code, _)| code);
+    let buy_filter = matches!(tool, "recipe-analyzer" | "vendor-resale");
+    let quote_filter = matches!(tool, "vendor-sell" | "fc-crafting-analyzer");
+    let full = advanced::url(tool, name, q);
+    let advanced = full.as_str();
+    let recipe = tool == "recipe-analyzer";
+    let levels_filter = recipe || matches!(tool, "leve-analyzer" | "venture-analyzer");
+    let active_model = recipe
+        && (matches!(q.get("sell-scope"), "datacenter" | "region")
+            || ["min-level", "max-level", "last-sold"]
+                .into_iter()
+                .any(|key| !q.get(key).is_empty())
+            || q.get("partial") == "1"
+            || !show_suspicious(tool, q)
+            || [
+                "outliers",
+                "sold-only",
+                "all-levels",
+                "crystals",
+                "hq",
+                "subcrafts",
+            ]
+            .into_iter()
+            .any(|key| q.get(key) == "1")
+            || ["cost-basis", "revenue"]
+                .into_iter()
+                .any(|key| q.get(key).starts_with("sale-")));
+    let custom_levels = levels != CrafterLevels::default();
+    let research = market::expanded(q);
+    let window_days = market::days(q, tool);
+    let all_trades = tool == "flip-finder" && flips::full(q);
+    let stock_tool = recipe || tool == "fc-crafting-analyzer";
+    let use_stock = stock_tool && q.get("on-hand") == "1";
+    let stock_url = format!(
+        "/market-beta/inventory/{tool}{}",
+        q.url(&[("lang", ""), ("world", name), ("on-hand", "1")])
+    );
+    let normal_url = q.url(&[("on-hand", ""), ("page", "")]);
+    let velocity = !matches!(tool, "vendor-sell" | "scrip-sources");
+    use ::topcoat::{
+        context::Cx,
+        view::{ViewExt, view},
+    };
+    let cx = &Cx::new();
+    let content = view! {
+        <section id="tc-analysis">
+            <div class="tc-title"><div><small>"MARKET ANALYZER"</small><h1>(title)<i>" · "</i><span>(name)</span></h1></div>
+                <a href=(advanced) aria-label="Advanced table">"Advanced"<span class="tc-classic-label">" table"</span>" ↗"</a>
+            </div>
+            <nav class="tc-tabs tc-section-tabs" aria-label="Analysis tools">
+                for (key,label) in TOOLS {
+                    <a href=(format!("/{key}/{name}")) aria-current=((key==tool).to_string())>(label)</a>
+                }
+            </nav>
+            if tool=="flip-finder" {
+                <div class="tc-flip-modes">
+                    <nav aria-label="Trade scan" class="tc-tabs">
+                        <a href=(if all_trades {format!("/flip-finder/{name}")}else{q.url(&[])}) aria-current=((!all_trades).to_string())>"Quick picks"</a>
+                        <a href=(flips::all_link(q)) aria-current=(all_trades.to_string())>"All trades"</a>
+                    </nav>
+                    <span>(if all_trades {"Filter the whole market before ranking. Quick picks resets your strategy."}else{"Check the top 200 candidates or search all trades for a specific route."})</span>
+                </div>
+            }
+            <details id="tc-filter-fold">
+                <summary>"Filters & sort"<span class="tc-dim">(filter_summary(tool,q))</span></summary>
+            <form action=(format!("/{tool}")) method="get" class="tc-controls">
+                if !q.get("col-widths").is_empty(){<input type="hidden" name="col-widths" value=(q.get("col-widths"))>}
+                if research {<input type="hidden" name="research" value="1">}
+                if !recipe && !all_trades && !signals::supports(tool) && tool!="trends" && !q.get("window").is_empty() {<input type="hidden" name="window" value=(q.get("window"))>}
+                if use_stock{<input type="hidden" name="on-hand" value="1">}
+                if !q.get("gf").is_empty(){<input type="hidden" name="gf" value=(q.get("gf"))>}
+                if !q.get("metrics").is_empty() {<input type="hidden" name="metrics" value=(q.get("metrics"))>}
+                <label>"World"<select name="world" required="required">
+                    for w in site.worlds(){<option value=(w) selected=(w==name)>(w)</option>}
+                </select></label>
+                <label class="tc-item-filter">"Item"<input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder="Item name" autocomplete="off"></label>
+                if !matches!(tool,"trends"|"scrip-sources") {
+                    <label>(if tool=="venture-analyzer"{"Min value"}else{"Min profit"})<input type="number" name="profit" value=(if (tool=="vendor-resale" || quote_filter) && !q.0.contains_key("profit"){"1"}else{q.get("profit")}) min="-2147483648" max="2147483647" placeholder=(if quote_filter || tool=="vendor-resale"{"Any"}else{"Gil"})></label>
+                }
+                if buy_filter || tool=="flip-finder" {
+                    <label>"Min sales"<input type="number" name="sales" min="0" max=(if tool=="flip-finder" {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder="Any"></label>
+                }
+                if buy_filter || quote_filter || all_trades {<label>"Min ROI %"<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder="Any"></label>}
+                if velocity {
+                    <label>"Min sales/day"<input type="number" name="vel" min="0" step="any" value=(q.get("vel")) placeholder="Any"></label>
+                }
+                if !matches!(tool,"trends"|"venture-analyzer") {
+                    <label>"Max cost"<input type="number" name="max-cost" min="0" max="4294967295" value=(q.get("max-cost")) placeholder="Gil"></label>
+                }
+                if all_trades || matches!(tool,"vendor-sell"|"vendor-resale"|"trends"){category_control(q:q)}
+                if matches!(tool, "vendor-sell"|"flip-finder"|"trends"){
+                    <label>"Quality"<select name="quality">
+                        for (key,label) in [("","Any"), ("nq","NQ"), ("hq","HQ")] {
+                            <option value=(key) selected=(q.get("quality")==key)>(label)</option>
+                        }
+                    </select></label>
+                }
+                if tool=="flip-finder"{
+                    <label>"Max ROI %"<input type="number" name="max-roi" min="0" step="any" value=(q.get("max-roi")) placeholder="Any"></label>
+                    if !all_trades {<label>"Last sold"<select name="sold">
+                        for (key,label) in [("", "Any time"), ("Day","Past day"), ("Week","Past week"), ("Month","Past month")] {
+                            <option value=(key) selected=(q.get("sold")==key)>(label)</option>
+                        }
+                    </select></label>}
+                }
+                if tool=="scrip-sources" {
+                    <label>"Scrip"<select name="scrip">
+                        <option value="">"All scrips"</option>
+                        for &(key,label) in SCRIPS {
+                            <option value=(key) selected=(q.get("scrip")==key)>(label)</option>
+                        }
+                    </select></label>
+                    <label>"Prices"<select name="prices">
+                        <option value="mixed">"Listings + NPCs"</option>
+                        <option value="listings" selected=(q.get("prices")=="listings")>"Listings only"</option>
+                    </select></label>
+                    <label>"Crystals"<select name="crystals">
+                        <option value="0">"Exclude"</option>
+                        <option value="1" selected=(q.get("crystals")=="1")>"Include"</option>
+                    </select></label>
+                }
+                if job_filter{
+                    <label>"Job"<select name="job">
+                        <option value="">"All jobs"</option>
+                        for job in ["CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL"]{<option selected=(job_code==Some(job))>(job)</option>}
+                    </select></label>
+                }
+                if job_filter || quote_filter {
+                    <label>(if tool=="fc-crafting-analyzer" {"Price in"} else {"Buy in"})<select name="buy">
+                        for (key,label) in [("datacenter","Data center"), ("world","World"), ("region","Region")] {
+                            <option value=(key) selected=(q.get("buy")==key || (quote_filter && q.get("buy").is_empty() && key=="world"))>(label)</option>
+                        }
+                        if !partners.is_empty(){
+                            <option value="connected" selected=(q.get("buy")=="connected")>
+                                (if partners.len()==1{"Region + Oceania"}else{"Connected regions"})
+                            </option>
+                        }
+                    </select></label>
+                    if q.get("buy")=="connected"{
+                        for region in &partners {
+                            if partners.len()>1 || q.get(region)=="false" {
+                                <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(format!("Skip {region}"))</label>
+                            }
+                        }
+                    }
+                    if tool=="leve-analyzer" {
+                        <label>"Quality"<select name="hq">
+                            <option value="0">"NQ"</option>
+                            <option value="1" selected=(q.get("hq")=="1")>"HQ · double gil"</option>
+                            <option value="any" selected=(q.get("hq")=="any")>"Cheaper · base gil"</option>
+                        </select></label>
+                    }
+                    if tool=="scrip-sources" {
+                        <label>"Subcrafts"<select name="subcrafts">
+                            <option value="0">"Exclude"</option><option value="1" selected=(q.get("subcrafts")=="1")>"Include"</option>
+                        </select></label>
+                    }
+                }
+                if tool=="venture-analyzer" {
+                    <fieldset class="tc-jobs">
+                        <legend>"Retainer jobs · "(if q.get("retainer-job").is_empty() {"All"}else{"Any selected"})</legend>
+                        for &(key,label) in VENTURE_JOBS {
+                            <label><input type="checkbox" name="retainer-job" value=(key) checked=(q.get("retainer-job").split(',').any(|job|job==key))>(label)</label>
+                        }
+                    </fieldset>
+                }
+                if levels_filter {
+                    for (key,label) in [("min-level","Min level"),("max-level","Max level")] {
+                        <label>(label)<input type="number" name=(key) min="1" max="127" value=(q.get(key)) placeholder="Any"></label>
+                    }
+                }
+                if matches!(tool,"venture-analyzer"|"vendor-resale") {
+                    <label>"Sale tax"<select name="tax">
+                        <option value="1">"Include 5%"</option><option value="0" selected=(q.get("tax")=="0")>"Exclude"</option>
+                    </select></label>
+                }
+                if tool=="trends" {
+                    <label>"Period"<select name="window">
+                        for days in ["7","30","90"] {
+                            <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="30")>(days)" days"</option>
+                        }
+                    </select></label>
+                }
+                if !recipe && velocity && !matches!(tool,"fc-crafting-analyzer"|"leve-analyzer") {<label class="tc-toggle"><input type="checkbox" name="suspicious" value="1" checked=(q.get("suspicious")=="1")>"Include flagged prices"</label>}
+                if !sorts(tool).is_empty(){
+                    <label>"Rank by"<select name="rank">
+                        for &(k,v) in sorts(tool){<option value=(k) selected=(q.get("rank")==k)>(v)</option>}
+                        <optgroup label="More columns">
+                            for col in &schema {
+                                if !sorts(tool).iter().any(|(id,_)|*id==col.key) {
+                                    <option value=(col.key) selected=(active_rank(tool,q)==col.key)>(col.label)</option>
+                                }
+                            }
+                        </optgroup>
+                    </select></label>
+                    <label>"Order"<select name="dir">
+                        <option value="">"Default"</option>
+                        <option value="desc" selected=(q.get("dir")=="desc")>"High first"</option>
+                        <option value="asc" selected=(q.get("dir")=="asc")>"Low first"</option>
+                    </select></label>
+                }
+                <button>"Apply"</button><a href=(format!("/{tool}/{name}?page=1"))>"Reset"</a>
+                <button type="button" class="tc-starting-views" popovertarget="tc-presets" aria-haspopup="dialog">"Presets"</button>
+                if all_trades {flip_controls(q:q,state:site.state,name:name)}
+                if signals::supports(tool) {
+                    price_controls(q:q,tool:tool)
+                }
+                if recipe {
+                    <details id="tc-model" open=(active_model)>
+                        <summary>"Pricing & crafting"<span>(recipe_summary(q))</span></summary>
+                        <div class="tc-controls">
+                            for (key,label) in [("cost-basis","Ingredient cost"), ("revenue","Sell price")] {
+                                <label>(label)<select name=(key)>
+                                    for &(value,title) in recipes::SIGNALS {
+                                        <option value=(value) selected=(q.get(key)==value)>(title)</option>
+                                    }
+                                </select></label>
+                            }
+                            <label>"Sale estimate"<select name="sell-scope">
+                                for (key,label) in [("world","Home world"), ("datacenter","Data center"), ("region","Region")] {
+                                    <option value=(key) selected=(q.get("sell-scope")==key)>(label)</option>
+                                }
+                            </select></label>
+                            <label>"Sale window"<select name="window">
+                                for days in ["1","7","30","90"] {
+                                    <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="7")>(days)(if days=="1" {" day"} else {" days"})</option>
+                                }
+                            </select></label>
+                            <label>"Last sold within"<input name="last-sold" maxlength="48" value=(q.get("last-sold")) placeholder="e.g. 7d or 12h" title="Days or a duration up to 90 days"></label>
+                            <label>"Ingredients"<select name="hq">
+                                <option value="0">"Cheapest"</option><option value="1" selected=(q.get("hq")=="1")>"Require HQ"</option>
+                            </select></label>
+                            for (key,label) in [("subcrafts","Subcrafts"),("crystals","Crystals")] {
+                                <label>(label)<select name=(key)>
+                                    <option value="0">"Exclude"</option><option value="1" selected=(q.get(key)=="1")>"Include"</option>
+                                </select></label>
+                            }
+                            for (key,label) in [("sold-only","Sold in window"), ("outliers","Filter sales outliers"),("all-levels","Ignore saved levels"),("partial","Include partial estimates")] {
+                                <label class="tc-toggle"><input type="checkbox" name=(key) value="1" checked=(q.get(key)=="1")>(label)</label>
+                            }
+                            <label class="tc-toggle"><input type="checkbox" name="suspicious" value="0" checked=(!show_suspicious(tool,q))>"Hide flagged prices"</label>
+                            <button>"Apply pricing"</button>
+                        </div>
+                        <p>"Prices are per unit. Missing ingredient sales use listings. Sales/day uses the 7-day rate or recent sales with outliers filtered. Recipes without sales in the selected window show costs only. Set a profit or return minimum to hide them. Partial estimates skip materials with unknown prices."</p>
+                    </details>
+                }
+            </form>
+            </details>
+            <div id="tc-presets" popover="auto" role="dialog" aria-labelledby="tc-presets-title">
+                <div class="tc-title">
+                    <h2 id="tc-presets-title">"Starting views"</h2>
+                    <button type="button" class="tc-view-button" popovertarget="tc-presets" popovertargetaction="hide">"Close"</button>
+                </div>
+                <p class="tc-dim">"Replace the current filters and columns on "(name)". Saved views stay unchanged."</p>
+                <nav aria-label="Analyzer presets">
+                    for preset in presets{
+                        <a href=(format!("/{tool}/{name}{}",preset.query))>
+                            (&preset.label)<small>(&preset.description)</small>
+                        </a>
+                    }
+                </nav>
+            </div>
+            <details id="tc-column-filters" open=(problem.is_some() || q.get("research")=="1" && q.get("metrics").is_empty() && !q.get("rank").starts_with("market-") && chips.is_empty())>
+                <summary>(if research{"Filter by column · Market data"}else{"Filter by column"})</summary>
+                rule_form(q:q,original:&site.query,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
+                if let Some(why)=problem{<p class="tc-note" role="alert">(why)</p>}
+                if !research { <a href=(format!("{}#tc-column-filters",q.url(&[("research","1")])))>"Add sales and listings filters"</a> }
+                <p class="tc-dim">"Filters apply to all results and exports, including hidden columns. Leave a range end blank for no limit. Use 1.5k for 1,500."</p>
+            </details>
+            if !chips.is_empty(){
+                <div class="tc-links tc-rule-chips" role="group" aria-label="Applied column filters">
+                    for (label,href) in chips{
+                        <a class="tc-view-button" href=(href) aria-label=(format!("Remove filter {label}"))>(label)" ×"</a>
+                    }
+                    if applied_count>1{<a href=(q.url(&[("gf",""),("page","")]))>"Clear column filters"</a>}
+                </div>
+            }
+            if stock_tool {
+                <div id="tc-stock-scan" data-enabled=(use_stock.to_string()) data-endpoint=(&stock_url) class="tc-stock-controls tc-controls">
+                    <button type="button" data-stock-open="true" hidden="hidden">"On hand"</button>
+                    if use_stock {
+                        <a href=(&normal_url)>"Use market prices only"</a>
+                    }else{
+                        <a hidden="hidden" data-stock-start="true" href=(q.url(&[("on-hand","1"),("page","")]))>"Apply on-hand items"</a>
+                    }
+                    <span class="tc-dim" id="tc-stock-note" role="status">
+                        if use_stock{"Waiting for on-hand quantities from this browser."}else{"On-hand items excluded."}
+                    </span>
+                </div>
+                if use_stock{
+                    <div id="tc-stock-results">
+                        <noscript>"Enable JavaScript to use inventory, or choose market prices only."</noscript>
+                    </div>
+                }
+            }
+            if recipe && custom_levels {<p class="tc-dim">"Using your saved crafter levels. Change them in "<a href="/settings">"Settings"</a>" or override them in Pricing & crafting."</p>}
+            if tool=="fc-crafting-analyzer" {
+                if q.get("partial")=="1" {
+                    <p role="status" class="tc-notice">"Partial estimates skip unpriced materials. Their profit and return can be too high."</p>
+                }else{<p class="tc-dim">"Fully priced projects · Local market and vendors · Before tax"</p>}
+            }
+            if tool=="vendor-sell" {<p class="tc-dim">"Includes 5% purchase tax. Enter a negative minimum to include losses."</p>}
+        </section>
+    }.single().await.ok()?.render(cx);
+    let mut page = site.page(
+        format!("{title} {name}"),
+        format!("Compare {title} opportunities for {name} with current FFXIV market data."),
+        content,
+    );
+    page.styles = &["grid", "fields"];
+    if use_stock {
+        // Do not rank a second, misleading table while waiting for browser stock.
+        return Some(page);
+    }
+    let market = name.to_owned();
+    let state = site.state.clone();
+    let api = site.api.clone();
+    page.deferred = Some(
+        async move {
+            results(
+                &state,
+                &api,
+                &query,
+                tool,
+                &market,
+                &full,
+                Pricing {
+                    levels,
+                    stock: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|| "<p>Unable to load results. Try the advanced table.</p>".into())
+        }
+        .boxed()
+        .shared(),
+    );
+    Some(page)
+}
+
+pub(super) async fn with_stock(
+    state: &WebState,
+    api: &SsrApi,
+    tool: &str,
+    headers: &HeaderMap,
+    uri: &Uri,
+    stock: Stock,
+) -> Option<String> {
+    let mut q = Query::parse(uri);
+    let levels = recipes::preferences(tool, &mut q, headers);
+    if !matches!(tool, "recipe-analyzer" | "fc-crafting-analyzer")
+        || q.get("on-hand") != "1"
+        || !supports(tool, &q)
+    {
+        return None;
+    }
+    let name = state
+        .world_helper
+        .lookup_world_by_name(q.get("world"))?
+        .as_world()?;
+    let full = advanced::url(tool, &name.name, &q);
+    results(
+        state,
+        api,
+        &q,
+        tool,
+        &name.name,
+        &full,
+        Pricing {
+            levels,
+            stock: Some(stock),
+        },
+    )
+    .await
+}
+
+async fn results(
+    state: &WebState,
+    api: &SsrApi,
+    q: &Query,
+    tool: &str,
+    name: &str,
+    full: &str,
+    pricing: Pricing,
+) -> Option<String> {
+    // A search target is a one-time navigation hint, never a predicate.
+    // All links below, including pagination and exports, use the actual view.
+    let mut view = q.clone();
+    let target = view
+        .0
+        .remove("item")
+        .filter(|_| q.get("page").is_empty())
+        .and_then(|raw| raw.parse::<i32>().ok());
+    let q = &view;
+    let requested = q.get("page").parse::<usize>().unwrap_or(1).clamp(1, 10000);
+    let window = target.map_or(
+        ResultWindow::Page((requested - 1) * SIZE),
+        ResultWindow::Reveal,
+    );
+    // The market service marks warming or unverified snapshots no-store.
+    // Don't publish unfiltered trades or present an outage as zero matches.
+    let dataset = calculate(state, q, tool, name, window, pricing).await;
+    let position = dataset.as_ref().and_then(|t| t.revealed);
+    let number = position.map_or(requested, |index| index / SIZE + 1);
+    let prices_in = signals::market_name(state, name, signals::market_scope(q, tool))?;
+    let history = if let Some(t) = &dataset
+        && !t.subjects.is_empty()
+    {
+        let subjects = t.subjects.iter().flatten().copied().collect::<Vec<_>>();
+        let cols = t
+            .columns
+            .iter()
+            .map(|c| (c.key, c.label))
+            .collect::<Vec<_>>();
+        traces::History::load(state, api, prices_in, &cols, &subjects).await
+    } else {
+        traces::History::default()
+    };
+    let rank = active_rank(tool, q);
+    let asc = ascending(rank, q);
+    let widths = dataset
+        .as_ref()
+        .map(|t| legacy::widths(q, &t.columns))
+        .unwrap_or_default();
+    let form_widths = column_controls::packed_widths(&widths);
+    let pinned = column_controls::pinned_width(&widths);
+    let width = |key: &str| {
+        widths
+            .get(key)
+            .map(|px| format!("min-width:{px:.0}px"))
+            .unwrap_or_default()
+    };
+    let research = market::expanded(q);
+    use ::topcoat::{
+        context::Cx,
+        view::{ViewExt, view},
+    };
+    let cx = &Cx::new();
+    let html = view! {
+        <section id="tc-results" data-tool=(tool) data-page=(number)>
+            if let Some(t)=dataset {
+                <div class="tc-title">
+                    <h2>(gil(t.total as u64))(if t.total==1 {" match"} else {" matches"})</h2>
+                    if t.total > 0 {
+                        <div class="tc-exports">
+                            <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) href=(market::toggle(q,&t.columns)) aria-label=(if research {"Remove market data, ranking and filters"} else {"Add market data"}) title=(if research {"Remove market columns, ranking and filters"} else {"Add median sale price, price check and a 7-day trend"})>
+                                (if research {"Market data ×"}else{"+ Market data"})
+                            </a>
+                            table_tools()
+                            <a class="tc-export-all tc-view-button" rel="nofollow" download=(format!("ultros-{tool}.csv"))
+                               aria-label="Export all matching rows as a fresh CSV"
+                               title="Refresh all matching rows and download a CSV"
+                               href=(format!("/market-beta/{tool}/export.csv{}",q.url(&[("page",""),("lang",""),("full",""),("world",name)])))>"Export all"</a>
+                        </div>
+                    }
+                    <span class="tc-dim">(match tool{"flip-finder" if flips::full(q) && q.get("tax")=="0"=>"All trades · before tax","flip-finder" if flips::full(q)=>"All trades · profit includes 5% tax","flip-finder"=>"Up to 200 verified trades · profit includes 5% tax","leve-analyzer"=>"¹ Includes estimated item rewards","recipe-analyzer"=>if q.get("hq")=="1" {"Per unit · HQ ingredients · 5% sale tax"}else{"Per unit · cheaper quality · 5% sale tax"},"scrip-sources" if q.get("partial")=="1"=>"Maximum collectability · Partial estimates exclude missing prices","scrip-sources"=>"Maximum collectability · Fully priced crafts and gathered items","trends"=>"Top 500 items · hourly prices over 24h · % compares today’s listing to volume-weighted average price",_=>"Select a row to inspect the calculation"})</span>
+                </div>
+                if research {
+                    <details class="tc-market-scope">
+                        <summary>"Market data · "(prices_in)" · "(market::days(q,tool))"d"</summary>
+                        <p class="tc-dim">"Columns with a period keep their own window. "
+                        (match tool {
+                            "flip-finder" => "Listing and world refer to the purchase. Sales reflect the destination.",
+                            "fc-crafting-analyzer" if q.get("buy")=="connected" => "Only material listings include travel destinations. Finished projects and sales history use your home region.",
+                            "leve-analyzer" | "scrip-sources" | "vendor-sell" if q.get("buy")=="connected" => "Purchase listings include the selected travel destinations. Sale statistics reflect your region.",
+                            "scrip-sources" => "The item line names the costliest listed ingredient. Gathered turn-ins have no market reference.",
+                            "recipe-analyzer" => "Raw home listing for the exact output quality.",
+                            "leve-analyzer" => "Listing is the unit price in your selected buying area. Recent sales use the home world.",
+                            "venture-analyzer" => "Listing is the unit price in your selected reward market. Recent sales use the home world.",
+                            _ => "Use Columns for sales, listings and history."
+                        })
+                        if t.columns.iter().any(|c|c.is_chart()){ " Charts only cover this page and are omitted from the full CSV." }
+                        </p>
+                    </details>
+                    if t.total==0 { <a href=(market::toggle(q,&t.columns))>"Remove market data"</a> }
+                }
+                if let Some(id)=target {
+                    if let Some(index)=position {
+                        <p class="tc-reveal" role="status">
+                            <a href="#tc-search-match">"Jump to "(item_name(id))" · Rank "(gil((index+1) as u64))</a>
+                        </p>
+                    } else {
+                        <p class="tc-reveal" role="status">
+                            "No matching result for "(item_name(id))" on "(name)" with this view. "
+                            <a href=(format!("/item/{name}/{id}"))>"Check the item"</a>
+                        </p>
+                    }
+                }
+                if history.unavailable {<p class="tc-note" role="status">"Some chart history is temporarily unavailable."</p>}
+                if let Some(notice)=&t.notice {<p class="tc-note" role="status">(notice)</p>}
+                if tool == "recipe-analyzer" && q.get("partial") == "1" {
+                    <p class="tc-estimates" role="status">
+                        <strong>"Partial estimates included."</strong>
+                        " Missing prices can inflate profit. "
+                        <a href=(format!("{}#tc-results",q.url(&[("partial",""),("page","")])))>"Hide partial estimates"</a>
+                    </p>
+                } else if t.hidden_estimates > 0 {
+                    <p class="tc-estimates">
+                        (gil(t.hidden_estimates as u64))
+                        (if t.hidden_estimates==1 {" recipe has missing material prices. "} else {" recipes have missing material prices. "})
+                        <a href=(format!("{}#tc-results",q.url(&[("partial","1"),("page","")])))>"Include partial estimates"</a>
+                    </p>
+                }
+                if t.total > 0 {
+                    column_picker(query: q, world: name, widths: &form_widths,
+                        options: t.choices().map(|(col,checked)|(col.key,col.label,checked)).collect(),
+                    )
+                }
+                if t.total==0 && t.hidden_estimates>0 {
+                    <p class="tc-note">"No matches have complete costs. Try a wider buying area."</p>
+                } else if t.total==0 && !q.get("q").is_empty() {
+                    <p class="tc-note">"No matches for “"(q.get("q"))"” with these filters. "<a href=(q.url(&[("q",""),("page","")]))>"Clear item search"</a></p>
+                } else if t.rows.is_empty() && tool=="trends" && t.total==0 {
+                    <p class="tc-note">"No priced sales in this window. Choose a different period or world."</p>
+                } else if t.total==0 && tool=="scrip-sources" && q.get("scrip").ends_with("Gatherers") && !q.get("job").is_empty() {
+                    <p class="tc-note">"Gathered items have no crafting job. "<a href=(q.url(&[("job",""),("page","")]))>"Clear job filter"</a></p>
+                } else if t.total==0 && tool=="scrip-sources" {
+                    <p class="tc-note">"No qualifying turn-ins. Check the currency or widen the market for missing ingredient prices."</p>
+                } else if t.rows.is_empty() {<p class="tc-note">"No matches on this page. Check the selected world and widen the filters."</p>}
+                else {
+                    <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label="Analyzer results"><table id="tc-trades" role="table"><thead role="rowgroup"><tr role="row">
+                    if rank=="item" {
+                        <th role="columnheader" data-rank-label="Item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
+                            <a href=(q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))>"Item"</a>
+                        </th>
+                    } else {
+                        <th role="columnheader" data-rank-label="Item" style=(width("item"))>
+                            <a class="tc-rank" href=(q.url(&[("rank","item"),("dir","asc"),("page","")]))>"Item"</a>
+                        </th>
+                    }
+                        for col in &t.columns {
+                            if col.is_chart() {
+                                <th role="columnheader" style=(width(col.key)) data-rank-label=(col.label)><span title="Charts cover this page only">(col.label)</span></th>
+                            } else if rank == col.key {
+                                <th role="columnheader" style=(width(col.key)) aria-sort=(if asc {"ascending"}else{"descending"}) data-rank-label=(col.label)>
+                                    <a href=(q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])) title="Reverse ranking">(col.label)</a>
+                                </th>
+                            } else {
+                                <th role="columnheader" style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" href=(q.url(&[("rank",col.key),("dir",""),("page","")])) title=(format!("Rank all matches by {}",col.label))>(col.label)</a></th>
+                            }
+                        }
+                        <th role="columnheader">"Details"</th>
+                    </tr></thead><tbody role="rowgroup">
+                    for (index,row) in t.rows.iter().enumerate() {
+                        <tr role="row" data-note=(&row.detail)>
+                            <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><a href=(row.market_path(name))><img alt="" loading="lazy" src=(icon(row.item))><span>(row.item_label().into_owned())<small>(&row.meta)
+                                if let Some(source)=&row.listing_world {" · "(source)}
+                                if !row.warning.is_empty() {<strong class="tc-caution">(&row.warning)</strong>}
+                            </small>
+                            if let Some(absolute)=position.filter(|pos|pos % SIZE==index) {
+                                <small id="tc-search-match">"Search result · Rank "(gil((absolute+1) as u64))</small>
+                            }
+                            </span></a></th>
+                            for (column,v) in t.columns.iter().zip(&row.values) {
+                                if traces::is_chart(column.key) {
+                                    chart_cell(key:column.key,label:column.label,trace:t.subjects[index].and_then(|s|history.at(s,column.key)))
+                                } else {
+                                <td role="cell" data-field=(column.key) data-column=(column.label) class=(column.class(v))>
+                                    if column.key=="trend" {
+                                        if let Some(trace)=&row.trace {
+                                            <svg class="tc-trace" viewBox="0 0 96 24" role="img" aria-label=(&trace.label)>
+                                                <title>(&trace.label)</title>
+                                                <path d=(&trace.path) fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>
+                                            </svg>
+                                        } else {
+                                            <span class="tc-dim">"—"</span>
+                                        }
+                                    } else {
+                                        (v)
+                                    }
+                                </td>
+                                }
+                            }
+                            <td role="cell"><a href=(row.action.as_ref().map(|a|a.0.clone()).unwrap_or_else(||row.market_path(name)))>(row.action.as_ref().map(|a|a.1).unwrap_or("Market"))" ↗"</a></td>
+                        </tr>
+                    }
+                    </tbody></table></div>
+                    <aside id="tc-inspect" aria-live="polite" hidden="hidden"></aside>
+                }
+                table_pager(query: q, number: number, pages: t.total.div_ceil(SIZE), label: "Analyzer pages")
+            } else {
+                <p class="tc-note" role="status">
+                    (if tool=="flip-finder" {"Trade checks are unavailable. Unverified deals are hidden."} else {"We couldn’t calculate results for this market and these filters."})
+                    " "<a href=(q.url(&[]))>"Retry"</a>" · "<a href=(full)>"Open the advanced table"</a>
+                </p>
+            }
+        </section>
+    }.single().await.ok()?.render(cx);
+    Some(html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layouts_preserve_order_across_native_forms_and_links() {
+        let q = Query::parse(
+            &"/?metrics=roi&metrics=cost&metrics=profit&world=Gilgamesh&page=3"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(q.get("metrics"), "roi,cost,profit");
+        let next = Query::parse(&format!("/{}", q.url(&[("page", "4")])).parse().unwrap());
+        let fields = columns::select(columns::RECIPES, &next).unwrap();
+        assert_eq!(
+            fields.iter().map(|f| f.label).collect::<Vec<_>>(),
+            ["Return", "Craft cost", "Profit"]
+        );
+        assert!(supports("recipe-analyzer", &next));
+        assert!(!supports("scrip-sources", &next));
+        for query in [
+            "cols=profit,level",
+            "metrics=profit,profit",
+            "metrics=profit,",
+            "metrics=profit&metrics=unknown",
+            "metrics=cost&metrics=cost",
+        ] {
+            assert!(
+                !supports(
+                    "recipe-analyzer",
+                    &Query::parse(&format!("/?{query}").parse().unwrap())
+                ),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_recipe_prices_are_explicit_and_can_be_filtered() {
+        let tool = "recipe-analyzer";
+        let complete = Query::parse(&"/?job=BSM".parse().unwrap());
+        assert!(!table_filter(tool, &complete).model.partial);
+        let with_estimates = Query::parse(
+            &"/?job=BSM&partial=1&metrics=cost,missing&rank=missing"
+                .parse()
+                .unwrap(),
+        );
+        assert!(supports(tool, &with_estimates));
+        assert!(table_filter(tool, &with_estimates).model.partial);
+        assert!(filter_summary(tool, &with_estimates).contains("Partial estimates"));
+        let complete_again = with_estimates.url(&[("partial", ""), ("page", "")]);
+        let q = Query::parse(&format!("/{complete_again}").parse().unwrap());
+        assert!(!table_filter(tool, &q).model.partial);
+        assert_eq!(q.get("metrics"), "cost,missing");
+        let invalid = Query::parse(&"/?partial=maybe".parse().unwrap());
+        assert!(!supports(tool, &invalid));
+    }
+
+    #[test]
+    fn recipe_price_and_level_controls_are_bounded() {
+        let q=Query::parse(&"/?q=INGOT+iron&min-level=1&max-level=42&cost-basis=sale-avg&revenue=sale-median&window=1&rank=cost&dir=desc&vel=1.5&max-cost=500".parse().unwrap());
+        assert!(supports("recipe-analyzer", &q));
+        let filters = table_filter("recipe-analyzer", &q);
+        assert!(filters.matches_name("Iron Ingot"));
+        assert!(!filters.matches_name("Iron Ore"));
+        assert!(filters.reverse);
+        assert!(filters.matches_cost(500) && !filters.matches_cost(501));
+        assert!(filters.matches_velocity(1.5) && !filters.matches_velocity(1.49));
+        for invalid in [
+            "cost-basis=zero",
+            "revenue=min",
+            "min-level=0",
+            "max-level=128",
+            "last-sold=91",
+            "max-cost=-1",
+            "dir=random",
+            "vel=NaN",
+            "suspicious=true",
+            "window=14",
+        ] {
+            assert!(
+                !supports(
+                    "recipe-analyzer",
+                    &Query::parse(&format!("/?{invalid}").parse().unwrap())
+                ),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn cookie_options_obey_explicit_cost_choices() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "CRAFT_OPTIONS=%7B%22exclude_shards%22%3Afalse%2C%22include_subcrafts%22%3Atrue%7D"
+                .parse()
+                .unwrap(),
+        );
+        let mut q = Query::parse(&"/?subcrafts=0".parse().unwrap());
+        recipes::preferences("recipe-analyzer", &mut q, &headers);
+        assert_eq!(q.get("crystals"), "1");
+        assert_eq!(q.get("subcrafts"), "0");
+    }
+    #[test]
+    fn missing_hours_are_gaps_and_constant_prices_stay_level() {
+        assert!(price_trace(&[0; 24]).is_none());
+        assert!(price_trace(&[100; 23]).is_none());
+        let mut prices = [0; 24];
+        prices[0] = 50;
+        assert!(price_trace(&prices).is_none());
+        prices[1] = 100;
+        prices[4] = 75;
+        let trace = price_trace(&prices).unwrap();
+        assert_eq!(trace.path, "M2 22h0L6 2M18 12h0");
+        assert!(trace.label.contains("First 50, last 75, low 50, high 100"));
+        let flat = price_trace(&[u32::MAX; 24]).unwrap();
+        assert!(flat.path.starts_with("M2 12h0L6 12"));
+        assert!(flat.path.ends_with("L94 12"));
+    }
+
+    #[test]
+    fn folded_filters_show_the_active_ranking_and_constraints() {
+        let summary = |tool: &str, query: &str| {
+            filter_summary(tool, &Query::parse(&format!("/?{query}").parse().unwrap()))
+        };
+        assert_eq!(summary("trends", ""), "Gil volume · 30 days");
+        assert_eq!(
+            summary("trends", "window=7&rank=unit_volume"),
+            "Units traded · 7 days"
+        );
+        assert_eq!(
+            summary(
+                "scrip-sources",
+                "job=BSM&buy=region&prices=listings&crystals=1&rank=amount"
+            ),
+            "Most scrips · BSM · Region · Listings only · Crystals"
+        );
+        assert_eq!(
+            summary("flip-finder", "max-roi=20&profit=200&sold=Day"),
+            "Profit after tax · 200+ gil · ≤ 20% ROI · Sold in the past day"
+        );
+    }
+
+    #[test]
+    fn filter_support_is_specific_to_the_selected_tool() {
+        let accepts = |tool: &str, query: &str| {
+            supports(tool, &Query::parse(&format!("/?{query}").parse().unwrap()))
+        };
+        for (tool, _) in TOOLS {
+            assert!(accepts(tool, "world=Gilgamesh&page=2&lang=en"));
+            assert!(!accepts(tool, "gf=hidden-grid-state"));
+        }
+        assert!(accepts(
+            "scrip-sources",
+            "scrip=PurpleCrafters&job=BSM&buy=region"
+        ));
+        assert!(!accepts("scrip-sources", "scrip=Mystery"));
+        assert!(accepts(
+            "scrip-sources",
+            "prices=listings&crystals=1&rank=amount"
+        ));
+        assert!(accepts("scrip-sources", "prices=mixed&rank=cost"));
+        assert!(!accepts("scrip-sources", "prices=invalid"));
+        assert!(!accepts("scrip-sources", "crystals=maybe"));
+        assert!(!accepts("scrip-sources", "rank=profit"));
+        assert!(accepts("recipe-analyzer", "crystals=0"));
+        assert!(accepts("recipe-analyzer", "last-sold=1d+12h"));
+        assert!(accepts("recipe-analyzer", "last-sold=45m"));
+        assert!(!accepts("recipe-analyzer", "last-sold=90d+1h"));
+        assert!(accepts(
+            "recipe-analyzer",
+            "sell-scope=region&buy=world&metrics=scope_delta,trip_worlds,rev_gil,cost_gil&rank=avg_cost"
+        ));
+        assert!(!accepts("recipe-analyzer", "sell-scope=everywhere"));
+        assert!(!accepts("scrip-sources", "sell-scope=world"));
+        assert!(!accepts("scrip-sources", "profit=200"));
+        assert!(!accepts("vendor-resale", "job=BSM"));
+        assert!(accepts(
+            "flip-finder",
+            "max-roi=500.5&vel=0.25&sold=Week&sales=2"
+        ));
+        for invalid in [
+            "max-roi=NaN",
+            "vel=inf",
+            "vel=-1",
+            "sales=256",
+            "profit=99999999999",
+            "sold=Now",
+        ] {
+            assert!(!accepts("flip-finder", invalid), "{invalid}");
+        }
+        assert!(!accepts("vendor-resale", "max-roi=500"));
+        assert!(accepts("recipe-analyzer", "hq=1&rank=profit_per_day"));
+        assert!(!accepts("recipe-analyzer", "hq=true"));
+        assert!(!accepts("trends", "rank=profit"));
+        assert!(!accepts("trends", "window=56"));
+    }
+}

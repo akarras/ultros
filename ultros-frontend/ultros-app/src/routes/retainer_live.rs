@@ -13,11 +13,11 @@ use ultros_api_types::websocket::{EventType, FilterPredicate, ServerClient, Sock
 use ultros_api_types::world_helper::AnySelector;
 
 /// A `(world_id, item_id)` pair one of the user's retainers currently lists.
-pub(crate) type ListedPair = (i32, i32);
+pub type ListedPair = (i32, i32);
 
 /// `Items(<unique item ids>) AND (World(w1) OR World(w2) OR ...)` over the
 /// unique worlds in `pairs`. `None` when there is nothing to subscribe to.
-pub(crate) fn retainer_market_filter(pairs: &[ListedPair]) -> Option<FilterPredicate> {
+pub fn retainer_market_filter(pairs: &[ListedPair]) -> Option<FilterPredicate> {
     let mut item_ids: Vec<i32> = pairs.iter().map(|(_, item)| *item).collect();
     item_ids.sort_unstable();
     item_ids.dedup();

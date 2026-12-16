@@ -3,7 +3,7 @@
 //! Renders one chip per FFXIV top-level item category showing its 24h
 //! volume-weighted heat: Hot / Warm / Stable / Cool / NoData. Matches
 //! the "MARKET HEAT" row in the dashboard mockup, scaled to the 5
-//! game-defined groupings (vs the mockup's 6 editorial buckets — the
+//! dashboard groupings (vs the mockup's 6 editorial buckets — the
 //! game's groupings are stable and locale-friendly out of the gate;
 //! finer-grained curation can ship later).
 

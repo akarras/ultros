@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "worker", derive(serde::Serialize, serde::Deserialize))]
 pub struct Recipe {
     pub id: i32,
     pub output: i32,
@@ -738,7 +739,12 @@ impl Purchase {
     }
 }
 
-fn finish(needed: i64, offers: Vec<Offer>, vendor: Option<i64>, approximate: bool) -> Purchase {
+pub(crate) fn finish(
+    needed: i64,
+    offers: Vec<Offer>,
+    vendor: Option<i64>,
+    approximate: bool,
+) -> Purchase {
     let quantity = offers.iter().map(|o| o.quantity).sum::<i64>();
     let vendor_quantity = if vendor.is_some() {
         (needed - quantity).max(0)
@@ -1077,13 +1083,16 @@ fn shop_cached(
     allowed: &BTreeSet<i32>,
     ctx: &RouteContext,
     cache: &mut PurchaseCache,
+    mut purchases: BTreeMap<i32, Purchase>,
 ) -> ShoppingPlan {
     let visited = ctx.visited();
-    let mut plan = ShoppingPlan::default();
     for m in materials
         .iter()
         .filter(|m| m.recipe.is_none() && m.remaining() > 0)
     {
+        let std::collections::btree_map::Entry::Vacant(row) = purchases.entry(m.item) else {
+            continue;
+        };
         let locked = ctx.locked.get(&m.item).map(Vec::as_slice).unwrap_or(&[]);
         let locked_ids: BTreeSet<i64> = locked.iter().map(|o| o.id).collect();
         let offers: Vec<_> = market
@@ -1107,12 +1116,18 @@ fn shop_cached(
                 )
             })
             .clone();
+        row.insert(p);
+    }
+    let mut plan = ShoppingPlan {
+        purchases,
+        ..Default::default()
+    };
+    for p in plan.purchases.values() {
         plan.worlds
             .extend(p.offers.iter().map(|o| o.world).filter(|w| *w != ctx.home));
         plan.cost += p.cost;
         plan.missing += p.missing();
         plan.approximate |= p.approximate;
-        plan.purchases.insert(m.item, p);
     }
     plan.travel = ctx.travel(&plan.worlds);
     plan.effective = plan.cost.saturating_add(ctx.travel_cost(plan.travel));
@@ -1135,6 +1150,7 @@ pub fn shop(
         allowed,
         ctx,
         &mut PurchaseCache::new(),
+        BTreeMap::new(),
     )
 }
 
@@ -1163,6 +1179,19 @@ pub fn compare_routes(
     vendors: &BTreeMap<i32, i64>,
     ctx: &RouteContext,
 ) -> RouteComparison {
+    compare_routes_with_allocations(materials, market, vendors, ctx, |_| BTreeMap::new())
+}
+
+/// List orders for different qualities can refer to the same physical stack.
+/// Allocate those rows together inside each candidate's allowed markets. The
+/// ordinary item cache remains valid for everything with an independent book.
+pub(crate) fn compare_routes_with_allocations(
+    materials: &[Material],
+    market: &BTreeMap<i32, Vec<Offer>>,
+    vendors: &BTreeMap<i32, i64>,
+    ctx: &RouteContext,
+    mut allocate: impl FnMut(&BTreeSet<i32>) -> BTreeMap<i32, Purchase>,
+) -> RouteComparison {
     let visited = ctx.visited();
     let needed: BTreeSet<i32> = materials
         .iter()
@@ -1186,7 +1215,15 @@ pub fn compare_routes(
     {
         let mut evaluate = |allowed: BTreeSet<i32>| {
             let plan = pool.entry(allowed.clone()).or_insert_with(|| {
-                shop_cached(materials, market, vendors, &allowed, ctx, &mut cache)
+                shop_cached(
+                    materials,
+                    market,
+                    vendors,
+                    &allowed,
+                    ctx,
+                    &mut cache,
+                    allocate(&allowed),
+                )
             });
             rank(plan)
         };

@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Keep shared lists in step with permission changes",
+  "blurb": "When someone changes your access, open shared lists update their controls or close the list. Quick saves also leave your other unfinished counts in place.",
+  "link": "/list",
+  "labs": true
+}
