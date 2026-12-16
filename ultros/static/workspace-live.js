@@ -1,7 +1,7 @@
 // A listing delta can't tell us the new cheapest price after a removal.
 // Subscribe to just the markets on the page, then ask the server to reprice
 // after bursts. No polling, and no sockets for hidden or paused pages.
-export function watchMarkets({subscriptions, relevant, update, toggle, status, initial = false, resync, onToggle, rejected}) {
+export function watchMarkets({subscriptions, relevant, update, toggle, status, initial = false, resync, onToggle, rejected, signal}) {
     if (!window.WebSocket || !subscriptions.length) return;
     let socket, retry, expiry, scheduled, request;
     let paused = false, hidden = document.hidden, stopped = false;
@@ -138,6 +138,11 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
         else if (!navigator.onLine) state('Offline');
         else connect();
     }
+    signal?.addEventListener('abort',()=>{
+        stopped=true;
+        disconnect();
+        toggle.hidden=true;
+    },{once:true});
     toggle.hidden = false;
     toggle.addEventListener('click',()=>{
         paused = !paused;

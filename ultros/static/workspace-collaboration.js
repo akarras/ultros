@@ -1,10 +1,10 @@
 // Use the existing list and market streams as invalidation signals. Never
 // put socket payloads into the DOM or infer permission from their presence.
-export async function followList(helpers,viewer,listId,attachEditors){
+export async function followList(helpers,viewer,listId,attachEditors,trip){
     const {one,all,link,el,pendingLocalEdits,tabStrip,revision}=helpers;
     const room=one('#tc-list-room');
     const meta=()=>one('#tc-list-watch',room)?.dataset;
-    if(!room || !meta() || !window.WebSocket) return;
+    if(!room || !meta() || (!window.WebSocket && !trip)) return;
     const {watchMarkets}=await import('./workspace-live.js'+revision);
     const tools=el('div','','tc-live tc-list-live');
     const status=el('span','Connecting…');
@@ -48,9 +48,14 @@ export async function followList(helpers,viewer,listId,attachEditors){
     }
     room.addEventListener('input',changed);
     room.addEventListener('change',changed);
+    room.addEventListener('ultros:trip-locked',()=>{
+        // The selected card represents only the applied filters. Discard
+        // hidden form edits so they cannot hold back purchase confirmations.
+        for(const field of edited)if(field.closest('#tc-travel'))edited.delete(field);
+    });
     function busy(){
         const active=document.activeElement;
-        return edited.size>0 || !!one('#tc-shopping.tc-selecting') ||
+        return trip?.saving || edited.size>0 || !!one('#tc-shopping.tc-selecting') ||
             (room.contains(active) && active.matches('input:not([readonly]),select,textarea') && !active.matches('form.tc-progress input:valid[data-confirmed]')) ||
             !!one('#tc-adjust[open],#tc-add[open],#tc-import[open],#tc-copy[open],.tc-progress[data-sending]');
     }
@@ -64,7 +69,12 @@ export async function followList(helpers,viewer,listId,attachEditors){
         all('dialog[open]',room).forEach(dialog=>dialog.close());
         edited.clear();
     }
+    let manual;
+    const lifetime=new AbortController();
     function lostAccess(){
+        if(lifetime.signal.aborted)return;
+        lifetime.abort();
+        manual?.abort();
         abandonEditors();
         const menu=one('.tc-dock');
         if(menu) menu.open=false;
@@ -80,6 +90,7 @@ export async function followList(helpers,viewer,listId,attachEditors){
         recovery.hidden=true;
         reload.hidden=false;
     }
+    room.addEventListener('ultros:trip-revoked',lostAccess);
 
     // An access check can fail or be overtaken by another notification.
     // Only acknowledge the version actually checked after a valid response.
@@ -87,15 +98,15 @@ export async function followList(helpers,viewer,listId,attachEditors){
     const endpoint=new URL(location.href);
     endpoint.searchParams.delete('status');
     endpoint.hash='';
-    const refresh=watchMarkets({
-        subscriptions, status, toggle, initial:true, rejected:lostAccess,
+    const live={
+        subscriptions, status, toggle, initial:true, rejected:lostAccess, signal:lifetime.signal,
         resync(){ catchup=false; accessVersion++; },
         relevant(event){
             // Let a shopper finish comparing the same whole stacks. The list
             // subscription remains active for progress and permission changes.
             if(event?.Listings){
                 const warning=one('#tc-quote-change',room);
-                if(warning){warning.hidden=false; return false;}
+                if(warning){warning.hidden=false; trip?.pricesChanged(); return false;}
             }
             if(event?.ListUpdate || event?.Listings){
                 catchup=false;
@@ -105,6 +116,8 @@ export async function followList(helpers,viewer,listId,attachEditors){
             return false;
         },
         async update(signal){
+            if(!meta())return 'stop';
+            if(manual && signal!==manual.signal)manual.abort();
             // Unsynced edits in the full editor can block replacement of
             // this view. They must never stop access invalidations.
             const checking=accessVersion;
@@ -113,15 +126,20 @@ export async function followList(helpers,viewer,listId,attachEditors){
                 if(busy()) return 'busy';
             }
             const headers={'X-Ultros-Viewer':viewer,'X-Ultros-List':'snapshot'};
+            const generation=trip?.generation;
+            if(trip?.active)headers['X-Ultros-Trip']='counts';
             if(catchup && !one('.tc-log',room)) headers['X-Ultros-List-Version']=meta().version;
             const response=await fetch(endpoint,{signal,cache:'no-store',headers,redirect:'error'});
             if(signal.aborted) return;
             catchup=false;
-            if([401,403,409].includes(response.status)){
+            if([401,403,404,409].includes(response.status)){
                 lostAccess();
                 return 'stop';
             }
             if(response.status===204) {
+                // A purchase can finish between sending the initial
+                // document stamp and receiving its acknowledgement.
+                if(trip?.saving || trip?.generation!==generation)return 'busy';
                 verified=checking;
                 // A pending-count check may have finished before we
                 // subscribed. This version also confirms the current totals.
@@ -132,7 +150,7 @@ export async function followList(helpers,viewer,listId,attachEditors){
             if(!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
             const html=await response.text();
             if(signal.aborted)return;
-            if(html===last){
+            if(html===last && !trip?.active){
                 verified=checking;
                 if(localWork())return 'held';
                 return;
@@ -151,7 +169,7 @@ export async function followList(helpers,viewer,listId,attachEditors){
             const held=localWork();
             if(downgrade) abandonEditors();
             else if(held) return 'held';
-            else if(busy()) return 'busy';
+            else if(busy() || trip?.generation!==generation) return 'busy';
             const different=data.dataset.prices!==meta().prices;
             const details=all('details[open]',room).map(d=>one('summary',d)?.textContent);
             for(const d of all('details',next)){
@@ -188,12 +206,39 @@ export async function followList(helpers,viewer,listId,attachEditors){
             if(different) return 'changed';
             if(held) return 'held';
         }
-    });
-    if (!refresh) return;
+    };
+    const refresh=watchMarkets(live);
+    if(!refresh){
+        toggle.hidden=true;
+        status.textContent='Snapshot';
+    }
+    // Confirm the shopper's own writes even when live updates are paused
+    // or absent. A single count snapshot never reopens the price stream.
+    async function confirmCounts(){
+        manual?.abort();
+        live.resync();
+        const job=manual=new AbortController();
+        const timeout=setTimeout(()=>job.abort(),15000);
+        try {
+            const result=await live.update(job.signal);
+            if(manual===job && !job.signal.aborted && (result==='busy'||result==='held'))trip.checkFailed();
+        }catch{
+            if(manual===job && !lifetime.signal.aborted)trip.checkFailed();
+        }finally{
+            clearTimeout(timeout);
+            if(manual===job)manual=null;
+        }
+    }
     room.addEventListener('ultros:list-refresh',event=>{
         last=undefined;
-        if(refresh())event.preventDefault();
+        if(!meta())return;
+        if(refresh?.())event.preventDefault();
+        else if(trip?.active && !document.hidden && navigator.onLine){
+            event.preventDefault();
+            void confirmCounts();
+        }
     });
+    if (!refresh) return;
     addEventListener('storage',event=>{
         if(!meta() || event.key && !event.key.startsWith('ultros.listdoc.'))return;
         const wasHeld=!recovery.hidden;

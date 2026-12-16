@@ -60,10 +60,12 @@ const template=`
             <div id="dl-results"></div>
             <p class="tc-dim" id="dl-price-note">Item names are looked up by ID. Load prices for an estimate at the lowest unit price.</p>
         </details>
+        <section id="dl-trips" class="tc-project" aria-label="Compare shopping trips" hidden></section>
         <section id="dl-project" hidden></section>
         <div id="dl-shopping" class="tc-controls dl-filters">
             <label>Filter this list<input id="dl-filter" type="search" placeholder="Name or ID" autocomplete="off"></label>
             <label class="dl-check"><input type="checkbox" id="dl-remaining"> Still needed</label>
+            <button type="button" id="dl-compare" hidden>Compare trips</button>
             <button type="button" id="dl-done">Finish visible items</button>
             <button type="button" id="dl-reset">Reset progress</button>
         </div>
@@ -127,7 +129,7 @@ export function mount(root,session){
     const note=one('#dl-price-note');
     const search=one('#dl-search'),hits=one('#dl-results');
     const worlds=new Map(),quotes=new Map();
-    let state=session.current, saving=false, stopped=false, shown=[],editing;
+    let state=session.current, saving=false, stopped=false, shown=[],editing,trips,geography;
     let searchSeq=0,priceSeq=0,priced=null;
     const nameOf=r=>itemLabel(allNames,r.item_id);
     const priceOf=r=>{
@@ -286,6 +288,7 @@ export function mount(root,session){
     }
     function preserveDraft(error) {
         stopped=true;
+        trips?.close();
         feedback.textContent='';
         one('#dl-working').inert=true;
         undo.disabled=redo.disabled=true;
@@ -312,8 +315,10 @@ export function mount(root,session){
             feedback.textContent=' · Saved';
             saving=false;
             render();
+            trips?.update();
             if(change.action==='add') void identify(false);
             if(!state.items.length) tools.open=true;
+            return true;
         }catch(error){
             preserveDraft(error);
         }finally{
@@ -478,6 +483,8 @@ export function mount(root,session){
         note.textContent='Estimates use the lowest unit price. Lists stay local.';
     }
     function showWorlds(regions) {
+        geography=regions;
+        one('#dl-compare').hidden=offline;
         const add=(kind,data,label)=>{
             const option=new Option(label,JSON.stringify({[kind]:data.id}));
             option.dataset.name=data.name;
@@ -514,6 +521,32 @@ export function mount(root,session){
     scope.onchange=()=>{
         if(scope.value) void apply({action:'scope',scope:JSON.parse(scope.value)});
         else chooseScope();
+    };
+    one('#dl-compare').onclick=async event=>{
+        const trigger=event.currentTarget;
+        if(!scope.value){
+            tools.open=true;
+            note.textContent='Choose the market to compare trips in.';
+            scope.focus();
+            return;
+        }
+        if(saving || stopped)return;
+        trigger.disabled=true;
+        try{
+            if(!trips){
+                const revision=new URL(import.meta.url).pathname.split('/')[2];
+                const {deviceTrips}=await import('/static/workspace-device-trip.js?v='+encodeURIComponent(revision));
+                if(stopped)return;
+                trips=await deviceTrips({
+                    room:one('#dl-trips'),trigger,scope,geography,home:root.dataset.home,el,nameOf,
+                    bundle:new URL('device_trips.js',import.meta.url).href,
+                    state:()=>state,blocked:()=>saving||stopped,set
+                });
+            }
+            await trips.compare();
+        }catch{
+            status.textContent='Couldn’t open shopping trips. Reconnect and try again.';
+        }finally{trigger.disabled=false;}
     };
     one('#dl-price').onsubmit=event=>{
         event.preventDefault();

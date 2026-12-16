@@ -2,8 +2,9 @@
 //! only on request. The ordinary Shop page never computes a route frontier.
 use super::*;
 use crate::web::agent::shared_heavy_semaphore;
+use std::collections::BTreeSet;
 use ultros_calc::{
-    list_routes::{self, RouteRow, TripTotals},
+    list_routes::{self, CartTrips, MAX_PENDING, TripTotals, fits},
     recipe_planner::{self, ShoppingPlan},
 };
 
@@ -14,19 +15,25 @@ pub(super) async fn render(
     trip: Travel,
     worlds: Vec<i32>,
     market: &str,
+    project: bool,
 ) -> Option<Page> {
     let id = entry.list.id;
-    let header = header(site, entry, &trip, market).await?;
+    let header = header(site, entry, &trip, market, &items, project).await?;
     let mut page = site.page(
         format!("{} · Compare trips", entry.list.name),
         "Compare whole stacks, surplus units and travel for this list.".into(),
         header,
     );
     page.styles = &["project"];
+    // The shopper keeps the chosen itinerary in this tab. List and access
+    // invalidations need fresh counts, never another solve or price book.
+    if counts_only(site) {
+        return Some(page);
+    }
     let state = site.state.clone();
     page.deferred = Some(
         async move {
-            quote(&state, id, items, trip, worlds)
+            quote(&state, id, items, trip, worlds, BTreeSet::new())
                 .await
                 .unwrap_or_else(|| {
                     "<p role=\"alert\">Couldn’t load whole-stack prices. <a href=\"\">Retry</a></p>"
@@ -39,24 +46,51 @@ pub(super) async fn render(
     Some(page)
 }
 
+fn counts_only(site: &Site<'_>) -> bool {
+    stream::requested(site.path, site.headers)
+        && site
+            .headers
+            .get("x-ultros-trip")
+            .is_some_and(|h| h == "counts")
+}
+
 async fn header(
     site: &Site<'_>,
     entry: &ListWithPermission,
     trip: &Travel,
     market: &str,
+    items: &[ListItem],
+    project: bool,
 ) -> Option<String> {
     let id = entry.list.id;
     let carry = &trip.suffix;
+    // Keep the row identity, original request and count together. An order
+    // for either quality can be filled with HQ and NQ in the very same trip.
+    // Oversized comparisons fall back to the full editor. A trip already
+    // in progress must still see row changes if the list has since grown.
+    let available = if counts_only(site) || fits(items) {
+        items
+    } else {
+        &[]
+    };
+    let rows = available
+        .iter()
+        .map(LineRequest::from)
+        .map(|r| (r.row_id, r.item_id, r.hq, r.requested, r.acquired))
+        .collect::<Vec<_>>();
+    let rows = serde_json::to_string(&rows).ok()?;
     let cx = &Cx::new();
     Some(view!{
         <section id="tc-shopping" class="tc-project tc-trip-head" data-list=(id) data-trip=(carry)>
+            <span id="tc-trip-data" hidden="hidden" data-rows=(rows) data-project=(project.to_string())
+                data-name=(&entry.list.name) data-market=(market) data-home=(site.home.unwrap_or(""))></span>
             <div class="tc-title">
                 <div><a class="tc-back-shop" href=(format!("?mode=shop{carry}"))>"← Back to shopping"</a>
                     <h1>"Compare trips"</h1>
                     <span class="tc-dim">(&entry.list.name)" · "(market)" · "(access(entry))</span>
                 </div>
                 <nav aria-label="Trip tools" class="tc-controls">
-                    <a class="tc-button" href=(format!("?mode=routes{carry}"))>"Refresh prices"</a>
+                    <a class="tc-button" data-refresh-trip="" href=(format!("?mode=routes{carry}"))>"Refresh prices"</a>
                     <a class="tc-view-button" href=(format!("/list/{id}?full=1&mode=shop{carry}"))>"Full trip editor ↗"</a>
                 </nav>
             </div>
@@ -80,7 +114,7 @@ struct Stack {
     item_id: i32,
     quality: &'static str,
     order: &'static str,
-    count: i64,
+    listings: Vec<i64>,
     quantity: i64,
     price: i64,
     target: Option<i64>,
@@ -104,27 +138,15 @@ struct Comparison {
     routes: Vec<TripOption>,
 }
 
-// Bound the CPU and HTML produced by this optional comparison. Never
-// silently solve a truncated list or price book.
-const MAX_PENDING: usize = 256;
-const MAX_REFERENCES: usize = 25_000;
+pub(super) use ultros_calc::list_routes::MAX_REFERENCES;
 
-fn fits(items: &[ListItem]) -> bool {
-    items
-        .iter()
-        .map(LineRequest::from)
-        .filter(|row| row.remaining() > 0)
-        .take(MAX_PENDING + 1)
-        .count()
-        <= MAX_PENDING
-}
-
-async fn quote(
+pub(super) async fn quote(
     state: &WebState,
     id: i32,
     items: Vec<ListItem>,
     trip: Travel,
     worlds: Vec<i32>,
+    skip: BTreeSet<i64>,
 ) -> Option<String> {
     if !fits(&items) {
         return Some(markup! {
@@ -137,7 +159,14 @@ async fn quote(
         .acquire_owned()
         .await
         .ok()?;
-    let book = offers(state, &items, &worlds).await?;
+    let mut book = offers(state, &items, &worlds).await?;
+    // Remove physical listings before *both* the unit estimate and the
+    // whole-stack comparison. A spent HQ stack cannot fill an Any row.
+    if !skip.is_empty() {
+        for offers in book.values_mut() {
+            offers.retain(|listing| !skip.contains(&listing.id));
+        }
+    }
     let data = state.world_helper.clone();
     let home = trip.policy.home_world.unwrap_or_default();
     let centers = trip.policy.datacenters;
@@ -165,37 +194,13 @@ fn compare(
     centers: &BTreeMap<i32, i32>,
     world_name: impl Fn(i32) -> String,
 ) -> Option<Comparison> {
-    // Never truncate a price book. A partial solve would silently recommend
-    // the wrong trip. Cap the exceptional work before the bounded search.
-    let rows = items
-        .iter()
-        .map(|item| RouteRow {
-            item_id: item.item_id,
-            hq: item.hq,
-            remaining: i64::from(LineRequest::from(item).remaining()),
-            listings: book.get(&item.item_id).map_or(&[][..], Vec::as_slice),
-        })
-        .collect::<Vec<_>>();
-    let pending = rows.iter().filter(|row| row.remaining > 0);
-    if pending.clone().map(|row| row.listings.len()).sum::<usize>() > MAX_REFERENCES {
-        return None;
-    }
-    let mut qualities = BTreeMap::new();
-    // A trip cannot cost more than every eligible stack put together.
-    // Check this once before any signed 64-bit solver sums.
-    let mut maximum = 0i64;
-    for listing in book
-        .values()
-        .flatten()
-        .filter(|l| l.price_per_unit > 0 && l.quantity > 0)
-    {
-        maximum =
-            maximum.checked_add(i64::from(listing.quantity) * i64::from(listing.price_per_unit))?;
-        qualities.insert(listing.id, listing.hq);
-    }
-    let units = pending.map(|row| row.remaining).sum();
-    let estimate = estimates(items, book, false);
-    let plans = list_routes::compare(&rows, home, centers, &Default::default());
+    let CartTrips {
+        units,
+        estimate,
+        missing,
+        qualities,
+        plans,
+    } = list_routes::compare_cart(items, book, home, centers)?;
     let totals = plans
         .iter()
         .map(list_routes::trip_totals)
@@ -250,8 +255,8 @@ fn compare(
     }
     Some(Comparison {
         units,
-        estimate: estimate.total,
-        missing: estimate.unpriced_units,
+        estimate,
+        missing,
         routes,
     })
 }
@@ -277,14 +282,14 @@ fn stops(
                 && last.price == offer.price
                 && last.quantity == offer.quantity
             {
-                last.count += 1;
+                last.listings.push(offer.id);
             } else {
                 stacks.push(Stack {
                     row_id: row.id,
                     item_id: row.item_id,
                     quality: grade,
                     order: row.hq.map(quality).unwrap_or("any quality"),
-                    count: 1,
+                    listings: vec![offer.id],
                     quantity: offer.quantity,
                     price: offer.price,
                     target: row.target_price.filter(|t| *t > 0),
@@ -333,7 +338,7 @@ async fn body(c: &Comparison, carry: &str) -> Option<String> {
                         <summary>"How prices work"</summary>
                         <p>"The unit estimate can split stacks. Each trip buys whole stacks, including extra units, and uses each listing once. "
                             "Orders that require HQ or NQ get first pick. These are the best routes found for the list’s remaining items."</p>
-                        <p>"Refresh to check availability. The full trip editor lets you lock a plan and check off purchases."</p>
+                        <p>"Lock a trip to keep the same stops and prices in this tab while you shop. Purchases update the list. A trip doesn’t reserve listings on the market board."</p>
                     </details>
                     for (i,route) in c.routes.iter().rev().enumerate() {
                         <details class="tc-route" open=(i==0)>
@@ -352,6 +357,11 @@ async fn body(c: &Comparison, carry: &str) -> Option<String> {
                                     else{<span class="tc-gain">"Complete"</span>}
                                 </span>
                             </summary>
+                            <div class="tc-lock-controls" hidden="hidden">
+                                <button type="button" class="tc-button" data-lock-trip=""
+                                    aria-label=(format!("Lock trip via {}",route.label))>"Lock trip"</button>
+                                <span class="tc-dim">"Check off stacks by world"</span>
+                            </div>
                             if let Some(saving)=route.saving{
                                 <p class="tc-dim"><span class="tc-gil">(gil(saving))</span>" less than the next shorter complete trip."</p>
                             }
@@ -359,13 +369,14 @@ async fn body(c: &Comparison, carry: &str) -> Option<String> {
                                 <div class="tc-title"><h3>(&stop.name)</h3>
                                     <strong class="tc-gil">(gil(stop.cost))</strong>
                                 </div>
-                                <div class="tc-scroll"><table class="tc-compact tc-stack-orders">
+                                <div class="tc-scroll"><table class="tc-compact tc-stack-orders" data-world=(&stop.name)>
                                     <thead><tr><th scope="col">"Item"</th><th scope="col">"Quality"</th>
                                         <th scope="col">"Stacks × units"</th><th scope="col">"Per unit"</th><th scope="col">"Total"</th>
                                     </tr></thead>
                                     <tbody>
                                         for stack in &stop.stacks{
-                                            <tr>
+                                            <tr data-row=(stack.row_id) data-quantity=(stack.quantity) data-price=(stack.price)
+                                                data-stacks=(stack.listings.iter().map(i64::to_string).collect::<Vec<_>>().join(","))>
                                                 <th scope="row">
                                                     <a class="tc-identity" href=(format!("/item/{}/{}?quality={}",stop.name,stack.item_id,stack.quality.to_ascii_lowercase()))>
                                                         <img src=(icon(stack.item_id)) alt="" loading="lazy">(item_name(stack.item_id))
@@ -375,13 +386,13 @@ async fn body(c: &Comparison, carry: &str) -> Option<String> {
                                                     </a>
                                                 </th>
                                                 <td data-column="Quality">(stack.quality)</td>
-                                                <td data-column="Stacks × units">(gil(stack.count))" × "(gil(stack.quantity))</td>
+                                                <td data-column="Stacks × units">(gil(stack.listings.len() as i64))" × "(gil(stack.quantity))</td>
                                                 <td data-column="Per unit"><span class="tc-gil">(gil(stack.price))</span>
                                                     if let Some(target)=stack.target{
                                                         <small class=(if stack.price>target {"tc-loss"}else{"tc-gain"})>(target_gap(stack.price,target))</small>
                                                     }
                                                 </td>
-                                                <td data-column="Total"><span class="tc-gil">(gil(stack.price*stack.quantity*stack.count))</span></td>
+                                                <td data-column="Total"><span class="tc-gil">(gil(stack.price*stack.quantity*stack.listings.len() as i64))</span></td>
                                             </tr>
                                         }
                                     </tbody>
@@ -471,9 +482,11 @@ mod tests {
         assert_eq!(first.totals.surplus, 2);
         let stacks = &first.stops[0].stacks;
         assert_eq!(stacks.len(), 1);
-        assert_eq!(stacks[0].count, 2);
+        assert_eq!(stacks[0].listings, [1, 2]);
         let html = body(&quote, "&travel=dc").await.unwrap();
         assert!(html.contains("2 × 3") && html.contains("2 under target"));
         assert!(html.contains("review=9&amp;travel=dc#tc-line-9"));
+        assert!(html.contains("data-stacks=\"1,2\""));
+        assert!(html.contains("data-world=\"Market\""));
     }
 }

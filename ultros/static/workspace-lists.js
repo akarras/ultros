@@ -186,9 +186,16 @@ export async function enableLists(helpers) {
         queued?.render();
     }
     attachEditors();
-    if (viewer && listId && one('#tc-list-room')) helpers.afterParse(()=>{
+    if (viewer && listId && one('#tc-list-room')) helpers.afterParse(async ()=>{
+        let trip;
+        if (queued && one('#tc-trip-data')) {
+            try {
+                const {enableTrips}=await import('./workspace-trip.js'+helpers.revision);
+                trip=enableTrips(helpers,viewer,listId,queued);
+            } catch { /* The server comparison and full trip editor remain usable. */ }
+        }
         import('./workspace-collaboration.js'+helpers.revision)
-            .then(({followList})=>followList(helpers,viewer,listId,attachEditors))
+            .then(({followList})=>followList(helpers,viewer,listId,attachEditors,trip))
             .catch(()=>{ /* The original snapshot and account forms stay usable. */ });
     });
     let revision = 0;

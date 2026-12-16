@@ -5,11 +5,12 @@ use super::*;
 use crate::web::oauth::AuthDiscordUser;
 use axum::{
     Json,
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::collections::BTreeSet;
 use ultros_api_types::websocket::{ClientMessage, FilterPredicate, SocketMessageType};
 use ultros_api_types::world_helper::AnySelector;
 
@@ -67,6 +68,95 @@ pub(crate) async fn versions(
     ([(header::CACHE_CONTROL, "private, no-store")], Json(result)).into_response()
 }
 
+// Listing ids are signed 64-bit values. Keep them as decimal strings on the
+// wire so a browser never rounds two different physical stacks to one key.
+fn exclusions(raw: &[String]) -> Option<BTreeSet<i64>> {
+    if raw.len() > routes::MAX_REFERENCES {
+        return None;
+    }
+    raw.iter().map(|v| v.parse::<i64>().ok()).collect()
+}
+
+/// Review another itinerary without changing the current one. All shopping
+/// needs, prices and travel restrictions still come from the authorized list.
+/// Only this tab's purchased and unavailable listing ids travel in the POST.
+pub(crate) async fn review_trip(
+    State(state): State<WebState>,
+    user: AuthDiscordUser,
+    Path(id): Path<i32>,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(raw): Json<Vec<String>>,
+) -> Response {
+    if !Rollout::configured().selected(&headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if preferences::save::from_site(&headers).is_none() || !matches_viewer(user.id, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(skip) = exclusions(&raw) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let worlds = &state.world_helper;
+    let home = cookie(&headers, "HOME_WORLD").and_then(|name| {
+        worlds
+            .lookup_world_by_name(&name)?
+            .as_world()
+            .map(|w| w.name.as_str())
+    });
+    let q = Query::parse(&uri);
+    let Some(trip) = Travel::read(
+        worlds,
+        home,
+        q.get("travel"),
+        q.get("excluded-worlds"),
+        q.get("excluded-datacenters"),
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok((authorized, stored)) = state
+        .db
+        .get_authorized_list_for_editor(id, user.id as i64)
+        .await
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Ok((entry, items)) = crate::web::list_view(authorized) else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    let Some(scope) = worlds.lookup_selector(entry.list.wdr_filter) else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    let ids = trip.worlds(scope);
+    let editable = entry.permission >= ListPermission::Write
+        && !ultros_server_core::lists_readonly::lists_readonly();
+    let Some(room) = Room::new(
+        &entry,
+        &items,
+        stored.as_ref().map(|doc| doc.version.as_slice()),
+        editable,
+        "routes",
+        &trip.live_markets(entry.list.wdr_filter, &ids),
+    ) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let room = room.with_trip(&trip.suffix, home);
+    if !room.matches(&headers) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let Some(html) = routes::quote(&state, id, items, trip, ids, skip).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    (
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        html,
+    )
+        .into_response()
+}
+
 pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
     let result = match frame
         .and_then(|frame| frame.page)
@@ -89,7 +179,7 @@ pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
             (header::CACHE_CONTROL, "private, no-store"),
             (
                 header::VARY,
-                "Cookie, Accept-Language, X-Ultros-Viewer, X-Ultros-List, X-Ultros-List-Version",
+                "Cookie, Accept-Language, X-Ultros-Viewer, X-Ultros-List, X-Ultros-List-Version, X-Ultros-Trip",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
@@ -177,13 +267,13 @@ impl Room {
         self
     }
 
+    fn matches(&self, headers: &HeaderMap) -> bool {
+        let mut versions = headers.get_all(VERSION).iter();
+        matches!((versions.next(), versions.next()), (Some(version), None) if version == self.version.as_str())
+    }
+
     pub fn unchanged(&self, site: &Site<'_>) -> Option<Page> {
-        if !requested(site.path, site.headers)
-            || !site
-                .headers
-                .get(VERSION)
-                .is_some_and(|v| v == self.version.as_str())
-        {
+        if !requested(site.path, site.headers) || !self.matches(site.headers) {
             return None;
         }
         let mut page = site.page(String::new(), String::new(), String::new());
@@ -208,6 +298,22 @@ mod tests {
     use ultros_api_types::list::List;
 
     #[test]
+    fn trip_exclusions_preserve_large_listing_ids_and_reject_partial_input() {
+        let first = 9_007_199_254_740_992_i64;
+        assert_eq!(
+            exclusions(&[
+                first.to_string(),
+                (first + 1).to_string(),
+                first.to_string()
+            ]),
+            Some(BTreeSet::from([first, first + 1]))
+        );
+        assert_eq!(exclusions(&[]), Some(BTreeSet::new()));
+        assert!(exclusions(&["123".into(), "no".into()]).is_none());
+        assert!(exclusions(&vec!["1".into(); routes::MAX_REFERENCES + 1]).is_none());
+    }
+
+    #[test]
     fn subscriptions_follow_the_scope_and_stamp_authority() {
         let mut entry = ListWithPermission {
             list: List {
@@ -228,6 +334,12 @@ mod tests {
         let items = vec![item(1), item(2)];
         let market = &[entry.list.wdr_filter];
         let before = Room::new(&entry, &items, Some(&[1]), false, "shop", market).unwrap();
+        let mut headers = HeaderMap::new();
+        assert!(!before.matches(&headers));
+        headers.insert(VERSION, before.version.parse().unwrap());
+        assert!(before.matches(&headers));
+        headers.append(VERSION, before.version.parse().unwrap());
+        assert!(!before.matches(&headers));
         assert!(!before.editable);
         assert_eq!(before.access, "Viewer");
         assert!(before.prices.contains("\"Items\":[5057]"));

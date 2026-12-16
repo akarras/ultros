@@ -92,7 +92,7 @@ pub const MARKET_BETA_SUMMARY: &str = "Try compact analyzers and interactive pri
 pub const MARKET_BETA_GAPS: [&str; 3] = [
     "Pages in languages other than English.",
     "Some advanced analyzer filters, saved views and grid controls.",
-    "Locked shopping trips and resolving conflicting offline list edits.",
+    "Trips with over 256 unfinished rows and conflicting offline list edits from the full editor.",
 ];
 pub const MARKET_BETA_EXIT: &str = "Full tools opens one page in classic. Turn off Topcoat here to leave the beta on this browser.";
 

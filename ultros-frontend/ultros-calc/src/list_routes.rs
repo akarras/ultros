@@ -1,11 +1,88 @@
 //! Whole-stack trips for both account and device shopping. Borrow the
 //! listing books so repeated qualities and the home-only comparison do not
 //! need separate copies of the underlying market.
+use crate::list_estimate::{LineRequest, estimate_cart};
 use crate::recipe_planner::{
     self as planner, Material, Offer, Purchase, RouteContext, ShoppingPlan,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use ultros_api_types::ActiveListing;
+use ultros_api_types::{ActiveListing, list::ListItem};
+
+/// Bounds shared by the streamed account comparison and the isolated device
+/// worker. Never price a truncated shopping list or a partial offer book.
+pub const MAX_PENDING: usize = 256;
+pub const MAX_REFERENCES: usize = 25_000;
+
+pub fn fits(items: &[ListItem]) -> bool {
+    items
+        .iter()
+        .map(LineRequest::from)
+        .filter(|row| row.remaining() > 0)
+        .take(MAX_PENDING + 1)
+        .count()
+        <= MAX_PENDING
+}
+
+pub struct CartTrips {
+    pub units: i64,
+    pub estimate: i64,
+    pub missing: i64,
+    pub qualities: BTreeMap<i64, bool>,
+    pub plans: Vec<ShoppingPlan>,
+}
+
+/// The unit estimate and every trip must see the same available listings.
+/// The caller has already removed out-of-scope and spent physical stacks.
+pub fn compare_cart(
+    items: &[ListItem],
+    book: &BTreeMap<i32, Vec<ActiveListing>>,
+    home: i32,
+    centers: &BTreeMap<i32, i32>,
+) -> Option<CartTrips> {
+    if !fits(items) {
+        return None;
+    }
+    let rows = items
+        .iter()
+        .map(|item| RouteRow {
+            item_id: item.item_id,
+            hq: item.hq,
+            remaining: i64::from(LineRequest::from(item).remaining()),
+            listings: book.get(&item.item_id).map_or(&[][..], Vec::as_slice),
+        })
+        .collect::<Vec<_>>();
+    let pending = rows.iter().filter(|row| row.remaining > 0);
+    if pending.clone().map(|row| row.listings.len()).sum::<usize>() > MAX_REFERENCES {
+        return None;
+    }
+    let mut qualities = BTreeMap::new();
+    // No itinerary can cost more than all eligible stacks together.
+    let mut maximum = 0i64;
+    for listing in book
+        .values()
+        .flatten()
+        .filter(|l| l.price_per_unit > 0 && l.quantity > 0)
+    {
+        maximum =
+            maximum.checked_add(i64::from(listing.quantity) * i64::from(listing.price_per_unit))?;
+        if qualities.insert(listing.id, listing.hq).is_some() {
+            return None;
+        }
+    }
+    let estimate = estimate_cart(
+        items
+            .iter()
+            .zip(&rows)
+            .map(|(item, row)| (LineRequest::from(item), row.listings)),
+    );
+    Some(CartTrips {
+        units: pending.map(|row| row.remaining).sum(),
+        estimate: estimate.total,
+        missing: estimate.unpriced_units,
+        qualities,
+        plans: compare(&rows, home, centers, &BTreeSet::new()),
+    })
+}
 
 #[derive(Clone, Copy)]
 pub struct RouteRow<'a> {

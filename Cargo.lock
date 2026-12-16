@@ -11246,6 +11246,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ultros-device-trips"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ultros-api-types",
+ "ultros-calc",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ultros-discord"
 version = "0.1.0"
 dependencies = [
