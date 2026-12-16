@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Check one retainer at a time",
+  "blurb": "See how many listings were undercut on each retainer, then pick one to compare prices. Open an item to see the same competing listings, including cheaper HQ offers on NQ items.",
+  "link": "/retainers/undercuts",
+  "labs": true
+}

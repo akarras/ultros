@@ -195,7 +195,10 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
                 // exact shopping row, including focus restored after review.
                 const line=focus.closest('tr[id^="tc-line-"]')?.id;
                 const scope=line ? document.getElementById(line) : room;
+                // The shortcut changes from Fill to Reset on completion.
+                // Restoring by tag alone would put the next Enter on Save.
                 const match=focus.id==='tc-shopping-rows' ? one('#tc-shopping-rows',room) :
+                    focus.matches('.tc-count-shortcut') ? scope && one('.tc-count-shortcut',scope) :
                     row ? one('form.tc-progress[data-row="'+row+'"] '+focus.tagName,room) :
                     scope && all('a,button,summary',scope).find(node=>
                     node.tagName===focus.tagName && node.textContent===focus.textContent &&

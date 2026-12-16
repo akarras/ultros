@@ -93,7 +93,10 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                         for (index,(o,r)) in rows.iter().enumerate(){
                             let row=format!("tc-owner-{}",o.id);
                             <li id=(&row) data-owned=(o.id)>
-                                <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
+                                <div class="tc-roster-shop">
+                                    <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
+                                    <a href=(format!("/retainers/undercuts?retainer={}",r.id)) aria-label=(format!("Undercuts for {} on {}",r.name,site.world(r.world_id)))>"Undercuts"</a>
+                                </div>
                                 if rows.len()>1{
                                     <form action=(ACTION) method="post" class="tc-position">
                                         <input type="hidden" name="viewer" value=(user.id)>

@@ -19,6 +19,13 @@ async function compareRows(tab) {
     };
     tab.on('request', track);
     try {
+        const trigger=selector+':first-child .tc-inspect-open';
+        await tab.focus(trigger);
+        await tab.keyboard.press('Enter');
+        assert.equal(await tab.$eval(trigger,b=>b.getAttribute('aria-expanded')),'true');
+        assert.ok(await tab.$eval(panel,e=>e.contains(document.activeElement)));
+        await tab.keyboard.press('Escape');
+        assert.ok(await tab.$eval(trigger,b=>document.activeElement===b && b.getAttribute('aria-expanded')==='false'));
         await tab.focus(selector);
         await tab.keyboard.press('p');
         assert.ok(await tab.$(selector+'.tc-pinned'));
@@ -90,6 +97,13 @@ async function exerciseLayout(tab, visit, world) {
     await sorted(-1);
     await tab.waitForSelector('.tc-export');
     await compareRows(tab);
+    const item='#tc-filter-fold input[name=q]';
+    await tab.type(item,'draft');
+    await tab.waitForSelector('.tc-unapplied',{visible:true});
+    assert.equal(new URL(await tab.$eval('.tc-export-all',a=>a.href)).searchParams.has('q'),false);
+    await tab.click('.tc-unapplied button:last-child');
+    assert.equal(await tab.$eval(item,e=>e.value),'');
+    await tab.waitForSelector('.tc-unapplied',{hidden:true});
     await go('#tc-trades th[aria-sort] a');
     assert.equal(await tab.$eval('th[aria-sort]',e=>e.getAttribute('aria-sort')),'ascending');
     const first = await sorted(1);
@@ -138,12 +152,47 @@ async function noScriptLayout(tab) {
         ['Item','Source','Scrips','Gil/scrip','Details']);
     assert.equal(new URL(tab.url()).searchParams.get('scrip'),'PurpleGatherers');
     assert.equal(new URL(tab.url()).searchParams.get('rank'),'amount');
+    const clear=new URL(await tab.$eval('#tc-analysis [data-limit=scrip]',a=>a.href));
+    assert.equal(clear.searchParams.has('scrip'),false);
+    assert.equal(clear.searchParams.get('rank'),'amount');
+    assert.equal(clear.searchParams.get('metrics'),new URL(tab.url()).searchParams.getAll('metrics').join(','));
+    assert.equal(clear.searchParams.get('page'),'1');
+}
+
+// History can be insufficient even when an item has an attractive asking
+// price. Compare the actual warning on the same first results in both grids.
+async function compareRecipeEvidence(tab, base, world) {
+    const path='/recipe-analyzer/'+world+'?job=BSM';
+    await tab.goto(new URL(path+'&full=1',base).href,{waitUntil:'domcontentloaded',timeout:90000});
+    await tab.waitForFunction(()=>window.finishedHydration,{timeout:120000});
+    await tab.waitForSelector('[role=grid] [role=row][aria-rowindex="2"]');
+    const classic=await tab.$$eval('[role=grid] [role=row][aria-rowindex]:not([aria-rowindex="1"])',rows=>
+        rows.slice(0,10).map(row=>[
+            new URL(row.querySelector('img[src*="/static/itemicon/"]').src).pathname.split('/').at(-1),
+            !!row.querySelector('[data-listing-evidence=unverified]')
+        ]));
+    await tab.goto(new URL(path,base).href,{waitUntil:'domcontentloaded',timeout:90000});
+    await tab.waitForSelector('#tc-trades tbody tr');
+    const current=await tab.$$eval('#tc-trades tbody tr',(rows,count)=>rows.slice(0,count).map(row=>{
+        const item=row.querySelector('th');
+        const warning=item.querySelector('.tc-caution')?.textContent.includes('Unverified listing')||false;
+        if(warning && !row.dataset.note.includes('Check recent sales'))throw Error('Missing price guidance');
+        const market = new URL(item.querySelector('a').href);
+        const plan = new URL(row.querySelector('td:last-child a').href);
+        const quality=market.searchParams.get('quality');
+        if(!quality || plan.searchParams.get('output-hq')!==String(quality==='hq'))throw Error('Lost output quality');
+        if(plan.searchParams.get('world')!==market.pathname.split('/')[2])throw Error('Lost market');
+        return [item.dataset.listItem,warning];
+    }),classic.length);
+    assert.ok(classic.length);
+    assert.deepEqual(current,classic,'Recipe listing evidence and order');
 }
 
 // Optional on a populated local market. Pin the classic column order via
 // a new browser context in the runner. Match by item and values across
 // both grids, independent of virtual scrolling and tied ranks.
 async function compareRecipePrices(tab, base, world) {
+    await compareRecipeEvidence(tab, base, world);
     let checked=0;
     const sales='revenue=sale-min&window=7';
     const listings='revenue=listing-min&cost-basis=listing-min';
@@ -195,4 +244,4 @@ async function compareRecipePrices(tab, base, world) {
     console.log('Matched classic pricing for',checked,'recipe rows');
 }
 
-module.exports={exerciseLayout,noScriptLayout,compareRecipePrices};
+module.exports={exerciseLayout,noScriptLayout,compareRecipePrices,compareRecipeEvidence};

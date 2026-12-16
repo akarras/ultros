@@ -1,5 +1,6 @@
 //! A home visit prices one panel only. Each secondary read has its own
 //! deadline so the search form and navigation remain usable during warmup.
+use super::discovery::market_select;
 use super::*;
 use crate::web::{
     agent::decode_market_json,
@@ -29,6 +30,16 @@ fn percentage(value: f32) -> String {
         "0.0%".to_owned()
     } else {
         format!("{value:+.1}%")
+    }
+}
+
+fn change_color(value: f32) -> &'static str {
+    if value.abs() < 0.05 {
+        "tc-dim"
+    } else if value < 0.0 {
+        "tc-loss"
+    } else {
+        "tc-gain"
     }
 }
 
@@ -223,32 +234,35 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
         _ => "volume",
     };
     let name = world.unwrap_or_default();
-    let content = markup! {
+    let cx = &Cx::new();
+    let content = view! {
         <section id="tc-home">
             <div class="tc-title">
                 <div><small>"FINAL FANTASY XIV"</small><h1>"Market overview"</h1></div>
-                <form method="get" class="tc-controls">
+                <form method="get" class="tc-controls" id="tc-home-market">
+                    if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                     if matches!(q.get("panel"), "sales"|"flips"){<input type="hidden" name="panel" value=(q.get("panel"))>}
                     if !q.get("direction").is_empty(){<input type="hidden" name="direction" value=(direction)>}
-                    <label>"Market"<select name="world">
-                        if let Some(w)=world { <option value=(w)>(w)</option> }
-                        else { <option value="">"Select a world"</option> }
-                        for region in &site.state.world_helper.world_data().regions {
-                            if region.name!=name {<option value=(&region.name)>(&region.name)" · All worlds"</option>}
-                        }
-                        for w in site.worlds().filter(|w| *w!=name) { <option value=(w)>(w)</option> }
-                    </select></label>
-                    <button>"View market"</button>
+                    market_select(site:site,market:name)
+                    <button aria-label="Update market">"Update"</button>
                     if site.home.is_none(){ <a href="/welcome">"Set up Ultros →"</a> }
                 </form>
             </div>
             <nav class="tc-shortcuts" aria-label="Market shortcuts">
-                for (key,title,caption,art) in [("items","Item explorer","Find a price or recipe",5057),("flip-finder","Flip Finder","Compare worlds",1),("recipe-analyzer","Recipe Analyzer","Estimate crafting margins",2),("list","Shopping lists","Plan a purchase",4803)] {
-                    <a href=(if matches!(key,"items"|"list") {format!("/{key}")} else if let Some(w)=trading_world {format!("/{key}/{w}")}else{format!("/{key}")})><img alt="" width="36" height="36" src=(if art==1{"/static/images/gil.webp".into()}else{icon(art)})><strong>(title)" →"</strong><span>(caption)</span></a>
+                for (key,title,caption,art) in [("items","Item explorer","Compare item prices",5057),("flip-finder","Flip Finder","Compare worlds",1),("recipe-analyzer","Recipe Analyzer","Estimate crafting margins",2),("list","Shopping lists","Plan a purchase",4803)] {
+                    let target = match key {
+                        "items" if !name.is_empty() => format!("/items?world={name}"),
+                        "items" | "list" => format!("/{key}"),
+                        _ => trading_world.map_or_else(||format!("/{key}"),|w|format!("/{key}/{w}")),
+                    };
+                    <a href=(target)>
+                        <img alt="" width="36" height="36" src=(if art==1{"/static/images/gil.webp".into()}else{icon(art)})>
+                        <strong>(title)<span aria-hidden="true">"\u{a0}→"</span></strong><span>(caption)</span>
+                    </a>
                 }
             </nav>
         </section>
-    };
+    }.single().await.ok()?.render(cx);
     let mut page = site.page(
         "FFXIV Market Board".into(),
         "Find market prices, sales, crafting costs and trading opportunities across FFXIV worlds."
@@ -285,7 +299,7 @@ async fn activity(
     let single = scope.as_ref().is_some_and(|s| s.as_world().is_some());
     let panel = match q.get("panel") {
         "sales" => "sales",
-        "flips" if single => "flips",
+        "flips" => "flips",
         _ => "movers",
     };
     let filter = scope.as_ref().map(|s| FilterPredicate::World(s.into()));
@@ -312,7 +326,7 @@ async fn activity(
             decode_market_json::<MoversResponse>(response).await.ok()
         }),
         timeout(BUDGET, async {
-            if panel != "flips" {
+            if panel != "flips" || !single {
                 return None;
             }
             rankings(state, world?).await
@@ -336,7 +350,7 @@ async fn activity(
                     ] {
                         <div><dt>(label)</dt><dd class=(if currency && !p.sales_unavailable{"tc-gil"}else{""})>(if p.sales_unavailable{"Unavailable".to_owned()}else{gil(amount)})</dd>
                             if let Some(change)=delta {
-                                <dd class="tc-delta"><span class=(if change<0.0{"tc-loss"}else{"tc-gain"})>(percentage(change))</span>" vs prior 24h"</dd>
+                                <dd class="tc-delta"><span class=(change_color(change))>(percentage(change))</span>" vs prior 24h"</dd>
                             }
                         </div>
                     }
@@ -378,10 +392,10 @@ async fn activity(
                     </div>
                 </details>
             }
-            <nav class="tc-tabs tc-dashboard" aria-label="Market activity">
-                <a aria-current=((panel=="movers").to_string()) href=(q.url(&[("panel","")]))>"Movers"</a>
-                if single{<a aria-current=((panel=="flips").to_string()) href=(q.url(&[("panel","flips")]))>"Opportunities"</a>}
-                <a aria-current=((panel=="sales").to_string()) href=(q.url(&[("panel","sales")]))>"Live sales"</a>
+            <nav id="tc-activity-tabs" class="tc-tabs tc-dashboard" aria-label="Market activity">
+                for (key,title) in [("movers","Movers"),("flips","Opportunities"),("sales","Live sales")] {
+                    <a aria-current=((panel==key).to_string()) href=(format!("{}#tc-activity-tabs",q.url(&[("panel",if key=="movers"{""}else{key})])))>(title)</a>
+                }
             </nav>
             if panel=="sales" {
                 <div class="tc-title">
@@ -391,7 +405,7 @@ async fn activity(
                             <span id="tc-live-status">"Snapshot"</span>
                             <button id="tc-live-toggle" data-feed=(subscription) data-world=(name) hidden="hidden" type="button">"Pause"</button>
                         }
-                        <a href=(q.url(&[]))>"Refresh"</a>
+                        <a href=(format!("{}#tc-activity-tabs",q.url(&[])))>"Refresh"</a>
                     </div>
                 </div>
                 <p class="tc-dim">"Latest sale per item and quality · unit prices · UTC"</p>
@@ -400,6 +414,8 @@ async fn activity(
                 }else{
                     <div id="tc-ticker" data-world=(name)><p class="tc-note">"Sales are unavailable right now."</p></div>
                 }
+            } else if panel=="flips" && !single {
+                <p class="tc-note">"Profit depends on where you sell. "<a href="#tc-home-market">"Choose a single world"</a>" to see its top opportunities."</p>
             } else if panel=="flips" {
                 <div class="tc-title">
                     <h2>"Top opportunities · "(name)</h2>
@@ -445,26 +461,37 @@ async fn activity(
                     <p class="tc-note">"Opportunities are unavailable right now. "<a href=(q.url(&[]))>"Try again"</a></p>
                 }
             }else{
-                <div class="tc-title"><h2>"Market movers" if !name.is_empty(){" · "(name)}</h2>
+                <div class="tc-title"><h2>"24h movers" if !name.is_empty(){" · "(name)}</h2>
                     <nav class="tc-tabs" aria-label="Rank movers">
-                        for (key,label) in [("volume","Volume"),("gil","Gil"),("rising","Rising"),("falling","Falling")] {
-                            <a href=(q.url(&[("direction",key)])) aria-current=((key==direction).to_string())>(label)</a>
+                        for (key,label) in [("volume","Units"),("gil","Gil"),("rising","Rising"),("falling","Falling")] {
+                            <a href=(format!("{}#tc-activity-tabs",q.url(&[("direction",key)]))) aria-current=((key==direction).to_string())>(label)</a>
                         }
                     </nav>
                 </div>
                 if movers.as_ref().ok().and_then(|m|m.as_ref()).is_none() && !name.is_empty() {
                     <p class="tc-note">"Movers are temporarily unavailable. "<a href=(q.url(&[]))>"Try again"</a></p>
                 }else if let Some(list)=movers.ok().flatten().filter(|m|!m.items.is_empty()) {
+                    let (price_label,price_basis)=if single {
+                        ("Sale avg.","Average gil per unit in the latest hour with sales. Change compares the first and last active hours.")
+                    } else {
+                        ("12h median","Median hourly sale price in the last 12 hours. Change compares the two 12-hour periods.")
+                    };
                     <div class="tc-scroll"><table class="tc-compact" id="tc-movers">
-                        <thead><tr><th>"Item"</th><th>"Price"</th><th>"Trend"</th><th>"24h change"</th><th>"Units"</th><th>"Gil traded"</th></tr></thead>
+                        <thead><tr><th scope="col">"Item"</th><th scope="col" title=(price_basis)>(price_label)</th><th scope="col">"Trend"</th><th scope="col">"24h change"</th><th scope="col">"Units"</th><th scope="col">"Gil traded"</th></tr></thead>
                         <tbody>
                             for row in list.items {
-                                <tr><th><a href=(format!("/item/{name}/{}?quality={}",row.item_id,if row.hq{"hq"}else{"nq"}))><img loading="lazy" alt="" src=(icon(row.item_id))>(item_name(row.item_id)) " " (quality(row.hq))</a></th>
-                                <td data-column="Price" class="tc-gil">(gil(row.price_now))</td>
-                                <td data-column="Trend">if row.sparkline.len()>1 {
-                                    <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true"><polyline points=(sparkline(&row.sparkline)) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
+                                let url=format!("/item/{name}/{}?quality={}",row.item_id,if row.hq{"hq"}else{"nq"});
+                                let points=sparkline(&row.sparkline);
+                                let color=change_color(row.pct_change_24h);
+                                <tr><th scope="row"><a href=(&url)><img loading="lazy" alt="" src=(icon(row.item_id))>(item_name(row.item_id)) " " (quality(row.hq))</a></th>
+                                <td data-column=(price_label) class="tc-gil">(gil(row.price_now))</td>
+                                <td data-column="Trend">if !points.is_empty() {
+                                    <a href=(format!("{url}#market-history")) class=(color)
+                                        aria-label=(format!("Open price history for {} {} on {name}",item_name(row.item_id),quality(row.hq)))>
+                                        <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true"><polyline points=(points) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
+                                    </a>
                                 }else{"—"}</td>
-                                <td data-column="24h change" class=(if row.pct_change_24h<0.0 {"tc-loss"} else {"tc-gain"})>(percentage(row.pct_change_24h))</td>
+                                <td data-column="24h change" class=(color)>(percentage(row.pct_change_24h))</td>
                                 <td data-column="Units">(gil(row.volume_24h))</td><td data-column="Gil traded" class="tc-gil">(gil(row.gil_volume_24h))</td></tr>
                             }
                         </tbody>

@@ -233,7 +233,7 @@ export function mountTrip(helpers,options){
     panel.append(header,summary,meter,nav,drift,tools,status,detail,next,missing,preview);
     const unavailable=new Set(), receipts=new Map();
     const typed=new Map();
-    let live,active,index=0,version,drafts=[],syncing=false,history=[],generation=0;
+    let live,active,rendered,index=0,version,drafts=[],syncing=false,history=[],generation=0;
     let pending,checking,companion,companionFrame,uncertain=false,confirming=false,pricesChanged=false;
     const blocked=()=>syncing || pending || uncertain || options.blocked();
     const editable=()=>options.editable() && live.project===active.source.project;
@@ -253,6 +253,7 @@ export function mountTrip(helpers,options){
         companion?.closeCompanion();
         companionFrame=null;
         active=null;
+        rendered=null;
         history=[];
         receipts.clear();
         unavailable.clear();
@@ -428,22 +429,48 @@ export function mountTrip(helpers,options){
         end.disabled=!!pending;
         review.textContent=uncertain || !version?'Check counts':'Review new prices';
         review.disabled=!!(syncing || pending || options.blocked() || checking || drafts.length || !navigator.onLine);
-        nav.replaceChildren(...current.map(({world,stacks},i)=>{
-            const choice=button(el,world,()=>select(i));
-            choice.append(el('small',stacks.filter(s=>s.done).length+' / '+stacks.length));
-            choice.dataset.focus='stop-'+i;
+        // A locked itinerary keeps its stop order and stack identities. A
+        // network or price update can arrive between pointerdown and click.
+        // Leave unchanged controls mounted, including any quantity draft.
+        const newTrip=rendered?.trip!==active;
+        if(newTrip){
+            nav.replaceChildren(...current.map(({world},i)=>{
+                const choice=button(el,world,()=>select(i));
+                choice.append(el('small'));
+                choice.dataset.focus='stop-'+i;
+                return choice;
+            }));
+            missing.replaceChildren(...active.shortages.map(text=>el('li',text)));
+            missing.hidden=!active.shortages.length;
+        }
+        current.forEach(({stacks},i)=>{
+            const choice=nav.children[i];
+            const count=stacks.filter(s=>s.done).length+' / '+stacks.length;
+            if(choice.lastChild.textContent!==count)choice.lastChild.textContent=count;
             if(i===index)choice.setAttribute('aria-current','step');
-            return choice;
-        }));
-        const list=el('ul');
-        list.append(...stop.stacks.map(s=>line(s,canEdit)));
-        detail.replaceChildren(list);
+            else choice.removeAttribute('aria-current');
+        });
+        const disabled=!!blocked();
+        if(newTrip || rendered.index!==index || rendered.canEdit!==canEdit || rendered.disabled!==disabled){
+            const list=el('ul');
+            list.append(...stop.stacks.map(s=>line(s,canEdit)));
+            detail.replaceChildren(list);
+        }else{
+            const rows=detail.firstChild.children;
+            stop.stacks.forEach((stack,i)=>{
+                const prior=rendered.stacks[i];
+                if(stack.left!==prior.left || stack.done!==prior.done || stack.changed!==prior.changed ||
+                    stack.skipped!==prior.skipped || stack.earlier!==prior.earlier ||
+                    stack.canBuy!==prior.canBuy || stack.pending!==prior.pending){
+                    rows[i].replaceWith(line(stack,canEdit));
+                }
+            });
+        }
+        rendered={trip:active,index,canEdit,disabled,stacks:stop.stacks};
         next.hidden=!another;
-        missing.replaceChildren(...active.shortages.map(text=>el('li',text)));
-        missing.hidden=!active.shortages.length;
         companionFrame=companionState(active,current,index,canEdit && !blocked(),canUndo,summary.textContent,drift.textContent||status.textContent);
         companion?.updateCompanion(companionFrame);
-        if(restore){
+        if(restore && !focus.isConnected){
             const matching=all('[data-focus]',panel).find(node=>node.dataset.focus===restore);
             const name=all('[data-focus]',panel).find(node=>node.dataset.focus===restore.replace(/-(?:buy|quantity|skip)$/,'-name'));
             const target=matching && !matching.disabled?matching:name||title;

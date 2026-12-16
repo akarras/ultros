@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Fill shopping counts in one tap",
+  "blurb": "On an account list, tap Fill to enter the full amount you need. You can undo an edit before saving or filter to just the items left to buy.",
+  "link": "/list",
+  "labs": true
+}

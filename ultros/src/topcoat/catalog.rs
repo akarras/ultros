@@ -74,7 +74,7 @@ pub(super) async fn gear(
     let heading = title.as_str();
     let content = markup! {
         <section>
-            <div class="tc-title"><div><a href="/items">"← Item explorer"</a><h1>(heading)</h1></div>
+            <div class="tc-title"><div><a href=(format!("/items?world={name}"))>"← Item explorer"</a><h1>(heading)</h1></div>
             <form method="get" class="tc-controls">
                 <label>"Market"<select name="market"><option value=(name)>(name)</option>
                     for region in &site.state.world_helper.world_data().regions {

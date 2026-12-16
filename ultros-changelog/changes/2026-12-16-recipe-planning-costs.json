@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare crafting and buying on the same route",
+  "blurb": "See what each requested item costs, check which world or vendor has an ingredient, and switch between crafting and buying at the same stops. Your recipe choices stay with you when you check a quick estimate.",
+  "link": "/recipe/43",
+  "labs": true
+}

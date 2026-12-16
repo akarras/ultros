@@ -31,6 +31,42 @@ export function enable({one,all,el,revision,guardProject}) {
     function notice(text){note.textContent=text;}
     function committed() {return held.size?'1':'';}
 
+    // These are two independent server forms. A draft in either field group
+    // has not changed the quote, share URL or materials sent to a list yet.
+    function watchDraft(form,action) {
+        if(!form)return;
+        const fields=all('input[type=number],select',form);
+        if(!fields.length)return;
+        const applied=fields.map(field=>field.tagName==='SELECT'
+            ? [...field.options].find(option=>option.defaultSelected)?.value??field.options[0]?.value
+            : field.defaultValue);
+        const box=el('div','','tc-plan-pending tc-controls');
+        const hint=el('span');
+        hint.setAttribute('role','status');
+        const undo=el('button','Undo edits');
+        undo.type='button';
+        box.append(hint,undo);
+        box.hidden=true;
+        form.append(box);
+        const changed=()=>fields.findIndex((field,i)=>field.value!==applied[i]);
+        function refresh(){
+            const clean=changed()===-1;
+            if(clean===box.hidden)return;
+            box.hidden=clean;
+            hint.textContent=clean?'':'Totals and links still use the last plan. Choose '+action+' to apply edits.';
+        }
+        undo.addEventListener('click',()=>{
+            const first=fields[changed()];
+            fields.forEach((field,i)=>{field.value=applied[i];});
+            refresh();
+            (first?.checkVisibility()?first:one('button[type=submit]',form))?.focus();
+        });
+        form.addEventListener('input',refresh);
+        form.addEventListener('change',refresh);
+        refresh();
+    }
+    watchDraft(options,'Plan purchases');
+
     function replan(changes,anchor) {
         // Changing just the fragment navigates in-page, skipping the quote.
         // Store the desired scroll target first so reload always reprices.
@@ -52,7 +88,7 @@ export function enable({one,all,el,revision,guardProject}) {
             try {
                 await navigator.clipboard.writeText(share.href);
                 notice('Plan link copied. Private stock and purchase checkmarks stay here.');
-            }catch{notice('Use Copy link on Share plan to copy the public link.');}
+            }catch{notice('Use Copy link on Share to copy the public plan.');}
         });
     }
     const save=one('#tc-plan-save form[method=post]');
@@ -62,6 +98,7 @@ export function enable({one,all,el,revision,guardProject}) {
         const report=one('#tc-plan-results');
         const status=one('#tc-purchase-message');
         if(!report||!status)return;
+        watchDraft(one('#tc-plan-materials form',report),'Update materials');
         const refresh=one('#tc-refresh-stops');
         const clear=one('#tc-unlock');
         const text=one('[data-plan-copy]');
@@ -146,7 +183,12 @@ export function enable({one,all,el,revision,guardProject}) {
         }
         if(text&&navigator.clipboard?.writeText){
             text.hidden=false;
+            // The itinerary status can be several screens below Copy steps.
+            // Keep payment guidance there and report this action at the button.
+            const copied=el('output','','tc-steps-feedback');
+            text.closest('.tc-title').after(copied);
             text.addEventListener('click',async()=>{
+                copied.textContent='';
                 const lines=[one('h1',panel).innerText];
                 for(const stop of all('.tc-stop',report)){
                     lines.push(one('h3',stop).innerText);
@@ -155,8 +197,8 @@ export function enable({one,all,el,revision,guardProject}) {
                     }
                 }
                 for(const li of all('.tc-craft-order li',report))lines.push(li.innerText);
-                try{await navigator.clipboard.writeText(lines.join('\n'));status.textContent='Copied steps.';}
-                catch{status.textContent='Clipboard unavailable. Select the steps to copy manually.';}
+                try{await navigator.clipboard.writeText(lines.join('\n'));copied.textContent='Shopping steps copied.';}
+                catch{copied.textContent='Clipboard unavailable. Select the steps to copy manually.';}
             });
         }
     }

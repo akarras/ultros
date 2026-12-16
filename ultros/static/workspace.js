@@ -270,7 +270,7 @@ function lists() {
         .catch(()=>{ /* All market prices and public project forms work without this module. */ }));
     if (one('#tc-plan')) afterParse(()=>import('./workspace-plan.js'+revision)
         .then(({enable})=>enable({one,all,el,revision,guardProject}))
-        .catch(()=>{one('#tc-plan-message').textContent='Private planning is unavailable. Use the public plan or Full tools.';}));
+        .catch(()=>{one('#tc-plan-message').textContent='Private planning is unavailable. Use the public plan or Classic view.';}));
     if(one('.tc-tools').dataset.device) afterParse(()=>{
         const destination=one('[data-craft-request]');
         if(destination)import('./workspace-project.js'+revision)
@@ -403,16 +403,19 @@ function item() {
             // only when the graph opens or the layout grows to desktop.
             const chart = one('#tc-chart-fold');
             if (chart && one('.tc-plot',chart)) {
-                const wide = matchMedia('(min-width: 721px)');
-                const activate = () => {
-                    if (!wide.matches && !chart.open) return;
-                    wide.removeEventListener('change',activate);
+                const summary = one('summary',chart);
+                const size = new ResizeObserver(activate);
+                function activate() {
+                    // The container query hides the disclosure when the
+                    // graph fits beside the sidebar and any ad rail.
+                    if (!chart.open && summary?.getClientRects().length) return;
+                    size.disconnect();
                     chart.removeEventListener('toggle',activate);
                     import('./workspace-chart.js' + revision)
                         .then(({exploreChart}) => exploreChart(one,all,chart))
                         .catch(() => { one('#tc-point')?.replaceChildren('Open Chart values for readings'); });
-                };
-                wide.addEventListener('change',activate);
+                }
+                size.observe(chart);
                 chart.addEventListener('toggle',activate);
                 activate();
             }
@@ -509,7 +512,7 @@ if (tools && find && one('meta#ultros-plugin-document')) {
             import('./workspace-inbox.js'+revision).then(({notifications})=>{
                 afterParse(()=>notifications({one,all,el,link,viewer,read,revision}));
             }).catch(()=>{
-                if(alerts)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Full tools to retry.';
+                if(alerts)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
             });
         }
     } else {
@@ -594,7 +597,7 @@ function enhanceResults() {
             .catch(()=>{ /* Chart values are always available as text. */ });
         if (one('#tc-consent')) import('./workspace-wallet.js' + revision)
             .then(({walletControls})=>walletControls({one,all}))
-            .catch(()=>{ /* Consent actions remain available in Full tools. */ });
+            .catch(()=>{ /* Consent actions remain available in Classic view. */ });
     }
     if (one('#tc-manage .tc-position')) {
         import('./workspace-retainers.js' + revision)

@@ -94,7 +94,7 @@ pub const MARKET_BETA_GAPS: [&str; 3] = [
     "Some advanced analyzer filters, saved views and grid controls.",
     "Trips with over 256 unfinished rows and conflicting offline list edits from the full editor.",
 ];
-pub const MARKET_BETA_EXIT: &str = "Full tools opens one page in classic. Turn off Topcoat here to leave the beta on this browser.";
+pub const MARKET_BETA_EXIT: &str = "Choose Classic view for a single page. To leave the beta on this browser, turn off Topcoat here or choose Leave beta in the sidebar.";
 
 pub(crate) fn market_beta() -> Option<MarketBeta> {
     #[cfg(feature = "hydrate")]

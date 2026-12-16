@@ -23,6 +23,19 @@ module.exports=async function planner(browser,base,world,artifacts){
     };
     const follow=async selector=>Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),click(selector)]);
     const spend=()=>page.$eval('#tc-trip dd',node=>Number(node.textContent.replace(/\D/g,'')));
+    const query=()=>new URL(page.url()).searchParams;
+    const link=async selector=>new URL(await page.$eval(selector,a=>a.href));
+    const checkMobileTable=async selector=>{
+        await see(selector);
+        assert.ok(await page.$eval(selector,table=>{
+            const wrap=table.closest('.tc-scroll');
+            return wrap.scrollWidth<=wrap.clientWidth+1 && [...table.tBodies[0].rows].every(row=>{
+                const name=row.querySelector('th a');
+                return row.cells[0].clientWidth>150 && name.clientHeight<70 &&
+                    [...row.cells].every(c=>c.getBoundingClientRect().right<=innerWidth+1);
+            });
+        }),selector+' should fit the screen and keep the item name legible');
+    };
     const snapshot=async name=>{
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name);
         await page.screenshot({path:join(artifacts,'plan-'+name+'.png')});
@@ -49,9 +62,71 @@ module.exports=async function planner(browser,base,world,artifacts){
         assert.equal(new URL(page.url()).searchParams.get('owned'),'5111:2');
         if(pricing)assert.deepEqual([original,await spend()],[54,18]);
         await snapshot('materials');
+        // The quick summary uses unit prices. Switching back must keep the
+        // exact shopping request, including manually allocated items.
+        await follow('#tc-plan-estimate');
+        assert.equal(query().get('batches'),'1');
+        assert.equal(query().get('market'),world);
+        assert.equal(await page.$eval('[name=shards-exclude]',n=>n.value),'true');
+        await follow('#tc-estimate-plan');
+        assert.equal(query().get('owned'),'5111:2');
+        assert.equal(query().get('world'),world);
+        assert.equal(query().get('buy-scope'),'world');
+        if(pricing)assert.equal(await spend(),18);
+        if(pricing)assert.equal((await link('#tc-stops a[href*="view=sources"]')).hash,'#tc-vendors');
+        const other='.tc-plan-comparison a[aria-current="false"]';
+        const quoted=await page.$eval(other+' strong',n=>Number(n.textContent.replace(/\D/g,'')));
+        await follow(other);
+        assert.equal(query().get('route'),'home');
+        assert.equal(await spend(),quoted);
+        await follow(other);
+        assert.equal(query().get('owned'),'5111:2');
         assert.equal(quotes.length,0);
         await page.setJavaScriptEnabled(true);
         await page.setViewport({width:320,height:810});
+        await goto('/recipe/43?market=Aether&batches=6');
+        await see('#tc-estimate-table .tc-list-pick');
+        await checkMobileTable('#tc-estimate-table');
+        const plan=await link('#tc-estimate-plan');
+        if(world==='Gilgamesh')assert.equal(plan.searchParams.get('world'),world);
+        assert.equal(plan.searchParams.get('buy-scope'),'datacenter');
+        assert.equal(plan.searchParams.get('quantity'),'6');
+        if(pricing){
+            const ore='#tc-estimate-table tr:has([data-list-item="5111"])';
+            assert.equal((await link(ore+' a[href*="view=sources"]')).hash,'#tc-vendors');
+            assert.match(await page.$eval(ore+' td:last-child',td=>td.textContent),/NPC shop/);
+            assert.equal(await page.$eval('#tc-estimate .tc-stats div:nth-child(3) dd',n=>n.textContent),'64');
+        }
+        await snapshot('estimate');
+        if(pricing){
+            // Cactuar's fixture has no ore for sale. No quote is different
+            // from free ingredients. Enabling shops must preserve demand.
+            await goto('/recipe/43?market=Cactuar&batches=3&shards-exclude=true&include-vendors=false');
+            const summary=()=>page.$$eval('#tc-estimate dd',cells=>cells.slice(0,3).map(c=>c.textContent));
+            assert.deepEqual(await summary(),['3','—','—']);
+            await follow('#tc-estimate a[href*="include-vendors=true"]');
+            assert.equal(query().get('market'),'Cactuar');
+            assert.deepEqual(await summary(),['3','162','54']);
+        }
+        await goto('/recipe/192?world='+world+'&buy-scope=datacenter&quantity=3&craft=5057%3A43&shards-exclude=true');
+        await see('#tc-plan-table .tc-list-pick');
+        await checkMobileTable('#tc-plan-table');
+        await see('#tc-plan-stock');
+        const pending='#tc-plan-options .tc-plan-pending';
+        assert.equal(await page.$eval(pending,n=>n.hidden),true);
+        await page.select('#tc-plan-options [name=output-source]','buy');
+        await see(pending);
+        await click(pending+' button');
+        assert.equal(await page.$eval('#tc-plan-options [name=output-source]',n=>n.value),'craft');
+        assert.equal(await page.$eval(pending,n=>n.hidden),true);
+        await page.type('#tc-plan-table [name=qty_5111]','3');
+        await click('#tc-plan-materials .tc-plan-pending button');
+        assert.equal(await page.$eval('#tc-plan-table [name=qty_5111]',n=>n.value),'');
+        const step=await link('.tc-craft-order a[href^="/recipe/43"]');
+        assert.equal(step.searchParams.get('world'),world);
+        assert.equal(step.searchParams.get('buy-scope'),'datacenter');
+        assert.equal(step.searchParams.get('quantity'),'6');
+        assert.equal(step.searchParams.get('shards-exclude'),'true');
         await goto(path);
         await page.evaluate(()=>localStorage.setItem('ultros.craft.on_hand.v1','{"5111":2}'));
         await click('#tc-plan-stock');
@@ -90,6 +165,8 @@ module.exports=async function planner(browser,base,world,artifacts){
             });
             await page.reload({waitUntil:'domcontentloaded'});
             await see('[data-listing="9007199254740993"][data-price="389"] input:checked');
+            assert.equal(await page.$eval('.tc-plan-comparison a[aria-current=true] strong',
+                n=>Number(n.textContent.replace(/\D/g,''))),await spend(),'Selected price includes the paid stack');
             await snapshot('itinerary');
             await follow('#tc-unlock');
             await see(check);

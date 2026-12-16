@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Refine an analyzer without starting over",
+  "blurb": "Remove a single filter, undo edits before applying them, or inspect a result and pin it to compare. Flip Finder keeps your search and basic limits when you switch to Quick picks.",
+  "link": "/flip-finder",
+  "labs": true
+}

@@ -61,12 +61,19 @@ module.exports=async function detail(browser,base,seller){
         await page.waitForFunction(()=>document.querySelector('#tc-live-status').textContent.startsWith('Live · '));
         await page.waitForSelector('td[data-column="Unit price"] .tc-copy:not([hidden])');
         await page.waitForSelector('#tc-retainer-report .tc-list-pick');
+        await page.setViewport({width:320,height:720,hasTouch:true,isMobile:true});
+        await page.waitForSelector('#tc-retainer-report tbody tr');
+        const positions=await page.$eval('#tc-retainer-report tbody tr',row=>
+            ['[data-column=Quantity]','[data-column="Unit price"]','[data-column=Total]','[data-listing-source]']
+                .map(selector=>row.querySelector(selector).getBoundingClientRect().top));
+        assert.ok(positions[0]===positions[1] && positions[1]===positions[2] && positions[2]<positions[3],
+            'On mobile, show quantity, unit price and stack total together before the source');
+        await live();
         const another=await context.newPage();
         await login(another,Date.now());
         await page.bringToFront();
         await page.waitForFunction(()=>document.querySelector('#tc-live-status').textContent.includes('Account changed'));
         assert.equal(await page.$('#tc-retainer-report tr'),null);
-        await page.setViewport({width:320,height:720,hasTouch:true,isMobile:true});
         await open(false);
         const cookies=await context.cookies();
         await context.deleteCookie(...cookies.filter(c=>!['TOPCOAT','HIDE_ADS','theme_mode'].includes(c.name)));

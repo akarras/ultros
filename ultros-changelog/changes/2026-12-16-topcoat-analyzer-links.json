@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep your market and quality when opening results",
+  "blurb": "Analyzer links open the HQ or NQ prices you compared. Plan craft also carries your world, buying area and ingredient preferences into the recipe planner.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

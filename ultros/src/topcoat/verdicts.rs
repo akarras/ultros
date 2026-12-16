@@ -21,6 +21,7 @@ use xiv_gen::{Item, ItemId};
 
 struct CraftQuote {
     recipe: i32,
+    hq: bool,
     unit: i32,
     saved: i32,
     buy: Option<BuyPrice>,
@@ -125,6 +126,7 @@ async fn craft_quote(
         let result = craft_verdict(unit, buy.map(|price| price.price), missing);
         Some(CraftQuote {
             recipe,
+            hq,
             unit,
             saved,
             buy,
@@ -158,6 +160,11 @@ pub(super) async fn render(
         let id = worlds.lookup_world_by_name(site.home?)?.as_world()?.id;
         scope.all_worlds().any(|world| world.id == id).then_some(id)
     });
+    // Listings have already been filtered. A hidden home world isn't a
+    // market with zero offers and must never produce a selling estimate.
+    let hidden = market::excluded_worlds(&site.query);
+    let excluded = sell_world.is_some_and(|id| hidden.contains(&id));
+    let sell_world = sell_world.filter(|_| !excluded);
     let vendor = Some(item.price_mid as i32).filter(|p| *p > 0);
     let sales: Vec<_> = data
         .sales
@@ -222,7 +229,7 @@ pub(super) async fn render(
     let html = view! {
         <section id="item-verdicts" aria-labelledby="tc-verdict-heading">
             <div class="tc-title">
-                <h2 id="tc-verdict-heading">"Price verdicts · "(quality(hq))</h2>
+                <h2 id="tc-verdict-heading">"Sell & craft · "(quality(hq))</h2>
                 <a href=(format!("{full}#item-verdicts"))>"Advanced options ↗"</a>
             </div>
             <div class="tc-verdicts">
@@ -264,7 +271,11 @@ pub(super) async fn render(
                         <p>"Listing prices are before tax. A lower price doesn’t guarantee a sale."</p>
                     } else {
                         <h3>"Selling"</h3>
-                        <p>"Choose a single world above or set a home world in "(name)" to estimate your selling price."</p>
+                        if excluded {
+                            <p>"Your selling world is hidden. "<a href=(format!("{}#item-verdicts",site.query.url(&[("exclude-worlds",""),("page","")])))>"Show all worlds to see its prices"</a></p>
+                        } else {
+                            <p>"Choose a single world above or set a home world in "(name)" to estimate your selling price."</p>
+                        }
                     }
                 </section>
                 <section id="tc-craft">
@@ -323,7 +334,7 @@ async fn craft_card(
                             })
                         </p>
                         <p>"Up to two levels of subcrafts. "(if exclude_shards{"Crystals excluded."}else{"Crystals included."})(if included{" On-hand items applied."}else{" On-hand items excluded."})</p>
-                        <a href=(format!("/recipe/{}?market={}",quote.recipe,zone))>"View recipe →"</a>
+                        <a href=(format!("/recipe/{}?market={zone}&shards-exclude={exclude_shards}&require-hq={}&output-hq={}{}",quote.recipe,quote.hq,quote.hq,if included {"&stock=1"}else{""}))>"View recipe →"</a>
         </div>
     })
 }

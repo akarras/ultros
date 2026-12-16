@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Compare item prices from search",
+  "blurb": "Open matching item names in Item Explorer. The lowest unit price in each row stands out, and selecting a price takes you straight to NQ listings, HQ listings or the vendors who sell it.",
+  "link": "/items?search=Iron+Ingot",
+  "labs": true
+}

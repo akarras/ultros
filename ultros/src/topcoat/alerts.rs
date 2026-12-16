@@ -42,11 +42,12 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
     let q = &site.query;
     if !q.supports(&[
         "tab", "before", "status", "find", "item", "market", "kind", "hq", "list", "edit",
-        "discord", "price",
+        "discord", "price", "cooldown",
     ]) {
         return None;
     }
     let signed = user.is_some();
+    let account_kind = rules::requires_account(q).filter(|_| !signed);
     let viewer = user.map(|u| u.id).unwrap_or_default();
     let tab = match q.get("tab") {
         "new" => "new",
@@ -129,12 +130,14 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
     let body=view!{
         <section class="tc-access" id="tc-alerts" data-tab=(tab) data-unread=(unread) data-inapp=(local.unwrap_or_default())>
             <div class="tc-title">
-                <div><small>(if signed{"Notifications"}else{"Saved in this browser"})</small><h1>(title)</h1></div>
-                <nav class="tc-controls" aria-label="Alert tools">
-                    if signed{<a href="/bot">"Discord bot"</a>}
-                    else{<a href="/login?next=/alerts">"Sign in with Discord"</a>}
-                    if tab!="new"{<a href="/alerts?tab=new" class="tc-button">"New alert"</a>}
-                </nav>
+                <div><small>(if signed{"Account alerts"}else{"This browser"})</small><h1>(title)</h1></div>
+                if signed || tab!="new"{
+                    <nav class="tc-controls" aria-label="Alert tools">
+                        if signed{<a href="/bot">"Discord bot"</a>}
+                        else{<a href="/login?next=/alerts">"Sign in with Discord"</a>}
+                        if tab!="new"{<a href="/alerts?tab=new" class="tc-button">"New alert"</a>}
+                    </nav>
+                }
             </div>
             if !status.is_empty(){<p role="status" class="tc-notice">(status)</p>}
             <nav class="tc-tabs" aria-label="Alert sections">
@@ -144,10 +147,22 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
             </nav>
             <p id="tc-alert-message" role="status"></p>
             if !signed{
-                <p class="tc-note">"Browser price alerts run while you have Ultros open. Sign in for background delivery, Discord, list updates and retainer alerts."</p>
+                if tab=="new"{
+                    if let Some(label)=account_kind{
+                        <p class="tc-alert-delivery"><strong>(label)</strong>" · "
+                            <a id="tc-alert-login" href=(rules::login_path(q))>"Sign in with Discord"</a>" to create this alert."
+                        </p>
+                    }else{
+                        <p class="tc-alert-delivery">"Browser alerts run while Ultros is open. "
+                            <a id="tc-alert-login" href=(rules::login_path(q))>"Sign in with Discord"</a>" for background alerts."
+                        </p>
+                    }
+                }else{
+                    <p class="tc-alert-delivery">"Price alerts run while Ultros is open in this browser. Sign in for background delivery, Discord, list updates and retainer alerts."</p>
+                }
                 <noscript><p>"Turn on JavaScript to manage alerts saved in this browser."</p></noscript>
             }
-            <div id="tc-adopt" hidden="hidden"></div>
+            if tab!="new"{<div id="tc-adopt" hidden="hidden"></div>}
             if tab=="inbox"{
                 if signed{inbox(viewer:viewer,events:&events,unread:unread,older:before.is_some())}
                 <section id="tc-local-history" hidden="hidden"></section>
@@ -155,7 +170,12 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
                 if signed{rule_table(site:site,viewer:viewer,rules:&rules,targets:&targets,lists:&lists)}
                 <section id="tc-local-rules" hidden="hidden"></section>
             }else if tab=="new"{
-                create_rule(site:site,viewer:viewer,targets:&targets,lists:&lists,zone:zone)
+                if account_kind.is_some(){
+                    <a href=(q.url(&[("kind","price"),("list","")]))>"Create a browser price alert"</a>
+                }else{
+                    create_rule(site:site,viewer:viewer,targets:&targets,lists:&lists,zone:zone)
+                }
+                <div id="tc-adopt" hidden="hidden"></div>
             }else{
                 delivery(viewer:viewer,targets:&targets,guilds:guilds,discord:q.get("discord")=="1")
             }

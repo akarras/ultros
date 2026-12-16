@@ -212,11 +212,12 @@ function refreshLinks(url) {
         if(!field.isConnected) form.append(field);
     };
     for(const key of [...keys,'hq','view']) set(key,url.searchParams.get(key));
-    for(const a of document.querySelectorAll('.tc-market-bar a,.tc-jumps a,.tc-section-tabs a')){
+    for(const a of document.querySelectorAll('.tc-market-bar a,.tc-section-tabs a')){
         if(a.getAttribute('href')?.startsWith('#')) continue;
         const target=new URL(a.href);
-        const quality=a.closest('.tc-market-bar');
-        for(const key of [...keys,'show',quality?'view':'hq']){
+        const scope=a.closest('.tc-scopes');
+        const quality=a.closest('.tc-quality');
+        for(const key of [...keys,'show',...(scope?['view','hq']:[quality?'view':'hq'])]){
             const value=url.searchParams.get(key);
             if(value) target.searchParams.set(key,value);
             else target.searchParams.delete(key);

@@ -282,7 +282,7 @@ pub(super) async fn controls(cx: &Cx, q: &Query, tool: &str) -> ::topcoat::Resul
             if q.get("buy")=="connected" {
                 <p>"Travel adds current listings from the selected regions. Historical prices stay in your home region."</p>
             }
-            if tool=="leve-analyzer" {<p>"Turn-ins and ingredients use the buying area. Only HQ doubles gil on eligible items. Full tools uses the same area for purchases and rewards."</p>}
+            if tool=="leve-analyzer" {<p>"Turn-ins and ingredients use the buying area. Only HQ doubles gil on eligible items. Classic uses the same area for purchases and rewards."</p>}
             if matches!(tool,"venture-analyzer"|"leve-analyzer"){<p>"Reward prices use your chosen market. Recent sales and sales per day always use your home world."</p>}
             <p>"If a sale price is missing, the estimate uses the lowest listing for that quality. Listing columns always show actual offers."</p>
         </details>

@@ -54,6 +54,12 @@ fn counts_only(site: &Site<'_>) -> bool {
             .is_some_and(|h| h == "counts")
 }
 
+fn classic_trip_url(id: i32, carry: &str) -> String {
+    // Classic still reads the buy flag to distinguish its trip planner
+    // from the item editor. Keep the same travel limits in both views.
+    format!("/list/{id}?full=1&mode=shop&buy=true{carry}")
+}
+
 async fn header(
     site: &Site<'_>,
     entry: &ListWithPermission,
@@ -91,7 +97,7 @@ async fn header(
                 </div>
                 <nav aria-label="Trip tools" class="tc-controls">
                     <a class="tc-button" data-refresh-trip="" href=(format!("?mode=routes{carry}"))>"Refresh prices"</a>
-                    <a class="tc-view-button" href=(format!("/list/{id}?full=1&mode=shop{carry}"))>"Full trip editor ↗"</a>
+                    <a class="tc-view-button" href=(classic_trip_url(id,carry))>"Classic trip editor"</a>
                 </nav>
             </div>
             travel_controls(site:site,trip:trip,market:market)
@@ -151,7 +157,7 @@ pub(super) async fn quote(
     if !fits(&items) {
         return Some(markup! {
             <p class="tc-note" role="status">"For more than "(MAX_PENDING)" outstanding rows, "
-                <a href=(format!("/list/{id}?full=1&mode=shop{}",trip.suffix))>"compare trips in the full editor"</a>"."</p>
+                <a href=(classic_trip_url(id,&trip.suffix))>"compare trips in the full editor"</a>"."</p>
         });
     }
     let permit = shared_heavy_semaphore()
@@ -181,7 +187,7 @@ pub(super) async fn quote(
     let Some(comparison) = comparison else {
         return Some(markup! {
             <p class="tc-note" role="status">"This market is too large for a server comparison. Narrow your travel settings or "
-                <a href=(format!("/list/{id}?full=1&mode=shop{}",trip.suffix))>"plan in the full editor"</a>"."</p>
+                <a href=(classic_trip_url(id,&trip.suffix))>"plan in the full editor"</a>"."</p>
         });
     };
     body(&comparison, &trip.suffix).await
@@ -438,6 +444,23 @@ mod tests {
             price_per_unit: price,
             timestamp: "2026-12-15T10:00:00".parse().unwrap(),
         }
+    }
+
+    #[test]
+    fn classic_trip_preserves_shopping_mode_and_travel_limits() {
+        let link: Uri = classic_trip_url(17, "&travel=dc&excluded-worlds=1%2C2")
+            .parse()
+            .unwrap();
+        let query = Query::parse(&link);
+        assert_eq!(link.path(), "/list/17");
+        assert_eq!(query.get("full"), "1");
+        assert_eq!(query.get("buy"), "true");
+        assert_eq!(query.get("travel"), "dc");
+        assert_eq!(query.get("excluded-worlds"), "1,2");
+        let back: Uri = format!("/list/17{}", view_url(&query, false))
+            .parse()
+            .unwrap();
+        assert_eq!(project::mode(&Query::parse(&back)), Some("routes"));
     }
 
     #[test]

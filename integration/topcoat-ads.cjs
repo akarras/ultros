@@ -35,7 +35,7 @@ module.exports = async function adPlacements(tab, visit, world) {
             const rect=a.getBoundingClientRect();
             return [a.getAttribute('href'),rect.left>=0 && rect.right<=innerWidth];
         });
-        assert.deepEqual(link,['/settings',true]);
+        assert.deepEqual(link,['/settings#ads',true]);
         await tab.keyboard.press('Escape');
         await tab.waitForSelector(slot+' .ad-disclaimer-link',{hidden:true});
     }
@@ -46,6 +46,23 @@ module.exports = async function adPlacements(tab, visit, world) {
             await tab.waitForSelector('#ultros-adsbygoogle-loader');
             await tab.waitForFunction(()=>window.adsbygoogle?.length>0);
             await check(width,width>=1536,width>=1024 && width<1536);
+            if(width===320) {
+                // A blocked loader must still offer preferences without covering
+                // the item controls and first quote with a stack of buttons.
+                await tab.$eval('#ultros-adsbygoogle-loader',n=>n.dispatchEvent(new Event('error')));
+                const notice='.ad-block-notice';
+                await tab.waitForSelector(notice,{visible:true});
+                assert.ok(await tab.$eval(notice,n=>{
+                    const rect=n.getBoundingClientRect();
+                    return rect.height<=80 && rect.left>=0 && rect.right<=innerWidth &&
+                        n.querySelector('a').getAttribute('href')==='/settings#ads' &&
+                        [...n.querySelectorAll('a,button')].every(c=>c.offsetHeight>=44);
+                }));
+                await tab.focus(notice+' button');
+                await tab.keyboard.press('Enter');
+                await tab.waitForSelector(notice,{hidden:true});
+                assert.equal(await tab.evaluate(()=>localStorage.getItem('ultros_adblock_notice_dismissed')),'1');
+            }
             if(width===1352) {
                 await tab.click('.side-nav-collapse');
                 await check(width,true,false);

@@ -2,7 +2,7 @@ use super::*;
 use ultros_api_types::list::ListWithPermission;
 
 const KINDS: [(&str, &str); 7] = [
-    ("price", "Price threshold"),
+    ("price", "Price target"),
     ("median", "Below median"),
     ("stock", "Back in stock"),
     ("list", "List targets"),
@@ -10,6 +10,54 @@ const KINDS: [(&str, &str); 7] = [
     ("undercut", "Undercuts"),
     ("sale", "Retainer sales"),
 ];
+
+const INTERVALS: [(i32, &str); 8] = [
+    (60, "1 minute"),
+    (300, "5 minutes"),
+    (900, "15 minutes"),
+    (1800, "30 minutes"),
+    (3600, "1 hour"),
+    (14400, "4 hours"),
+    (43200, "12 hours"),
+    (86400, "24 hours"),
+];
+
+fn item_path(item_id: i32, market: &str, hq_only: bool) -> String {
+    let suffix = if hq_only { "?quality=hq" } else { "" };
+    if market.is_empty() {
+        format!("/item/{item_id}{suffix}")
+    } else {
+        format!("/item/{market}/{item_id}{suffix}")
+    }
+}
+
+// OAuth persists the return URL in a cookie. Bound it and carry only public
+// rule settings, never endpoint parameters, status notices or a free-form URL.
+pub(super) fn login_path(q: &Query) -> String {
+    let mut draft = Query::default();
+    for key in ["kind", "item", "list", "market", "price", "hq", "cooldown"] {
+        let value = q.get(key);
+        if !value.is_empty() && value.len() <= 64 {
+            draft.0.insert(key.into(), value.into());
+        }
+    }
+    let next = format!("/alerts{}", draft.url(&[("tab", "new")]));
+    format!("/login{}", Query::default().url(&[("next", &next)]))
+}
+
+pub(super) fn requires_account(q: &Query) -> Option<&'static str> {
+    KINDS
+        .iter()
+        .find_map(|(kind, label)| (*kind != "price" && *kind == q.get("kind")).then_some(*label))
+}
+
+fn destination_name(endpoint: &Endpoint) -> &str {
+    if matches!(endpoint.method, EndpointMethod::InApp {}) {
+        "Ultros inbox"
+    } else {
+        &endpoint.name
+    }
+}
 
 struct Summary {
     title: String,
@@ -33,11 +81,7 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
             check: condition,
             price,
             item: Some(item_id),
-            path: if market.is_empty() {
-                format!("/item/{item_id}")
-            } else {
-                format!("/item/{market}/{item_id}")
-            },
+            path: item_path(item_id, &market, hq_only),
             market: format!(
                 "{market} · {}",
                 if hq_only { "HQ only" } else { "Any quality" }
@@ -141,7 +185,7 @@ async fn destinations(
                 <label>
                     <input type="checkbox" name="endpoint" value=(endpoint.id)
                         checked=(selected.map(|rows|rows.contains(&endpoint.id)).unwrap_or_else(||matches!(endpoint.method,EndpointMethod::InApp{})))>
-                    <span>(&endpoint.name) if endpoint.disabled_reason.is_some(){" · Disabled"}</span>
+                    <span>(destination_name(endpoint)) if endpoint.disabled_reason.is_some(){" · Disabled"}</span>
                 </label>
             }
             <a href="/alerts?tab=destinations">"Manage destinations"</a>
@@ -159,33 +203,40 @@ pub(super) async fn rule_table(
     lists: &[ListWithPermission],
 ) -> ::topcoat::Result<impl View> {
     let edit = site.query.get("edit").parse::<i32>().ok();
-    let active = rules.iter().filter(|row| row.enabled).count();
+    let enabled = rules.iter().filter(|row| row.enabled).count();
     let rows = rules
         .iter()
-        .map(|rule| (rule, describe(site, &rule.trigger, lists)))
+        .map(|rule| {
+            let selected = targets
+                .iter()
+                .filter(|ep| rule.endpoint_ids.contains(&ep.id))
+                .collect::<Vec<_>>();
+            (rule, describe(site, &rule.trigger, lists), selected)
+        })
         .collect::<Vec<_>>();
     Ok(view! {
         <section id="tc-rules">
             <div class="tc-title">
-                <h2>(active)" active · "(rules.len()-active)" paused"</h2>
+                <h2>(enabled)" enabled · "(rules.len()-enabled)" paused"</h2>
                 if rules.len()>1{<label class="tc-rule-filter" hidden="hidden">"Filter rules"<input type="search" placeholder="Item, market, list…"></label>}
             </div>
             if rules.is_empty(){<p class="tc-note">"No account rules yet. "<a href="/alerts?tab=new">"Add a price, list or retainer alert"</a></p>}
             <ul class="tc-roster tc-notifications">
-                for (rule,summary) in rows{
+                for (rule,summary,selected) in rows{
                     <li id=(format!("rule-{}",rule.id)) data-rule=(rule.id)>
                         if let Some(id)=summary.item{<img width="32" height="32" loading="lazy" alt="" src=(icon(id))>}
                         <div>
                             <a href=(&summary.path)><strong>(&summary.title)</strong></a>
                             <p>(&summary.check) if let Some(price)=summary.price{" "<span class="tc-gil">(gil(price))</span>}</p>
-                            <small>(&summary.market)" · Cooldown "(duration(rule.cooldown_seconds))</small>
+                            <small>(&summary.market)" · "(duration(rule.cooldown_seconds))" cooldown"</small>
                         </div>
                         <div>
                             if !rule.enabled{<strong class="tc-dim">"Paused"</strong>}
-                            else if rule.endpoint_ids.is_empty(){<strong class="tc-loss">"No destinations"</strong>}
+                            else if selected.is_empty(){<strong class="tc-loss">"No destinations"</strong>}
+                            else if selected.iter().all(|ep|ep.disabled_reason.is_some()){<strong class="tc-loss">"Delivery disabled"</strong>}
                             else{<strong class="tc-gain">"Active"</strong>}
-                            <small>(targets.iter().filter(|e|rule.endpoint_ids.contains(&e.id)).map(|e|e.name.as_str()).collect::<Vec<_>>().join(", "))</small>
-                            if let Some(at)=rule.last_fired_at{<small>(at.format("Last sent %b %e, %H:%M UTC").to_string())</small>}
+                            for ep in selected{<small>(destination_name(ep)) if ep.disabled_reason.is_some(){" · Disabled"}</small>}
+                            if let Some(at)=rule.last_fired_at{<small>(at.format("Last triggered %b %e, %H:%M UTC").to_string())</small>}
                         </div>
                         <div class="tc-controls">
                             <form method="post" action=(ACTION)>
@@ -210,7 +261,7 @@ pub(super) async fn rule_table(
                                 if let Some(price)=summary.price{
                                     <label>"Unit price · gil"<input type="number" name="price" min="1" max="2147483647" value=(price) required="required"></label>
                                 }
-                                <label>"Cooldown · seconds"<input type="number" name="cooldown" min="60" max="86400" value=(rule.cooldown_seconds) required="required"></label>
+                                <label>"Wait between alerts · seconds"<input type="number" name="cooldown" min="60" max="86400" value=(rule.cooldown_seconds) required="required"></label>
                                 destinations(targets:targets,selected:Some(&rule.endpoint_ids[..]))
                                 <button name="action" value="update">"Save changes"</button>
                                 <a href="?tab=rules">"Cancel"</a>
@@ -249,12 +300,23 @@ pub(super) async fn create_rule(
         .unwrap_or_else(|| zone.to_owned());
     let selected_list = q.get("list").parse::<i32>().ok();
     let goal = q.get("price").parse::<i32>().ok().filter(|n| *n > 0);
+    let interval = q
+        .get("cooldown")
+        .parse::<i32>()
+        .ok()
+        .filter(|n| INTERVALS.iter().any(|(v, _)| v == n))
+        .unwrap_or(3600);
     let item_id = q
         .get("item")
         .parse::<i32>()
         .ok()
         .filter(|id| xiv_gen_db::data().items.contains_key(&xiv_gen::ItemId(*id)));
     let item_kind = matches!(kind, "price" | "stock" | "median");
+    let chosen = item_id.filter(|_| item_kind);
+    let can_hq = chosen
+        .and_then(|id| xiv_gen_db::data().items.get(&xiv_gen::ItemId(id)))
+        .is_some_and(|item| item.can_be_hq);
+    let hq = can_hq && q.get("hq") == "1";
     let search = q.get("find").trim();
     let matches = if !search.is_empty() && search.len() <= 400 && item_kind {
         site.state
@@ -272,38 +334,49 @@ pub(super) async fn create_rule(
         && (!matches!(kind, "list" | "update") || !lists.is_empty());
     Ok(view! {
         <section id="tc-create-alert" class="tc-preference">
+            if let Some(id)=chosen{
+                <div class="tc-alert-item">
+                    <h2><img src=(icon(id)) width="32" height="32" alt="">
+                        <a id="tc-alert-item" href=(item_path(id,&market,hq))>(item_name(id))</a>
+                    </h2>
+                    <a id="tc-alert-change" href=(q.url(&[("item",""),("find",""),("price",""),("status","")]))>"Change item"</a>
+                </div>
+            }
             if !guest{
-                <nav aria-label="Alert type" class="tc-alert-kinds">
+                <nav aria-label="Alert type" class="tc-alert-kinds" data-item=(chosen.is_some().to_string())>
                     for (key,label) in KINDS{
-                        <a href=(q.url(&[("kind",key),("find",""),("status","")])) aria-current=((kind==key).to_string())>(label)</a>
+                        if chosen.is_none() || matches!(key,"price"|"stock"|"median"){
+                            <a href=(q.url(&[("kind",key),("find",""),("status","")])) aria-current=((kind==key).to_string())>(label)</a>
+                        }
                     }
                 </nav>
             }
-            if item_kind{
+            if item_kind && chosen.is_none(){
                 <form class="tc-controls" id="tc-alert-search" method="get">
                     <input type="hidden" name="tab" value="new">
                     <input type="hidden" name="kind" value=(kind)>
                     <input type="hidden" name="market" value=(&market)>
+                    if q.get("hq")=="1"{<input type="hidden" name="hq" value="1">}
+                    if interval!=3600{<input type="hidden" name="cooldown" value=(interval)>}
                     <label>"Find item"<input type="search" value=(search) name="find" placeholder="Item name" required="required" maxlength="100"></label>
                     <button>"Search"</button>
                 </form>
                 if !search.is_empty(){
                     <div class="tc-access-tags">
                         for id in &matches{
-                            <a href=(q.url(&[("item",&id.to_string()),("find","")]))>(item_name(*id))</a>
+                            <a href=(q.url(&[("item",&id.to_string()),("find","")]))><img alt="" width="24" height="24" src=(icon(*id))>(item_name(*id))</a>
                         }
                     </div>
-                    if matches.is_empty(){<p>"No matching items."</p>}
+                    if matches.is_empty(){<p role="status">"No matching items. Try part of the item name."</p>}
                 }
             }
             if matches!(kind,"list"|"update")&&lists.is_empty(){<p><a href="/list">"Create an account list"</a>" before adding a list alert."</p>}
             if ready{
-                <form class="tc-controls tc-rule-form" method="post" action=(ACTION) id="tc-new-rule" data-guest=(guest.to_string())>
+                <form class="tc-controls tc-rule-form" method="post" action=(ACTION) id="tc-new-rule" data-guest=(guest.to_string()) data-item=(chosen.is_some().to_string())>
                     <input type="hidden" name="viewer" value=(viewer)>
                     <input type="hidden" name="kind" value=(kind)>
                     if item_kind{
                         if let Some(id)=item_id{
-                            <h2><img src=(icon(id)) width="32" height="32" alt=""><a href=(format!("/item/{id}"))>(item_name(id))</a></h2>
                             <input type="hidden" name="item" value=(id)>
                             <label>"Market"<select name="market" required="required">
                                 for region in &worlds.regions{
@@ -317,12 +390,12 @@ pub(super) async fn create_rule(
                                 }
                             </select></label>
                             if kind=="price"{
-                                <label>"At or below · gil per unit"<input type="number" name="price" min="1" max="2147483647" value=(goal.map(|n|n.to_string()).unwrap_or_default()) required="required"></label>
+                                <label>"Max gil per unit"<input type="number" inputmode="numeric" name="price" min="1" max="2147483647" value=(goal.map(|n|n.to_string()).unwrap_or_default()) required="required"></label>
                             }else if kind=="median"{
-                                <label>"Below 30-day median · %"<input type="number" min="5" max="90" name="percent" value="20" required="required"></label>
+                                <label>"% below median"<input type="number" inputmode="numeric" min=(*BELOW_MEDIAN_PERCENT_RANGE.start()) max=(*BELOW_MEDIAN_PERCENT_RANGE.end()) name="percent" value="20" required="required"></label>
                             }
-                            if xiv_gen_db::data().items.get(&xiv_gen::ItemId(id)).is_some_and(|it|it.can_be_hq){
-                                <label class="tc-alert-check"><input type="checkbox" name="hq" value="1" checked=(q.get("hq")=="1")>"HQ only"</label>
+                            if can_hq{
+                                <label class="tc-alert-check"><input type="checkbox" name="hq" value="1" checked=(hq)>"HQ only"</label>
                             }
                         }
                     }else if matches!(kind,"list"|"update"){
@@ -332,25 +405,54 @@ pub(super) async fn create_rule(
                     }else if kind=="undercut"{
                         <label>"Undercut margin · %"<input type="number" name="percent" min="0" max="200" required="required" value="0"></label>
                     }
-                    <label>"Cooldown"<select name="cooldown">
-                        for (value,label) in [(60,"1 minute"),(300,"5 minutes"),(900,"15 minutes"),(1800,"30 minutes"),(3600,"1 hour"),(14400,"4 hours"),(43200,"12 hours"),(86400,"24 hours")]{
-                            <option value=(value) selected=(value==3600)>(label)</option>
+                    <label>"Wait between alerts"<select name="cooldown">
+                        for (value,label) in INTERVALS{
+                            <option value=(value) selected=(value==interval)>(label)</option>
                         }
                     </select></label>
-                    <p>(match kind{
-                        "stock"=>"Notify me when a listing appears after at least 10 minutes without stock.",
-                        "median"=>"Compare listings with the median for the same quality. Requires enough recent sales.",
+                    <p class="tc-alert-hint">
+                    if can_hq{<span class="tc-alert-any">"NQ and HQ · "</span><span class="tc-alert-hq">"HQ only · "</span>}
+                    (match kind{
+                        "stock"=>"A listing appears after 10 minutes or more without stock.",
+                        "median"=>"30-day median per quality.",
                         "list"=>"Follow target prices on every item in this list, including items added later.",
                         "update"=>"Notify me when the list or its items change.",
                         "undercut"=>"Watch tracked retainers. A margin of 0% reports any undercut.",
                         "sale"=>"Notify me when a removed listing matches a sale for a tracked retainer.",
-                        _=>"A matching listing can trigger this alert once per cooldown.",
+                        _=>"New or updated listings at this price or less.",
                     })</p>
+                    if kind=="median"{
+                        <output id="tc-alert-median" aria-label="Current prices in gil per unit" data-min-sales=(BELOW_MEDIAN_MIN_SAMPLES)>"Needs a reliable sales history for each quality."</output>
+                    }
                     if !guest{destinations(targets:targets,selected:None)}
-                    <button name="action" value="create" disabled=(guest)>(if guest{"Save in this browser"}else{"Create alert"})</button>
-                    <a href="/alerts?tab=rules">"Cancel"</a>
+                    <div class="tc-controls tc-alert-actions">
+                        <button name="action" value="create" disabled=(guest)>(if guest{"Save in this browser"}else{"Create alert"})</button>
+                        <a href="/alerts?tab=rules">"Cancel"</a>
+                        if !guest && chosen.is_some(){<a class="tc-alert-all" href="/alerts?tab=new">"All alert types"</a>}
+                    </div>
                 </form>
             }
         </section>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_keeps_the_alert_draft_and_discards_unrelated_query_fields() {
+        let q = Query::parse(&"/alerts?tab=new&kind=median&item=5057&market=Aether&hq=1&price=234&cooldown=900&status=created&edit=2&discord=1&find=foo".parse().unwrap());
+        let target = Query::parse(&login_path(&q).parse().unwrap());
+        assert_eq!(target.0.len(), 1);
+        let next = target.get("next");
+        assert!(next.starts_with("/alerts?"));
+        let restored = Query::parse(&next.parse().unwrap());
+        assert_eq!(restored.0.len(), 7);
+        for key in ["tab", "kind", "item", "market", "hq", "price", "cooldown"] {
+            assert_eq!(restored.get(key), q.get(key));
+        }
+        assert!(requires_account(&restored).is_some());
+        assert!(requires_account(&Query::default()).is_none());
+    }
 }

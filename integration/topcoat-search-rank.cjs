@@ -25,7 +25,7 @@ module.exports = async function searchRank(tab, visit, world, noScript = false) 
         assert.equal(await tab.$eval('#tc-search-match',n=>n.closest('th').dataset.listItem),item);
         assert.equal(await tab.$eval('#tc-search-match',n=>n.textContent),'Search result · Rank '+rank);
         assert.ok(await tab.$('.tc-reveal a[href="#tc-search-match"]'));
-        assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table"]',
+        assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table · Classic"]',
             a=>new URL(a.href).searchParams.get('item')),item);
         assert.ok(await tab.$$eval('#tc-results .tc-pager a, #tc-results .tc-rank, .tc-export-all',
             links=>links.length>0 && links.every(a=>!new URL(a.href).searchParams.has('item'))));

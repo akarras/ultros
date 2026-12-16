@@ -482,6 +482,7 @@ async function test() {
         await tab.setCookie({url:base.href,name:'HIDE_ADS',value:'true'});
         await tab.setViewport({width:1440,height:900});
         await require('./topcoat-live.cjs')(tab,visit,world);
+        await require('./topcoat-item.cjs')(tab,visit,true);
         for (const width of [1440,320]) {
             await tab.setViewport({width,height:840,isMobile:width<600,hasTouch:width<600});
             await visit('/item/'+world+'/5057?quality=nq#market-history');
@@ -767,6 +768,7 @@ async function test() {
         await require('./topcoat-comparison.cjs')(tab,visit,world,false);
         await verifyFlip(tab,visit,world);
         await filterBasket(tab,visit);
+        await require('./topcoat-item.cjs')(tab,visit,false);
         await tab.setJavaScriptEnabled(true);
         if (process.env.TEST_AUTH === '1') {
             if (process.env.TEST_PLUGIN === '1') await require('./topcoat-plugin.cjs').connect(browser, base);

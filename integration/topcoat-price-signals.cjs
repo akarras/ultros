@@ -27,13 +27,13 @@ module.exports = async function priceSignals(tab, visit, world) {
     assert.equal(await tab.$eval('#tc-filter-fold [name=tax]',n=>n.value),'0');
     const jobs = () => tab.$$eval('#tc-filter-fold [name=retainer-job]:checked',inputs=>inputs.map(n=>n.value));
     assert.deepEqual(await jobs(),['BTN','MIN']);
-    assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table"]',a=>new URL(a.href).searchParams.get('sort')),'avg-price');
+    assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table · Classic"]',a=>new URL(a.href).searchParams.get('sort')),'avg-price');
     await tab.$eval('#tc-filter-fold [name=retainer-job][value=FSH]',n=>n.click());
     await tab.$eval('#tc-filter-fold [name=retainer-job][value=BTN]',n=>n.click());
     await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),
         tab.$eval('#tc-filter-fold form',form=>form.requestSubmit())]);
     assert.deepEqual(await jobs(),['MIN','FSH']);
-    assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table"]',a=>new URL(a.href).searchParams.get('jobs')),'MIN,FSH');
+    assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table · Classic"]',a=>new URL(a.href).searchParams.get('jobs')),'MIN,FSH');
     await visit('/fc-crafting-analyzer/'+world+'?v=1&complete-prices=true&cost-basis=sale-min&shards-exclude=false&sort=velocity');
     assert.equal(await value('cost-basis'),'sale-min');
     assert.equal(await value('crystals'),'1');
@@ -42,7 +42,7 @@ module.exports = async function priceSignals(tab, visit, world) {
     // flag masks a different default. Exercise both native form states.
     const checkWarnings = async hide=>{
         assert.equal(await tab.$eval(field('suspicious'),n=>n.checked),hide);
-        const full = new URL(await tab.$eval('#tc-analysis a[aria-label="Advanced table"]',a=>a.href));
+        const full = new URL(await tab.$eval('#tc-analysis a[aria-label="Advanced table · Classic"]',a=>a.href));
         assert.equal(full.searchParams.get('hide-suspicious'),String(hide));
     };
     await visit('/recipe-analyzer/'+world+'?job=BSM');
@@ -56,6 +56,23 @@ module.exports = async function priceSignals(tab, visit, world) {
         await checkWarnings(hide);
     }
     if (process.env.TEST_PRICING !== '1') return;
+    // A multi-world estimate must open the board for the quoted offer.
+    for (const [tool,query] of [
+        ['leve-analyzer','buy=datacenter&method=market&metrics=cost,market-listing,market-world'],
+        ['venture-analyzer','sell-scope=region&metrics=price,market-listing,market-world&rank=market-world&dir=asc']
+    ]) {
+        await visit('/'+tool+'/'+world+'?'+query);
+        const links=await tab.$$eval(grid,items=>items.map(row=>[
+            row.querySelector('[data-field="market-world"]').textContent.trim(),
+            row.querySelector('th a').href,
+            row.querySelector('td:last-child a').href
+        ]));
+        assert.ok(links.some(([name])=>name!=='—' && name!==world),tool+' needs a listing on another world');
+        for (const [name,item,action] of links) {
+            assert.equal(new URL(item).pathname.split('/')[2], name==='—'?world:name);
+            assert.equal(item,action);
+        }
+    }
     const sales='/recipe-analyzer/'+world+'?job=BSM&revenue=sale-min&window=7&metrics=cost,price,tax,profit,profit_per_day,roi';
     await visit(sales);
     const batch=await rows();

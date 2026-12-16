@@ -63,6 +63,7 @@ use ultros_api_types::websocket::{FilterPredicate, ServerClient, SocketMessageTy
 use ultros_api_types::world_helper::AnySelector;
 use ultros_api_types::world_helper::{AnyResult, OwnedResult};
 use ultros_api_types::{ActiveListing, CurrentlyShownItem, Retainer};
+use ultros_calc::analysis::recent_sale_summary;
 use ultros_charts::charts::ChartMode;
 use ultros_charts::data::grouping::{GroupLevel, default_group_level};
 use xiv_gen::{ItemId, ItemSearchCategoryId, ItemUiCategoryId};
@@ -1387,20 +1388,6 @@ fn SalesDetails(
             }}
         </Transition>
     }.into_any()
-}
-
-/// Raw per-sale prices for the history summary, across both qualities. Retains
-/// the existing upper-middle median convention; average arithmetic stays i64
-/// until after division so large prices cannot overflow the displayed result.
-fn recent_sale_summary(prices: impl Iterator<Item = i32>) -> Option<(i32, i32)> {
-    let mut prices = prices.collect::<Vec<_>>();
-    if prices.is_empty() {
-        return None;
-    }
-    let count = prices.len();
-    let average = (prices.iter().map(|&price| i64::from(price)).sum::<i64>() / count as i64) as i32;
-    let (_, &mut median, _) = prices.select_nth_unstable(count / 2);
-    Some((average, median))
 }
 
 fn update_current_item(

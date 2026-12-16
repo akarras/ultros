@@ -165,12 +165,12 @@ pub fn SideNav() -> impl IntoView {
                 // rule, leaving Tools an honest list of nine analyzers.
                 <button
                     class="side-nav-item side-nav-item-hero"
-                    aria-label=t_string!(i18n, search).to_string()
+                    aria-keyshortcuts="Control+k Meta+k"
                     on:click=move |_| search_overlay.toggle()
                 >
                     <Icon aria_hidden=true icon=i::AiSearchOutlined />
                     <span class="side-nav-label">{t!(i18n, search)}</span>
-                    <span class="side-nav-kbd">
+                    <span class="side-nav-kbd" aria-hidden="true">
                         {move || {
                             if apple_hotkeys.get() {
                                 "⌘K".to_string()

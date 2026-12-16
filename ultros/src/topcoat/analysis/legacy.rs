@@ -591,6 +591,10 @@ pub(super) fn starting_views(tool: &str) -> &'static [StartingView] {
                                 return None;
                             }
                             let mut description = filter_summary(tool, &filters.query);
+                            for (_, limit) in applied_limits(tool, &filters.query) {
+                                description.push_str(" · ");
+                                description.push_str(&limit);
+                            }
                             for (name, _) in filters.chips(&specs) {
                                 description.push_str(" · ");
                                 description.push_str(&name);

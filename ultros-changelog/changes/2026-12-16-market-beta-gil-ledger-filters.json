@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep your ledger search when switching characters",
+  "blurb": "In Gil history, your transaction search and category now stay selected when you change characters or include transfers.",
+  "link": "/profile/gil",
+  "labs": true
+}

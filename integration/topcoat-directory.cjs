@@ -2,6 +2,7 @@
 // Destructive list actions must be tied to the account, document and review.
 const assert=require('node:assert/strict');
 const {join}=require('node:path');
+const activate=require('./topcoat-activate.cjs');
 
 module.exports=async function directory(browser,base,world,artifacts){
     assert.ok(['127.0.0.1','localhost','[::1]'].includes(base.hostname));
@@ -20,10 +21,8 @@ module.exports=async function directory(browser,base,world,artifacts){
         const text=await r.text();
         return text?JSON.parse(text):null;
     },path,method,body);
-    const center=async selector=>tab.$eval(selector,n=>n.scrollIntoView({block:'center',behavior:'instant'}));
     const follow=async selector=>{
-        await center(selector);
-        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
+        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),activate(tab,selector)]);
         if(response)assert.equal(response.status(),200);
     };
     const shot=async name=>{
@@ -50,7 +49,35 @@ module.exports=async function directory(browser,base,world,artifacts){
             ids.add(id);
             return id;
         };
-        const id=await create(seed), second=await create('Acquired with tomestones');
+        const second=await create('Acquired with tomestones');
+        await visit('/list?find=tomestones');
+        await tab.waitForSelector('#tc-create-list input',{visible:true});
+        await tab.type('#tc-create-list input',seed);
+        await follow('#tc-create-list button');
+        assert.equal(new URL(tab.url()).searchParams.has('find'),false,'Clear the stale directory filter after creating a list');
+        const id=(await api('list')).find(x=>x.list.name===seed).list.id;
+        ids.add(id);
+        assert.equal(await tab.$$eval('.tc-directory-rows li',rows=>rows.length),2);
+        // A copied code can be redeemed without the Classic editor or JS.
+        // Opening the control and typing a code must not spend a use.
+        const invite=await api('list/'+second+'/invite/create','POST',{permission:'Read',max_uses:1});
+        const guest=await browser.createBrowserContext();
+        try{
+            const member=await guest.newPage();
+            await member.setViewport({width:320,height:760,isMobile:true,hasTouch:true});
+            await member.setCookie({name:'TOPCOAT',value:'1',url:base.href},{name:'HIDE_ADS',value:'true',url:base.href});
+            await member.setJavaScriptEnabled(false);
+            await member.goto(new URL('/test/login?user_id='+(user+1)+'&username=Invitee&redirect=/list',base).href,
+                {waitUntil:'domcontentloaded'});
+            await member.click('#tc-list-join summary');
+            await member.type('#tc-list-join input[name=token]',invite.id);
+            assert.equal((await api('list/'+second+'/invites'))[0].uses,0);
+            assert.ok(await member.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+            await Promise.all([member.waitForNavigation({waitUntil:'domcontentloaded'}),member.click('#tc-list-join button')]);
+            assert.equal(new URL(member.url()).pathname,'/list/'+second);
+            assert.equal(await member.$eval('#tc-list-watch',node=>node.dataset.access),'Viewer');
+            assert.equal(await member.$('#tc-add-search'),null);
+        }finally{await guest.close();}
         const row='li[data-account-list="'+id+'"]';
         const add=item=>api('list/'+id+'/add/item','POST',{id:0,item_id:item,list_id:id,quantity:8,hq:null,acquired:0});
         await tab.setViewport({width:320,height:760,isMobile:true,hasTouch:true});
@@ -60,13 +87,20 @@ module.exports=async function directory(browser,base,world,artifacts){
         assert.equal(await tab.$(row+' b'),null);
         assert.equal(await tab.$eval(row+' div a',a=>a.textContent),seed);
         assert.ok(await tab.$eval(row,n=>n.getBoundingClientRect().bottom<innerHeight-60),'Existing list should be above the mobile navigation');
+        assert.ok(await tab.$eval(row+' .tc-directory-main',main=>{
+            const box=main.getBoundingClientRect();
+            return document.elementFromPoint(box.right-4,box.bottom-5)===main.querySelector('a');
+        }),'The whole list name and market open the list, separate from management actions');
         await shot('mobile');
         await tab.click('#tc-account-create');
         assert.equal(await tab.evaluate(()=>document.activeElement.form?.id),'tc-create-list');
         await follow(row+' a[href*="mode=build"]');
         await tab.waitForSelector('.tc-list-settings[open] input[name=name]',{visible:true});
         assert.equal(await tab.$eval('.tc-list-settings input[name=name]',n=>n.value),seed);
+        await tab.waitForSelector('.tc-list-live');
         await visit('/list');
+        await tab.waitForSelector(row+' .tc-active-list',{visible:true});
+        assert.equal(await tab.$$eval('.tc-directory-rows .tc-active-list',marks=>marks.length),1);
         await follow(row+' .tc-review-link');
         assert.equal(await tab.$eval('#tc-manage-list [name=list]',n=>Number(n.value)),id);
         await shot('review');
@@ -110,7 +144,9 @@ module.exports=async function directory(browser,base,world,artifacts){
         assert.deepEqual((await api('list')).map(x=>x.list.id),[second]);
         await tab.setJavaScriptEnabled(false);
         await visit(review(second));
-        await submit('deleted');
+        await tab.type(confirm,'DELETE');
+        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.keyboard.press('Enter')]);
+        assert.equal(new URL(tab.url()).searchParams.get('status'),'deleted');
         ids.delete(second);
         await tab.setJavaScriptEnabled(true);
         assert.equal((await api('list')).length,0);

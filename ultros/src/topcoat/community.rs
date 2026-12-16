@@ -13,7 +13,7 @@ mod sharing;
 pub(super) use detail::group;
 pub(super) use sharing::share;
 
-const ACTION: &str = "/market-beta/access";
+pub(super) const ACTION: &str = "/market-beta/access";
 
 fn source(group: &UserGroup) -> &'static str {
     if group.frozen_reason.is_some() {

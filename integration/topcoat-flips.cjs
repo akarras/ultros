@@ -97,8 +97,45 @@ async function exerciseStrategy(tab, visit, world) {
         assert.equal(response.status,200);
         const count=await tab.$eval('#tc-results h2',h=>parseInt(h.textContent.replaceAll(',','')));
         assert.equal((await response.text()).trim().split('\r\n').length,count+1);
+        assert.ok(await tab.$$eval('#tc-trades tbody tr',list=>list.every(row=>{
+            const item=new URL(row.querySelector('th a').href);
+            const trade=new URL(row.querySelector('td:last-child a').href);
+            return item.searchParams.get('quality')===trade.searchParams.get('quality')
+                && item.pathname===trade.pathname;
+        })),'Opening an item should keep the quality of the trade');
+        const viewport=tab.viewport();
+        try {
+            await tab.setViewport({...viewport,width:320});
+            await tab.waitForSelector('#tc-trades .tc-inspect-open');
+            const dense = '#tc-dense';
+            await tab.waitForSelector(dense+'[data-ready]');
+            // The wide table scrolls in its own viewport. Hidden button
+            // labels must not make the full document wider than the phone.
+            const fits = () => tab.evaluate(() =>
+                document.documentElement.scrollWidth<=document.documentElement.clientWidth+1);
+            assert.ok(await fits(),'Phone action buttons must fit the viewport');
+            await tab.click(dense);
+            try {
+                assert.ok(await fits(),'Actions must also fit after toggling Dense');
+            } finally {
+                await tab.click(dense);
+            }
+        } finally {
+            await tab.setViewport(viewport);
+        }
     }
+    const reset=new URL(await tab.$eval('#tc-filter-fold form > a',a=>a.href));
+    assert.equal(reset.searchParams.get('scan'),'all','Reset must keep the chosen scan');
     await go(nav+':first-child');
     assert.equal(await tab.$('#tc-model [name=next]'),null);
+    const quick=new URL(tab.url()).searchParams;
+    for(const [key,value] of Object.entries({sales:'2',vel:'0.25',sold:'Week',page:'1'})){
+        assert.equal(quick.get(key),value,key);
+    }
+    for(const key of ['source','tax','next','scan','revenue','last-sold'])assert.ok(!quick.has(key),key);
+    await go('#tc-analysis [data-limit=vel]');
+    assert.equal(new URL(tab.url()).searchParams.has('vel'),false);
+    assert.equal(new URL(tab.url()).searchParams.get('sales'),'2');
+    assert.equal(await tab.$eval('#tc-limits [name=sold]',n=>n.value),'Week');
 }
 module.exports={compareTrades,exerciseStrategy};

@@ -1,4 +1,33 @@
 use super::*;
+use ::topcoat::{
+    context::Cx,
+    view::{View, component, view},
+};
+
+/// The overview and the explorer support the same regions, data centers and worlds.
+#[component]
+pub(super) async fn market_select(
+    cx: &Cx,
+    site: &Site<'_>,
+    market: &str,
+) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <label class="tc-market-select"><span>"Market"</span><select name="world" required="required">
+            if market.is_empty() {<option value="">"Select a market"</option>}
+            for region in &site.state.world_helper.world_data().regions {
+                <optgroup label=(&region.name)>
+                    <option value=(&region.name) selected=(region.name==market)>(&region.name)" · Region"</option>
+                    for dc in &region.datacenters {
+                        <option value=(&dc.name) selected=(dc.name==market)>(&dc.name)" · DC"</option>
+                        for w in &dc.worlds {
+                            <option value=(&w.name) selected=(w.name==market)>(&w.name)</option>
+                        }
+                    }
+                </optgroup>
+            }
+        </select></label>
+    })
+}
 
 pub(super) async fn guide(site: &Site<'_>, slug: Option<&str>) -> Option<Page> {
     if let Some(slug) = slug {
@@ -47,39 +76,73 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
     }
     let results = site.state.search_service.search(term);
     let count = results.len();
+    // Search ranks several kinds of result and allows fuzzy matches. Only
+    // offer the explorer's literal name filter when it can return an item.
+    let needle = term.to_lowercase();
+    let matches_name = results
+        .iter()
+        .any(|hit| hit.result_type == "item" && hit.title.to_lowercase().contains(&needle));
+    let compare = q.url(&[("search", ""), ("page", ""), ("q", term)]);
+    let browse = q.url(&[("search", ""), ("page", "1")]);
     let page = q.page(count, 40);
     let prev = q.url(&[("page", &(page - 1).to_string())]);
     let next = q.url(&[("page", &(page + 1).to_string())]);
     let content = markup! {
-        <section>
+        <section id="tc-search-results">
             <div class="tc-title">
-                <div><small>"ITEM EXPLORER"</small><h1>(term)</h1></div>
-                <span>(gil(count as u64))" results"</span>
+                <div><small>"Search · " if count>1 {"Top "}(count)(if count==1{" match"}else{" matches"})</small><h1>(term)</h1></div>
+                <nav class="tc-links" aria-label="Item explorer">
+                    if matches_name {<a class="tc-view-button" href=(compare)>"Compare item prices →"</a>}
+                    <a href=(browse)>"Browse all items"</a>
+                </nav>
             </div>
-            <a href="/items">"Browse all items"</a>
             if count==0 {<p class="tc-note">"No matches. Try a shorter name or browse a category."</p>}
             else {
-                <div class="tc-scroll"><table><thead><tr><th>"Name"</th><th>"Category"</th><th>"Type"</th></tr></thead>
-                <tbody>
+                <ol aria-label=(format!("Top {count} search results"))>
                     for hit in results.into_iter().skip((page-1)*40).take(40) {
-                        <tr><th><a href=(&hit.url)>
-                            if let Some(id)=hit.url.strip_prefix("/item/").and_then(|s|s.parse::<i32>().ok()) { <img loading="lazy" alt="" src=(icon(id))> }
-                            (hit.title)</a></th><td>(hit.category.unwrap_or_default())</td><td>(hit.result_type)</td></tr>
+                        <li><a href=(&hit.url)>
+                            <span>
+                                if let Some(id)=hit.icon_id.filter(|id|*id>0) {
+                                    <img loading="lazy" alt="" width="28" height="28" src=(icon(id))>
+                                }
+                                (destination(&hit.result_type))
+                            </span>
+                            <small>(hit.category.unwrap_or_default())</small>
+                            (hit.title)
+                        </a></li>
                     }
-                </tbody></table></div>
-                <nav class="tc-pager" aria-label="Results">
-                    if page>1 {<a href=(prev)>"← Previous"</a>}
-                    <span>"Page "(page)" of "(count.div_ceil(40))</span>
-                    if page*40<count {<a href=(next)>"Next →"</a>}
-                </nav>
+                </ol>
+                if count>40 {
+                    <nav class="tc-pager" aria-label="Results">
+                        if page>1 {<a href=(prev)>"← Previous"</a>}
+                        <span>"Page "(page)" of "(count.div_ceil(40))</span>
+                        if page*40<count {<a href=(next)>"Next →"</a>}
+                    </nav>
+                }
             }
         </section>
     };
-    Some(site.page(
+    let mut page = site.page(
         format!("{term} · Search"),
         "Search FFXIV items, recipes, vendors and market tools.".into(),
         content,
-    ))
+    );
+    page.styles = &["explorer"];
+    Some(page)
+}
+
+fn destination(kind: &str) -> &str {
+    match kind {
+        "item" => "Market",
+        "recipe" => "Recipe",
+        "category" => "Category",
+        "job equipment" => "Job gear",
+        "currency" => "Currency",
+        "venture" => "Venture",
+        "npc" => "NPC",
+        "scrip source" => "Scrips",
+        _ => kind,
+    }
 }
 
 /// Titles for history are fetched from small, public groups of adjacent item

@@ -67,6 +67,8 @@ pub struct RecipeQuote {
     pub cost_alt: [Option<i32>; 4],
     pub rev_alt: [Option<i32>; 4],
     pub fell_back: bool,
+    /// A listing with no matching sales comparison for this market and quality.
+    pub unverified: bool,
     pub suspicious: bool,
     pub revenue_world_id: i32,
     pub hop_saving: Option<i32>,
@@ -142,6 +144,7 @@ pub fn quotes(input: Inputs<'_>) -> Vec<RecipeQuote> {
             cost_alt: row.cost_alt,
             rev_alt: row.rev_alt,
             fell_back: row.fell_back(),
+            unverified: row.listing_assessment == ListingAssessment::Unverified,
             suspicious: row.listing_assessment == ListingAssessment::Suspicious,
             revenue_world_id: row.revenue_world_id,
             hop_saving: match row.hop {

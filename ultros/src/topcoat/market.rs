@@ -1,5 +1,6 @@
 use super::*;
 mod history;
+mod overview;
 mod plot;
 pub(crate) mod stream;
 use stream::Refresh;
@@ -190,6 +191,38 @@ pub(super) fn excluded_worlds(q: &Query) -> std::collections::BTreeSet<i32> {
         .collect()
 }
 
+// The picker can override the market in the path. Classic reads the path,
+// so both the toolbar and the streamed book must use the resolved scope.
+fn selected_market<'a>(
+    worlds: &'a ultros_api_types::world_helper::WorldHelper,
+    q: &Query,
+    scope: &str,
+) -> Option<ultros_api_types::world_helper::AnyResult<'a>> {
+    let market = match q.get("market") {
+        "" => scope,
+        other => other,
+    };
+    let selected = worlds.lookup_world_by_name(market)?;
+    if q.get("view") == "worlds" && q.get("market").is_empty() && selected.as_world().is_some() {
+        Some(ultros_api_types::world_helper::AnyResult::Region(
+            worlds.get_region(selected),
+        ))
+    } else {
+        Some(selected)
+    }
+}
+
+pub(super) fn classic_href(site: &Site<'_>, scope: &str, id: &str) -> Option<String> {
+    let q = &site.query;
+    let selected = selected_market(&site.state.world_helper, q, scope)?;
+    Some(format!(
+        "/item/{}/{}{}",
+        selected.get_name(),
+        id.parse::<i32>().ok()?,
+        q.url(&[("full", "1"), ("market", "")])
+    ))
+}
+
 pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page> {
     let q = &site.query;
     if !q.supports_with(
@@ -246,14 +279,21 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         return None;
     }
     let worlds = &site.state.world_helper;
-    let market = if q.get("market").is_empty() {
-        scope
-    } else {
-        q.get("market")
-    };
-    let selected = worlds.lookup_world_by_name(market)?;
+    let selected = selected_market(worlds, q, scope)?;
     let name = selected.get_name();
     let mut normalized = q.clone();
+    if view == "worlds" {
+        normalized.0.insert("market".into(), name.to_owned());
+    }
+    let origin = if view == "worlds" {
+        worlds.lookup_world_by_name(scope).unwrap_or(selected)
+    } else {
+        selected
+    };
+    let destination = origin.as_world();
+    let origin = origin.get_name();
+    let origin_path = format!("/item/{origin}/{id}");
+    let origin_path = origin_path.as_str();
     // Match classic deep links. Exclusions apply to live offers, including
     // floor prices, tiers and stack plans. Historical sales stay market-wide.
     let exclusions = excluded_worlds(q);
@@ -264,10 +304,13 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         .filter(|w| exclusions.contains(&w.id))
         .count();
     let restore = normalized.url(&[("exclude-worlds", ""), ("page", "")]);
+    let restore = restore.as_str();
     let source = worlds
         .lookup_world_by_name(q.get("compare-buy-from"))
         .and_then(|w| w.as_world());
-    if let (Some(buy), Some(sell)) = (source, selected.as_world())
+    // The region comparison can return to the exact Flip Finder check.
+    // Never run a cross-world verification against a whole region.
+    if let (Some(buy), Some(sell)) = (source, destination)
         && buy.id != sell.id
     {
         normalized
@@ -340,15 +383,26 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         .iter()
         .map(|s| s.sold_date.and_utc().timestamp())
         .max();
-    let price = |hq| {
-        data.listings
-            .iter()
-            .filter(|(l, _)| l.hq == hq)
-            .map(|(l, _)| l.price_per_unit)
-            .min()
-    };
-    let floors = [(false, price(false)), (true, price(true))];
+    let (freshness, updated) = overview::freshness(&data, options.len());
+    let offers =
+        overview::Offers::from_listings(data.listings.iter().map(|(l, _)| l), quality_filter);
+    // The catalog describes what can be produced today. A legacy HQ offer
+    // or sale in the book must still have a matching summary and filter.
+    let hq_available = entry.can_be_hq
+        || quality_filter == Some(true)
+        || offers.floors[1].is_some()
+        || data.sales.iter().any(|sale| sale.hq);
     let vendor = vendor_price_map().get(&id).copied();
+    // Match Classic's Real Price, including its vendor anchor. Estimate each
+    // quality separately before narrowing the visible sales and listings.
+    let estimates = ultros_calc::analysis::real_price(
+        &data
+            .sales
+            .iter()
+            .map(|sale| (sale.price_per_item, sale.quantity, sale.hq))
+            .collect::<Vec<_>>(),
+        Some(entry.price_mid as i32).filter(|price| *price > 0),
+    );
     data.listings
         .retain(|(l, _)| quality_filter.is_none_or(|hq| l.hq == hq));
     data.sales
@@ -363,13 +417,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let book = book.as_slice();
     let units = book.last().map_or(0, |tier| tier.cumulative);
 
-    let mut prices: Vec<_> = data.sales.iter().map(|s| s.price_per_item).collect();
-    prices.sort_unstable();
-    let median = match prices.len() {
-        0 => None,
-        n if n % 2 == 0 => Some(prices[n / 2 - 1].midpoint(prices[n / 2])),
-        n => Some(prices[n / 2]),
-    };
+    let median =
+        ultros_calc::analysis::recent_sale_summary(data.sales.iter().map(|s| s.price_per_item))
+            .map(|(_, median)| median);
     let sales = data.sales.len();
     use ultros_calc::analysis::{SalesCadence, get_sales_cadence};
     let rate = ultros_api_types::freshness::sales_per_day(&data.sales).unwrap_or_default();
@@ -421,6 +471,12 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         Vec::new()
     };
     let most_units = stock.iter().map(|(_, s)| s.units).max().unwrap_or(1);
+    // A quality filter removes offers from the book. A dash in the other
+    // column would incorrectly imply that world has none for sale.
+    let stock_columns = [
+        (quality_filter != Some(true)).then_some(("NQ from", 0_usize)),
+        (hq_available && quality_filter != Some(false)).then_some(("HQ from", 1_usize)),
+    ];
     let listing_count = data.listings.len();
     let count = match view {
         "sales" => sales,
@@ -442,22 +498,85 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     );
     let full = full.as_str();
     let category = item_category_name(entry).unwrap_or("Item");
-    let update = data.last_updated.iter().map(|v| v.updated_at).max();
-    let updated = update
-        .map(|at| format!("Latest check {} UTC", at.format("%b %d, %H:%M")))
-        .unwrap_or_else(|| "No update recorded".into());
-    let controls = [("", "All qualities"), ("nq", "NQ"), ("hq", "HQ")];
+    let counts = overview::Counts {
+        listings: listing_count,
+        sales,
+        tiers: book.len(),
+    };
+    let sections = overview::Sections {
+        id,
+        market: name,
+        origin,
+        region: &region.name,
+        view: if detailed { "charts" } else { view },
+        counts,
+    };
+    let snapshot = overview::Snapshot {
+        offers,
+        estimates,
+        hq_available,
+        filter: quality_filter,
+        median,
+        counts,
+        units,
+        vendor,
+        market: name,
+    };
+    // Keep a short route out to the local data center and region, plus
+    // a way home. The native market picker still exposes every world.
+    let home = site
+        .home
+        .and_then(|home| worlds.lookup_world_by_name(home))
+        .and_then(|w| w.as_world());
+    let dc = if let Some(world) = home.filter(|_| selected.as_region().is_some()) {
+        region
+            .datacenters
+            .iter()
+            .find(|dc| dc.id == world.datacenter_id)
+    } else if selected.as_world().is_some() {
+        worlds.get_datacenters(&selected).first().copied()
+    } else {
+        None
+    };
+    let scopes = [
+        home.map(|world| (world.name.as_str(), "Home world")),
+        dc.map(|dc| (dc.name.as_str(), "Data center")),
+        Some((region.name.as_str(), "Region")),
+    ];
+    use overview::{item_prices, item_sections};
+    let controls = [("", "All"), ("nq", "NQ"), ("hq", "HQ")];
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
     };
     use sources::item_stats;
+    // The first chunk can reserve the right layout while the analytics
+    // query runs. The default recent chart doesn't need a loading slot.
+    let chart_layout = if detailed {
+        "study"
+    } else if !q.get("against").is_empty() {
+        "compare"
+    } else if days.is_some() && sales < 2 {
+        // Expect the shorter no-data message. The history query still
+        // runs and can replace it with a plot from older sales.
+        "sparse"
+    } else if days.is_some() {
+        "window"
+    } else {
+        "recent"
+    };
+    let verification = selected
+        .as_world()
+        .and_then(|_| trade::prepare(site, &data, q, name, id, quality_filter, vendor));
+    let has_trade = verification.is_some();
     let cx = &Cx::new();
     let content = view! {
-        <section id="overview" data-item=(id) data-name=(&entry.name) data-scope=(name)>
+        <section id="overview" data-item=(id) data-name=(&entry.name) data-scope=(name)
+            data-chart=(chart_layout) data-tiers=(book.len().min(6)) data-trade=(has_trade.to_string())>
             if !partial {
             <div class="tc-title">
-                <div class="tc-identity"><img src=(format!("/static/itemicon/{id}?size=Large")) width="56" height="56" alt="">
+                <div class="tc-identity" data-long-name=((entry.name.chars().count()>16).to_string())>
+                    <img src=(format!("/static/itemicon/{id}?size=Large")) width="56" height="56" alt="">
                     <div><small>(category)" · IL "(entry.level_item)" · #"(id)</small>
                     <div class="tc-item-heading">
                         <h1>(&entry.name)</h1>
@@ -466,16 +585,16 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         <button class="tc-detail-toggle" type="button" popovertarget="tc-item-details">"Details"</button>
                     </div></div>
                 </div>
-                <div class="tc-actions"><a href=(format!("{full}#item-add-to-list")) class="tc-button tc-add-link" data-list-quality=(list_quality(id,quality_filter))>"Add to list"</a><a href=(format!("/alerts?tab=new&item={id}&market={name}{}",if quality_filter==Some(true){"&hq=1"}else{""}))>"Price alerts"</a>
+                <div class="tc-actions"><a href=(format!("{full}#item-add-to-list")) class="tc-button tc-add-link" data-list-quality=(list_quality(id,quality_filter))>"Add to list"</a><a href=(format!("/alerts?tab=new&item={id}&market={name}{}",if quality_filter==Some(true){"&hq=1"}else{""}))>"Price alert"</a>
                     <button type="button" data-stock-open=(id) hidden="hidden">"On hand"</button></div>
             </div>
             item_stats(entry:entry)
             <div class="tc-title tc-market-bar">
-                <form method="get" class="tc-controls" action=(path)>
-                    <label>"Market"<select name="market">
-                        <option value=(name)>(name)</option>
+                <form method="get" class="tc-controls" action=(origin_path)>
+                    <label><span class="tc-sr">"Market"</span><select name="market" title="Choose a world, data center or region">
+                        <option value=(name)>(name.replace('-', " "))</option>
                         for region in &worlds.world_data().regions {
-                            <optgroup label=(&region.name)><option value=(&region.name)>(&region.name)" · All worlds"</option>
+                            <optgroup label=(&region.name)><option value=(&region.name)>(region.name.replace('-', " "))" · All worlds"</option>
                             for dc in &region.datacenters {
                                 <option value=(&dc.name)>(&dc.name)" · DC"</option>
                                 for w in &dc.worlds { <option value=(&w.name)>(&w.name)</option> }
@@ -497,16 +616,24 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     if !exclusions.is_empty() {<input type="hidden" name="exclude-worlds" value=(q.get("exclude-worlds"))>}
                     if !q.get("compare-buy-from").is_empty() {<input type="hidden" name="compare-buy-from" value=(q.get("compare-buy-from"))>}
                     if let Some(target)=need {<input type="hidden" name="need" value=(target)>}
-                    <button>"Update"</button>
+                    if !order.is_empty() {<input type="hidden" name="order" value=(order)>}
+                    <button aria-label="Go to selected market">"Go"</button>
                 </form>
-                <nav class="tc-tabs" aria-label="Filter by quality">
+                <nav class="tc-tabs tc-quality" aria-label="Filter by quality">
                     for (key,label) in controls {
-                        if key!="hq" || entry.can_be_hq {
-                            <a href=(q.url(&[("quality",key),("page",""),("hq","")])) aria-current=((key==q.get("quality")).to_string())>(label)</a>
-                        }
+                        <a data-filter-quality=(key) href=(q.url(&[("quality",key),("page",""),("hq","")])) aria-current=((key==q.get("quality")).to_string())>(label)</a>
                     }
                 </nav>
-                <span class="tc-dim" id="tc-updated">(cadence)" · "(updated)</span>
+                <nav class="tc-scopes" aria-label="Nearby markets">
+                    for (place,kind) in scopes.into_iter().flatten().filter(|(place,_)|*place!=name) {
+                        <a href=(q.url(&[("market",place),("page",""),("pick","")]))
+                            title=(format!("{kind} · {place}"))
+                            aria-label=(format!("Switch to {kind} {}",place.replace('-', " ")))>(if kind=="Home world"{"Home".to_owned()}else{place.replace('-', " ")})</a>
+                    }
+                </nav>
+                if options.len()<=1 && hidden==0 {
+                    <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "(&updated)</span>
+                }
                 if !watch.is_empty() {
                     <div class="tc-live" id="tc-watch" hidden="hidden" data-filter=(&watch) data-recent=(days.is_none().to_string())>
                         <span id="tc-live-status" role="status"></span>
@@ -516,8 +643,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             </div>
             if options.len()>1 || hidden>0 {
                 <div class="tc-omit">
+                    <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "(&updated)</span>
                     <details>
-                        <summary>(if hidden==0 {"Filter listing worlds".into()}else{format!("Hiding {hidden} of {} listing worlds",options.len())})</summary>
+                        <summary>(if hidden==0 {"Filter worlds".into()}else{format!("Hiding {hidden} of {} listing worlds",options.len())})</summary>
                         <form method="get" action="#overview">
                             for (key,value) in &q.0 {
                                 if !matches!(key.as_str(),"exclude-worlds"|"page"|"pick"|"full") && !value.is_empty() {
@@ -535,50 +663,19 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                             <button type="submit" class="tc-view-button">"Apply exclusions"</button>
                         </form>
                     </details>
-                    if hidden>0 {<a href=(&restore)>"Show all worlds"</a>}
+                    if hidden>0 {<a href=(restore)>"Show all worlds"</a>}
                 </div>
             }
+            <a class="tc-skip-source" href="#listings">"Skip to listings"</a>
+            } else {
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "(&updated)</span>
+            }
+            item_prices(snapshot:&snapshot,site:site,q:q)
             if detailed {
-            <nav data-item-section-nav="true" aria-label="Item shortcuts" class="tc-tabs tc-jumps">
-                for (key,label) in [("overview","Overview"),("listings","Listings"),("history","Sales"),("market-history","Charts"),("sources","Sources"),("related","Related"),("item-verdicts","Verdicts"),("bulk-basket","Bulk basket")]{
-                    <a href=(match key {
-                        "history"=>format!("{}#history", q.url(&[("view","sales"),("page","")])),
-                        "sources"|"related"=>format!("{}#{key}", q.url(&[("view","sources"),("page","")])),
-                        "listings"=>format!("{}#listings", q.url(&[("view","listings"),("page","")])),
-                        "item-verdicts"=>format!("{}#{key}", q.url(&[("view","verdicts"),("page","")])),
-                        "bulk-basket"=>format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])),
-                        _=>format!("#{key}"),
-                    })>(label)</a>
-                }
-            </nav>
-            } else {
-                <a class="tc-skip-source" href="#listings">"Skip to item sections"</a>
+                item_sections(sections:&sections,q:q)
             }
-            } else {
-                <span class="tc-dim" id="tc-updated">(cadence)" · "(updated)</span>
-            }
-            <dl class="tc-stats">
-                for (high, floor) in floors {
-                    if !high || entry.can_be_hq {
-                        <div><dt>(if high{"Lowest HQ"}else{"Lowest NQ"})</dt>
-                            <dd class=(if floor.is_some(){"tc-gil"}else{""})>
-                                if let Some(g)=floor.filter(|p| *p>0) {
-                                    <a class="tc-mark-price" data-ultros-result="price" href=(history::compare_listing(q,high,g))
-                                        title="Compare this listing price with sale history"
-                                        aria-label=(format!("Compare {} gil with {} sale history",gil(g),if high{"HQ"}else{"NQ"}))>(gil(g))</a>
-                                } else {"—"}
-                            </dd>
-                        </div>
-                    }
-                }
-                <div><dt>"Median sale"</dt><dd class=(if median.is_some(){"tc-gil"}else{""})>(amount(median))</dd></div>
-                <div><dt>"Units listed"</dt><dd data-ultros-result=(if listing_count==0{"empty"}else{""})>(gil(units))</dd></div>
-                <div><dt>"NPC price"</dt><dd class=(if vendor.is_some(){"tc-gil"}else{""})>(amount(vendor))</dd></div>
-            </dl>
-
         </section>
     }.single().await.ok()?.render(cx);
-    let verification = trade::prepare(site, &data, q, name, id, quality_filter, vendor);
     let extra = match view {
         "verdicts" => Some(verdicts::render(site, entry, name, &data, quality_filter, full).await?),
         "basket" => Some(basket::render(site, path, name, id, need, &data.listings).await?),
@@ -597,6 +694,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     _ => i64::from(l.price_per_unit),
                 },
                 l.price_per_unit,
+                l.quantity,
+                l.world_id,
+                l.hq,
                 l.id,
             )
         };
@@ -621,28 +721,30 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             .any(|s| large_price(s.price_per_item, s.quantity)),
         _ => false,
     };
-    let mut secondary = markup! {
+    let mut secondary = view! {
         <section id="listings">
-            <nav id="history" data-item-section-nav=(!detailed) class="tc-tabs tc-section-tabs" aria-label="Item sections">
-                for (key,label) in [("listings",format!("Listings · {listing_count}")),("sales",format!("Recent sales · {sales}")),("depth",format!("Depth · {}",book.len())),("worlds","Compare worlds".to_owned()),("basket","Bulk basket".to_owned()),("sources","Sources & uses".to_owned()),("verdicts","Verdicts".to_owned())]{
-                    <a href=(format!("{}#listings",q.url(&[("view",key),("page",""),("market",if key=="worlds"{&region.name}else{q.get("market")})]))) aria-current=((key==view).to_string())>(label)</a>
-                }
-                if !detailed {
-                    <a href=(history::expand(q))>"Charts"</a>
-                    <a href=(format!("{}#related", q.url(&[("view","sources"),("page","")])))>"Related"</a>
-                }
-            </nav>
+            if !detailed {
+                <div class="tc-book-heading">
+                    <a href="#overview" title="Back to item overview">(&entry.name)</a>
+                    <span>(name.replace('-', " "))" · "(match quality_filter {Some(hq)=>quality(hq),None=>"All qualities"})</span>
+                </div>
+                item_sections(sections:&sections,q:q)
+            } else {
+                <div class="tc-title"><h2>"Listings · "(name)</h2><a href="#market-history">"Back to chart ↑"</a></div>
+            }
             if view=="worlds" {
-                <form method="get" action=(format!("{path}#listings")) class="tc-controls tc-stack-search">
+                <form method="get" action=(format!("{origin_path}#listings")) class="tc-controls tc-stack-search">
+                    if origin!=name {<a class="tc-return-market" href=(sections.back(q))>"← Back to "(origin)</a>}
                     <input type="hidden" name="view" value="worlds">
-                    <input type="hidden" name="quality" value=(q.get("quality"))>
-                    <input type="hidden" name="period" value=(period)>
-                    for key in ["against","exclude-worlds"] {
-                        if !q.get(key).is_empty() {<input type="hidden" name=(key) value=(q.get(key))>}
+                    <input type="hidden" name="market" value=(name)>
+                    for (key,value) in &q.0 {
+                        if !matches!(key.as_str(),"market"|"view"|"need"|"page"|"full"|"pick") && !value.is_empty(){
+                            <input type="hidden" name=(key) value=(value)>
+                        }
                     }
-                    <label>"Minimum units in one stack"<input type="number" name="need" min="1" max="9999" required="required" value=(need.map(|n|n.to_string()).unwrap_or_default()) placeholder="Units"></label>
+                    <label>"Minimum units"<input type="number" name="need" min="1" max="9999" required="required" value=(need.map(|n|n.to_string()).unwrap_or_default()) placeholder="Units"></label>
                     <button>"Find cheapest stack"</button>
-                    if need.is_some(){<a href=(format!("{}#listings",q.url(&[("need",""),("page","")])))>"Clear target"</a>}
+                    if need.is_some(){<a class="tc-clear-target" href=(format!("{}#listings",q.url(&[("need",""),("page","")])))>"Clear target"</a>}
                 </form>
             }
             if view=="basket" {
@@ -652,16 +754,29 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             } else if view=="verdicts" {
                 <a href="#item-verdicts" class="tc-skip-source">"Skip to price verdicts"</a>
             } else if count==0 {
-                <p class="tc-note">"No matching records for "(name)". Try another market or quality."</p>
+                <div class="tc-no-offers">
+                    <p>"No matching records for "(name)" · "(if view=="sales"{"no recent sales"}else{"no available listings"})
+                        if let Some(high)=quality_filter {" in "(quality(high))}"."</p>
+                    <nav class="tc-links" aria-label="Try another market or source">
+                        if quality_filter.is_some() {<a href=(q.url(&[("quality",""),("hq",""),("page","")]))>"All qualities"</a>}
+                        if hidden>0 && view!="sales" {<a href=(restore)>"Show all worlds"</a>}
+                        if name!=region.name {<a href=(q.url(&[("market",&region.name),("page","")]))>"Check "(&region.name)</a>}
+                        <a href=(format!("{}#sources",q.url(&[("view","sources"),("page","")])))>"Sources & uses"</a>
+                    </nav>
+                </div>
             } else {
                 <div class="tc-scroll"><table data-view=(view) data-large-prices=(large_amounts) role="table">
                     if view=="worlds" {
-                        <caption>"Available stock on "(name)(if need.is_some(){" · lowest qualifying stack total first, before taxes. A dash means no single stack covers the target."}else{" · cheapest unit first, before taxes"})</caption>
-                        <thead role="rowgroup"><tr role="row"><th role="columnheader">"World"</th><th role="columnheader">"NQ from"</th><th role="columnheader">"HQ from"</th><th role="columnheader">"Cheapest stack"</th><th role="columnheader">"Listings"</th><th role="columnheader">"Units available"</th></tr></thead>
+                        <caption>"Available " if let Some(high)=quality_filter {(quality(high))" "} "stock on "(name.replace('-', " "))(if need.is_some(){" · lowest qualifying stack total first, before taxes. A dash means no single stack covers the target."}else{" · cheapest unit first, before taxes"})</caption>
+                        <thead role="rowgroup"><tr role="row"><th role="columnheader">"World"</th>
+                            for (label,_) in stock_columns.into_iter().flatten() {<th role="columnheader">(label)</th>}
+                            <th role="columnheader">"Cheapest stack"</th><th role="columnheader">"Listings"</th><th role="columnheader">"Units available"</th></tr></thead>
                         <tbody role="rowgroup">
                         for (world,s) in stock.iter().skip(offset).take(PAGE) {
-                            <tr role="row"><th role="rowheader"><a href=(format!("/item/{}/{id}?quality={}#listings",site.world(*world),q.get("quality")))>(site.world(*world))</a></th>
-                                for (label,floor) in ["NQ from","HQ from"].into_iter().zip(s.lowest) {<td role="cell" data-column=(label) class=(if floor.is_some(){"tc-gil"}else{""})>(amount(floor))</td>}
+                            <tr role="row"><th role="rowheader"><a href=(overview::world_href(q,&site.world(*world),id))>(site.world(*world))</a></th>
+                                for (label,i) in stock_columns.into_iter().flatten() {
+                                    <td role="cell" data-column=(label) class=(if s.lowest[i].is_some(){"tc-gil"}else{""})>(amount(s.lowest[i]))</td>
+                                }
                                 <td role="cell" data-column="Cheapest stack">if let Some((cost,qty,is_hq))=s.stack {<span class="tc-gil tc-price">(gil(cost))</span>" · "(qty)" "(quality(is_hq))}else{"—"}</td>
                                 <td role="cell" data-column="Listings">(s.offers)</td>
                                 <td role="cell" data-column="Units"><meter class="tc-stock" min="0" max=(most_units) value=(s.units) aria-label="Units listed"></meter>(gil(s.units))</td>
@@ -685,13 +800,19 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         </tbody>
                     } else {
                         <thead><tr><th>"World"</th><th>"Quality"</th>
-                        for (key,label) in [("","Unit price ↑"),("quantity","Qty ↓"),("total","Total gil ↑")]{
-                            <th><a aria-current=((order==key).to_string()) href=(format!("{}#listings",q.url(&[("order",key),("page","")])) )>(label)</a></th>
+                        for (key,label,dir) in [("","Unit price","ascending"),("quantity","Qty","descending"),("total","Total gil","ascending"),("recent","Listed · UTC","descending")]{
+                            if key=="recent"{<th>"Retainer"</th>}
+                            <th scope="col" aria-sort=(if order==key{dir}else{"none"})>
+                                <a aria-current=((order==key).to_string()) href=(format!("{}#listings",q.url(&[("order",key),("page","")])))
+                                    title=(format!("Sort by {label}, {dir}"))>(label)
+                                    if order==key {<span aria-hidden="true">(if dir=="ascending"{" ↑"}else{" ↓"})</span>}
+                                </a>
+                            </th>
                         }
-                        <th>"Retainer"</th><th><a href=(format!("{}#listings",q.url(&[("order","recent"),("page","")])) )>"Listed · UTC ↓"</a></th></tr></thead>
+                        </tr></thead>
                         <tbody>
                             for (l,r) in &visible_listings{
-                                <tr><th><a href=(format!("/item/{}/{id}",site.world(l.world_id)))>(site.world(l.world_id))</a></th>
+                                <tr><th><a href=(overview::world_href(q,&site.world(l.world_id),id))>(site.world(l.world_id))</a></th>
                                 <td>(quality(l.hq))</td><td class="tc-price tc-gil">(gil(l.price_per_unit))</td><td>(l.quantity)</td>
                                 <td class="tc-gil">(gil(i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
                                 <td><a href=(format!("/retainers/listings/{}",l.retainer_id))>(&r.name)</a></td>
@@ -710,12 +831,12 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             <nav class="tc-links" aria-label="More item tools">
                     <a id="sources" href=(format!("{}#sources",q.url(&[("view","sources"),("page","")])))>"Recipes & vendors"</a>
                     <a id="related" href=(format!("{}#related",q.url(&[("view","sources"),("page","")])))>"Related items"</a>
-                <a href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>"Price verdicts →"</a>
+                <a href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>"Sell & craft →"</a>
                 <a href=(format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])))>"Plan a bulk purchase →"</a>
             </nav>
             }
         </section>
-    };
+    }.single().await.ok()?.render(cx);
     let mut page = site.page(
         format!("{} prices on {name}", entry.name),
         format!(
@@ -724,7 +845,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         ),
         content,
     );
-    page.placement = if detailed || days.is_some() || verification.is_some() {
+    page.placement = if detailed || days.is_some() || has_trade {
         Placement::ItemHistory
     } else {
         Placement::Item

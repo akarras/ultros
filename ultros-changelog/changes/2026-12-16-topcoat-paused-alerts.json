@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Paused browser alerts stay paused",
+  "blurb": "When moving alerts to your account in Topcoat, paused alerts stay in your browser unless you choose to turn them on and move them too.",
+  "link": "/alerts?tab=rules",
+  "labs": true
+}

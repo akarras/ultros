@@ -18,7 +18,9 @@ use ultros_api_types::{
 const PAGE_SIZE: usize = 40;
 
 pub(in crate::topcoat) fn supports(q: &Query) -> bool {
-    q.supports(&["page", "q", "sort"]) && matches!(q.get("sort"), "" | "value" | "gap" | "game")
+    q.supports(&["page", "q", "sort", "retainer"])
+        && matches!(q.get("sort"), "" | "value" | "gap" | "game")
+        && (q.get("retainer").is_empty() || q.get("retainer").parse::<i32>().is_ok_and(|id| id > 0))
 }
 
 pub(in crate::topcoat) async fn dashboard(
@@ -35,6 +37,17 @@ pub(in crate::topcoat) async fn dashboard(
     let active = if undercuts { "undercuts" } else { "listings" };
     let target = format!("/retainers/{active}");
     let filters = q.url(&[("page", "")]);
+    let prices = match user {
+        Some(user) => Some(
+            RetainerPrices::read(&site.state.db, user.id as i64)
+                .await
+                .ok()?,
+        ),
+        None => None,
+    };
+    let tracked = prices
+        .as_ref()
+        .is_some_and(|p| !p.owned.retainers.is_empty());
     let mut content = markup! {
         <header id="tc-retainers">
             <div class="tc-title">
@@ -45,19 +58,22 @@ pub(in crate::topcoat) async fn dashboard(
                     <a href="/retainers/edit">"Manage"</a>
                 </nav>
             </div>
-            if user.is_some() {
+            if tracked {
                 <div class="tc-title">
-                    <form method="get" action=(&target) class="tc-controls">
-                        <label>"Item, retainer or world"
-                            <input name="q" type="search" value=(q.get("q")) maxlength="120" placeholder="Search listings">
+                    <form method="get" action=(&target) class="tc-controls" aria-label="Filter listings">
+                        if !q.get("retainer").is_empty() {
+                            <input type="hidden" name="retainer" value=(q.get("retainer"))>
+                        }
+                        <label>"Search listings"
+                            <input name="q" type="search" value=(q.get("q")) maxlength="120" placeholder="Item, seller" aria-label="Search listings by item, retainer, world or character">
                         </label>
                         <label>"Order"
                             <select name="sort">
-                                <option value="game">"In-game order"</option>
+                                <option value="game">"In game"</option>
                                 if q.get("sort") == "gap" {
-                                    <option value="gap" selected="selected">"Biggest undercut"</option>
+                                    <option value="gap" selected="selected">"Largest gap"</option>
                                 } else {
-                                    <option value="gap">"Biggest undercut"</option>
+                                    <option value="gap">"Largest gap"</option>
                                 }
                                 if q.get("sort") == "value" {
                                     <option value="value" selected="selected">"Stack value"</option>
@@ -67,9 +83,6 @@ pub(in crate::topcoat) async fn dashboard(
                             </select>
                         </label>
                         <button type="submit">"Apply"</button>
-                        if !q.get("q").is_empty() {
-                            <a href=(&target)>"Reset"</a>
-                        }
                     </form>
                     <div class="tc-actions tc-live" data-report=(format!("/market-beta/retainers/{active}/report"))>
                         <span class="tc-dim" id="tc-live-status" role="status">"Market snapshot"</span>
@@ -81,13 +94,13 @@ pub(in crate::topcoat) async fn dashboard(
                     </div>
                 </div>
                 <output id="tc-copy-status" aria-live="polite"></output>
-            } else {
-                <p class="tc-note"><a href="/login">"Sign in with Discord"</a>" to see your retainers, compare prices and set up alerts."</p>
+            } else if user.is_none() {
+                <p class="tc-note"><a href=(format!("/login?next={target}"))>"Sign in with Discord"</a>" to see your retainers, compare prices and set up alerts."</p>
             }
         </header>
     };
-    if let Some(user) = user {
-        content.push_str(&report(site.state, user.id as i64, q, undercuts).await?);
+    if let Some(prices) = prices {
+        content.push_str(&report(site.state, prices, q, undercuts).await?);
     }
     Some(site.page(
         title.into(),
@@ -131,8 +144,10 @@ pub(crate) async fn refresh(
             super::offers(&state, user.ok().map(|u| u.id as i64), id, &q)
                 .await
                 .map(|(_, _, html)| html)
-        } else if let Ok(owner) = user {
-            report(&state, owner.id as i64, &q, tab == "undercuts").await
+        } else if let Ok(owner) = user
+            && let Ok(prices) = RetainerPrices::read(&state.db, owner.id as i64).await
+        {
+            report(&state, prices, &q, tab == "undercuts").await
         } else {
             None
         };
@@ -158,6 +173,14 @@ struct Row<'a> {
     world: &'a str,
     offer: &'a RetainerListing,
     best: Option<i32>,
+}
+
+struct Shop<'a> {
+    retainer: &'a Retainer,
+    character: Option<&'a RetainerCharacter>,
+    world: &'a str,
+    listings: usize,
+    undercut: usize,
 }
 
 impl Row<'_> {
@@ -195,8 +218,15 @@ fn subscription(pairs: &[(i32, i32)]) -> Option<String> {
     .ok()
 }
 
-async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Option<String> {
-    let mut data = RetainerPrices::read(&state.db, owner).await.ok()?;
+async fn report(
+    state: &WebState,
+    mut data: RetainerPrices,
+    q: &Query,
+    undercuts: bool,
+) -> Option<String> {
+    // Never look up an arbitrary public shop on this private route. Keep
+    // watching the full account so the other sellers' counts stay live.
+    let selected = q.get("retainer").parse::<i32>().ok();
     let subscription = subscription(&data.listed).unwrap_or_default();
     let pairs = if !subscription.is_empty() && data.listed.first()?.0 != data.listed.last()?.0 {
         serde_json::to_string(&data.listed).ok()?
@@ -205,10 +235,8 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
     };
     let needle = q.get("q").trim().to_lowercase();
     let mut worlds = BTreeMap::new();
-    let mut sellers = 0;
     for (_, group) in &mut data.owned.retainers {
         for (retainer, offers) in group {
-            sellers += 1;
             worlds
                 .entry(retainer.world_id)
                 .or_insert_with(|| world_name_by_id(&state.world_helper, retainer.world_id));
@@ -216,6 +244,7 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
         }
     }
     let mut rows = Vec::new();
+    let mut shops = Vec::new();
     let mut cheaper = 0;
     let mut matched = 0;
     let mut pending = 0;
@@ -225,6 +254,13 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
     for (character, group) in &data.owned.retainers {
         for (retainer, offers) in group {
             let world = worlds.get(&retainer.world_id)?.as_str();
+            let mut shop = Shop {
+                retainer,
+                character: character.as_ref(),
+                world,
+                listings: 0,
+                undercut: 0,
+            };
             for offer in offers {
                 let row = Row {
                     character: character.as_ref(),
@@ -236,17 +272,23 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
                 if !row.matches(&needle) {
                     continue;
                 }
+                shop.listings += 1;
+                shop.undercut += usize::from(row.gap() > 0);
+                if selected.is_some_and(|id| id != retainer.id) {
+                    continue;
+                }
                 matched += 1;
-                pending += usize::from(matches!(row.offer.id, RetainerListingId::InGame { .. }));
                 unknown += usize::from(row.best.is_none());
                 cheaper += usize::from(row.gap() > 0);
                 if undercuts && row.gap() == 0 {
                     continue;
                 }
+                pending += usize::from(matches!(row.offer.id, RetainerListingId::InGame { .. }));
                 units += i64::from(row.offer.quantity);
                 value += i128::from(row.total());
                 rows.push(row);
             }
+            shops.push(shop);
         }
     }
     match q.get("sort") {
@@ -260,32 +302,73 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
     let start = (page - 1) * PAGE_SIZE;
     let visible = &rows[start..count.min(start + PAGE_SIZE)];
     let filters = q.url(&[("page", "")]);
+    let all = q.url(&[("retainer", ""), ("page", "")]);
+    let shops = shops.as_slice();
+    let all_listings = shops.iter().map(|s| s.listings).sum::<usize>();
+    let all_undercut = shops.iter().map(|s| s.undercut).sum::<usize>();
+    let active = shops.iter().find(|shop| Some(shop.retainer.id) == selected);
+    let reset = q.url(&[("q", ""), ("page", "")]);
     Some(markup! {
         <section id="tc-retainer-report" aria-label="Current retainer prices" data-subscription=(&subscription) data-pairs=(&pairs)>
-            if sellers == 0 {
-                <p class="tc-note"><a href="/retainers/edit">"Add your first retainer"</a>" to follow your listings and see which prices have been undercut."</p>
+            if shops.is_empty() {
+                <div class="tc-shop-start">
+                    <h2>"Track a retainer"</h2>
+                    <p>"Find a retainer by name and world to compare your listings with the market and spot undercuts."</p>
+                    <div class="tc-actions">
+                        <a class="tc-button" href="/retainers/edit#tc-track">"Add a retainer"</a>
+                        <a href="/plugin">"Import from the game"</a>
+                    </div>
+                </div>
+            } else if selected.is_some() && active.is_none() {
+                <p class="tc-note">"This retainer isn’t in your tracked listings. "<a href=(&all)>"Show all retainers"</a>" or "<a href="/retainers/edit">"manage retainers"</a>"."</p>
             } else {
                 <dl class="tc-stats">
-                    <div><dt>"Listings"</dt><dd><a href=(format!("/retainers/listings{filters}"))>(gil(matched))</a></dd></div>
-                    <div><dt>"Undercut"</dt><dd><a href=(format!("/retainers/undercuts{filters}"))>(gil(cheaper as i64))</a></dd></div>
+                    <div><dt>"Listings"</dt><dd><a href=(format!("/retainers/listings{filters}")) aria-label=(format!("Show {matched} listings"))>(gil(matched as i64))</a></dd></div>
+                    <div><dt>"Undercut"</dt><dd><a href=(format!("/retainers/undercuts{filters}")) aria-label=(format!("Show {cheaper} undercut listings"))>(gil(cheaper as i64))</a></dd></div>
                     <div><dt>(if undercuts {"Units undercut"} else {"Units for sale"})</dt><dd>(gil(units))</dd></div>
-                    <div><dt>(if undercuts {"Undercut value"} else {"Value before tax"})</dt><dd class="tc-gil">(gil(value))</dd></div>
+                    <div><dt>(if undercuts {"Asking value"} else {"Value before tax"})</dt><dd class="tc-gil">(gil(value))</dd></div>
                 </dl>
                 if !needle.is_empty() {
-                    <p class="tc-dim">"Totals for “"(q.get("q"))"” · "<a href=(q.url(&[("q",""),("page","")]))>"Show all"</a></p>
+                    <p class="tc-shop-note">
+                        "Results for “"(q.get("q"))"” · "
+                        <a href=(&reset)>"Clear search"</a>
+                    </p>
                 }
-                <details class="tc-pricing-info">
-                    <summary>"Pricing"
-                        if pending>0 { " · "(pending)" unconfirmed" }
-                        if unknown>0 { " · "(unknown)" without a price" }
-                    </summary>
-                    <p>"HQ listings compete with HQ only. NQ competes with either quality. Targets are one gil below the world low. Stack values use your asking price before tax."</p>
-                    if pending>0 {<p>"Only you see unconfirmed in-game listings. Your totals include them."</p>}
-                    if unknown>0 {<p>"Listings without a comparable price are excluded from undercuts."</p>}
-                </details>
+                <div class="tc-shop-tools">
+                    <details id="tc-shop-picker">
+                        <summary>
+                            if let Some(shop)=active {(&shop.retainer.name)" · "(shop.world)}
+                            else {"All retainers ("(shops.len())")"}
+                        </summary>
+                        <nav aria-label="Filter by retainer">
+                            <a href=(&all) aria-current=(selected.is_none().to_string())>
+                                <strong>"All retainers"</strong>
+                                <small>(all_listings)" listed · "(all_undercut)" undercut"</small>
+                            </a>
+                            for shop in shops {
+                                <a href=(q.url(&[("retainer",&shop.retainer.id.to_string()),("page","")]))
+                                    data-shop=(shop.retainer.id) aria-current=((selected==Some(shop.retainer.id)).to_string())>
+                                    <strong>(&shop.retainer.name)</strong>" · "(shop.world)
+                                    if let Some(c)=shop.character { <small>(c.name()) if c.is_unverified() {" (unverified)"}</small> }
+                                    <small>(shop.listings)" listed · "(shop.undercut)" undercut"</small>
+                                </a>
+                            }
+                        </nav>
+                    </details>
+                    if active.is_some() { <a href=(&all)>"Show all"</a> }
+                    <a href="/profile/gil?category=retainer_sale#tc-ledger">"Recorded sales"</a>
+                    <details id="tc-shop-pricing" class="tc-pricing-info">
+                        <summary aria-label="Pricing rules">"Pricing"</summary>
+                        <p>"Prices are per unit. HQ listings compete with HQ only. NQ competes with either quality. The target is 1 gil below the world low. Stack values use your asking price before tax."</p>
+                        if pending>0 {<p>(pending)" private "(if pending==1 {"listing is"} else {"listings are"})" included while awaiting confirmation by Universalis."</p>}
+                        if unknown>0 {<p>(unknown)" without a comparable price. These are excluded from undercuts."</p>}
+                    </details>
+                </div>
                 if count==0 {
                     <p class="tc-note">
-                        if matched>0 && undercuts {
+                        if matched>0 && unknown==matched && undercuts {
+                            "There are no comparable prices yet. "<a href=(format!("/retainers/listings{filters}"))>"Show listings"</a>
+                        } else if matched>0 && undercuts {
                             "No cheaper offers found. "<a href=(format!("/retainers/listings{filters}"))>"Show listings"</a>
                         } else if !needle.is_empty() {
                             "No listings match this search."
@@ -298,13 +381,13 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
                         <table class="tc-offers tc-compact" aria-label="Your listings and competing prices">
                             <thead><tr>
                                 <th>"Item"</th><th>"Retainer"</th><th>"Quantity"</th><th>"Your price"</th>
-                                <th>"World low"</th><th>"Target"</th><th>"Stack value"</th><th>"Source"</th>
+                                <th>"World low"</th><th>"Target price"</th><th>"Stack value"</th><th>"Source"</th>
                             </tr></thead>
                             <tbody>
                                 for row in visible {
                                     <tr data-retainer=(row.retainer.id) data-item=(row.offer.item_id) data-hq=(row.offer.hq.to_string())>
                                         <th scope="row" data-list-item=(row.offer.item_id) data-list-quality=(list_quality(row.offer.item_id,Some(row.offer.hq)))>
-                                            <a href=(format!("/item/{}/{}?quality={}",row.world,row.offer.item_id,if row.offer.hq {"hq"}else{"nq"}))>
+                                            <a href=(market_link(row.world,row.offer.item_id,row.offer.hq))>
                                                 <img loading="lazy" width="32" height="32" alt="" src=(icon(row.offer.item_id))>
                                                 (item_name(row.offer.item_id))
                                             </a>
@@ -327,21 +410,21 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
                                         <td data-column="World low">
                                             if let Some(best) = row.best {
                                                 <span class="tc-gil">(gil(best))</span>
-                                            } else {"—"}
+                                            } else {"No quote"}
                                         </td>
                                         <td data-column="Target">
                                             if row.gap()>0 {
                                                 if let Some(target)=row.best.and_then(|b|b.checked_sub(1)).filter(|t|*t>0) {
                                                     <span class="tc-gil tc-target">(gil(target))</span>
                                                     <button type="button" hidden="hidden" class="tc-copy" data-copy=(target) aria-label=(format!("Copy target of {target} gil for {}",item_name(row.offer.item_id)))>"Copy"</button>
-                                                } else { "At floor" }
+                                                } else { "1 gil floor" }
                                             } else if row.best.is_some() {
-                                                <span class="tc-gain">"Best price"</span>
+                                                <span class="tc-gain">(if row.best==Some(row.offer.price_per_unit) {"At low"} else {"Leading"})</span>
                                             } else { "—" }
                                         </td>
                                         <td data-column="Stack value"><span class="tc-gil">(gil(row.total()))</span></td>
                                         if matches!(row.offer.id,RetainerListingId::InGame{..}) {
-                                            <td data-listing-source="in-game">"Awaiting confirmation"
+                                            <td data-listing-source="in-game" title="Private in-game listing"><span class="tc-sr">"Private · "</span>"Awaiting confirmation"
                                                 <small>(row.offer.timestamp.format("%Y-%m-%d %H:%M UTC").to_string())</small>
                                             </td>
                                         } else {
@@ -370,6 +453,35 @@ async fn report(state: &WebState, owner: i64, q: &Query, undercuts: bool) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accept_only_positive_retainer_ids_in_existing_views() {
+        let view = |suffix: &str| {
+            supports(&Query::parse(
+                &format!("/retainers/undercuts?sort=gap&q=ore{suffix}")
+                    .parse()
+                    .unwrap(),
+            ))
+        };
+        assert!(view(""));
+        assert!(view("&retainer=42&page=2"));
+        assert!(!view("&retainer=0"));
+        assert!(!view("&retainer=-1"));
+        assert!(!view("&retainer=2147483648"));
+        assert!(!view("&retainer=Hazelnut"));
+    }
+
+    #[test]
+    fn item_link_shows_all_competing_qualities() {
+        assert_eq!(
+            market_link("Gilgamesh", 5057, false),
+            "/item/Gilgamesh/5057#listings"
+        );
+        assert_eq!(
+            market_link("Gilgamesh", 5057, true),
+            "/item/Gilgamesh/5057?quality=hq#listings"
+        );
+    }
 
     #[test]
     fn subscribe_only_to_nonempty_bounded_markets() {

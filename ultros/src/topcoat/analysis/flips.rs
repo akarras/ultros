@@ -19,6 +19,17 @@ use ultros_calc::{
 };
 use ultros_clickhouse::queries::parse_confidence_band;
 
+pub(super) const COMMON_FILTERS: &[&str] = &[
+    "profit",
+    "sales",
+    "vel",
+    "sold",
+    "max-roi",
+    "quality",
+    "suspicious",
+    "max-cost",
+];
+
 pub(super) const KEYS: &[&str] = &[
     "scan",
     "roi",
@@ -386,9 +397,31 @@ pub(super) async fn calculate(
     };
     tokio::task::spawn_blocking(rank_trades).await.ok()?
 }
-// Switch modes explicitly. Quick picks are a fresh service ranking with no
-// leftover all-trades predicates that the service cannot apply.
+// Only the common controls have the same meaning on the capped feed.
+// A bare URL could restore a saved All trades view and trap the player there.
+pub(super) fn quick_link(q: &Query) -> String {
+    let mut quick = q.clone();
+    quick.0.retain(|key, value| {
+        !value.is_empty()
+            && (COMMON_FILTERS.contains(&key.as_str())
+                || matches!(key.as_str(), "q" | "lang" | "world"))
+    });
+    if !q.get("last-sold").is_empty() {
+        let sold = match ultros_app::recipe_report::last_sold_seconds(q.get("last-sold")) {
+            Some(86_400) => "Day",
+            Some(604_800) => "Week",
+            Some(2_592_000) => "Month",
+            _ => "",
+        };
+        return quick.url(&[("page", "1"), ("sold", sold)]);
+    }
+    quick.url(&[("page", "1")])
+}
+
 pub(super) fn all_link(q: &Query) -> String {
+    if full(q) {
+        return q.url(&[]);
+    }
     let rank = if q.get("rank").is_empty() {
         "profit_per_day"
     } else {
