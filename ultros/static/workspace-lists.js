@@ -129,8 +129,10 @@ export async function enableLists(helpers) {
             const start=async()=>{
                 select.disabled=true;
                 try{
-                    const {selectRows}=await import('./workspace-batch.js'+helpers.revision);
-                    selectRows(helpers,select,batch);
+                    const [{selectRows},runtime] = await Promise.all([
+                        import('./workspace-batch.js'+helpers.revision), import('./workspace-state.js'+helpers.revision),
+                    ]);
+                    selectRows(helpers,select,batch,runtime);
                     select.removeEventListener('click',start);
                 }catch{
                     select.textContent='Retry selection';

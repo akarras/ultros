@@ -1542,6 +1542,11 @@ pub(super) async fn render(
                 </div>
             </form>
             </details>
+            <div class="tc-unapplied" hidden="hidden">
+                <span role="status">"Results still use the previous filters."</span>
+                <button type="button">"Apply changes"</button>
+                <button type="button">"Undo edits"</button>
+            </div>
             <div id="tc-presets" popover="auto" role="dialog" aria-labelledby="tc-presets-title">
                 <div class="tc-title">
                     <h2 id="tc-presets-title">"Starting views"</h2>
@@ -1909,7 +1914,35 @@ async fn results(
                         </tr>
                     }
                     </tbody></table></div>
-                    <aside id="tc-inspect" aria-live="polite" hidden="hidden"></aside>
+                    <aside id="tc-inspect" aria-label="Result details" hidden="hidden">
+                        <div class="tc-inspect-heading">
+                            <div class="tc-inspect-item" aria-live="polite"></div>
+                            <button type="button" title="Previous result" aria-label="Previous result">"↑"</button>
+                            <button type="button" title="Next result" aria-label="Next result">"↓"</button>
+                            <button type="button" aria-pressed="false">"Pin"</button>
+                            <button type="button" title="Close details" aria-label="Close details">"Close"</button>
+                        </div>
+                        <div class="tc-inspect-body" tabindex="0" role="region" aria-label="Calculation and comparison"></div>
+                        // The local scheduler binds one selected row and one pin. Keep
+                        // the template out of the repeated, exportable market rows.
+                        <template id="tc-inspect-actions">
+                            <div class="tc-result-actions">
+                                <button class="tc-inspect-open" type="button" title="View calculation and compare results"
+                                    aria-controls="tc-inspect" aria-expanded="false"><span>"Inspect"</span></button>
+                            </div>
+                        </template>
+                        <template id="tc-comparison">
+                            <table class="tc-compare-rows">
+                                <caption></caption>
+                                <thead><tr>
+                                    for label in ["Metric", "Pinned", "Selected", "Change"] {
+                                        <th scope="col">(label)</th>
+                                    }
+                                </tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </template>
+                    </aside>
                 }
                 table_pager(query: q, number: number, pages: t.total.div_ceil(SIZE), label: "Analyzer pages")
             } else {

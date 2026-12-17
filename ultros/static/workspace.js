@@ -7,9 +7,10 @@ const tools = one('#ultros-workspace');
 const page = one('#tc-page');
 const find = one('#tc-find');
 const places = ()=>import('./workspace-locations.js' + revision);
-let inspectRanking;
-const panels = new Map();
-const signals = () => import('./workspace-signals.js' + revision);
+const state = () => import('./workspace-state.js' + revision);
+// Start both modules together, including on pages with no stateful table.
+const signals = () => Promise.all([import('./workspace-signals.js' + revision), state()])
+    .then(([runtime]) => runtime);
 async function dialogControl(name) {
     const [runtime,response] = await Promise.all([
         signals(), fetch(new URL('./workspace-controls/' + name + '.html' + revision, import.meta.url), {redirect:'error'}),
@@ -278,8 +279,8 @@ function lists() {
     if (one('#tc-set')) afterParse(()=>import('./workspace-gear.js'+revision)
         .then(({enable})=>enable({one,all,revision,guardProject}))
         .catch(()=>{ /* All market prices and public project forms work without this module. */ }));
-    if (one('#tc-plan')) afterParse(()=>import('./workspace-plan.js'+revision)
-        .then(({enable})=>enable({one,all,el,revision,guardProject}))
+    if (one('#tc-plan')) afterParse(()=>Promise.all([import('./workspace-plan.js'+revision),state()])
+        .then(([{enable},runtime])=>enable({one,all,el,revision,guardProject},runtime))
         .catch(()=>{one('#tc-plan-message').textContent='Private planning is unavailable. Use the public plan or Classic view.';}));
     if(one('.tc-tools').dataset.device) afterParse(()=>{
         const destination=one('[data-craft-request]');
@@ -441,38 +442,24 @@ function renderRecents() {
     }
 }
 
-let views;
-function savedViews() {
-    const tool = location.pathname.split('/')[1];
-    const root = one('#tc-analysis, #tc-explorer, #tc-exchange');
-    if (!root) return;
-    const title = one('.tc-title',root);
-    const target = one('.tc-links',title) || title;
-    const select = one('select[name=world]',root);
-    // Capture the applied market, even if a player changes the form later.
-    const context = {
-        parent:root, tool, path:location.pathname, world:select?.value || '',
-        worlds:select ? Array.from(select.options,option=>option.value) : [],
-        lang:new URLSearchParams(location.search).get('lang')
-    };
-    const button = el('button','Saved views','tc-view-button');
-    button.type = 'button';
-    button.setAttribute('aria-haspopup','dialog');
-    button.addEventListener('click',async()=>{
-        if (button.getAttribute('aria-busy') === 'true') return;
-        button.setAttribute('aria-busy','true');
-        try {
-            views ??= Promise.all([import('./workspace-views.js' + revision), dialogControl('views')]);
-            const [{openViews}, control] = await views;
-            if (!button.isConnected) return;
-            button.textContent = 'Saved views';
-            openViews(context, {one,el,...control});
-        } catch {
-            views = null;
-            button.textContent = 'Retry saved views';
-        } finally { button.removeAttribute('aria-busy'); }
-    });
-    target.append(button);
+// Fetch only for routes that have a customizable table. Start the route
+// module and its shared controls together while the results stream in.
+function tables() {
+    const analysis = one('#tc-analysis');
+    if (!analysis && !one('#tc-explorer, #tc-exchange')) {
+        if (document.readyState==='loading') afterParse(tables);
+        return;
+    }
+    const common = import('./workspace-tables.js' + revision);
+    const helpers = {one,all,el,link,read,storageSet,revision,signals,dialogControl};
+    const setup = analysis
+        ? Promise.all([common,import('./workspace-analysis.js'+revision),state()])
+            .then(([{setupTables},{inspector},runtime]) =>
+                afterParse(()=>setupTables(helpers,ctx=>inspector(ctx,runtime))))
+        : Promise.all([common,import('./workspace-browse.js'+revision),import('./workspace-navigate.js'+revision)])
+            .then(([{setupTables},{browse},{navigate}]) =>
+                afterParse(()=>browse({...setupTables(helpers),navigate})));
+    setup.catch(()=>{ /* Native table links and GET forms remain usable. */ });
 }
 if (tools && find && one('meta#ultros-plugin-document')) {
     // Consent documents never start account polling, sockets or guest editors.
@@ -495,7 +482,7 @@ if (tools && find && one('meta#ultros-plugin-document')) {
         worldSettings();
         enhancePlaces();
         item();
-        savedViews();
+        tables();
         afterParse(enhanceResults);
         const viewer=one('.tc-tools').dataset.viewer;
         const alerts=one('#tc-alerts');
@@ -633,12 +620,6 @@ function enhanceResults() {
             .then(({watchRetainers})=>watchRetainers({one,enhanceCopy}))
             .catch(()=>{ /* The report and refresh link work without live updates. */ });
     }
-    enhanceRanking();
-    if (one('#tc-explorer, #tc-exchange')) {
-        Promise.all([import('./workspace-browse.js' + revision),import('./workspace-navigate.js' + revision)])
-            .then(([{browse},{navigate}]) => browse({one,enhanceRanking,savedViews,navigate}))
-            .catch(() => {}); // Browsing works with the original GETs too.
-    }
     const inventory=()=>import('./workspace-inventory.js'+revision);
     for(const button of all('[data-stock-open]')){
         button.hidden=false;
@@ -657,9 +638,9 @@ function enhanceResults() {
             removeEventListener('ultros:stock',activate);
             removeEventListener('storage',changed);
             const task=basket
-                ? Promise.all([inventory(),import('./workspace-basket.js'+revision),signals()])
+                ? Promise.all([inventory(),import('./workspace-basket.js'+revision),state()])
                     .then(([stock,{enableBasket},runtime])=>enableBasket(basket,stock,runtime))
-                : inventory().then(({pricing})=>pricing({enhanceRanking}));
+                : inventory().then(({pricing})=>pricing());
             task.catch(()=>{
                 if(note)note.textContent='Could not load on-hand items. Try refreshing.';
             });
@@ -675,81 +656,6 @@ function enhanceResults() {
         }
     }
     if (one('link[rel=preload][href*="adsbygoogle"]')) import('./workspace-ads.js' + revision);
-}
-// Only user-opened server controls need the signal runtime. Keep in-flight
-// imports tied to their own form, including during Back and rapid re-sorts.
-function mountPanel(form, adapter) {
-    if (!form.isConnected || panels.has(form)) return;
-    const controller = new AbortController();
-    panels.set(form, controller);
-    const {signal} = controller;
-    Promise.all([signals(), adapter()])
-        .then(([runtime, setup]) => {
-            if (signal.aborted || !form.isConnected) return;
-            runtime.mount(form.closest('.tc-column-panel') || form, signal);
-            setup(form, {one, all, el, runtime, lifetime:signal});
-        })
-        .catch(() => {
-            controller.abort();
-            // Blocked scripts and native GET forms share the same server markup.
-        });
-}
-function enhanceRanking(){
-    for (const [form, controller] of panels) {
-        if (!form.isConnected) {
-            controller.abort();
-            panels.delete(form);
-        }
-    }
-    // Keep the same layout when pricing replaces the table, without tying
-    // density to filters, shared URLs or the current account.
-    const density=one('#tc-dense');
-    if (density && !density.dataset.ready) {
-        density.dataset.ready = 'true';
-        const key = 'ultros.topcoat.dense.v1';
-        if (!density.checked && read(key) === true) density.checked = true;
-        density.addEventListener('change', () => storageSet(key,density.checked));
-        const grid = one('#tc-trades, #tc-explorer table.tc-compact, #tc-exchange table.tc-compact');
-        // Native focus scrolling accepts a sliver at the right edge and
-        // cannot see the pinned left column. Use the scroller's padding to
-        // reveal the whole target. Never move a link under a pointer press.
-        grid?.addEventListener('focusin',({target})=>{
-            if (density.checked && target.matches(':focus-visible') &&
-                target.closest('td,th')?.cellIndex > 0 && grid.offsetWidth > grid.parentElement.clientWidth) {
-                target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
-            }
-        });
-    }
-    const rule=one('#tc-add-rule');
-    if (rule && !rule.dataset.ready) {
-        rule.dataset.ready = 'true';
-        const enhance = () => mountPanel(rule, async () =>
-            (await import('./workspace-filters.js' + revision)).setupRule);
-        const drawer = rule.closest('details');
-        // Closed details can still report layout rectangles. Only Explorer
-        // exposes a closed form via CSS, including after rotating a phone.
-        if (drawer && !drawer.open && !rule.checkVisibility?.()) {
-            const show=()=>{
-                drawer.removeEventListener('toggle',show);
-                rule.removeEventListener('focusin',show);
-                enhance();
-            };
-            drawer.addEventListener('toggle',show);
-            rule.addEventListener('focusin',show);
-        } else enhance();
-    }
-    const columns = one('#tc-columns');
-    columns?.addEventListener('beforetoggle', () => {
-        mountPanel(columns, async () =>
-            (await import('./workspace-columns.js' + revision)).setupColumns);
-    }, {once:true});
-    if (one('#tc-analysis') && one('#tc-results')) {
-        const helpers = {one,all,el,link,enhanceRanking,revision,savedViews};
-        if (inspectRanking) inspectRanking(helpers);
-        else import('./workspace-analysis.js' + revision)
-            .then(({inspector})=>{ inspectRanking = inspector; inspector(helpers); })
-            .catch(()=>{ /* Table links and pagination work without enhancements. */ });
-    }
 }
 function classicLinks() {
     // Let same-page editor state and query updates stay in the router.

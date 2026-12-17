@@ -84,18 +84,22 @@ function closeExports(event) {
 
 // Changing the form is local until Apply. A sort link, export or saved view
 // still describes the server snapshot, including after a stock refresh.
-function watchFilters({one, el}) {
+function watchFilters({one, attach}, {signal, effect}) {
     const fold = one('#tc-filter-fold');
     const form = fold?.querySelector('form');
-    if (!form || one('.tc-unapplied')) return;
-    const snapshot = () => new URLSearchParams(new FormData(form)).toString();
-    const applied = snapshot();
-    const note = el('div', '', 'tc-unapplied');
-    const message = el('span');
-    message.setAttribute('role', 'status');
-    const apply = el('button', 'Apply changes');
-    const undo = el('button', 'Undo edits');
-    apply.type = undo.type = 'button';
+    const note = one('.tc-unapplied');
+    const lifetime = note && attach(form)?.signal;
+    if (!lifetime) return;
+    const snapshot = source => new URLSearchParams(new FormData(source)).toString();
+    // Native controls can change while the modules are loading. Read the
+    // server defaults from a detached form, leaving any edits untouched.
+    const original = form.cloneNode(true);
+    original.reset();
+    const applied = snapshot(original);
+    const dirty = signal(snapshot(form) !== applied);
+    const refresh = () => dirty.set(snapshot(form) !== applied);
+    effect(() => { note.hidden = !dirty(); }, lifetime);
+    const [apply, undo] = note.querySelectorAll('button');
     apply.addEventListener('click', () => form.requestSubmit());
     undo.addEventListener('click', () => {
         form.reset();
@@ -103,17 +107,8 @@ function watchFilters({one, el}) {
         const toggle = one('summary', fold);
         (toggle.getClientRects().length ? toggle : one('button[type=submit]', form)).focus();
     });
-    note.append(message, apply, undo);
-    note.hidden = true;
-    fold.after(note);
-    function refresh() {
-        const clean = snapshot() === applied;
-        if (note.hidden === clean) return;
-        note.hidden = clean;
-        message.textContent = clean ? '' : 'Results still use the previous filters.';
-    }
-    form.addEventListener('input', refresh);
-    form.addEventListener('change', refresh);
+    form.addEventListener('input', refresh, {signal:lifetime});
+    form.addEventListener('change', refresh, {signal:lifetime});
 }
 
 // A ranking and its filters form one snapshot. Keep the existing document,
@@ -235,77 +230,56 @@ function navigation({one, enhanceRanking, revision, savedViews}) {
         .catch(() => { /* Native forms and links remain available. */ });
 }
 
-export function inspector(helpers) {
-    const {one, all, el, link} = helpers;
+export function inspector(helpers, runtime) {
+    const {one, all, el, link, attach} = helpers;
+    const {signal, effect, flush} = runtime;
     navigation(helpers);
-    watchFilters({one, el});
+    watchFilters(helpers, runtime);
     const panel = one('#tc-inspect');
-    if (!panel || panel.childElementCount) return;
+    const lifetime = attach(panel)?.signal;
+    if (!lifetime) return;
     exportButton({one, el});
-    const rows = all('#tc-trades tbody tr');
-    const triggers = new Map();
-    let current, pinned, opener;
+    const table = one('#tc-trades');
+    const rows = all('tbody tr', table);
+    const selected = signal(null);
+    const anchor = signal(null);
+    let opener;
     const name = row => one('th span', row).firstChild.textContent;
     const context = row => one('th small', row)?.textContent;
     const identity = row => [name(row), context(row)].filter(Boolean).join(' · ');
-    const summary = el('div', '', 'tc-inspect-item');
-    const heading = el('div', '', 'tc-inspect-heading');
-    const body = el('div', '', 'tc-inspect-body');
-    body.tabIndex = 0;
-    body.setAttribute('role', 'region');
-    body.setAttribute('aria-label','Calculation and comparison');
-    panel.setAttribute('aria-label', 'Result details');
-    panel.removeAttribute('aria-live');
-    summary.setAttribute('aria-live', 'polite');
-    heading.append(summary);
-    panel.append(heading, body);
-
-    function button(label, description, run) {
-        const b = el('button', label);
-        b.type = 'button';
-        b.title = description;
-        b.setAttribute('aria-label', description);
-        b.addEventListener('click', run);
-        heading.append(b);
-        return b;
-    }
-    const prev = button('↑', 'Previous result', () => move(-1));
-    const next = button('↓', 'Next result', () => move(1));
-    const pin = button('Pin', 'Pin to compare results', togglePin);
+    const summary = one('.tc-inspect-item', panel);
+    const body = one('.tc-inspect-body', panel);
+    const actionsTemplate = one('#tc-inspect-actions', panel).content.firstElementChild;
+    const comparison = one('#tc-comparison', panel).content.firstElementChild;
+    const [prev,next,pin,close] = all('.tc-inspect-heading button', panel);
+    prev.addEventListener('click', () => move(-1));
+    next.addEventListener('click', () => move(1));
+    pin.addEventListener('click', togglePin);
     pin.hidden = rows.length < 2;
-    button('Close', 'Close details', clear);
+    close.addEventListener('click', clear);
 
     function clear() {
-        panel.hidden = true;
-        current?.classList.remove('tc-selected');
-        current?.removeAttribute('aria-current');
-        triggers.get(current)?.setAttribute('aria-expanded', 'false');
-        pinned?.classList.remove('tc-pinned');
-        (opener || current)?.focus({preventScroll:true});
-        current = pinned = opener = null;
+        const target = opener || selected();
+        selected.set(null);
+        anchor.set(null);
+        opener = null;
+        flush();
+        target?.focus({preventScroll:true});
     }
     function togglePin() {
-        pinned?.classList.remove('tc-pinned');
-        pinned = pinned ? null : current;
-        pinned?.classList.add('tc-pinned');
-        inspect(current);
+        anchor.set(anchor() ? null : selected());
     }
-    function move(step, from=current) {
+    function move(step, from=selected()) {
         const row = rows[rows.indexOf(from) + step];
         if (!row) return;
         if (document.activeElement === from) row.focus({preventScroll:true});
         inspect(row);
     }
-    function compare(row) {
-        const table = el('table', '', 'tc-compare-rows');
-        const caption = el('caption','Pinned · ' + identity(pinned));
-        const head = table.createTHead().insertRow();
-        for (const text of ['Metric', 'Pinned', 'Selected', 'Change']) {
-            const th = el('th', text);
-            th.scope = 'col';
-            head.append(th);
-        }
-        const values = table.createTBody();
+    function compare(row, pinned) {
+        const table = document.importNode(comparison, true);
+        const caption = table.caption;
+        caption.textContent = 'Pinned · ' + identity(pinned);
+        const values = table.tBodies[0];
         let rates = false;
         for (const cell of all('td[data-field]', row)) {
             const base = pinned.cells[cell.cellIndex];
@@ -321,7 +295,6 @@ export function inspector(helpers) {
                 el('td', a, gil), el('td', delta || '—', delta ? gil : 'tc-dim'));
         }
         if (values.rows.length) {
-            table.prepend(caption);
             body.append(table);
             if (rates) body.append(el('small', 'Changes in rates are in percentage points (pp).'));
         } else {
@@ -329,30 +302,50 @@ export function inspector(helpers) {
         }
     }
     function inspect(row) {
-        current?.classList.remove('tc-selected');
-        current?.removeAttribute('aria-current');
-        triggers.get(current)?.setAttribute('aria-expanded', 'false');
-        current = row;
-        triggers.get(row).setAttribute('aria-expanded', 'true');
-        opener = document.activeElement === triggers.get(row) ? triggers.get(row) : null;
+        const trigger = one('.tc-inspect-open', row);
+        opener = document.activeElement === trigger ? trigger : null;
+        selected.set(row);
+    }
+    // One selection for the whole snapshot. A pin or row change never
+    // re-reads prices or inserts a second set of bindings into every cell.
+    effect(() => {
+        const row = selected();
+        const old = one('tr.tc-selected', table);
+        if (old) {
+            old.classList.remove('tc-selected');
+            old.removeAttribute('aria-current');
+            one('.tc-inspect-open', old).setAttribute('aria-expanded', 'false');
+        }
+        panel.hidden = !row;
+        if (!row) return;
+        one('.tc-inspect-open', row).setAttribute('aria-expanded', 'true');
         row.classList.add('tc-selected');
         row.setAttribute('aria-current','true');
         prev.setAttribute('aria-disabled', String(row === rows[0]));
         next.setAttribute('aria-disabled', String(row === rows.at(-1)));
-        pin.textContent = pinned ? 'Unpin' : 'Pin';
-        pin.title = pinned ? 'Unpin ' + name(pinned) : 'Pin to compare results';
-        pin.setAttribute('aria-label', pin.title);
-        pin.setAttribute('aria-pressed', String(Boolean(pinned)));
         const action = one('td:last-child a', row);
         const title = el('strong', name(row));
         if (context(row)) title.append(el('small', context(row)));
         summary.replaceChildren(one('th img', row).cloneNode(), title, link(action.href,action.textContent));
+    }, lifetime);
+    effect(() => {
+        const pinned = anchor();
+        one('tr.tc-pinned',table)?.classList.remove('tc-pinned');
+        pinned?.classList.add('tc-pinned');
+        pin.textContent = pinned ? 'Unpin' : 'Pin';
+        pin.title = pinned ? 'Unpin ' + name(pinned) : 'Pin to compare results';
+        pin.setAttribute('aria-label', pin.title);
+        pin.setAttribute('aria-pressed', String(Boolean(pinned)));
+    }, lifetime);
+    effect(() => {
+        const row = selected();
+        if (!row) return;
+        const pinned = anchor();
         body.replaceChildren();
-        if (pinned === current) body.append(el('strong','Pinned · Select another result to compare.'));
-        else if (pinned) compare(row);
+        if (pinned === row) body.append(el('strong','Pinned · Select another result to compare.'));
+        else if (pinned) compare(row, pinned);
         body.append(el('p', row.dataset.note));
         body.scrollTop = 0;
-        panel.hidden = false;
         // Keep the selected row above the inspector on small screens. Avoid
         // scrolling sideways or moving a row that is already in view.
         const bounds = row.getBoundingClientRect();
@@ -362,33 +355,30 @@ export function inspector(helpers) {
             row.scrollIntoView({block:bounds.height > bottom ? 'start' : 'center', inline:'nearest'});
             row.style.removeProperty('scroll-margin-bottom');
         }
-    }
+    }, lifetime);
     panel.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
     rows.forEach(row => {
         // The row shortcut alone is undiscoverable, especially on a phone.
         // Preserve the direct market / planner link and its script-free fallback.
         const action = one('td:last-child a', row);
-        const actions = el('div', '', 'tc-result-actions');
+        const actions = document.importNode(actionsTemplate, true);
         // On a narrow card keep the action verb next to the inspector.
         // The link's full name stays available to assistive technology.
         const [verb, ...detail] = action.textContent.split(' ');
         action.replaceChildren(verb, el('span', ' ' + detail.join(' ')));
-        const trigger = el('button', '', 'tc-inspect-open');
-        trigger.type = 'button';
-        trigger.append(el('span', 'Inspect'));
-        trigger.title = 'View calculation and compare results';
+        const trigger = one('button', actions);
         trigger.setAttribute('aria-label', 'Inspect ' + identity(row));
-        trigger.setAttribute('aria-controls', panel.id);
-        trigger.setAttribute('aria-expanded', 'false');
         trigger.addEventListener('click', e => {
-            if (current === row) { clear(); return; }
+            if (selected() === row) { clear(); return; }
             inspect(row);
-            if (!e.detail) (pin.hidden ? body : pin).focus({preventScroll:true});
+            if (!e.detail) {
+                flush();
+                (pin.hidden ? body : pin).focus({preventScroll:true});
+            }
         });
         trigger.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
-        triggers.set(row,trigger);
         action.replaceWith(actions);
-        actions.append(trigger,action);
+        actions.append(action);
         row.tabIndex = 0;
         row.setAttribute('aria-controls', panel.id);
         row.setAttribute('aria-keyshortcuts', 'Enter ArrowUp ArrowDown Escape P');

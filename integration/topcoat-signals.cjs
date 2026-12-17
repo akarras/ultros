@@ -6,8 +6,8 @@ const assert = require('node:assert/strict');
 // scope, while same-document Back can bring the exact same signal IDs back.
 module.exports = async function signals(tab, visit, world) {
     const path = '/scrip-sources/' + world + '?scrip=PurpleGatherers&rank=amount';
-    const resources = () => tab.evaluate(() =>
-        performance.getEntriesByType('resource').filter(r => r.name.includes('/static/workspace-signals.js')).length);
+    const resources = (name = 'signals') => tab.evaluate(name =>
+        performance.getEntriesByType('resource').filter(r => r.name.includes('/static/workspace-'+name+'.js')).length, name);
     const form = '#tc-add-rule';
     const ready = () => tab.waitForFunction(() =>
         document.querySelector('#tc-add-rule button[type=submit]')?.textContent === 'Apply filter');
@@ -22,9 +22,24 @@ module.exports = async function signals(tab, visit, world) {
         }
         await ready();
     };
-    await visit(path);
+    const early = await tab.evaluateOnNewDocument(() => {
+        const observer = new MutationObserver(() => {
+            const field = document.querySelector('#tc-filter-fold input[name=q]');
+            if (!field) return;
+            observer.disconnect();
+            field.value = 'before import';
+        });
+        observer.observe(document, {childList:true,subtree:true});
+    });
+    try { await visit(path); }
+    finally { await tab.removeScriptToEvaluateOnNewDocument(early.identifier); }
     await tab.waitForSelector('#tc-page[data-navigate=analysis]');
-    assert.equal(await resources(), 0, 'Closed filter and column panels should not request the runtime');
+    assert.equal(await resources('state'), 1, 'The inspector only needs the small scheduler');
+    assert.equal(await resources(), 0, 'Closed filter and column panels should not request the binding runtime');
+    await tab.waitForSelector('.tc-unapplied', {visible:true});
+    await tab.click('.tc-unapplied button:last-child');
+    await tab.waitForSelector('.tc-unapplied', {hidden:true});
+    assert.equal(await tab.$eval('#tc-filter-fold input[name=q]', f=>f.value), '');
     // Control changes can beat the import, particularly with a mobile connection.
     await tab.$eval(form, f => {
         f.closest('details').open = true;
@@ -35,6 +50,7 @@ module.exports = async function signals(tab, visit, world) {
     await ready();
     assert.deepEqual(await current(), ['amount', 'lt', '425', true, true, false, true]);
     const stale = await tab.$(form);
+    const oldResults = await tab.$('#tc-results');
     const [response] = await Promise.all([
         tab.waitForNavigation({waitUntil:'domcontentloaded'}),
         tab.click('#tc-trades thead [aria-sort] a'),
@@ -49,6 +65,12 @@ module.exports = async function signals(tab, visit, world) {
         return !f.isConnected && upper.disabled;
     }), 'Removed form bindings should stop responding');
     await stale.dispose();
+    assert.ok(await oldResults.evaluate(async old => {
+        old.querySelector('.tc-inspect-open').click();
+        await Promise.resolve();
+        return !old.isConnected && old.querySelector('#tc-inspect').hidden && !old.querySelector('tr.tc-selected');
+    }), 'Detached inspector effects should be disposed');
+    await oldResults.dispose();
 
     const change = (name, value) => tab.select(form + ' [name=' + name + ']', value);
     const checkReplacement = async () => {
@@ -77,6 +99,13 @@ module.exports = async function signals(tab, visit, world) {
         await tab.waitForSelector('#tc-columns:popover-open', {hidden:true});
     }
     assert.equal(await resources(), 1, 'Do not reimport the runtime on every interaction');
+    assert.equal(await resources('state'), 1);
+    assert.ok(await tab.evaluate(async () => {
+        const load = name => import(performance.getEntriesByType('resource')
+            .find(r=>r.name.includes('/static/workspace-'+name+'.js')).name);
+        const [state,bindings] = await Promise.all([load('state'),load('signals')]);
+        return ['signal','effect','flush'].every(key => state[key] === bindings[key]);
+    }), 'Browser state and Rust bindings should share one queue');
     // A field hidden by both search and width mode must become focusable
     // synchronously during the browser's invalid event.
     await visit('/items?world=' + world + '&metrics=hq,price');
@@ -100,6 +129,8 @@ module.exports = async function signals(tab, visit, world) {
     await visit('/item/' + world + '/5057');
     await tab.waitForSelector('#tc-page[data-navigate=item]');
     assert.equal(await resources(), 0, 'An ordinary item visit should not load panel bindings');
+    assert.equal(await resources('state'), 0, 'An ordinary item visit should not load the scheduler');
+    assert.equal(await resources('tables'), 0, 'Ordinary item visits should not load grid controls');
 
     // Topcoat 0.12 compiles expressions. A policy rejecting dynamic code
     // should leave the public forms usable without weakening that policy.

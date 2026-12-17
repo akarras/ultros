@@ -143,10 +143,48 @@ module.exports=async function planner(browser,base,world,artifacts){
         await snapshot('inventory');
         if(pricing){
             const buy='/recipe/43?world='+world+'&buy-scope=datacenter&quantity=14&output-source=buy&include-vendors=false';
-            await goto(buy);
+            // Let a world edit beat the module's download. Purchases still
+            // belong to the quote on screen, even before that draft is undone.
+            const early=await page.evaluateOnNewDocument(() => {
+                const observer=new MutationObserver(()=>{
+                    if(!document.getElementById('tc-plan-message'))return;
+                    observer.disconnect();
+                    const field=document.querySelector('#tc-plan-options [name=world]');
+                    field.value=[...field.options].find(o=>o.value!==field.value).value;
+                });
+                observer.observe(document,{subtree:true,childList:true});
+            });
+            try { await goto(buy); }
+            finally { await page.removeScriptToEvaluateOnNewDocument(early.identifier); }
             await see(check);
+            await see(pending);
             const before=await spend();
             const stack=await page.$eval('[data-listing]',n=>({...n.dataset}));
+            assert.ok(await page.$eval(check,async input=>{
+                const write=Storage.prototype.setItem;
+                try{
+                    Storage.prototype.setItem=()=>{throw new DOMException('Storage full','QuotaExceededError');};
+                    input.click();
+                    await Promise.resolve();
+                    return !input.checked && document.querySelector('#tc-paid-balance').hidden &&
+                        !new FormData(document.querySelector('#tc-plan-options')).has('purchases') &&
+                        /Could not save/.test(document.querySelector('#tc-purchase-message').textContent);
+                }finally{Storage.prototype.setItem=write;}
+            }),'A rejected storage write must not count toward the paid balance');
+            await click(check);
+            await see('#tc-paid-balance');
+            assert.ok(await page.evaluate(world=>Object.keys(sessionStorage).some(k=>
+                k.startsWith('ultros.recipe.purchases.v1.43.'+world+'-datacenter.true.')),world));
+            await click(pending+' button');
+            assert.equal(await page.$eval('#tc-plan-options',form=>form.elements.world.value),world);
+            const purchase=()=>page.$eval('#tc-plan-options',form=>new FormData(form).get('purchases'));
+            assert.equal(await purchase(),'1');
+            assert.equal(await page.$eval('#tc-paid-balance strong',n=>Number(n.textContent.replace(/\D/g,''))),
+                Number(stack.quantity)*Number(stack.price));
+            await click(check);
+            await page.waitForSelector('#tc-paid-balance',{hidden:true});
+            assert.equal(await purchase(),null);
+            assert.equal(query().has('purchases'),false);
             await click(check);
             await see('#tc-paid-balance');
             assert.doesNotMatch(await share(),/purchases=/);

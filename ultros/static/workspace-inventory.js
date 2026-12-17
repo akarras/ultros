@@ -69,7 +69,7 @@ async function stockDialog(){
     stockControls ??= Promise.all([
         import('./workspace-signals.js'+rev),
         fetch(new URL('./workspace-controls/stock.html'+rev,import.meta.url),{redirect:'error'}),
-        loadStyles(),
+        loadStyles(), import('./workspace-state.js'+rev),
     ]).then(async ([runtime,response])=>({
         runtime, template:await runtime.template(response,'tc-stock-dialog'),
     })).catch(error=>{ stockControls = null; throw error; });
@@ -268,7 +268,7 @@ function csvDownload(button,endpoint,body,output) {
     });
 }
 
-export function pricing({enhanceRanking}) {
+export function pricing() {
     const scan=one('#tc-stock-scan');
     const craft=one('#tc-stock-craft');
     const panel=scan||craft;
@@ -328,7 +328,6 @@ export function pricing({enhanceRanking}) {
                 if(all)csvDownload(all,endpoint,body,note);
                 results.replaceChildren(child);
                 start.hidden=true;
-                enhanceRanking();
                 child.dispatchEvent(new CustomEvent('ultros:offers',{bubbles:true}));
             }else{
                 one('#tc-craft-quote').replaceWith(child);

@@ -28,7 +28,7 @@ function loadPicker() {
     return picker ??= Promise.all([
         import('./workspace-worlds.js'+rev), import('./workspace-signals.js'+rev),
         fetch(new URL('./workspace-controls/worlds.html'+rev,import.meta.url),{redirect:'error'}),
-        styles(),
+        styles(), import('./workspace-state.js'+rev),
     ]).then(async ([{choose},runtime,response])=>{
         const template = await runtime.template(response, 'tc-place-dialog');
         return {choose,runtime,template};

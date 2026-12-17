@@ -3,7 +3,6 @@
 // owns its signal IDs even when another fragment uses the same component.
 import { hydrate } from 'topcoat-runtime/browser/src/dom/hydrate';
 import { Context } from 'topcoat-runtime/browser/src/expression/context';
-import { Effect } from 'topcoat-runtime/browser/src/reactivity';
 import { Scope } from 'topcoat-runtime/browser/src/scope';
 import { SignalRegistry } from 'topcoat-runtime/browser/src/signal-registry';
 
@@ -24,17 +23,8 @@ export function send(target, name, value) {
     target.dispatchEvent(new InputEvent(name, {data:String(value)}));
 }
 
-// Focus and native validation sometimes need the new DOM in the same task.
-export { signal, flushEffects as flush } from 'topcoat-runtime/browser/src/reactivity';
-
-// Private, browser-owned inputs (stock, draft selections) use the same
-// scheduler as the Rust bindings. No signal values need to cross the wire.
-export function effect(update, lifetime) {
-    if (lifetime?.aborted) return;
-    const effect = new Effect(update);
-    lifetime?.addEventListener('abort', () => effect.dispose(), {once: true});
-    effect.run();
-}
+// Resolve the same scheduler as the browser-only adapters.
+export { effect, signal, flush } from './state.mjs';
 
 export function mount(panel, lifetime) {
     if (lifetime?.aborted) return;
