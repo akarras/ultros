@@ -44,7 +44,11 @@ module.exports=async (browser,base,world,artifacts)=>{
         const script=await tab.evaluateOnNewDocument(()=>{
             const WS=WebSocket;
             window.WebSocket=class extends EventTarget{
-                constructor(url){super();this.url=url;this.readyState=WS.OPEN;setTimeout(()=>this.onopen?.());}
+                constructor(url){
+                    super();this.url=url;this.readyState=WS.OPEN;
+                    (window.alertSockets??=[]).push(this);
+                    setTimeout(()=>this.onopen?.());
+                }
                 send(data){
                     const msg=JSON.parse(data);
                     if(msg.AddSubscribe?.msg_type==='Listings' && msg.AddSubscribe.filter?.Items){
@@ -96,6 +100,22 @@ module.exports=async (browser,base,world,artifacts)=>{
         await visit('/items');
         await tab.waitForFunction(()=>!!window.sendOffer);
         assert.deepEqual(await tab.evaluate(()=>window.guestSubscription.filter),{Items:[5057]});
+        // A freeze alone and a cached navigation can deliver different
+        // combinations of events. Each round trip must restore one listener.
+        for (const navigation of [false,true]) {
+            const count=await tab.evaluate(navigation=>{
+                const n=window.alertSockets.length;
+                window.sendOffer=null;
+                if(navigation)window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+                document.dispatchEvent(new Event('freeze'));
+                if(window.alertSockets.at(-1).readyState!==3)throw Error('Guest socket not retired');
+                document.dispatchEvent(new Event('resume'));
+                if(navigation)window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+                return n;
+            },navigation);
+            await tab.waitForFunction(()=>!!window.sendOffer);
+            assert.equal(await tab.evaluate(()=>window.alertSockets.length),count+1);
+        }
         await tab.evaluate(id=>{
             const base={id:720,item_id:5057,price_per_unit:1200,world_id:id,hq:true};
             window.sendOffer({...base,hq:false});

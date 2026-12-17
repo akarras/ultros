@@ -41,7 +41,7 @@ export function notifications(ctx) {
     const {one,all,el,link,viewer,read,revision}=ctx;
     const page=one('#tc-alerts');
     const account=!!viewer;
-    let socket,timer,stopped=false,delay=1000,serverUnread=Number(page?.dataset.unread)||0;
+    let socket,timer,stopped=false,suspended=false,delay=1000,serverUnread=Number(page?.dataset.unread)||0;
     let request,sequence=0,subscription,checkCount;
     const badges=all('[data-badge]');
     const nav=one('.side-nav-item[href="/alerts"]');
@@ -85,12 +85,12 @@ export function notifications(ctx) {
     }
     function retry(){
         disconnect();
-        if(stopped||!navigator.onLine)return;
+        if(stopped||suspended||!navigator.onLine)return;
         timer=setTimeout(account?refresh:connect,delay);
         delay=Math.min(delay*2,60000);
     }
     function connect(){
-        if(stopped||socket||!subscription||!navigator.onLine)return;
+        if(stopped||suspended||socket||!subscription||!navigator.onLine)return;
         const url=new URL('/api/v1/realtime/events',location.href);
         url.protocol=location.protocol==='https:'?'wss:':'ws:';
         try{socket=new WebSocket(url);}catch{retry();return;}
@@ -124,7 +124,7 @@ export function notifications(ctx) {
         checkCount=setTimeout(refresh,350);
     }
     async function refresh(){
-        if(!account||stopped)return;
+        if(!account||stopped||suspended)return;
         const current=++sequence;
         request?.abort();
         request=new AbortController();
@@ -147,7 +147,7 @@ export function notifications(ctx) {
             if(active&&!socket){
                 subscribe({SubscribeNotifications:{subscription_id:1,expected_user_id:viewer}},accountEvent);
             }else if(!active)disconnect();
-        }catch(error){if(error.name!=='AbortError'&&!socket)retry();}
+        }catch(error){if(current===sequence&&error.name!=='AbortError'&&!socket)retry();}
     }
     const services={...ctx,page,counts,announce,subscribe,guestKey,historyKey};
     if(page)itemDraft(ctx);
@@ -162,8 +162,25 @@ export function notifications(ctx) {
         if(account)void refresh();
         else connect();
     }
-    addEventListener('pagehide',()=>{stopped=true;request?.abort();disconnect();});
-    addEventListener('pageshow',e=>{if(e.persisted){stopped=false;resume();}});
+    // Keep listening for alerts in a hidden tab until the browser freezes it.
+    // Waking must never undo an account-change stop.
+    function suspend(){
+        if(suspended)return;
+        suspended=true;
+        ++sequence;
+        clearTimeout(checkCount);
+        request?.abort();
+        disconnect();
+    }
+    function wake(){
+        if(!suspended)return;
+        suspended=false;
+        resume();
+    }
+    addEventListener('pagehide',suspend);
+    addEventListener('pageshow',wake);
+    document.addEventListener('freeze',suspend);
+    document.addEventListener('resume',wake);
     addEventListener('online',resume);
     addEventListener('offline',disconnect);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume();});
