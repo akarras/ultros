@@ -2,7 +2,7 @@
 // that visual label inert prevents the OS menu from opening on touch. The
 // same field still submits normally and works natively without this module.
 const rev = new URL(import.meta.url).search;
-let directory, sheet;
+let directory, sheet, picker;
 export function regions() {
     return directory ??= fetch('/api/v1/world_data',{redirect:'error'})
         .then(async response=>{
@@ -22,6 +22,17 @@ function styles() {
         link.onerror = ()=>{ sheet = null; link.remove(); reject(); };
         document.head.append(link);
     });
+}
+
+function loadPicker() {
+    return picker ??= Promise.all([
+        import('./workspace-worlds.js'+rev), import('./workspace-signals.js'+rev),
+        fetch(new URL('./workspace-controls/worlds.html'+rev,import.meta.url),{redirect:'error'}),
+        styles(), import('./workspace-state.js'+rev),
+    ]).then(async ([{choose},runtime,response])=>{
+        const template = await runtime.template(response, 'tc-place-dialog');
+        return {choose,runtime,template};
+    }).catch(error=>{ picker = null; throw error; });
 }
 
 function prepare(select,load) {
@@ -86,9 +97,15 @@ function prepare(select,load) {
             if (trigger.isConnected) useNative();
         },10000)};
         try {
-            const [{choose},areas] = await Promise.all([import('./workspace-worlds.js'+rev),load(),styles()]);
+            const [{choose,runtime,template},areas] = await Promise.all([loadPicker(),load()]);
+            // Escape restores focus before the browser dispatches close. Keep
+            // buffering typed characters until the previous scope is disposed.
+            const previous = document.getElementById('tc-place-dialog');
+            if (previous && !previous.open) {
+                await new Promise(resolve=>previous.addEventListener('close',resolve,{once:true}));
+            }
             if (pending!==request || !trigger.isConnected || document.activeElement!==trigger || select.disabled) return;
-            choose({select, trigger, title, areas, search:request.search});
+            choose({select, trigger, title, areas, runtime, template, search:request.search});
         } catch {
             if (pending===request && trigger.isConnected) useNative();
         } finally { if (pending===request) cancel(); }

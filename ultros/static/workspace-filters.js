@@ -1,6 +1,6 @@
-// Optional enhancements for the server's GET form. The selected field
-// already contains any editable values in Classic's units.
-export function setupRule(form) {
+// Topcoat owns the comparison, labels and constraints. This adapter reads
+// the selected option's saved values and converts civil time for FormData.
+export function setupRule(form, {runtime}) {
     const {field,op,bound,upper}=form.elements;
     const submit=form.querySelector('button[type=submit]');
     const dates=op.querySelector('[value=dates]');
@@ -36,41 +36,15 @@ export function setupRule(form) {
             }
         });
     }
-    const shortcuts=document.createElement('div');
-    if(dates){
-        shortcuts.className='tc-within';
-        shortcuts.setAttribute('role','group');
-        shortcuts.setAttribute('aria-label','Set time range');
-        shortcuts.append('Last');
-        for(const span of ['24h','3d','7d','30d']){
-            const button=document.createElement('button');
-            button.type='button';
-            button.textContent=span;
-            button.setAttribute('aria-label','Last '+span);
-            button.onclick=()=>{
-                bound.value=span;
-                upper.value='';
-                submit.focus();
-            };
-            shortcuts.append(button);
-        }
-        form.append(shortcuts);
-    }
+    form.querySelector('.tc-within')?.addEventListener('click',event=>{
+        const shortcut=event.target.closest('button');
+        if(!shortcut)return;
+        bound.value=shortcut.value;
+        upper.value='';
+        submit.focus();
+    });
     function change(){
-        const hasField=!!field.value;
-        const kind=field.selectedOptions[0]?.dataset.kind;
-        const text=kind==='text', mixed=kind==='mixed', time=kind==='time';
-        for (const option of op.options) {
-            const unavailable={
-                contains:!(text || mixed), range:text, dates:!time, needed:!mixed,
-                lt:time||text, eq:time, ne:time
-            }[option.value] || false;
-            option.hidden=option.disabled=unavailable;
-        }
-        if(op.selectedOptions[0]?.disabled)op.value=text?'contains':'range';
         const absolute=op.value==='dates';
-        const range=op.value==='range'||absolute;
-        const value=hasField&&!['present','missing','needed'].includes(op.value);
         if(absolute!==editingDates){
             inputs.forEach((n,i)=>{
                 (editingDates?calendar:amounts)[i]=n.value;
@@ -81,25 +55,13 @@ export function setupRule(form) {
             });
             editingDates=absolute;
         }
-        shortcuts.hidden=!time||op.value!=='range';
-        op.closest('label').hidden=op.disabled=!hasField;
-        bound.closest('label').hidden=bound.disabled=!value;
-        upper.closest('label').hidden=upper.disabled=!hasField||!range;
-        bound.closest('label').firstChild.textContent=time?'From':range?'Min':'Value';
-        upper.closest('label').firstChild.textContent=time?'Through':'Max';
-        bound.required=value&&!range;
-        bound.placeholder=absolute?'UTC date and time':time?'e.g. 7d':
-            range?'Any':text?'Text':mixed&&op.value!=='lt'?'Gil or needed':'Amount';
-        upper.placeholder=absolute?'UTC date and time':time?'e.g. 1d':'Any';
-        op.querySelector('[value=range]').textContent=time?'Time ago':'Range';
-        submit.textContent=hasField?'Apply filter':'Set history';
     }
     function select(initial=false){
         // Keep server validation errors and input typed while this script
         // was still loading. Only untouched controls receive saved values.
         const choice=field.selectedOptions[0];
         const submitted=initial && (choice?.defaultSelected || field.selectedIndex>0 ||
-            op.selectedIndex>0 && !op.selectedOptions[0].defaultSelected || inputs.some(n=>n.value!==n.defaultValue));
+            !op.selectedOptions[0]?.defaultSelected || inputs.some(n=>n.value!==n.defaultValue));
         const data=choice?.dataset||{};
         const values=submitted?inputs.map(n=>n.value):[data.lower||'',data.upper||''];
         if(!submitted)op.value=data.op || (data.kind==='text'?'contains':'range');
@@ -111,6 +73,17 @@ export function setupRule(form) {
             n.type='text';
             n.setCustomValidity('');
             n.value=amounts[i];
+        });
+        // The runtime's EventTarget exposes the current value but not
+        // selectedOptions. Send both values together on initial load too.
+        runtime.send(op,'fieldkind',data.kind||'');
+        // If a native submission paired an incompatible operator and
+        // field, let the new bindings settle before checking availability.
+        if(submitted)queueMicrotask(()=>{
+            if(op.selectedOptions[0]?.disabled){
+                op.value=data.kind==='text'?'contains':'range';
+                op.dispatchEvent(new Event('change'));
+            }
         });
         change();
         if(editingDates)inputs.forEach((n,i)=>originals.set(n,{local:n.value,utc:values[i]}));

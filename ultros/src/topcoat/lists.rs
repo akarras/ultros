@@ -490,23 +490,26 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                         <input type="hidden" name="action" value="batch">
                         <input type="hidden" name="selected" value="">
                         if remaining_only { <input type="hidden" name="filter" value="remaining"> }
+                        <template id="tc-line-choice">
+                            <label class="tc-line-check"><input type="checkbox"></label>
+                        </template>
                         <label><input type="checkbox" id="tc-select-page">"This page"</label>
                         <output aria-live="polite">"0 selected"</output>
                         <select name="operation" aria-label="Action for selected items">
-                            <option value="done">"Mark acquired"</option>
-                            <option value="clear">"Reset acquired"</option>
+                            <option value="done" data-help="Set each selected row to the requested amount. Extra purchases are kept.">"Mark acquired"</option>
+                            <option value="clear" data-help="Reset the purchased amount to zero on each selected row. This affects everyone on the list.">"Reset acquired"</option>
                             if craft.is_none(){
                                 <option value="hq">"Require HQ"</option>
                                 <option value="nq">"Require NQ"</option>
                                 <option value="either">"Allow either quality"</option>
-                                <option value="remove">"Remove items"</option>
+                                <option value="remove" data-help="Remove these items, including their targets and purchase progress, for everyone on this list.">"Remove items"</option>
                             }
                         </select>
                         <button type="button" id="tc-multi-review" disabled="disabled">"Review"</button>
                         <button type="button" class="tc-view-button" id="tc-multi-cancel">"Cancel"</button>
                         <dialog id="tc-multi-confirm" aria-labelledby="tc-multi-title">
                             <h2 id="tc-multi-title">"Review selection"</h2>
-                            <p></p><ul></ul>
+                            <p>"Update the quality of these items. Matching entries will merge their quantities and purchases."</p><ul></ul>
                             <div class="tc-actions">
                                 <button type="button" id="tc-multi-back" autofocus="autofocus">"Go back"</button>
                                 <button type="submit">"Apply"</button>

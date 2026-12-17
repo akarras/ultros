@@ -63,31 +63,42 @@ function loadStyles() {
     }
     return ready;
 }
-function stockDialog() {
-    const dialog=el('dialog',undefined,'tc-stock-dialog');
-    dialog.setAttribute('aria-labelledby','tc-stock-heading');
+let stockControls;
+async function stockDialog(){
+    const rev = new URL(import.meta.url).search;
+    stockControls ??= Promise.all([
+        import('./workspace-signals.js'+rev),
+        fetch(new URL('./workspace-controls/stock.html'+rev,import.meta.url),{redirect:'error'}),
+        loadStyles(), import('./workspace-state.js'+rev),
+    ]).then(async ([runtime,response])=>({
+        runtime, template:await runtime.template(response,'tc-stock-dialog'),
+    })).catch(error=>{ stockControls = null; throw error; });
+    const {runtime,template} = await stockControls;
+    if(one('.tc-stock-dialog'))return;
+    const dialog=document.importNode(template,true);
+    const life=new AbortController();
+    runtime.mount(dialog,life.signal);
+    dialog.addEventListener('click',event=>{
+        if(event.target.closest('[data-close]'))dialog.close();
+    });
+    dialog.addEventListener('close',()=>{life.abort();dialog.remove();},{once:true});
     one('#ultros-workspace').append(dialog);
-    const heading=el('div',undefined,'tc-title');
-    const title=el('h2','On-hand materials');
-    title.id='tc-stock-heading';
-    heading.append(title,control('Close',()=>dialog.close()));
-    dialog.append(heading);
-    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-    return dialog;
+    return {dialog,runtime};
 }
 
 const unavailable='Could not read the quantities saved in this browser. Nothing was changed.';
 export async function edit(button) {
-    await loadStyles();
-    if(one('.tc-stock-dialog'))return;
+    const panel=await stockDialog();
+    if(!panel)return;
+    const {dialog,runtime:{send}}=panel;
     const menu=button.closest('.tc-dock');
-    const dialog=stockDialog();
     if (menu) {
         menu.open=false;
         one('summary',menu).focus();
     }
+    const form=one('form',dialog);
     let data;
-    try {data=read();} catch {dialog.append(el('p',unavailable));dialog.showModal();return;}
+    try {data=read();} catch {form.replaceWith(el('p',unavailable));dialog.showModal();return;}
     const ids=Object.keys(data);
     const changes=new Map(),known=new Map();
     const item=Number(button.dataset.stockOpen);
@@ -100,23 +111,13 @@ export async function edit(button) {
         if(overview?.dataset.item===String(item))known.set(String(item),overview.dataset.name);
         if(button.dataset.label)known.set(String(item),button.dataset.label);
     }
-    const form=el('form');
-    const line=el('p','Saved in this browser. Enter what you already have. Set a quantity to zero to remove it.');
-    const status=el('p');
-    status.setAttribute('role','status');
-    const search=el('input');
-    search.type='search';
-    search.placeholder='Find materials…';
-    search.setAttribute('aria-label','Find materials');
-    search.autocomplete='off';
-    const list=el('div',undefined,'tc-stock-rows');
-    const pager=el('div',undefined,'tc-controls');
-    const foot=el('div',undefined,'tc-controls');
-    const save=el('button','Save quantities');
-    save.type='submit';
-    const cancel=control('Cancel',()=>dialog.close());
-    foot.append(save,cancel);
-    if(allowed())foot.append(control('Stop using stock in this tab',()=>{
+    const status=one('[role=status]',form);
+    const search=one('input[type=search]',form);
+    const list=one('.tc-stock-rows',form);
+    const pager=one('nav',form);
+    const rowTemplate=one('#tc-stock-row',dialog).content.firstElementChild;
+    send(form,'permitted',allowed());
+    one('[data-stop]',form).addEventListener('click',()=>{
         permit(false);
         if(one('#tc-stock-results')){
             location.assign(one('#tc-stock-scan a:not([data-stock-start])').href);
@@ -124,34 +125,23 @@ export async function edit(button) {
             resetEstimate();
             dialog.close();
         }
-    }));
-    form.append(line,search,list,pager,status,foot);
-    dialog.append(form);
+    });
     dialog.showModal();
     let page=0, serial=0, request, timer;
     const labelFor=id=>known.get(id)||'Item #'+id;
     function row(id){
-        const label=el('label');
-        const image=el('img');
-        image.src='/static/itemicon/'+id+'?size=Small';
-        image.width=image.height=28;
-        image.alt='';
-        image.loading='lazy';
-        const field=el('input');
-        field.type='number';
-        field.inputMode='numeric';
-        field.min='0';field.max=String(max);field.step='1';
+        const label=document.importNode(rowTemplate,true);
+        one('img',label).src='/static/itemicon/'+id+'?size=Small';
+        one('span',label).textContent=labelFor(id);
+        const field=one('input',label);
         field.dataset.item=id;
-        field.placeholder='0';
         field.value=String(changes.get(id)??data[id]??'');
         field.addEventListener('input',()=>{
-            if(!field.validity.valid){changes.set(id,NaN);return;}
-            const amount=Number(field.value);
+            const amount=field.validity.valid?Number(field.value):NaN;
             if(amount===(data[id]||0))changes.delete(id);
             else changes.set(id,amount);
-            status.textContent=changes.size?changes.size+(changes.size===1?' unsaved change':' unsaved changes'):'';
+            send(status,'changes',changes.size||'');
         });
-        label.append(image,el('span',labelFor(id)),field);
         return label;
     }
     async function render(focus=false) {
@@ -160,7 +150,7 @@ export async function edit(button) {
         request=new AbortController();
         const signal=request.signal;
         const query=search.value.trim().toLowerCase();
-        pager.replaceChildren();
+        send(pager,'pages','');
         const visible=ids.slice(page*pageSize,(page+1)*pageSize);
         try{
             if(query.length>=2){
@@ -191,9 +181,8 @@ export async function edit(button) {
         list.replaceChildren(...visible.map(row));
         if(!visible.length)list.append(el('p',query?'No matching materials.':'Search for an item to add your first quantity.'));
         if(query.length<2&&ids.length>pageSize) {
-            if(page>0)pager.append(control('Previous',()=>{page--;void render();}));
-            pager.append(el('span',(page+1)+' / '+Math.ceil(ids.length/pageSize)));
-            if((page+1)*pageSize<ids.length)pager.append(control('Next',()=>{page++;void render();}));
+            send(pager,'page',page+1);
+            send(pager,'pages',Math.ceil(ids.length/pageSize));
         }
         if(focus&&hasItem) {
             const input=one('input',list);
@@ -201,6 +190,12 @@ export async function edit(button) {
             input?.select();
         }
     }
+    pager.addEventListener('click',event=>{
+        const button=event.target.closest('button');
+        if(!button || button.hidden || pager.hidden || search.value.trim().length>=2)return;
+        page+=button.value==='next'?1:-1;
+        void render();
+    });
     dialog.addEventListener('close',()=>{clearTimeout(timer);request?.abort();},{once:true});
     search.addEventListener('input',()=>{
         clearTimeout(timer);request?.abort();page=0;
@@ -211,14 +206,14 @@ export async function edit(button) {
         e.preventDefault();
         if(!changes.size){dialog.close();return;}
         if([...changes.values()].some(v=>!Number.isInteger(v)||v<0||v>max)){
-            status.textContent='Enter whole quantities between 0 and '+max+'.';
+            send(status,'problem','Enter whole quantities between 0 and '+max+'.');
             return;
         }
         try {
             const next=mergeChanges(read(),data,changes);
-            if(!next){status.textContent='Another tab changed these quantities. Close and reopen to review the latest counts.';return;}
+            if(!next){send(status,'problem','Another tab changed these quantities. Close and reopen to review the latest counts.');return;}
             localStorage.setItem(key,JSON.stringify(next));
-        }catch{status.textContent='Could not save changes. Check browser storage.';return;}
+        }catch{send(status,'problem','Could not save changes. Check browser storage.');return;}
         dialog.close();
         window.dispatchEvent(new Event('ultros:stock'));
     });
@@ -227,19 +222,19 @@ export async function edit(button) {
 }
 
 let resetEstimate=()=>{};
-export async function consent(data,run) {
+export async function consent(data,run,notice) {
     if(allowed()){run();return;}
-    await loadStyles();
-    if(one('.tc-stock-dialog'))return;
-    const dialog=stockDialog();
-    one('h2',dialog).textContent='Use on-hand materials?';
-    const size=Object.keys(data).length;
-    dialog.append(el('p','Ultros will use '+size+' saved material '+(size===1?'quantity':'quantities')+
-        ' to estimate your remaining costs. This sends item IDs and counts to Ultros for calculations in this tab. They stay out of links and saved filters.'));
-    const actions=el('div',undefined,'tc-controls');
-    actions.append(control('Use for this tab',()=>{permit(true);dialog.close();run();}),
-        control('Cancel',()=>dialog.close()));
-    dialog.append(actions);
+    let panel;
+    try { panel=await stockDialog(); }
+    catch {
+        notice('Could not open stock permissions. Retry or refresh the page.');
+        return;
+    }
+    if(!panel)return;
+    const {dialog,runtime}=panel;
+    runtime.send(one('h2',dialog),'consent',Object.keys(data).length);
+    runtime.flush();
+    one('[data-allow]',dialog).addEventListener('click',()=>{permit(true);dialog.close();run();},{once:true});
     dialog.showModal();
 }
 
@@ -273,7 +268,7 @@ function csvDownload(button,endpoint,body,output) {
     });
 }
 
-export function pricing({enhanceRanking}) {
+export function pricing() {
     const scan=one('#tc-stock-scan');
     const craft=one('#tc-stock-craft');
     const panel=scan||craft;
@@ -333,7 +328,6 @@ export function pricing({enhanceRanking}) {
                 if(all)csvDownload(all,endpoint,body,note);
                 results.replaceChildren(child);
                 start.hidden=true;
-                enhanceRanking();
                 child.dispatchEvent(new CustomEvent('ultros:offers',{bubbles:true}));
             }else{
                 one('#tc-craft-quote').replaceWith(child);
@@ -357,7 +351,7 @@ export function pricing({enhanceRanking}) {
         consent(data,()=>{
             if(scan&&!results)location.assign(start.href);
             else void run(data);
-        });
+        },message=>{note.textContent=message;});
     });
     resetEstimate=()=>{
         reset();

@@ -1,167 +1,141 @@
-// Apply and reset are plain GET requests. Enhance the picker on demand.
-export function setupColumns({one, all, el}) {
-    const form = one('#tc-columns');
-    if (!form || form.dataset.enhanced) return;
-    form.dataset.enhanced = 'true';
+// The form's checked DOM order is also its native GET order. Let Topcoat
+// update the search results and width mode, and keep focus on moved rows.
+export function setupColumns(form, {one, all, el, runtime, lifetime}) {
     const list = one('.tc-col-choices', form);
     const status = one('#tc-col-status', form);
-    const apply = one('button[type=submit]', form);
-    if (list.children.length > 12 && !one('#tc-col-find',form)) {
-        const input=el('input','');
-        input.id='tc-col-find';
-        input.type='search';
-        input.autocomplete='off';
-        input.placeholder='Find a column…';
-        input.setAttribute('aria-label','Find a column');
-        input.addEventListener('input',()=>{
-            const query=input.value.trim().toLowerCase();
-            let matches=0;
-            for(const choice of list.children){
-                choice.hidden=!one('label',choice).textContent.toLowerCase().includes(query);
-                if(!choice.hidden)matches++;
-            }
-            status.textContent=query?matches+' matching':selection().length+' selected';
-        });
-        list.before(input);
-    }
+    const find = one('#tc-col-find', form);
+    const actions = one('#tc-col-move', form).content;
+    const rows = all('.tc-col', list).map(row => {
+        const label = one('label', row).textContent;
+        const buttons = document.importNode(actions, true);
+        for (const button of buttons.children) {
+            button.setAttribute('aria-label', 'Move ' + label + ' ' + button.dataset.move);
+        }
+        row.append(buttons);
+        return {row, name:label.toLowerCase()};
+    });
     const selection = () => all('input:checked', list).map(box => box.closest('.tc-col'));
-    const update = (message = '') => {
+    const announce = message => runtime.send(status, 'announce', message);
+    function update(message = '') {
         const active = selection();
-        const checked = active.length;
-        apply.disabled = !checked;
-        status.textContent = message || (checked ? checked + ' selected' : 'Choose a column');
+        runtime.send(status, 'selection', active.length);
+        announce(message);
         for (const row of list.children) {
-            // Keep focus on the same control when it reaches an edge.
             one('[data-move=up]', row).setAttribute('aria-disabled', String(row === active[0]));
             one('[data-move=down]', row).setAttribute('aria-disabled', String(row === active.at(-1)));
         }
-    };
-    for (const row of list.children) {
-        const name = one('label', row).textContent;
-        for (const up of [true, false]) {
-            const button = el('button', up ? '↑' : '↓');
-            button.type = 'button';
-            button.dataset.move = up ? 'up' : 'down';
-            button.setAttribute('aria-label', 'Move ' + name + (up ? ' up' : ' down'));
-            button.addEventListener('click', () => {
-                const active = selection();
-                const next = active.indexOf(row) + (up ? -1 : 1);
-                const sibling = active[next];
-                if (!sibling) return;
-                if (up) row.after(sibling);
-                else row.before(sibling);
-                update(name + ' · ' + (next+1) + ' of ' + active.length);
-                row.scrollIntoView({block:'nearest'});
-            });
-            row.append(button);
-        }
     }
+    update();
+    if (find) {
+        // One Topcoat effect handles the entire column set. Keep the submitted
+        // checkboxes intact while filtering and reordering visible rows.
+        const query = () => find.value.trim().toLowerCase();
+        const search = runtime.signal(query());
+        find.addEventListener('input', () => search.set(query()), {signal:lifetime});
+        runtime.effect(() => {
+            const term = search();
+            let count = 0;
+            for (const {row,name} of rows) {
+                const matches = name.includes(term);
+                row.toggleAttribute('hidden', !matches);
+                if (matches) count++;
+            }
+            announce(term ? count + ' matching' : '');
+        }, lifetime);
+    }
+    list.addEventListener('click', event => {
+        const button = event.target.closest('[data-move]');
+        if (!button) return;
+        const row = button.closest('.tc-col');
+        const up = button.dataset.move === 'up';
+        const active = selection();
+        const next = active.indexOf(row) + (up ? -1 : 1);
+        const sibling = active[next];
+        if (!sibling) return;
+        if (up) row.after(sibling);
+        else row.before(sibling);
+        update(one('label', row).textContent + ' · ' + (next+1) + ' of ' + active.length);
+        row.scrollIntoView({block:'nearest'});
+    });
     list.addEventListener('change', event => {
         if (event.target.name === 'metrics') update();
     });
-    update();
-    widthEditor(form, list, {one, all, el});
+    one('#tc-size-toggle', form).addEventListener('click', () => {
+        widthEditor(form, list, {one, all, el, runtime});
+    }, {once:true});
+    form.dataset.enhanced = 'true';
 }
 
-// A width is a minimum. Keep auto sizing for every unspecified column.
-// The server decodes and bounds imported layouts before they get here.
-function widthEditor(form, list, {one, all, el}) {
+// Widths are sparse in the URL. Allocate inputs for selected columns only.
+function widthEditor(form, list, {one, all, el, runtime}) {
     const packed = form.elements.namedItem('col-widths');
-    if (!packed || one('#tc-size-toggle', form)) return;
-    const toggle = el('button', 'Widths', 'tc-view-button');
-    toggle.type = 'button';
-    toggle.id = 'tc-size-toggle';
-    toggle.setAttribute('aria-pressed', 'false');
-    one('.tc-title button', form).before(toggle);
-    toggle.addEventListener('click', () => {
-        const active = form.classList.toggle('tc-sizing');
-        toggle.setAttribute('aria-pressed', String(active));
-        if (active && !one('.tc-size-tools', form)) build();
-    });
-
-    function build() {
-        const tools = el('div', '', 'tc-size-tools');
-        const hint = el('span', 'Minimum width · 60–800 px');
-        hint.id = 'tc-size-hint';
-        const reset = el('button', 'Reset all', 'tc-view-button');
-        reset.type = 'button';
-        reset.setAttribute('aria-label', 'Reset all column widths to automatic');
-        tools.append(hint, reset);
-        const wrap=one('#tc-table-page');
-        if(wrap && one('th[data-width-key]',wrap)){
-            const adjust=el('button','Resize on table','tc-view-button');
-            adjust.type='button';
-            adjust.id='tc-adjust-widths';
-            tools.append(adjust);
-            adjust.addEventListener('click',async()=>{
-                if(!form.reportValidity())return;
-                adjust.disabled=true;
-                try{
-                    const {resize}=await import('./workspace-resize.js'+new URL(import.meta.url).search);
-                    if(form.matches(':popover-open') && wrap.isConnected)resize(form,wrap,{one,all,el});
-                }catch{
-                    hint.textContent='Table controls unavailable. Enter minimum widths below.';
-                }finally{adjust.disabled=false;}
-            });
-        }
-        const first = el('div', '', 'tc-col tc-size-first');
-        const label = el('label', one('#tc-table-page thead th')?.textContent.trim() || 'Item');
-        label.htmlFor = 'tc-size-item';
-        first.append(label);
-        list.before(tools, first);
-
-        const values = packed.value.split('.');
-        const widths = new Map();
-        for (let i=0; i+1<values.length; i+=2) widths.set(values[i],values[i+1]);
-        function write() {
-            packed.value = [...widths].flat().join('.');
-            packed.disabled = !widths.size;
-        }
-        function add(row, key) {
-            const field = el('input', '', 'tc-size-field');
-            field.id = 'tc-size-' + key;
-            field.type = 'number';
-            field.inputMode = 'numeric';
-            field.autocomplete = 'off';
-            field.min = '60';
-            field.max = '800';
-            field.placeholder = 'Auto';
-            field.value = widths.get(key) || '';
-            field.setAttribute('aria-label', 'Minimum width in pixels for '+one('label',row).textContent);
-            field.setAttribute('aria-describedby', hint.id);
-            field.addEventListener('input', () => {
-                if (field.value && field.validity.valid) widths.set(key, String(field.valueAsNumber));
-                else widths.delete(key);
-                write();
-            });
-            field.addEventListener('invalid', () => {
-                // A search or a switch back to ordering can hide the bad input.
-                if (!form.classList.contains('tc-sizing')) toggle.click();
-                row.hidden = false;
-            });
-            row.append(field);
-        }
-        add(first, 'item');
-        function sync() {
-            for (const row of list.children) {
-                const box = one('[name=metrics]', row);
-                const field = one('.tc-size-field', row);
-                if (box.checked && !field) add(row,box.value);
-                if (field && !box.checked) {
-                    field.remove();
-                    widths.delete(box.value);
-                }
-            }
-            write();
-        }
-        reset.addEventListener('click', () => {
-            for (const field of all('.tc-size-field',form)) field.value = '';
-            widths.clear();
-            write();
+    const values = packed.value.split('.');
+    const widths = new Map();
+    for (let i=0; i+1<values.length; i+=2) widths.set(values[i],values[i+1]);
+    const wrap = one('#tc-table-page');
+    const adjust = one('#tc-adjust-widths', form);
+    if (wrap && one('th[data-width-key]', wrap)) {
+        adjust.hidden = false;
+        adjust.addEventListener('click',async()=>{
+            if(!form.reportValidity())return;
+            adjust.disabled=true;
+            try {
+                const {resize}=await import('./workspace-resize.js'+new URL(import.meta.url).search);
+                if(form.matches(':popover-open') && wrap.isConnected)resize(form,wrap,{one,all,el});
+            } catch {
+                one('#tc-size-hint',form).textContent='Table controls unavailable. Enter minimum widths below.';
+            } finally { adjust.disabled=false; }
         });
-        list.addEventListener('change', e => {
-            if (e.target.name === 'metrics') sync();
-        });
-        sync();
     }
+    function write() {
+        packed.value = [...widths].flat().join('.');
+        packed.disabled = !widths.size;
+    }
+    const template = one('#tc-width-input',form).content.firstElementChild;
+    function add(row, key) {
+        const field = template.cloneNode(true);
+        field.id = 'tc-size-' + key;
+        field.value = widths.get(key) || '';
+        field.setAttribute('aria-label', 'Minimum width in pixels for '+one('label',row).textContent);
+        field.addEventListener('input', () => {
+            if (field.value && field.validity.valid) widths.set(key, String(field.valueAsNumber));
+            else widths.delete(key);
+            write();
+        });
+        field.addEventListener('invalid', () => {
+            // Let the signals reveal the invalid field before returning focus.
+            if (!form.classList.contains('tc-sizing')) one('#tc-size-toggle', form).click();
+            const find = one('#tc-col-find',form);
+            if (find?.value && row.hidden) {
+                find.value = '';
+                find.dispatchEvent(new Event('input'));
+            }
+            runtime.flush();
+        });
+        row.append(field);
+    }
+    const first = one('.tc-size-first', form);
+    one('label', first).textContent = one('thead th', wrap || form)?.textContent.trim() || 'Item';
+    add(first, 'item');
+    function sync() {
+        for (const row of list.children) {
+            const box = one('[name=metrics]', row);
+            const field = one('.tc-size-field', row);
+            if (box.checked && !field) add(row,box.value);
+            if (field && !box.checked) {
+                field.remove();
+                widths.delete(box.value);
+            }
+        }
+        write();
+    }
+    one('#tc-size-reset',form).addEventListener('click', () => {
+        for (const field of all('.tc-size-field',form)) field.value = '';
+        widths.clear();
+        write();
+    });
+    list.addEventListener('change', e => {
+        if (e.target.name === 'metrics') sync();
+    });
+    sync();
 }

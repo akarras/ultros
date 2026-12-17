@@ -22,6 +22,9 @@ module.exports = async function worlds(tab,visit,world) {
     };
     const directories = ()=>tab.evaluate(()=>performance.getEntriesByType('resource')
         .filter(e=>new URL(e.name).pathname==='/api/v1/world_data').length);
+    const pickerFiles = ()=>tab.evaluate(()=>performance.getEntriesByType('resource')
+        .map(e=>new URL(e.name).pathname)
+        .filter(name=>name.endsWith('/workspace-controls/worlds.html')||name.endsWith('/workspace-signals.js')).sort());
     const mobile = async width=>{
         await tab.goto('about:blank');
         await tab.setViewport({width,height:width===320?592:820,hasTouch:true,isMobile:true});
@@ -30,6 +33,7 @@ module.exports = async function worlds(tab,visit,world) {
         await tab.$eval(analyzer,n=>{n.closest('details')?.setAttribute('open','');});
         await visible(analyzer);
         assert.equal(await directories(),0,'The initial analyzer does not fetch a world directory');
+        assert.deepEqual(await pickerFiles(),[],'The closed picker should not need markup or signals');
         assert.equal(await tab.$('link[href*="workspace-worlds.css"]'),null);
         await tab.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
         const labels = ()=>tab.evaluate(async()=>{
@@ -77,6 +81,7 @@ module.exports = async function worlds(tab,visit,world) {
         assert.deepEqual(await tab.$$eval(picker+' .wp-current > :not(:first-child)',nodes=>nodes.map(n=>n.textContent)),
             [area,center,next]);
         assert.equal(await directories(),1,'Reopening the sheet reuses the directory');
+        assert.deepEqual(await pickerFiles(),['/static/workspace-controls/worlds.html','/static/workspace-signals.js']);
         const y = await tab.$eval(input,n=>n.getBoundingClientRect().top);
         await tab.type(input,'no-match-777');
         assert.match(await tab.$eval(picker+' [role=status]',n=>n.innerText),/No matches/);
@@ -146,6 +151,8 @@ module.exports = async function worlds(tab,visit,world) {
         await tab.keyboard.press('Escape');
         await closed();
         assert.ok(await tab.$eval(market,n=>document.activeElement===n));
+        // A cached import can resolve before the browser has delivered
+        // the previous close event. Reopening must keep every keystroke.
         await tab.keyboard.type(world);
         await visible(picker+' .wp-list button');
         assert.equal(await tab.$eval(input,n=>n.value),world);
@@ -153,6 +160,24 @@ module.exports = async function worlds(tab,visit,world) {
         await closed();
         assert.equal(await value(market),world);
         await open(market);
+        const oldPicker=await tab.$(picker);
+        await oldPicker.evaluate((dialog,world)=>{
+            dialog.close();
+            const trigger=document.activeElement;
+            for (const key of world) trigger.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+        },world);
+        await visible(picker+' .wp-list button');
+        assert.equal(await tab.$eval(input,n=>n.value),world);
+        assert.equal(await tab.$eval(picker+' [role=status]',n=>n.innerText),'1 match');
+        assert.ok(await oldPicker.evaluate(async dialog=>{
+            const search=dialog.querySelector('input');
+            search.value='a';
+            search.dispatchEvent(new Event('input'));
+            await Promise.resolve();
+            return !dialog.isConnected && dialog.querySelector('.wp-results').hidden;
+        }),'Closed dialogs should drop their signal listeners');
+        await oldPicker.dispose();
+        await tab.click(picker+' [aria-label="Clear search"]');
         const center=await tab.$eval(picker+' [data-level="1"] [aria-pressed=true]',n=>n.textContent);
         const [doc]=await Promise.all([tab.waitForNavigation(),tab.click(picker+' .wp-scope:last-child')]);
         assert.equal(doc,null,'Immediate market changes keep the existing document');

@@ -124,6 +124,7 @@ async fn routes(
                     <button type="button" class="tc-secondary" data-plan-copy="true" hidden="hidden">"Copy steps"</button>
                 </nav>
             </div>
+            <output class="tc-steps-feedback"></output>
             <div class="tc-plan-comparison">
                 for (key,label,price) in [("craft","Craft item",crafting),("buy","Buy finished",buying)]{
                     <a aria-current=(((key=="buy")==plan.buy).to_string()) href=(source_link(plan,key,selected))>
@@ -311,6 +312,7 @@ async fn materials(
                             if manual{<a href=(plan.link(&[("owned","")],"tc-plan-materials"))>"Clear allocations"</a>}
                             <span class="tc-dim">"Owned amounts entered here are shared in plan links. Clear a field to use your private stock instead."</span>
                         </div>
+                        plan_draft(action:"Update materials")
                     }
                 </form>
             }
@@ -353,7 +355,9 @@ async fn itinerary(
                 }
             </div>
             <p class="tc-dim" id="tc-purchase-message" role="status"></p>
-            <p id="tc-paid-balance" hidden="hidden" data-total=(selected.cost)></p>
+            <p id="tc-paid-balance" hidden="hidden" data-total=(selected.cost)>
+                "Paid "<strong class="tc-gil"></strong>" · Still to spend "<strong class="tc-gil"></strong>
+            </p>
             if !unavailable.is_empty(){
                 <div class="tc-controls">
                     <span>"Excluded stops"</span>

@@ -57,6 +57,7 @@ module.exports=async function inventory(browser,base,world,artifacts){
         const ore=editor+' [data-item="5111"]';
         await visible(ore);
         await page.type(ore,'2');
+        assert.equal(await page.$eval(editor+' [role=status]',s=>s.textContent),'1 unsaved change');
         await snap('ore');
         await click(editor+' button[type=submit]');
         assert.deepEqual(await stored(),{5111:2});
@@ -66,6 +67,8 @@ module.exports=async function inventory(browser,base,world,artifacts){
         await click(start);
         await visible(editor+' .tc-controls button');
         assert.equal(scans().length,0,'No private calculation until opt-in');
+        assert.match(await page.$eval(editor,n=>n.innerText),/1 saved material quantity/);
+        assert.ok(await page.$eval(editor+' form',n=>n.hidden));
         await click(editor+' .tc-controls button');
         await visible('#tc-craft-quote[data-included=true]');
         const craftUrl=await page.$eval('#tc-craft-quote a',a=>a.href);

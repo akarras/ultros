@@ -62,11 +62,12 @@ module.exports = async (browser,base,world,artifacts) => {
         const title='Aether supplies <Metal> 42';
         await visit('/item/'+world+'/5057?quality=hq');
         await visible('#overview .tc-add-link');
-        assert.deepEqual(requests.filter(p=>/\.wasm$|\.rkyv$|picker\.js|list-store|\/device\//.test(p)),[]);
+        assert.deepEqual(requests.filter(p=>/\.wasm$|\.rkyv$|picker\.js|list-store|\/device\/|workspace-signals|workspace-controls/.test(p)),[]);
         await tab.click('#overview .tc-add-link');
         await visible('#tc-add-form button:enabled');
         assert.deepEqual(requests.filter(p=>/\.wasm$|\.rkyv$|\/device\//.test(p)),[]);
         await tab.select('#tc-add-form [name=destination]','new-device');
+        assert.ok(await tab.$eval('#tc-add-form [name=local-name]',n=>n.required && !n.disabled && !n.parentElement.hidden));
         await tab.type('#tc-add-form [name=local-name]',title);
         const quantity='#tc-add-form [name=quantity]';
         await tab.$eval(quantity,input=>input.select());

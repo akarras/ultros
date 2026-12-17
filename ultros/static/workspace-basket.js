@@ -1,6 +1,6 @@
 // Shareable links always describe the complete shopping target. Only this
 // open document knows how many units the player chose to use from stock.
-export function enableBasket(panel,{read,estimate}) {
+export function enableBasket(panel,{read,estimate},{signal,effect,flush}) {
     const {item,zone} = panel.dataset;
     const target = Number(panel.dataset.goal);
     const original = document.getElementById('tc-basket-results');
@@ -11,69 +11,81 @@ export function enableBasket(panel,{read,estimate}) {
     const restore = panel.querySelector('[data-restore]');
     const note = panel.querySelector('[role=status]');
     const quantity = n=>n.toLocaleString();
-    let visible = original, saved = 0, used = 0, request;
+    let visible = original;
+    const saved = signal(0);
+    const sameOrder = signal(true);
+    const entered = signal(null);
+    const used = signal(0);
+    const request = signal(null);
+    const message = signal('');
 
-    function reset(message='') {
-        request?.abort();
-        request=undefined;
-        used=0;
+    effect(()=>{
+        panel.hidden = !saved() || !sameOrder();
+        panel.querySelector('strong').textContent = quantity(saved())+' on hand';
+    });
+    effect(()=>{
+        const amount = entered();
+        apply.textContent = amount===null ? 'Apply stock' : amount===target ?
+            'Cover with stock' : 'Find '+quantity(target-amount)+' more';
+        apply.disabled = !!request() || used()===amount;
+        restore.hidden = !used();
+    });
+    effect(()=>{
+        if (request()) panel.setAttribute('aria-busy','true');
+        else panel.removeAttribute('aria-busy');
+        note.textContent = request() ? 'Checking current stacks…' : message();
+    });
+
+    function reset(reason='') {
+        request()?.abort();
+        request.set(null);
+        used.set(0);
         if(visible!==original) visible.replaceWith(original);
         visible=original;
-        restore.hidden=true;
-        apply.disabled=false;
-        note.textContent=message;
-        panel.removeAttribute('aria-busy');
+        message.set(reason);
     }
-    function label(){
-        const amount=count.valueAsNumber;
-        const left=target-amount;
-        apply.textContent=!count.validity.valid?'Apply stock':left===0
-            ?'Cover with stock':'Find '+quantity(left)+' more';
-        apply.disabled=Boolean(request)||used===amount;
+    function readAmount(){
+        entered.set(count.validity.valid ? count.valueAsNumber : null);
     }
     function refresh(){
         let next;
         try { next=read()[item]||0; } catch { next=0; }
-        if (next!==saved || order.valueAsNumber!==target) {
-            reset(used?'Stock changed. Review the full order before applying it again.':'');
-            saved=next;
-            count.max=String(Math.min(target,saved));
+        sameOrder.set(order.valueAsNumber===target);
+        if (next!==saved() || !sameOrder()) {
+            reset(used()?'Stock changed. Review the full order before applying it again.':'');
+            saved.set(next);
+            count.max=String(Math.min(target,next));
             count.value=count.max;
         }
-        panel.hidden=!saved || order.valueAsNumber!==target;
-        panel.querySelector('strong').textContent=quantity(saved)+' on hand';
-        label();
+        readAmount();
     }
     function show(child,amount) {
         visible.replaceWith(child);
         visible=child;
-        used=amount;
-        restore.hidden=false;
+        used.set(amount);
         const plan=child.querySelector('#tc-basket');
         const full=original.querySelector('#tc-basket');
-        let result=quantity(used)+' from stock · '+quantity(target-used)+' to buy.';
-        if(used===target) result+=' No purchase needed.';
+        let result=quantity(amount)+' from stock · '+quantity(target-amount)+' to buy.';
+        if(amount===target) result+=' No purchase needed.';
         if(plan?.dataset.complete==='true' && full?.dataset.complete==='true'){
             const change=Number(full.dataset.cost)-Number(plan.dataset.cost);
             if(Number.isSafeInteger(change) && change!==0) {
                 result+=' '+quantity(Math.abs(change))+' gil '+(change>0?'less':'more')+' than the original plan.';
             }
         }
-        note.textContent=result+' Shared links keep the full target.';
+        message.set(result+' Shared links keep the full target.');
     }
     async function recalculate(amount,link) {
-        request?.abort();
+        request()?.abort();
         if(amount===target) {
+            request.set(null);
             const empty=document.createElement('div');
             empty.id=original.id;
             show(empty,amount);
-            label();
             return;
         }
-        const controller=request=new AbortController();
-        apply.disabled=true;
-        panel.setAttribute('aria-busy','true');
-        note.textContent='Checking current stacks…';
+        const controller=new AbortController();
+        request.set(controller);
         try {
             const endpoint=new URL('/market-beta/inventory/basket',location.origin);
             const params=endpoint.searchParams;
@@ -87,8 +99,8 @@ export function enableBasket(panel,{read,estimate}) {
             params.set('need',String(target));
             const response=await estimate(endpoint,JSON.stringify({[item]:amount}),controller.signal);
             const doc=new DOMParser().parseFromString(await response.text(),'text/html');
-            if(request!==controller) return;
-            if(read()[item]!==saved || order.valueAsNumber!==target) return refresh();
+            if(request()!==controller) return;
+            if(read()[item]!==saved() || order.valueAsNumber!==target) return refresh();
             const next=doc.body.firstElementChild;
             if(next?.id!==original.id || next.nextElementSibling)throw new Error();
             const plan=next.querySelector('#tc-basket');
@@ -106,32 +118,28 @@ export function enableBasket(panel,{read,estimate}) {
                 }
             }
         } catch {
-            if(request===controller) reset('Could not check these stacks. Showing the original order. Try again.');
+            if(request()===controller) reset('Could not check these stacks. Showing the original order. Try again.');
         } finally {
-            if(request===controller) {
-                request=undefined;
-                panel.removeAttribute('aria-busy');
-                label();
-            }
+            if(request()===controller) request.set(null);
         }
     }
     form.addEventListener('submit',event=>{
         event.preventDefault();
         const amount=count.valueAsNumber;
-        if(!panel.hidden && count.validity.valid && amount>0 && amount<=Math.min(saved,target)) {
+        if(!panel.hidden && count.validity.valid && amount>0 && amount<=Math.min(saved(),target)) {
             void recalculate(amount);
         }
     });
-    count.addEventListener('input',()=>{reset();label();});
-    restore.addEventListener('click',()=>{reset('Showing the full order.');label();apply.focus();});
+    count.addEventListener('input',()=>{reset();readAmount();});
+    restore.addEventListener('click',()=>{reset('Showing the full order.');flush();apply.focus();});
     order.addEventListener('input',refresh);
     document.addEventListener('click',event=>{
-        if (!used || event.defaultPrevented || event.button!==0 ||
+        if (!used() || event.defaultPrevented || event.button!==0 ||
             event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         const link=event.target.closest('#tc-basket .tc-basket-plans a, #tc-basket .tc-pager a');
         if (!link || !visible.contains(link)) return;
         event.preventDefault();
-        void recalculate(used,link);
+        void recalculate(used(),link);
     });
     addEventListener('ultros:stock',refresh);
     addEventListener('storage',event=>{

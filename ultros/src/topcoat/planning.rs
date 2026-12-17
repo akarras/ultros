@@ -6,7 +6,7 @@ use crate::web::agent::{
 };
 use ::topcoat::{
     context::Cx,
-    view::{ViewExt, view},
+    view::{View, ViewExt, component, view},
 };
 use axum::{
     Form, Json,
@@ -598,6 +598,16 @@ pub(crate) async fn save(
     .into_response()
 }
 
+#[component]
+async fn plan_draft(cx: &Cx, action: &'static str) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <div class="tc-plan-pending tc-controls" hidden="hidden">
+            <span role="status">"Totals and links still use the last plan. Choose "(action)" to apply edits."</span>
+            <button type="button">"Undo edits"</button>
+        </div>
+    })
+}
+
 pub(super) async fn render(
     site: &Site<'_>,
     id: &str,
@@ -666,6 +676,7 @@ pub(super) async fn render(
     let content = view! {
         <section id="tc-plan" data-recipe=(id) data-stock=(flag(q,"stock",false).to_string())
                 data-purchases=(flag(q,"purchases",false).to_string())
+                data-market=(format!("{}-{}",plan.world,plan.kind))
                 data-endpoint=(format!("/market-beta/recipe/{id}/quote{actions}"))
                 data-input-hq=(plan.input_hq.to_string()) data-output-hq=(plan.output_hq.to_string())
                 data-buy=(plan.buy.to_string())>
@@ -681,8 +692,9 @@ pub(super) async fn render(
                 </nav>
             </div>
             <form action=(format!("{base}#tc-trip")) class="tc-controls tc-plan-controls" method="get" id="tc-plan-options">
+                <input type="hidden" name="purchases" value="1" disabled=(!flag(q,"purchases",false))>
                 for (k,v) in &q.0{
-                    if matches!(k.as_str(),"owned"|"craft"|"stock"|"purchases"|"unavailable"|"route"|"visits"|"lang"|"subcrafts"){
+                    if matches!(k.as_str(),"owned"|"craft"|"stock"|"unavailable"|"route"|"visits"|"lang"|"subcrafts"){
                         <input type="hidden" name=(k) value=(v)>
                     }
                 }
@@ -720,6 +732,7 @@ pub(super) async fn render(
                     </div>
                     <p class="tc-dim">"Travel costs affect route ranking only. Your shopping total includes purchases alone."</p>
                 </details>
+                plan_draft(action:"Plan purchases")
             </form>
             <div class="tc-controls tc-plan-actions">
                 if !plan.buy{

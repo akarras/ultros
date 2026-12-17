@@ -7,7 +7,16 @@ const tools = one('#ultros-workspace');
 const page = one('#tc-page');
 const find = one('#tc-find');
 const places = ()=>import('./workspace-locations.js' + revision);
-let inspectRanking;
+const state = () => import('./workspace-state.js' + revision);
+// Start both modules together, including on pages with no stateful table.
+const signals = () => Promise.all([import('./workspace-signals.js' + revision), state()])
+    .then(([runtime]) => runtime);
+async function dialogControl(name) {
+    const [runtime,response] = await Promise.all([
+        signals(), fetch(new URL('./workspace-controls/' + name + '.html' + revision, import.meta.url), {redirect:'error'}),
+    ]);
+    return {runtime, template:await runtime.template(response, 'tc-' + name)};
+}
 
 function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -149,72 +158,27 @@ function appearance() {
 }
 
 function suggestions() {
-    const box = el('div', '', 'tc-suggestions');
-    box.id = 'tc-suggestions';
-    box.setAttribute('role', 'listbox');
-    box.setAttribute('aria-label', 'Search suggestions');
-    find.form.append(box);
-    find.setAttribute('role', 'combobox');
-    find.setAttribute('aria-controls', box.id);
-    find.setAttribute('aria-autocomplete', 'list');
-    let timer, request, index;
-    function clear() {
-        clearTimeout(timer);
-        request?.abort();
-        box.hidden = true;
-        box.replaceChildren();
-        index = -1;
-        find.removeAttribute('aria-activedescendant');
-        find.setAttribute('aria-expanded', 'false');
+    // Do not load state on focus. A cancelled search can beat both imports,
+    // so deliver clears and edits in order to the same Topcoat signal.
+    let ready;
+    function suggest(text) {
+        if (!text && !ready) return;
+        const edit = text ? {text, at:performance.now()} : null;
+        ready ??= Promise.all([import('./workspace-search.js' + revision),state()])
+            .then(([{setup},runtime]) => setup(find,runtime))
+            .catch(() => { ready = null; }); // The GET form remains usable.
+        ready.then(update => update?.(edit));
     }
-    clear();
-    find.addEventListener('input', event => {
-        clear();
+    const input = e => {
         const text = find.value.trim();
-        if (event.isComposing || text.length < 2) return;
-        timer = setTimeout(async () => {
-            request = new AbortController();
-            const { signal } = request;
-            try {
-                const res = await fetch('/api/v1/search?q=' + encodeURIComponent(text), { signal });
-                if (!res.ok) return;
-                const results = await res.json();
-                if (signal.aborted || !Array.isArray(results)) return;
-                for (const hit of results.slice(0, 8)) {
-                    const url = new URL(hit.url, location.origin);
-                    if (url.origin !== location.origin) continue;
-                    const option = link(url.href, hit.title);
-                    option.id = 'tc-hit-' + box.childElementCount;
-                    option.setAttribute('role', 'option');
-                    option.tabIndex = -1;
-                    option.append(el('small', hit.category || hit.result_type));
-                    box.append(option);
-                }
-                box.hidden = !box.childElementCount;
-                find.setAttribute('aria-expanded', String(!box.hidden));
-            } catch { /* The GET form is always available. */ }
-        }, 160);
-    });
-    find.addEventListener('keydown', e => {
-        if (e.isComposing) return;
-        if (e.key === 'Escape') { clear(); return; }
-        if (box.hidden) return;
-        if (e.key === 'Enter' && index >= 0) {
-            e.preventDefault();
-            box.children[index].click();
-            return;
-        }
-        if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
-        e.preventDefault();
-        const n = box.childElementCount;
-        index = e.key === 'ArrowDown' ? (index + 1) % n : index <= 0 ? n - 1 : index - 1;
-        [...box.children].forEach((a,i) => a.setAttribute('aria-selected', String(i === index)));
-        const choice = box.children[index];
-        find.setAttribute('aria-activedescendant', choice.id);
-        choice.scrollIntoView({ block: 'nearest' });
-    });
-    document.addEventListener('focusin', e => { if (!find.form.contains(e.target)) clear(); });
-    document.addEventListener('pointerdown', e => { if (!find.form.contains(e.target)) clear(); });
+        suggest(!e.isComposing && text.length >= 2 ? text : '');
+    };
+    find.addEventListener('input',input);
+    find.addEventListener('compositionend',input);
+    find.addEventListener('keydown',e => { if (e.key === 'Escape' && !e.isComposing) suggest(''); });
+    const outside = e => { if (!find.form.contains(e.target)) suggest(''); };
+    document.addEventListener('focusin',outside);
+    document.addEventListener('pointerdown',outside);
 }
 
 function lists() {
@@ -267,12 +231,19 @@ function lists() {
         addEventListener('pageshow',()=>{submit.disabled=false;});
     }
     guardProject(one('#tc-manage-list'),one('#tc-manage-list output'));
-    if (one('#tc-set')) afterParse(()=>import('./workspace-gear.js'+revision)
-        .then(({enable})=>enable({one,all,revision,guardProject}))
-        .catch(()=>{ /* All market prices and public project forms work without this module. */ }));
-    if (one('#tc-plan')) afterParse(()=>import('./workspace-plan.js'+revision)
-        .then(({enable})=>enable({one,all,el,revision,guardProject}))
-        .catch(()=>{one('#tc-plan-message').textContent='Private planning is unavailable. Use the public plan or Classic view.';}));
+    if (one('#tc-set')) afterParse(()=>{
+        guardProject(one('#tc-set-save form[method=post]'),one('#tc-set-status'));
+        if (one('#tc-set-owned')) Promise.all([import('./workspace-gear.js'+revision),state()])
+            .then(([{enable},runtime])=>enable({one,all,revision},runtime))
+            .catch(()=>{ /* Server-rendered prices remain available. */ });
+    });
+    if (one('#tc-plan')) afterParse(()=>{
+        const note=one('#tc-plan-message');
+        guardProject(one('#tc-plan-save form[method=post]'),note);
+        Promise.all([import('./workspace-plan.js'+revision),state()])
+            .then(([{enable},runtime])=>enable({one,all,el,revision},runtime))
+            .catch(()=>{note.textContent='Private planning is unavailable. Use the public plan or Classic view.';});
+    });
     if(one('.tc-tools').dataset.device) afterParse(()=>{
         const destination=one('[data-craft-request]');
         if(destination)import('./workspace-project.js'+revision)
@@ -291,11 +262,14 @@ function lists() {
     }
     if (menu.open || one('#tc-devices, #tc-shopping, #tc-project')) load();
     else menu.addEventListener('toggle', load);
-    if (one('#tc-add')) {
+    const slot = one('#tc-add-slot');
+    if (slot) {
         let picker;
         registerListActions((items,title)=>{
-            picker ??= import('./workspace-picker.js' + revision).then(({enablePicker}) =>
-                enablePicker({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies}));
+            picker ??= Promise.all([import('./workspace-picker.js' + revision), dialogControl('add')])
+                .then(([{enablePicker}, control])=>enablePicker({
+                    one,link,read,storageSet,pendingLocalEdits,checkCopies,slot,...control
+                }));
             picker.then(open=>open(items,title)).catch(()=>{
                 // The original account and local editors are still available.
                 location.assign(title ? '/list' : items[0].href);
@@ -430,34 +404,24 @@ function renderRecents() {
     }
 }
 
-function savedViews() {
-    const tool = location.pathname.split('/')[1];
-    const root = one('#tc-analysis, #tc-explorer, #tc-exchange');
-    if (!root) return;
-    const title = one('.tc-title',root);
-    const target = one('.tc-links',title) || title;
-    const select = one('select[name=world]',root);
-    // Capture the applied market, even if a player changes the form later.
-    const context = {
-        parent:root, tool, path:location.pathname, world:select?.value || '',
-        worlds:select ? Array.from(select.options,option=>option.value) : [],
-        lang:new URLSearchParams(location.search).get('lang')
-    };
-    const button = el('button','Saved views','tc-view-button');
-    button.type = 'button';
-    button.setAttribute('aria-haspopup','dialog');
-    button.addEventListener('click',async()=>{
-        if (button.getAttribute('aria-busy') === 'true') return;
-        button.setAttribute('aria-busy','true');
-        try {
-            const {openViews} = await import('./workspace-views.js' + revision);
-            button.textContent = 'Saved views';
-            openViews(context, {el,link});
-        } catch {
-            button.textContent = 'Retry saved views';
-        } finally { button.removeAttribute('aria-busy'); }
-    });
-    target.append(button);
+// Fetch only for routes that have a customizable table. Start the route
+// module and its shared controls together while the results stream in.
+function tables() {
+    const analysis = one('#tc-analysis');
+    if (!analysis && !one('#tc-explorer, #tc-exchange')) {
+        if (document.readyState==='loading') afterParse(tables);
+        return;
+    }
+    const common = import('./workspace-tables.js' + revision);
+    const helpers = {one,all,el,link,read,storageSet,revision,signals,dialogControl};
+    const setup = analysis
+        ? Promise.all([common,import('./workspace-analysis.js'+revision),state()])
+            .then(([{setupTables},{inspector},runtime]) =>
+                afterParse(()=>setupTables(helpers,ctx=>inspector(ctx,runtime))))
+        : Promise.all([common,import('./workspace-browse.js'+revision),import('./workspace-navigate.js'+revision)])
+            .then(([{setupTables},{browse},{navigate}]) =>
+                afterParse(()=>browse({...setupTables(helpers),navigate})));
+    setup.catch(()=>{ /* Native table links and GET forms remain usable. */ });
 }
 if (tools && find && one('meta#ultros-plugin-document')) {
     // Consent documents never start account polling, sockets or guest editors.
@@ -480,13 +444,13 @@ if (tools && find && one('meta#ultros-plugin-document')) {
         worldSettings();
         enhancePlaces();
         item();
-        savedViews();
+        tables();
         afterParse(enhanceResults);
         const viewer=one('.tc-tools').dataset.viewer;
         const alerts=one('#tc-alerts');
         if (viewer || alerts || read('ultros.guest_alerts.v1')?.length || read('ultros.inbox.local.v1')?.length) {
             import('./workspace-inbox.js'+revision).then(({notifications})=>{
-                afterParse(()=>notifications({one,all,el,link,viewer,read,revision}));
+                afterParse(()=>notifications({one,all,el,link,viewer,read,revision,state}));
             }).catch(()=>{
                 if(alerts)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
             });
@@ -618,12 +582,6 @@ function enhanceResults() {
             .then(({watchRetainers})=>watchRetainers({one,enhanceCopy}))
             .catch(()=>{ /* The report and refresh link work without live updates. */ });
     }
-    enhanceRanking();
-    if (one('#tc-explorer, #tc-exchange')) {
-        Promise.all([import('./workspace-browse.js' + revision),import('./workspace-navigate.js' + revision)])
-            .then(([{browse},{navigate}]) => browse({one,enhanceRanking,savedViews,navigate}))
-            .catch(() => {}); // Browsing works with the original GETs too.
-    }
     const inventory=()=>import('./workspace-inventory.js'+revision);
     for(const button of all('[data-stock-open]')){
         button.hidden=false;
@@ -642,9 +600,9 @@ function enhanceResults() {
             removeEventListener('ultros:stock',activate);
             removeEventListener('storage',changed);
             const task=basket
-                ? Promise.all([inventory(),import('./workspace-basket.js'+revision)])
-                    .then(([stock,{enableBasket}])=>enableBasket(basket,stock))
-                : inventory().then(({pricing})=>pricing({enhanceRanking}));
+                ? Promise.all([inventory(),import('./workspace-basket.js'+revision),state()])
+                    .then(([stock,{enableBasket},runtime])=>enableBasket(basket,stock,runtime))
+                : inventory().then(({pricing})=>pricing());
             task.catch(()=>{
                 if(note)note.textContent='Could not load on-hand items. Try refreshing.';
             });
@@ -660,58 +618,6 @@ function enhanceResults() {
         }
     }
     if (one('link[rel=preload][href*="adsbygoogle"]')) import('./workspace-ads.js' + revision);
-}
-function enhanceRanking(){
-    // Keep the same layout when pricing replaces the table, without tying
-    // density to filters, shared URLs or the current account.
-    const density=one('#tc-dense');
-    if (density && !density.dataset.ready) {
-        density.dataset.ready = 'true';
-        const key = 'ultros.topcoat.dense.v1';
-        if (!density.checked && read(key) === true) density.checked = true;
-        density.addEventListener('change', () => storageSet(key,density.checked));
-        const grid = one('#tc-trades, #tc-explorer table.tc-compact, #tc-exchange table.tc-compact');
-        // Native focus scrolling accepts a sliver at the right edge and
-        // cannot see the pinned left column. Use the scroller's padding to
-        // reveal the whole target. Never move a link under a pointer press.
-        grid?.addEventListener('focusin',({target})=>{
-            if (density.checked && target.matches(':focus-visible') &&
-                target.closest('td,th')?.cellIndex > 0 && grid.offsetWidth > grid.parentElement.clientWidth) {
-                target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
-            }
-        });
-    }
-    const rule=one('#tc-add-rule');
-    if (rule && !rule.dataset.ready) {
-        rule.dataset.ready = 'true';
-        const enhance = () => import('./workspace-filters.js'+revision)
-            .then(({setupRule}) => setupRule(rule))
-            .catch(() => { /* Native filters remain available. */ });
-        const drawer = rule.closest('details');
-        // Closed details can still report layout rectangles. Only Explorer
-        // exposes a closed form via CSS, including after rotating a phone.
-        if (drawer && !drawer.open && !rule.checkVisibility?.()) {
-            const show=()=>{
-                drawer.removeEventListener('toggle',show);
-                rule.removeEventListener('focusin',show);
-                enhance();
-            };
-            drawer.addEventListener('toggle',show);
-            rule.addEventListener('focusin',show);
-        } else enhance();
-    }
-    one('#tc-columns')?.addEventListener('beforetoggle',()=>{
-        import('./workspace-columns.js' + revision)
-            .then(({setupColumns})=>setupColumns({one,all,el}))
-            .catch(()=>{ /* Native checkboxes and the form still work. */ });
-    }, {once:true});
-    if (one('#tc-analysis') && one('#tc-results')) {
-        const helpers = {one,all,el,link,enhanceRanking,revision,savedViews};
-        if (inspectRanking) inspectRanking(helpers);
-        else import('./workspace-analysis.js' + revision)
-            .then(({inspector})=>{ inspectRanking = inspector; inspector(helpers); })
-            .catch(()=>{ /* Table links and pagination work without enhancements. */ });
-    }
 }
 function classicLinks() {
     // Let same-page editor state and query updates stay in the router.

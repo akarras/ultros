@@ -1,22 +1,23 @@
 // Server links and forms cover public planning. Only paid listing snapshots
 // and on-hand stock need a private POST. The clipboard gets a public URL.
-export function enable({one,all,el,revision,guardProject}) {
+export function enable({one,all,el,revision},{signal,effect}) {
     const panel=one('#tc-plan');
     const note=one('#tc-plan-message');
     const options=one('#tc-plan-options');
     const privateTarget=one('#tc-plan-private');
     const {recipe,stock,purchases,inputHq,outputHq,buy,endpoint}=panel.dataset;
-    const scope=options.elements.world.value+'-'+options.elements['buy-scope'].value;
-    const identity=[recipe,scope,buy,buy==='true'?outputHq:inputHq].join('.');
+    // Keep purchases tied to the quoted scope even if the player changes
+    // a select before this module finishes loading.
+    const identity=[recipe,panel.dataset.market,buy,buy==='true'?outputHq:inputHq].join('.');
     const key='ultros.recipe.purchases.v1.'+identity;
     const useStock=stock==='true';
-    const held=new Map();
+    const held=signal(new Map());
     const pair=row=>row.item+':'+row.id;
     let canStore=true;
     try{
         if(purchases==='true'){
             const previous=JSON.parse(sessionStorage.getItem(key)||'[]');
-            for(const entry of previous)held.set(pair(entry),entry);
+            held.set(new Map(previous.map(row=>[pair(row),row])));
         }
     }catch{ canStore=false; }
     function planUrl(changes,anchor='tc-plan-results'){
@@ -29,43 +30,31 @@ export function enable({one,all,el,revision,guardProject}) {
         return url;
     }
     function notice(text){note.textContent=text;}
-    function committed() {return held.size?'1':'';}
+    function committed() {return held().size?'1':'';}
 
     // These are two independent server forms. A draft in either field group
     // has not changed the quote, share URL or materials sent to a list yet.
-    function watchDraft(form,action) {
-        if(!form)return;
+    function watchDraft(form) {
+        const box=form && one('.tc-plan-pending',form);
+        if(!box)return;
         const fields=all('input[type=number],select',form);
-        if(!fields.length)return;
         const applied=fields.map(field=>field.tagName==='SELECT'
             ? [...field.options].find(option=>option.defaultSelected)?.value??field.options[0]?.value
             : field.defaultValue);
-        const box=el('div','','tc-plan-pending tc-controls');
-        const hint=el('span');
-        hint.setAttribute('role','status');
-        const undo=el('button','Undo edits');
-        undo.type='button';
-        box.append(hint,undo);
-        box.hidden=true;
-        form.append(box);
-        const changed=()=>fields.findIndex((field,i)=>field.value!==applied[i]);
-        function refresh(){
-            const clean=changed()===-1;
-            if(clean===box.hidden)return;
-            box.hidden=clean;
-            hint.textContent=clean?'':'Totals and links still use the last plan. Choose '+action+' to apply edits.';
-        }
-        undo.addEventListener('click',()=>{
-            const first=fields[changed()];
-            fields.forEach((field,i)=>{field.value=applied[i];});
+        const first=signal(null);
+        const refresh=()=>first.set(fields.find((field,i)=>field.value!==applied[i]));
+        effect(()=>{box.hidden=!first();});
+        one('button',box).addEventListener('click',()=>{
+            const target=first()?.closest('.tc-place') || first();
+            form.reset();
             refresh();
-            (first?.checkVisibility()?first:one('button[type=submit]',form))?.focus();
+            (target?.checkVisibility()?target:one('button[type=submit]',form))?.focus();
         });
         form.addEventListener('input',refresh);
         form.addEventListener('change',refresh);
         refresh();
     }
-    watchDraft(options,'Plan purchases');
+    watchDraft(options);
 
     function replan(changes,anchor) {
         // Changing just the fragment navigates in-page, skipping the quote.
@@ -91,90 +80,89 @@ export function enable({one,all,el,revision,guardProject}) {
             }catch{notice('Use Copy link on Share to copy the public plan.');}
         });
     }
-    const save=one('#tc-plan-save form[method=post]');
-    guardProject(save,note);
-
     function bind() {
         const report=one('#tc-plan-results');
         const status=one('#tc-purchase-message');
         if(!report||!status)return;
-        watchDraft(one('#tc-plan-materials form',report),'Update materials');
+        const adjust=one('#tc-plan-materials form',report);
+        watchDraft(adjust);
         const refresh=one('#tc-refresh-stops');
         const clear=one('#tc-unlock');
         const text=one('[data-plan-copy]');
         const checks=all('[data-listing] input[type=checkbox]',report);
-        function changes() {
-            if(refresh)refresh.hidden=held.size===0&&purchases!=='true';
-            if(clear)clear.hidden=held.size===0;
-            status.textContent=held.size?
-                held.size+(held.size===1?' stack':' stacks')+' marked bought. Saved in this tab at the price paid.':
-                checks.length?'Check a stack when you buy it to keep its price while replanning.':'';
-            const summary=one('#tc-paid-balance');
-            if(summary){
-                // Only include payments for the currently displayed materials.
-                // The server already includes these stacks in the quote.
-                let spent=0n;
-                for(const check of checks)if(check.checked){
-                    const {quantity,price}=check.closest('[data-listing]').dataset;
-                    spent+=BigInt(quantity)*BigInt(price);
-                }
-                summary.hidden=!spent;
-                if(spent){
-                    const amount=value=>el('strong',value.toLocaleString(),'tc-gil');
-                    summary.replaceChildren('Paid ',amount(spent),' · Still to spend ',amount(BigInt(summary.dataset.total)-spent));
-                }
-            }
-            const value=committed();
-            const page=planUrl({purchases:value},location.hash);
-            history.replaceState(history.state,'',page);
-            let marker=one('input[name=purchases]',options);
-            if(!marker&&value){
-                marker=el('input');marker.name='purchases';marker.type='hidden';options.append(marker);
-            }
-            if(marker){
-                if(value)marker.value=value;
-                else marker.remove();
-            }
-            for(const a of all('#tc-plan a[href^="?"],#tc-plan-results a[href^="?"]')){
-                const url=new URL(a.href);
-                if((url.searchParams.get('output-source')==='buy')!==(buy==='true'))continue;
-                if(value)url.searchParams.set('purchases',value);
-                else url.searchParams.delete('purchases');
-                a.setAttribute('href',url.search+url.hash);
-            }
-            const adjust=one('#tc-plan-materials form');
-            if(adjust){
-                const url=new URL(adjust.action);
-                if(value)url.searchParams.set('purchases',value);
-                else url.searchParams.delete('purchases');
-                adjust.action=url.href;
-            }
-        }
-        if((checks.length||held.size)&&canStore){
-            for(const check of checks){
+        if((checks.length||held().size)&&canStore){
+            const summary=one('#tc-paid-balance',report);
+            const marker=options.elements.purchases;
+            const problem=signal('');
+            const entries=new Map(checks.map(check=>{
                 const {listing,item,stop,quantity,price,hq}=check.closest('[data-listing]').dataset;
                 const row={id:listing,item:Number(item),world:Number(stop),quantity:Number(quantity),price:Number(price),hq:hq==='true'};
-                const id=pair(row);
                 check.hidden=false;
-                check.checked=held.has(id);
-                check.addEventListener('change',()=>{
-                    const before=held.get(id);
-                    if(check.checked)held.set(id,row);
-                    else held.delete(id);
-                    try{
-                        if(held.size>512)throw new Error();
-                        sessionStorage.setItem(key,JSON.stringify([...held.values()]));
-                    }catch{
-                        if(before)held.set(id,before);
-                        else held.delete(id);
-                        check.checked=!!before;
-                        status.textContent='Could not save this stack. Check tab storage or reduce the number of purchases.';
-                        return;
+                return [check,row];
+            }));
+            report.addEventListener('change',({target:check})=>{
+                const row=entries.get(check);
+                if(!row)return;
+                const id=pair(row);
+                const next=new Map(held());
+                if(check.checked)next.set(id,row);
+                else next.delete(id);
+                try {
+                    if(next.size>512)throw new Error();
+                    sessionStorage.setItem(key,JSON.stringify([...next.values()]));
+                } catch {
+                    check.checked=held().has(id);
+                    problem.set('Could not save this stack. Check tab storage or reduce the number of purchases.');
+                    return;
+                }
+                problem.set('');
+                held.set(next);
+            });
+            effect(()=>{
+                const count=held().size;
+                if(refresh)refresh.hidden=!count && purchases!=='true';
+                if(clear)clear.hidden=!count;
+                status.textContent=problem() || (count
+                    ? count+(count===1?' stack':' stacks')+' marked bought. Saved in this tab at the price paid.'
+                    : checks.length?'Check a stack when you buy it to keep its price while replanning.':'');
+            });
+            effect(()=>{
+                const paid=held();
+                // Use the stacks actually included in the displayed quote.
+                let spent=0n;
+                for(const [check,row] of entries){
+                    check.checked=paid.has(pair(row));
+                    if(check.checked){
+                        const {quantity,price}=check.closest('[data-listing]').dataset;
+                        spent+=BigInt(quantity)*BigInt(price);
                     }
-                    changes();
-                });
-            }
-            changes();
+                }
+                if(summary){
+                    summary.hidden=!spent;
+                    if(spent){
+                        const [used,left]=all('strong',summary);
+                        used.textContent=spent.toLocaleString();
+                        left.textContent=(BigInt(summary.dataset.total)-spent).toLocaleString();
+                    }
+                }
+                // Public links never receive a price or stack ID. Updating
+                // the marker once covers all later purchases on this plan.
+                const value=committed();
+                if(marker.disabled===!value)return;
+                marker.disabled=!value;
+                history.replaceState(history.state,'',planUrl({purchases:value},location.hash));
+                function mark(url){
+                    if(value)url.searchParams.set('purchases',value);
+                    else url.searchParams.delete('purchases');
+                    return url;
+                }
+                for(const a of all('#tc-plan a[href^="?"],#tc-plan-results a[href^="?"]')){
+                    const url=new URL(a.href);
+                    if((url.searchParams.get('output-source')==='buy')!==(buy==='true'))continue;
+                    a.setAttribute('href',mark(url).search+url.hash);
+                }
+                if(adjust)adjust.action=mark(new URL(adjust.action)).href;
+            });
             refresh?.addEventListener('click',()=>replan({purchases:committed(),route:'',visits:''},'tc-stops'));
             clear?.addEventListener('click',()=>{
                 try{sessionStorage.removeItem(key);}catch{notice('Could not clear saved purchases.');return;}
@@ -185,8 +173,7 @@ export function enable({one,all,el,revision,guardProject}) {
             text.hidden=false;
             // The itinerary status can be several screens below Copy steps.
             // Keep payment guidance there and report this action at the button.
-            const copied=el('output','','tc-steps-feedback');
-            text.closest('.tc-title').after(copied);
+            const copied=one('.tc-steps-feedback',report);
             text.addEventListener('click',async()=>{
                 copied.textContent='';
                 const lines=[one('h1',panel).innerText];
@@ -209,7 +196,7 @@ export function enable({one,all,el,revision,guardProject}) {
             try{
                 const response=await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
                     headers:{'Content-Type':'application/json'},
-                    body:JSON.stringify({purchases:[...held.values()],stock:saved})});
+                    body:JSON.stringify({purchases:[...held().values()],stock:saved})});
                 if(!response.ok)throw new Error();
                 const doc=new DOMParser().parseFromString(await response.text(),'text/html');
                 const section=doc.querySelector('#tc-plan-results');
@@ -229,7 +216,7 @@ export function enable({one,all,el,revision,guardProject}) {
             else{
                 const action=el('button','Review on-hand items','tc-button');
                 action.type='button';
-                action.addEventListener('click',()=>api.consent(data,()=>load(data)));
+                action.addEventListener('click',()=>api.consent(data,()=>load(data),notice));
                 privateTarget.append(action);
             }
         }).catch(()=>notice('Could not read your saved materials. Reset private inputs to continue.'));
@@ -241,7 +228,7 @@ export function enable({one,all,el,revision,guardProject}) {
         stockStart.addEventListener('click',()=>import('./workspace-inventory.js'+revision).then(api=>{
             const data=api.read();
             if(!Object.keys(data).length){notice('Add a material from On hand first.');return;}
-            api.consent(data,()=>location.assign(planUrl({stock:'1',purchases:committed()})));
+            api.consent(data,()=>location.assign(planUrl({stock:'1',purchases:committed()})),notice);
         }).catch(()=>notice('Could not read your saved materials.')));
     }
     addEventListener('ultros:stock',()=>{if(useStock)location.reload();});

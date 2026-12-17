@@ -62,6 +62,9 @@ module.exports = async function exercisePicker(tab,visit,world,id) {
     await tab.$$eval('.tc-add-row [type=checkbox]',nodes=>nodes.forEach(n=>n.click()));
     assert.equal(await tab.$(button),null);
     await tab.click('.tc-add-row [type=checkbox]');
+    assert.ok(await tab.$$eval('.tc-add-row',rows=>rows.every((row,index)=>
+        [...row.querySelectorAll('input[type=number],select')].every(control=>control.disabled===(index!==0)))),
+        'Repeated row templates must have independent signals');
     await tab.$eval('.tc-add-row [type=number]',n=>n.value='7');
     await tab.select('.tc-add-row select','nq');
     await tab.click(button);
@@ -72,6 +75,8 @@ module.exports = async function exercisePicker(tab,visit,world,id) {
     assert.ok(after.some(r=>r.item_id===ingredients[0].id && r.quantity===7 && r.hq===false));
     await dismiss();
     await open('.tc-list-pick');
+    assert.ok(await tab.$eval('#tc-add-form',f=>!f.elements.quantity.disabled && f.querySelector('#tc-batch').disabled &&
+        f.elements['local-name'].disabled && !f.elements['local-name'].required));
     assert.equal(await tab.$eval('#tc-add-form [name=quantity]',n=>n.valueAsNumber),ingredients[0].quantity);
     await dismiss();
     await tab.setViewport(desktop);

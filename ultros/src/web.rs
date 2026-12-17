@@ -4819,6 +4819,10 @@ pub(crate) async fn start_web(
             get(static_files::workspace_icons),
         )
         .route(
+            "/static/workspace-controls/{name}",
+            get(static_files::workspace_control),
+        )
+        .route(
             "/static/item-names/{version}/en/{block}",
             get(static_files::item_names),
         )

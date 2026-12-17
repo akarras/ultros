@@ -1,15 +1,16 @@
 // The server has already provided the whole gear bill and both price columns.
 // Apply the saved quantities locally. Neither a price round-trip nor an upload
 // of the player's inventory is necessary.
-export function enable({one,all,revision,guardProject}){
-    const save=one('#tc-set-save form[method=post]');
-    guardProject(save,one('#tc-set-status'));
+export function enable({one,all,revision},{signal,effect}){
     const materials=one('#tc-set-materials');
     const toggle=one('#tc-set-owned');
     if(!materials||!toggle)return;
     const summary=all('.tc-stats dd',materials);
     const note=one('#tc-gear-note');
-    let active=false;
+    // Leave the original bill alone until the first request. A failed
+    // refresh must not leave previously owned units on a new shopping list.
+    const quote=signal(null);
+    const active=()=>!!quote()?.stock;
     let current=0;
     const blank=()=>summary.map(()=>({total:0,known:0,needed:0}));
     const number=n=>n.toLocaleString('en-US');
@@ -59,23 +60,29 @@ export function enable({one,all,revision,guardProject}){
             if(button?.classList.contains('tc-list-batch'))button.disabled=values[0].needed===0;
         }
         totals.forEach((entry,index)=>render(summary[index],entry));
-        active=!!data;
-        toggle.textContent=active?'Use full quantities':'Apply on-hand items';
-        toggle.setAttribute('aria-pressed',String(active));
-        note.textContent=active?(used?
-            number(used)+' units covered by your stock. Only missing materials will be added to shopping lists.':
-            'No matching materials saved. Add quantities in On hand to update this estimate.'):'';
+        return used;
     }
+    effect(()=>{
+        const value=quote();
+        toggle.textContent=active()?'Use full quantities':'Apply on-hand items';
+        toggle.setAttribute('aria-pressed',String(active()));
+        if(!value)return;
+        const used=apply(value.stock);
+        note.textContent=value.problem || (active()?(used?
+            number(used)+' units covered by your stock. Only missing materials will be added to shopping lists.':
+            'No matching materials saved. Add quantities in On hand to update this estimate.'):'');
+    });
     async function change(wanted){
         const request=++current;
-        if(!wanted){apply(null);return;}
+        if(!wanted){quote.set({});return;}
         try{
             const inventory=await import('./workspace-inventory.js'+revision);
-            if(request===current)apply(inventory.read());
-        }catch{note.textContent='Unable to read saved materials. Try opening On hand.';}
+            if(request===current)quote.set({stock:inventory.read()});
+        }catch{
+            if(request===current)quote.set({problem:'Unable to read saved materials. Showing full quantities.'});
+        }
     }
     toggle.hidden=false;
-    toggle.setAttribute('aria-pressed','false');
-    toggle.addEventListener('click',()=>change(!active));
-    addEventListener('ultros:stock',()=>{if(active)void change(true);});
+    toggle.addEventListener('click',()=>change(!active()));
+    addEventListener('ultros:stock',()=>{if(active())void change(true);});
 }

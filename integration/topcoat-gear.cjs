@@ -61,6 +61,23 @@ module.exports=async function gear(browser,base,world,artifacts){
         await tab.click('#tc-set-owned');
         await tab.waitForSelector('#tc-set-owned[aria-pressed=false]');
         assert.equal(await tab.$eval('#tc-set-materials .tc-stats',el=>el.textContent.replace(/\s/g,'')),sums.replace(/\s/g,''));
+        // An edit in On hand should recompute the same bill. A subsequent
+        // storage failure must not leave obsolete deductions in batch actions.
+        await tab.click('#tc-set-owned');
+        await tab.waitForSelector('#tc-set-owned[aria-pressed=true]');
+        const setStock=raw=>tab.evaluate(value=>{
+            localStorage.setItem('ultros.craft.on_hand.v1',value);
+            window.dispatchEvent(new Event('ultros:stock'));
+        },raw);
+        await setStock(JSON.stringify({[second.id]:second.n}));
+        await tab.waitForFunction(id=>document.querySelector('tr[data-covered] th')?.dataset.listItem===id,{},second.id);
+        await setStock('invalid data');
+        await tab.waitForSelector('#tc-set-owned[aria-pressed=false]');
+        assert.match(await tab.$eval('#tc-gear-note',n=>n.textContent),/full quantities/);
+        assert.equal(await tab.$('#tc-set-materials tr[data-covered]'),null);
+        assert.ok(await tab.$$eval('#tc-set-materials tr[data-amount]',rows=>rows.every(r=>
+            r.cells[0].dataset.listQuantity===r.dataset.amount)));
+        await setStock('{}');
         if(process.env.TEST_AUTH==='1'){
             assert.ok(['127.0.0.1','localhost','[::1]'].includes(base.hostname));
             const key=Date.now();
