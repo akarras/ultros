@@ -37,6 +37,7 @@ fn revision(name: &str, version: Option<&[u8]>) -> String {
 
 fn status(value: &str) -> &'static str {
     match value {
+        "created" => "List created. Open it to add items or recipes.",
         "deleted" => "List deleted.",
         "left" => "Direct access removed. Group and role access still apply.",
         "changed" => "The list or account changed. Review the current list before trying again.",
@@ -119,8 +120,8 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                 <div><small>"PURCHASING"</small><h1>"Shopping lists"</h1></div>
                 if user.is_some(){
                     <nav class="tc-controls" aria-label="List shortcuts">
-                        <a href="#tc-local-lists">"On this device"</a>
-                        if writable{<a href="#tc-create-list" id="tc-account-create" class="tc-view-button" hidden="hidden">"New list"</a>}
+                        <a href="#tc-local-lists">"Device lists"</a>
+                        if writable{<a href="#tc-create-list" id="tc-account-create" class="tc-view-button" hidden="hidden">"New account list"</a>}
                     </nav>
                 }
             </div>
@@ -161,6 +162,21 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                             if !needle.is_empty(){<a href="/list#tc-accounts">"Clear"</a>}
                         </form>
                     }
+                    if writable {
+                        <details id="tc-list-join">
+                            <summary>"Redeem invite"</summary>
+                            <form method="post" action=(community::ACTION) class="tc-controls">
+                                <input type="hidden" name="viewer" value=(viewer)>
+                                <label>"List invite code"
+                                    <input name="token" required="required" maxlength="128" autocomplete="off"
+                                        autocapitalize="none" spellcheck="false" pattern="(?:[A-Za-z0-9_]|-){1,128}"
+                                        title="Enter the code at the end of the list invitation link.">
+                                </label>
+                                <button name="action" value="accept-list">"Accept invitation"</button>
+                            </form>
+                            <p class="tc-dim">"Use the code after /list/invite/ in the link your friend sent."</p>
+                        </details>
+                    }
                 </div>
                 if total==0{
                     <p class="tc-note">"No account lists yet. You can also create a private list on this device."</p>
@@ -170,9 +186,9 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                     <ul class="tc-directory-rows" aria-label="Account and shared shopping lists">
                         for (entry,list,id,owner) in visible {
                             <li data-account-list=(id)>
-                                <div>
-                                    <a href=(format!("/list/{id}"))>(&list.name)</a>
-                                    <div class="tc-dim">(&entry.market)" · "(access(&entry.grant))
+                                <div class="tc-directory-main">
+                                    <a href=(format!("/list/{id}")) aria-describedby=(format!("tc-list-meta-{id}"))>(&list.name)</a>
+                                    <div class="tc-dim" id=(format!("tc-list-meta-{id}"))>(&entry.market)" · "(access(&entry.grant))
                                         if !owner{
                                             if let Some(name)=&entry.grant.owner_name {" · Shared by "(name)}
                                             if !entry.direct {" · Group access"}
@@ -181,7 +197,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                                 </div>
                                 <nav aria-label=(format!("Manage {} · #{}",list.name,id))>
                                     if writable && owner {
-                                        <a href=(format!("/list/{id}?mode=build#tc-list-settings"))>"Edit"</a>
+                                        <a href=(format!("/list/{id}?mode=build#tc-list-settings"))>"Name & market"</a>
                                         <a href=(format!("/list/{id}?share=1"))>"Share"</a>
                                     }else{
                                         <a href=(format!("/list/{id}?mode=activity"))>"Activity"</a>
@@ -206,7 +222,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                 if user.is_some() && writable {
                     <form id="tc-create-list" class="tc-controls tc-write" hidden="hidden">
                         <label>"New account list"<input name="title" required="required" maxlength="100" placeholder="List name"></label>
-                        <label>"Market"<select name="scope" required="required">
+                        <label>"Market"<select name="scope" data-place="true" required="required">
                             if let Some(w)=site.home.and_then(|n|site.state.world_helper.lookup_world_by_name(n)).and_then(|r|r.as_world()) {
                                 <option value=(format!("World-{}",w.id))>(&w.name)</option>
                             }else{<option value="">"Choose market"</option>}

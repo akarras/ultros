@@ -13,6 +13,7 @@ mod choose;
 mod columns;
 pub(crate) mod defaults;
 mod flips;
+use choose::tabs as analysis_tabs;
 use flips::controls as flip_controls;
 mod legacy;
 mod market;
@@ -38,13 +39,13 @@ use columns::{Column, Field};
 pub(super) const TOOLS: [(&str, &str); 9] = [
     ("flip-finder", "Flip Finder"),
     ("vendor-resale", "Vendor Resale"),
-    ("recipe-analyzer", "Recipes"),
-    ("leve-analyzer", "Leves"),
-    ("venture-analyzer", "Ventures"),
-    ("scrip-sources", "Scrips"),
-    ("trends", "Trends"),
     ("vendor-sell", "Vendor Sell"),
+    ("recipe-analyzer", "Recipes"),
     ("fc-crafting-analyzer", "FC Crafting"),
+    ("leve-analyzer", "Leves"),
+    ("trends", "Trends"),
+    ("scrip-sources", "Scrips"),
+    ("venture-analyzer", "Ventures"),
 ];
 const SIZE: usize = 40;
 
@@ -65,11 +66,14 @@ struct Row {
 
 impl Row {
     fn market_target<'a>(&'a self, home: &'a str) -> (&'a str, &'static str) {
-        match (&self.listing_world, self.hq) {
-            (Some(world), Some(true)) => (world, "?quality=hq"),
-            (Some(world), Some(false)) => (world, "?quality=nq"),
-            _ => (home, ""),
-        }
+        // The result can be quality-specific even on the home market.
+        // The item link and both CSV exports should open the same prices.
+        let query = match self.hq {
+            Some(true) => "?quality=hq",
+            Some(false) => "?quality=nq",
+            None => "",
+        };
+        (self.listing_world.as_deref().unwrap_or(home), query)
     }
 
     fn market_path(&self, home: &str) -> String {
@@ -369,16 +373,7 @@ fn scrip_label(key: &str) -> Option<&'static str> {
 // analyzer happens to understand a key with the same name.
 fn supports(tool: &str, q: &Query) -> bool {
     let filters: &[&str] = match tool {
-        "flip-finder" => &[
-            "profit",
-            "sales",
-            "vel",
-            "sold",
-            "max-roi",
-            "quality",
-            "suspicious",
-            "max-cost",
-        ],
+        "flip-finder" => flips::COMMON_FILTERS,
         "recipe-analyzer" => &[
             "profit",
             "sales",
@@ -663,6 +658,15 @@ async fn calculate(
     let q = &scan;
     let mut filters = table_filter(tool, q);
     signals::prepare(state, world, q, tool, &mut filters).await?;
+    // Market links and CSV exports should open the actual listing, including
+    // when the scan covers a whole data center or region. Home is the default.
+    let listing_world = |id| {
+        state
+            .world_helper
+            .lookup_selector(ultros_api_types::world_helper::AnySelector::World(id))
+            .map(|place| place.get_name().to_owned())
+            .filter(|name| name != world)
+    };
     let tax_note = if filters.skip_tax {
         "tax excluded"
     } else {
@@ -687,6 +691,8 @@ async fn calculate(
         .to_owned(),
     );
     let use_subcrafts = Some(q.get("subcrafts") == "1");
+    let scrip_planner =
+        (tool == "scrip-sources" && !q.export).then(|| recipes::plan_options(q, world, false));
     let hourly = tool == "trends"
         && !q.export
         && (q.get("metrics").is_empty() || q.get("metrics").split(',').any(|key| key == "trend"));
@@ -839,7 +845,10 @@ async fn calculate(
                     gil(r.expected_item_reward_value)
                 ),
                 trace: None,
-                listing_world: None,
+                listing_world: r
+                    .listing
+                    .filter(|_| matches!(r.best_method, "buy_nq" | "buy_hq"))
+                    .and_then(|offer| listing_world(offer.world_id)),
                 action: None,
             },
         ),
@@ -872,7 +881,7 @@ async fn calculate(
                     sale_basis(r.price_basis)
                 ),
                 trace: None,
-                listing_world: None,
+                listing_world: r.listing_world.and_then(listing_world),
                 action: None,
             },
         ),
@@ -950,7 +959,8 @@ async fn calculate(
                 listing_world: None,
                 action: r
                     .recipe_id
-                    .map(|id| (format!("/recipe/{id}"), "Plan craft")),
+                    .zip(scrip_planner.as_ref())
+                    .map(|(id, options)| (format!("/recipe/{id}{options}"), "Plan craft")),
             },
         ),
         "trends" => table(
@@ -1008,8 +1018,80 @@ async fn calculate(
     Some(table)
 }
 
-/// Keep the applied ranking and constraints visible above the results when
-/// a narrow screen folds the form. The world is already in the heading.
+/// Removing one constraint keeps the other filters, column rules and layout.
+fn applied_limits(tool: &str, q: &Query) -> Vec<(&'static str, String)> {
+    let mut limits = Vec::new();
+    if !q.get("q").trim().is_empty() {
+        limits.push(("q", format!("“{}”", q.get("q").trim())));
+    }
+    if let Some((job, _)) = crate::web::agent::normalize_crafter_job(q.get("job")) {
+        limits.push(("job", format!("Job · {job}")));
+    }
+    if !q.get("retainer-job").is_empty() {
+        let jobs = VENTURE_JOBS
+            .iter()
+            .filter(|(key, _)| q.get("retainer-job").split(',').any(|j| j == *key))
+            .map(|(_, job)| *job)
+            .collect::<Vec<_>>();
+        limits.push(("retainer-job", jobs.join(", ")));
+    }
+    if let Some(name) = signals::category_name(q.get("category")) {
+        limits.push(("category", name.to_owned()));
+    }
+    if let Some(label) = scrip_label(q.get("scrip")) {
+        limits.push(("scrip", label.to_owned()));
+    }
+    if !q.get("quality").is_empty() {
+        limits.push(("quality", q.get("quality").to_uppercase()));
+    }
+    let default_profit = matches!(
+        tool,
+        "vendor-resale" | "vendor-sell" | "fc-crafting-analyzer"
+    );
+    if default_profit && q.0.get("profit").is_some_and(String::is_empty) {
+        limits.push(("profit", "Includes losses".into()));
+    }
+    for (key, label, unit) in [
+        ("min-level", "Level ≥", ""),
+        ("max-level", "Level ≤", ""),
+        (
+            "profit",
+            if tool == "venture-analyzer" {
+                "Value ≥"
+            } else {
+                "Profit ≥"
+            },
+            " gil",
+        ),
+        ("max-cost", "Cost ≤", " gil"),
+        ("sales", "Sales ≥", ""),
+        ("vel", "Sales/day ≥", ""),
+        ("roi", "≥", "% ROI"),
+        ("max-roi", "≤", "% ROI"),
+    ] {
+        let value = q.get(key);
+        if value.is_empty() || (key == "profit" && default_profit && value == "1") {
+            continue;
+        }
+        let amount = value
+            .parse::<i64>()
+            .map(gil)
+            .unwrap_or_else(|_| value.to_owned());
+        limits.push((key, format!("{label} {amount}{unit}")));
+    }
+    if !q.get("sold").is_empty() && !flips::full(q) {
+        limits.push((
+            "sold",
+            format!("Sold in the past {}", q.get("sold").to_ascii_lowercase()),
+        ));
+    }
+    if tool != "recipe-analyzer" && q.get("suspicious") == "1" {
+        limits.push(("suspicious", "Includes flagged prices".into()));
+    }
+    limits
+}
+
+/// The folded summary shows pricing and rank next to the removable limits.
 fn filter_summary(tool: &str, q: &Query) -> String {
     let choices = sorts(tool);
     let rank = choices
@@ -1036,18 +1118,6 @@ fn filter_summary(tool: &str, q: &Query) -> String {
             if q.get("dir") == "asc" { "↑" } else { "↓" }
         )
     }];
-    if !q.get("q").trim().is_empty() {
-        parts.push(format!("“{}”", q.get("q").trim()));
-    }
-    for &(_, job) in VENTURE_JOBS
-        .iter()
-        .filter(|(key, _)| q.get("retainer-job").split(',').any(|j| j == *key))
-    {
-        parts.push(job.to_string());
-    }
-    if let Some(name) = signals::category_name(q.get("category")) {
-        parts.push(name.to_owned());
-    }
     if signals::supports(tool)
         && (tool == "leve-analyzer"
             || q.get("partial") == "1"
@@ -1062,30 +1132,10 @@ fn filter_summary(tool: &str, q: &Query) -> String {
     if q.get("reward") == "any" {
         parts.push("Cheaper quality".into());
     }
-    if !q.get("quality").is_empty() {
-        parts.push(q.get("quality").to_uppercase());
-    }
-    if !q.get("max-cost").is_empty() {
-        parts.push(format!("≤ {} gil cost", q.get("max-cost")));
-    }
-    if !q.get("min-level").is_empty() || !q.get("max-level").is_empty() {
-        parts.push(format!(
-            "Lv {}–{}",
-            q.get("min-level").parse::<u8>().unwrap_or(1),
-            q.get("max-level")
-                .parse::<u8>()
-                .map_or("max".into(), |level| level.to_string())
-        ));
-    }
-    if tool == "vendor-resale" && q.0.get("profit").is_some_and(String::is_empty) {
-        parts.push("Includes losses".into());
-    }
-    if q.get("tax") == "0" {
+    if q.get("tax") == "0" && tool != "flip-finder" {
         parts.push("Before tax".into());
     }
-    if q.get("suspicious") == "1" {
-        parts.push("Includes flagged prices".into());
-    } else if tool == "recipe-analyzer" && !show_suspicious(tool, q) {
+    if tool == "recipe-analyzer" && !show_suspicious(tool, q) {
         parts.push("Flagged prices hidden".into());
     }
     if tool == "recipe-analyzer" {
@@ -1095,13 +1145,9 @@ fn filter_summary(tool: &str, q: &Query) -> String {
         let days = q.get("window").parse::<u8>().unwrap_or(30);
         parts.push(format!("{days} days"));
     }
-    if let Some(label) = scrip_label(q.get("scrip")) {
-        parts.push(label.to_owned());
-    }
-    if let Some((job, _)) = crate::web::agent::normalize_crafter_job(q.get("job")) {
-        parts.push(job.to_owned());
-    }
-    if signals::purchase_scope(tool) || tool == "recipe-analyzer" {
+    if (signals::purchase_scope(tool) || tool == "recipe-analyzer")
+        && !q.get("scrip").ends_with("Gatherers")
+    {
         parts.push(
             match q.get("buy") {
                 "" if matches!(tool, "vendor-sell" | "fc-crafting-analyzer") => "World",
@@ -1132,38 +1178,8 @@ fn filter_summary(tool: &str, q: &Query) -> String {
             parts.push(label.to_owned());
         }
     }
-    for (key, unit) in [
-        ("profit", "gil"),
-        ("sales", "sales"),
-        ("vel", "sales/day"),
-        ("roi", "% ROI"),
-    ] {
-        if !q.get(key).is_empty() {
-            let amount = q
-                .get(key)
-                .parse::<i32>()
-                .map(gil)
-                .unwrap_or_else(|_| q.get(key).to_owned());
-            parts.push(if key == "roi" {
-                format!("≥ {amount}% ROI")
-            } else if amount.starts_with('−') {
-                format!("≥ {amount} {unit}")
-            } else {
-                format!("{amount}+ {unit}")
-            });
-        }
-    }
     if tool == "flip-finder" && flips::full(q) {
         parts.push(flips::summary(q));
-    }
-    if !q.get("max-roi").is_empty() {
-        parts.push(format!("≤ {}% ROI", q.get("max-roi")));
-    }
-    if !q.get("sold").is_empty() {
-        parts.push(format!(
-            "Sold in the past {}",
-            q.get("sold").to_ascii_lowercase()
-        ));
     }
     parts.join(" · ")
 }
@@ -1176,10 +1192,15 @@ fn recipe_summary(q: &Query) -> String {
             .map_or(recipes::SIGNALS[0].1, |(_, label)| *label)
     };
     let days = q.get("window").parse::<u16>().unwrap_or(7);
-    let mut parts = vec![
-        format!("{} → {}", signal("cost-basis"), signal("revenue")),
-        format!("{days}d"),
-    ];
+    let mut parts = if signal("cost-basis") == signal("revenue") {
+        vec![format!("{} for materials and sales", signal("revenue"))]
+    } else {
+        vec![
+            format!("Materials · {}", signal("cost-basis")),
+            format!("Sell · {}", signal("revenue")),
+        ]
+    };
+    parts.push(format!("{days}d"));
     match q.get("sell-scope") {
         "datacenter" => parts.push("DC sale estimate".into()),
         "region" => parts.push("Regional sale estimate".into()),
@@ -1222,6 +1243,17 @@ pub(super) async fn render(
     let schema = columns::menu(tool, &query);
     let specs = columns::specs(&schema);
     let applied = fields::Filters::read(&query, &specs, &[])?;
+    // Last sold is a text bucket on Quick picks but a duration on All
+    // trades. Carrying the column predicate across would change its meaning.
+    let drop_bucket =
+        tool == "flip-finder" && !flips::full(&applied.query) && applied.raw.contains_key("sold");
+    let all_link = if drop_bucket {
+        flips::all_link(&applied.without("sold")?)
+    } else if tool == "flip-finder" {
+        flips::all_link(&applied.query)
+    } else {
+        String::new()
+    };
     let chips = applied.chips(&specs);
     let applied_count = chips.len();
     let problem = applied.problem;
@@ -1252,9 +1284,7 @@ pub(super) async fn render(
     let levels_filter = recipe || matches!(tool, "leve-analyzer" | "venture-analyzer");
     let active_model = recipe
         && (matches!(q.get("sell-scope"), "datacenter" | "region")
-            || ["min-level", "max-level", "last-sold"]
-                .into_iter()
-                .any(|key| !q.get(key).is_empty())
+            || !q.get("last-sold").is_empty()
             || q.get("partial") == "1"
             || !show_suspicious(tool, q)
             || [
@@ -1274,6 +1304,23 @@ pub(super) async fn render(
     let research = market::expanded(q);
     let window_days = market::days(q, tool);
     let all_trades = tool == "flip-finder" && flips::full(q);
+    let limits = applied_limits(tool, q);
+    let limit_hint = match tool {
+        "flip-finder" if all_trades => "Cost, ROI, sales & category",
+        "flip-finder" => "Cost, ROI & sales",
+        "scrip-sources" => "Cost, NPCs & subcrafts",
+        "trends" => "Sales & category",
+        "venture-analyzer" => "Jobs, levels, sales & tax",
+        "leve-analyzer" => "Levels, cost & sales",
+        "vendor-resale" => "Cost, ROI, sales, category & tax",
+        "vendor-sell" => "Cost, ROI & category",
+        "fc-crafting-analyzer" => "Cost, ROI & sales",
+        _ => "Levels, cost, ROI & sales",
+    };
+    let reset = format!(
+        "/{tool}/{name}?page=1{}",
+        if all_trades { "&scan=all" } else { "" }
+    );
     let stock_tool = recipe || tool == "fc-crafting-analyzer";
     let use_stock = stock_tool && q.get("on-hand") == "1";
     let stock_url = format!(
@@ -1290,20 +1337,16 @@ pub(super) async fn render(
     let content = view! {
         <section id="tc-analysis">
             <div class="tc-title"><div><small>"MARKET ANALYZER"</small><h1>(title)<i>" · "</i><span>(name)</span></h1></div>
-                <a href=(advanced) aria-label="Advanced table">"Advanced"<span class="tc-classic-label">" table"</span>" ↗"</a>
+                <a href=(advanced) aria-label="Advanced table · Classic" title="Open this view in Classic">"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗"</a>
             </div>
-            <nav class="tc-tabs tc-section-tabs" aria-label="Analysis tools">
-                for (key,label) in TOOLS {
-                    <a href=(format!("/{key}/{name}")) aria-current=((key==tool).to_string())>(label)</a>
-                }
-            </nav>
+            analysis_tabs(tool:tool,world:Some(name),q:q)
             if tool=="flip-finder" {
                 <div class="tc-flip-modes">
                     <nav aria-label="Trade scan" class="tc-tabs">
-                        <a href=(if all_trades {format!("/flip-finder/{name}")}else{q.url(&[])}) aria-current=((!all_trades).to_string())>"Quick picks"</a>
-                        <a href=(flips::all_link(q)) aria-current=(all_trades.to_string())>"All trades"</a>
+                        <a href=(if all_trades {flips::quick_link(q)}else{q.url(&[])}) aria-current=((!all_trades).to_string())>"Quick picks"</a>
+                        <a href=(&all_link) aria-current=(all_trades.to_string())>"All trades"</a>
                     </nav>
-                    <span>(if all_trades {"Filter the whole market before ranking. Quick picks resets your strategy."}else{"Check the top 200 candidates or search all trades for a specific route."})</span>
+                    <span>(if drop_bucket {"All trades measures time since sale and removes the Last sold column filter."}else if all_trades {"Switching to Quick picks keeps only basic filters."}else{"Choose a buying world in All trades."})</span>
                 </div>
             }
             <details id="tc-filter-fold">
@@ -1315,53 +1358,16 @@ pub(super) async fn render(
                 if use_stock{<input type="hidden" name="on-hand" value="1">}
                 if !q.get("gf").is_empty(){<input type="hidden" name="gf" value=(q.get("gf"))>}
                 if !q.get("metrics").is_empty() {<input type="hidden" name="metrics" value=(q.get("metrics"))>}
-                <label>"World"<select name="world" required="required">
-                    for w in site.worlds(){<option value=(w) selected=(w==name)>(w)</option>}
+                <label>(if matches!(tool,"flip-finder"|"recipe-analyzer"|"vendor-resale"|"venture-analyzer"){"Sell on"}else{"World"})<select name="world" data-place="true" required="required">
+                    world_options(site:site,selected:name)
                 </select></label>
                 <label class="tc-item-filter">"Item"<input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder="Item name" autocomplete="off"></label>
-                if !matches!(tool,"trends"|"scrip-sources") {
-                    <label>(if tool=="venture-analyzer"{"Min value"}else{"Min profit"})<input type="number" name="profit" value=(if (tool=="vendor-resale" || quote_filter) && !q.0.contains_key("profit"){"1"}else{q.get("profit")}) min="-2147483648" max="2147483647" placeholder=(if quote_filter || tool=="vendor-resale"{"Any"}else{"Gil"})></label>
-                }
-                if buy_filter || tool=="flip-finder" {
-                    <label>"Min sales"<input type="number" name="sales" min="0" max=(if tool=="flip-finder" {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder="Any"></label>
-                }
-                if buy_filter || quote_filter || all_trades {<label>"Min ROI %"<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder="Any"></label>}
-                if velocity {
-                    <label>"Min sales/day"<input type="number" name="vel" min="0" step="any" value=(q.get("vel")) placeholder="Any"></label>
-                }
-                if !matches!(tool,"trends"|"venture-analyzer") {
-                    <label>"Max cost"<input type="number" name="max-cost" min="0" max="4294967295" value=(q.get("max-cost")) placeholder="Gil"></label>
-                }
-                if all_trades || matches!(tool,"vendor-sell"|"vendor-resale"|"trends"){category_control(q:q)}
-                if matches!(tool, "vendor-sell"|"flip-finder"|"trends"){
-                    <label>"Quality"<select name="quality">
-                        for (key,label) in [("","Any"), ("nq","NQ"), ("hq","HQ")] {
-                            <option value=(key) selected=(q.get("quality")==key)>(label)</option>
-                        }
-                    </select></label>
-                }
-                if tool=="flip-finder"{
-                    <label>"Max ROI %"<input type="number" name="max-roi" min="0" step="any" value=(q.get("max-roi")) placeholder="Any"></label>
-                    if !all_trades {<label>"Last sold"<select name="sold">
-                        for (key,label) in [("", "Any time"), ("Day","Past day"), ("Week","Past week"), ("Month","Past month")] {
-                            <option value=(key) selected=(q.get("sold")==key)>(label)</option>
-                        }
-                    </select></label>}
-                }
                 if tool=="scrip-sources" {
                     <label>"Scrip"<select name="scrip">
                         <option value="">"All scrips"</option>
                         for &(key,label) in SCRIPS {
                             <option value=(key) selected=(q.get("scrip")==key)>(label)</option>
                         }
-                    </select></label>
-                    <label>"Prices"<select name="prices">
-                        <option value="mixed">"Listings + NPCs"</option>
-                        <option value="listings" selected=(q.get("prices")=="listings")>"Listings only"</option>
-                    </select></label>
-                    <label>"Crystals"<select name="crystals">
-                        <option value="0">"Exclude"</option>
-                        <option value="1" selected=(q.get("crystals")=="1")>"Include"</option>
                     </select></label>
                 }
                 if job_filter{
@@ -1395,29 +1401,16 @@ pub(super) async fn render(
                             <option value="any" selected=(q.get("hq")=="any")>"Cheaper · base gil"</option>
                         </select></label>
                     }
-                    if tool=="scrip-sources" {
-                        <label>"Subcrafts"<select name="subcrafts">
-                            <option value="0">"Exclude"</option><option value="1" selected=(q.get("subcrafts")=="1")>"Include"</option>
-                        </select></label>
-                    }
                 }
-                if tool=="venture-analyzer" {
-                    <fieldset class="tc-jobs">
-                        <legend>"Retainer jobs · "(if q.get("retainer-job").is_empty() {"All"}else{"Any selected"})</legend>
-                        for &(key,label) in VENTURE_JOBS {
-                            <label><input type="checkbox" name="retainer-job" value=(key) checked=(q.get("retainer-job").split(',').any(|job|job==key))>(label)</label>
+                if matches!(tool, "vendor-sell"|"flip-finder"|"trends"){
+                    <label>"Quality"<select name="quality">
+                        for (key,label) in [("","Any"), ("nq","NQ"), ("hq","HQ")] {
+                            <option value=(key) selected=(q.get("quality")==key)>(label)</option>
                         }
-                    </fieldset>
-                }
-                if levels_filter {
-                    for (key,label) in [("min-level","Min level"),("max-level","Max level")] {
-                        <label>(label)<input type="number" name=(key) min="1" max="127" value=(q.get(key)) placeholder="Any"></label>
-                    }
-                }
-                if matches!(tool,"venture-analyzer"|"vendor-resale") {
-                    <label>"Sale tax"<select name="tax">
-                        <option value="1">"Include 5%"</option><option value="0" selected=(q.get("tax")=="0")>"Exclude"</option>
                     </select></label>
+                }
+                if !matches!(tool,"trends"|"scrip-sources") {
+                    <label>(if tool=="venture-analyzer"{"Min value"}else{"Min profit"})<input type="number" name="profit" value=(if (tool=="vendor-resale" || quote_filter) && !q.0.contains_key("profit"){"1"}else{q.get("profit")}) min="-2147483648" max="2147483647" placeholder=(if quote_filter || tool=="vendor-resale"{"Any"}else{"Gil"})></label>
                 }
                 if tool=="trends" {
                     <label>"Period"<select name="window">
@@ -1426,7 +1419,6 @@ pub(super) async fn render(
                         }
                     </select></label>
                 }
-                if !recipe && velocity && !matches!(tool,"fc-crafting-analyzer"|"leve-analyzer") {<label class="tc-toggle"><input type="checkbox" name="suspicious" value="1" checked=(q.get("suspicious")=="1")>"Include flagged prices"</label>}
                 if !sorts(tool).is_empty(){
                     <label>"Rank by"<select name="rank">
                         for &(k,v) in sorts(tool){<option value=(k) selected=(q.get("rank")==k)>(v)</option>}
@@ -1444,51 +1436,110 @@ pub(super) async fn render(
                         <option value="asc" selected=(q.get("dir")=="asc")>"Low first"</option>
                     </select></label>
                 }
-                <button>"Apply"</button><a href=(format!("/{tool}/{name}?page=1"))>"Reset"</a>
+                <button type="submit">"Apply"</button><a href=(&reset) title="Reset all filters, pricing and columns for this market">"Reset"</a>
                 <button type="button" class="tc-starting-views" popovertarget="tc-presets" aria-haspopup="dialog">"Presets"</button>
-                if all_trades {flip_controls(q:q,state:site.state,name:name)}
-                if signals::supports(tool) {
-                    price_controls(q:q,tool:tool)
-                }
-                if recipe {
-                    <details id="tc-model" open=(active_model)>
-                        <summary>"Pricing & crafting"<span>(recipe_summary(q))</span></summary>
+                <div class="tc-analysis-options">
+                    <details id="tc-limits">
+                        <summary>(if tool=="scrip-sources"{"Craft filters"}else{"More filters"})<span>(limit_hint)</span></summary>
                         <div class="tc-controls">
-                            for (key,label) in [("cost-basis","Ingredient cost"), ("revenue","Sell price")] {
-                                <label>(label)<select name=(key)>
-                                    for &(value,title) in recipes::SIGNALS {
-                                        <option value=(value) selected=(q.get(key)==value)>(title)</option>
+                            if !matches!(tool,"trends"|"venture-analyzer") {
+                                <label>"Max cost"<input type="number" name="max-cost" min="0" max="4294967295" value=(q.get("max-cost")) placeholder="Gil"></label>
+                            }
+                            if buy_filter || tool=="flip-finder" {
+                                <label>"Min sales"<input type="number" name="sales" min="0" max=(if tool=="flip-finder" {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder="Any"></label>
+                            }
+                            if buy_filter || quote_filter || all_trades {<label>"Min ROI %"<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder="Any"></label>}
+                            if velocity {
+                                <label>"Min sales/day"<input type="number" name="vel" min="0" step="any" value=(q.get("vel")) placeholder="Any"></label>
+                            }
+                            if all_trades || matches!(tool,"vendor-sell"|"vendor-resale"|"trends"){category_control(q:q)}
+                            if tool=="flip-finder"{
+                                <label>"Max ROI %"<input type="number" name="max-roi" min="0" step="any" value=(q.get("max-roi")) placeholder="Any"></label>
+                                if !all_trades {<label>"Last sold"<select name="sold">
+                                    for (key,label) in [("", "Any time"), ("Day","Past day"), ("Week","Past week"), ("Month","Past month")] {
+                                        <option value=(key) selected=(q.get("sold")==key)>(label)</option>
+                                    }
+                                </select></label>}
+                            }
+                            if tool=="scrip-sources" {
+                                <label>"Prices"<select name="prices">
+                                    <option value="mixed">"Listings + NPCs"</option>
+                                    <option value="listings" selected=(q.get("prices")=="listings")>"Listings only"</option>
+                                </select></label>
+                                <label>"Crystals"<select name="crystals">
+                                    <option value="0">"Exclude"</option>
+                                    <option value="1" selected=(q.get("crystals")=="1")>"Include"</option>
+                                </select></label>
+                                <label>"Subcrafts"<select name="subcrafts">
+                                    <option value="0">"Exclude"</option><option value="1" selected=(q.get("subcrafts")=="1")>"Include"</option>
+                                </select></label>
+                            }
+                            if tool=="venture-analyzer" {
+                                <fieldset class="tc-jobs">
+                                    <legend>"Retainer jobs · "(if q.get("retainer-job").is_empty() {"All"}else{"Any selected"})</legend>
+                                    for &(key,label) in VENTURE_JOBS {
+                                        <label><input type="checkbox" name="retainer-job" value=(key) checked=(q.get("retainer-job").split(',').any(|job|job==key))>(label)</label>
+                                    }
+                                </fieldset>
+                            }
+                            if levels_filter {
+                                for (key,label) in [("min-level","Min level"),("max-level","Max level")] {
+                                    <label>(label)<input type="number" name=(key) min="1" max="127" value=(q.get(key)) placeholder="Any"></label>
+                                }
+                            }
+                            if matches!(tool,"venture-analyzer"|"vendor-resale") {
+                                <label>"Sale tax"<select name="tax">
+                                    <option value="1">"Include 5%"</option><option value="0" selected=(q.get("tax")=="0")>"Exclude"</option>
+                                </select></label>
+                            }
+                            if !recipe && velocity && !matches!(tool,"fc-crafting-analyzer"|"leve-analyzer") {<label class="tc-toggle"><input type="checkbox" name="suspicious" value="1" checked=(q.get("suspicious")=="1")>"Include flagged prices"</label>}
+                            <button type="submit">"Apply filters"</button>
+                        </div>
+                    </details>
+                    if all_trades {flip_controls(q:q,state:site.state,name:name)}
+                    if signals::supports(tool) {
+                        price_controls(q:q,tool:tool)
+                    }
+                    if recipe {
+                        <details id="tc-model" open=(active_model)>
+                            <summary>"Pricing & crafting"<span>(recipe_summary(q))</span></summary>
+                            <div class="tc-controls">
+                                for (key,label) in [("cost-basis","Ingredient cost"), ("revenue","Sell price")] {
+                                    <label>(label)<select name=(key)>
+                                        for &(value,title) in recipes::SIGNALS {
+                                            <option value=(value) selected=(q.get(key)==value)>(title)</option>
+                                        }
+                                    </select></label>
+                                }
+                                <label>"Sale estimate"<select name="sell-scope">
+                                    for (key,label) in [("world","Home world"), ("datacenter","Data center"), ("region","Region")] {
+                                        <option value=(key) selected=(q.get("sell-scope")==key)>(label)</option>
                                     }
                                 </select></label>
-                            }
-                            <label>"Sale estimate"<select name="sell-scope">
-                                for (key,label) in [("world","Home world"), ("datacenter","Data center"), ("region","Region")] {
-                                    <option value=(key) selected=(q.get("sell-scope")==key)>(label)</option>
-                                }
-                            </select></label>
-                            <label>"Sale window"<select name="window">
-                                for days in ["1","7","30","90"] {
-                                    <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="7")>(days)(if days=="1" {" day"} else {" days"})</option>
-                                }
-                            </select></label>
-                            <label>"Last sold within"<input name="last-sold" maxlength="48" value=(q.get("last-sold")) placeholder="e.g. 7d or 12h" title="Days or a duration up to 90 days"></label>
-                            <label>"Ingredients"<select name="hq">
-                                <option value="0">"Cheapest"</option><option value="1" selected=(q.get("hq")=="1")>"Require HQ"</option>
-                            </select></label>
-                            for (key,label) in [("subcrafts","Subcrafts"),("crystals","Crystals")] {
-                                <label>(label)<select name=(key)>
-                                    <option value="0">"Exclude"</option><option value="1" selected=(q.get(key)=="1")>"Include"</option>
+                                <label>"Sale window"<select name="window">
+                                    for days in ["1","7","30","90"] {
+                                        <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="7")>(days)(if days=="1" {" day"} else {" days"})</option>
+                                    }
                                 </select></label>
-                            }
-                            for (key,label) in [("sold-only","Sold in window"), ("outliers","Filter sales outliers"),("all-levels","Ignore saved levels"),("partial","Include partial estimates")] {
-                                <label class="tc-toggle"><input type="checkbox" name=(key) value="1" checked=(q.get(key)=="1")>(label)</label>
-                            }
-                            <label class="tc-toggle"><input type="checkbox" name="suspicious" value="0" checked=(!show_suspicious(tool,q))>"Hide flagged prices"</label>
-                            <button>"Apply pricing"</button>
-                        </div>
-                        <p>"Prices are per unit. Missing ingredient sales use listings. Sales/day uses the 7-day rate or recent sales with outliers filtered. Recipes without sales in the selected window show costs only. Set a profit or return minimum to hide them. Partial estimates skip materials with unknown prices."</p>
-                    </details>
-                }
+                                <label>"Last sold within"<input name="last-sold" maxlength="48" value=(q.get("last-sold")) placeholder="e.g. 7d or 12h" title="Days or a duration up to 90 days"></label>
+                                <label>"Ingredients"<select name="hq">
+                                    <option value="0">"Cheapest"</option><option value="1" selected=(q.get("hq")=="1")>"Require HQ"</option>
+                                </select></label>
+                                for (key,label) in [("subcrafts","Subcrafts"),("crystals","Crystals")] {
+                                    <label>(label)<select name=(key)>
+                                        <option value="0">"Exclude"</option><option value="1" selected=(q.get(key)=="1")>"Include"</option>
+                                    </select></label>
+                                }
+                                for (key,label) in [("sold-only","Sold in window"), ("outliers","Filter sales outliers"),("all-levels","Ignore saved levels"),("partial","Include partial estimates")] {
+                                    <label class="tc-toggle"><input type="checkbox" name=(key) value="1" checked=(q.get(key)=="1")>(label)</label>
+                                }
+                                <label class="tc-toggle"><input type="checkbox" name="suspicious" value="0" checked=(!show_suspicious(tool,q))>"Hide flagged prices"</label>
+                                <button>"Apply pricing"</button>
+                            </div>
+                            <p>"Prices are per unit. Missing ingredient sales use listings. Sales/day uses the 7-day rate or recent sales with outliers filtered. Recipes without sales in the selected window show costs only. Set a profit or return minimum to hide them. Partial estimates skip materials with unknown prices."</p>
+                        </details>
+                    }
+                </div>
             </form>
             </details>
             <div id="tc-presets" popover="auto" role="dialog" aria-labelledby="tc-presets-title">
@@ -1505,6 +1556,13 @@ pub(super) async fn render(
                     }
                 </nav>
             </div>
+            if !limits.is_empty(){
+                <div class="tc-applied-limits" role="group" aria-label="Applied filters">
+                    for (key,label) in limits {
+                        <a data-limit=(key) href=(q.url(&[(key,""),("page","1"),("item","")])) aria-label=(format!("Remove filter {label}"))>(label)<span aria-hidden="true">"×"</span></a>
+                    }
+                </div>
+            }
             <details id="tc-column-filters" open=(problem.is_some() || q.get("research")=="1" && q.get("metrics").is_empty() && !q.get("rank").starts_with("market-") && chips.is_empty())>
                 <summary>(if research{"Filter by column · Market data"}else{"Filter by column"})</summary>
                 rule_form(q:q,rules:&applied.raw,original:&site.query,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
@@ -1619,6 +1677,33 @@ pub(super) async fn with_stock(
     .await
 }
 
+fn results_note(tool: &str, q: &Query) -> String {
+    let mut note = match tool {
+        "flip-finder" if flips::full(q) && q.get("tax") == "0" => "All trades · before tax",
+        "flip-finder" if flips::full(q) => "All trades · profit includes 5% tax",
+        "flip-finder" => "Up to 200 verified trades · profit includes 5% tax",
+        "leve-analyzer" => "¹ Includes estimated item rewards",
+        "recipe-analyzer" if q.get("hq") == "1" => "Per unit · HQ ingredients · 5% sale tax",
+        "recipe-analyzer" => "Per unit · cheaper ingredients · 5% sale tax",
+        "scrip-sources" if q.get("scrip").ends_with("Gatherers") => {
+            "Maximum collectability · No crafting cost"
+        }
+        "scrip-sources" if q.get("partial") == "1" => {
+            "Maximum collectability · Partial estimates exclude missing prices"
+        }
+        "scrip-sources" => "Maximum collectability · Fully priced crafts and gathered items",
+        "trends" => "Top 500 items · hourly prices over 24h · % compares today’s listing to volume-weighted average price",
+        _ => "Select a row to inspect the calculation",
+    }.to_owned();
+    if tool == "scrip-sources"
+        && q.get("buy") == "connected"
+        && !q.get("scrip").ends_with("Gatherers")
+    {
+        note.push_str(" · Plan craft checks your home region only");
+    }
+    note
+}
+
 async fn results(
     state: &WebState,
     api: &SsrApi,
@@ -1698,7 +1783,7 @@ async fn results(
                                href=(format!("/market-beta/{tool}/export.csv{}",q.url(&[("page",""),("lang",""),("full",""),("world",name)])))>"Export all"</a>
                         </div>
                     }
-                    <span class="tc-dim">(match tool{"flip-finder" if flips::full(q) && q.get("tax")=="0"=>"All trades · before tax","flip-finder" if flips::full(q)=>"All trades · profit includes 5% tax","flip-finder"=>"Up to 200 verified trades · profit includes 5% tax","leve-analyzer"=>"¹ Includes estimated item rewards","recipe-analyzer"=>if q.get("hq")=="1" {"Per unit · HQ ingredients · 5% sale tax"}else{"Per unit · cheaper quality · 5% sale tax"},"scrip-sources" if q.get("partial")=="1"=>"Maximum collectability · Partial estimates exclude missing prices","scrip-sources"=>"Maximum collectability · Fully priced crafts and gathered items","trends"=>"Top 500 items · hourly prices over 24h · % compares today’s listing to volume-weighted average price",_=>"Select a row to inspect the calculation"})</span>
+                    <span class="tc-dim">(results_note(tool,q))</span>
                 </div>
                 if research {
                     <details class="tc-market-scope">
@@ -1751,10 +1836,14 @@ async fn results(
                         options: t.choices().map(|(col,checked)|(col.key,col.label,checked)).collect(),
                     )
                 }
-                if t.total==0 && t.hidden_estimates>0 {
+                if t.total>0 && t.rows.is_empty() {
+                    <p class="tc-note">"This page is past the last result. "<a href=(q.url(&[("page","1")]))>"Go to the first page"</a></p>
+                } else if t.total==0 && t.hidden_estimates>0 {
                     <p class="tc-note">"No matches have complete costs. Try a wider buying area."</p>
+                } else if t.total==0 && tool=="flip-finder" && !flips::full(q) && q.get("gf").is_empty() {
+                    <p class="tc-note">"No quick picks match these filters. "<a href=(flips::all_link(q))>"Search all trades"</a></p>
                 } else if t.total==0 && !q.get("q").is_empty() {
-                    <p class="tc-note">"No matches for “"(q.get("q"))"” with these filters. "<a href=(q.url(&[("q",""),("page","")]))>"Clear item search"</a></p>
+                    <p class="tc-note">"No matches for “"(q.get("q"))"” with these filters. "<a href=(q.url(&[("q",""),("page","1")]))>"Clear item search"</a></p>
                 } else if t.rows.is_empty() && tool=="trends" && t.total==0 {
                     <p class="tc-note">"No priced sales in this window. Choose a different period or world."</p>
                 } else if t.total==0 && tool=="scrip-sources" && q.get("scrip").ends_with("Gatherers") && !q.get("job").is_empty() {
@@ -1790,7 +1879,7 @@ async fn results(
                         <tr role="row" data-note=(&row.detail)>
                             <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><a href=(row.market_path(name))><img alt="" loading="lazy" src=(icon(row.item))><span>(row.item_label().into_owned())<small>(&row.meta)
                                 if let Some(source)=&row.listing_world {" · "(source)}
-                                if !row.warning.is_empty() {<strong class="tc-caution">(&row.warning)</strong>}
+                                if !row.warning.is_empty() {<strong class="tc-caution" title=(&row.detail)>(&row.warning)</strong>}
                             </small>
                             if let Some(absolute)=position.filter(|pos|pos % SIZE==index) {
                                 <small id="tc-search-match">"Search result · Rank "(gil((absolute+1) as u64))</small>
@@ -1956,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn folded_filters_show_the_active_ranking_and_constraints() {
+    fn folded_filters_keep_pricing_visible_and_limits_removable() {
         let summary = |tool: &str, query: &str| {
             filter_summary(tool, &Query::parse(&format!("/?{query}").parse().unwrap()))
         };
@@ -1970,12 +2059,45 @@ mod tests {
                 "scrip-sources",
                 "job=BSM&buy=region&prices=listings&crystals=1&rank=amount"
             ),
-            "Most scrips · BSM · Region · Listings only · Crystals"
+            "Most scrips · Region · Listings only · Crystals"
         );
+        let q = Query::parse(&"/?job=BSM&buy=region&prices=listings".parse().unwrap());
         assert_eq!(
-            summary("flip-finder", "max-roi=20&profit=200&sold=Day"),
-            "Profit after tax · 200+ gil · ≤ 20% ROI · Sold in the past day"
+            applied_limits("scrip-sources", &q),
+            [("job", "Job · BSM".into())]
         );
+        let q = Query::parse(&"/?max-roi=20&profit=200&sold=Day".parse().unwrap());
+        assert_eq!(filter_summary("flip-finder", &q), "Profit after tax");
+        assert_eq!(
+            applied_limits("flip-finder", &q),
+            [
+                ("profit", "Profit ≥ 200 gil".into()),
+                ("max-roi", "≤ 20% ROI".into()),
+                ("sold", "Sold in the past day".into())
+            ]
+        );
+        let q = Query::parse(&"/?profit=1&sales=&q=".parse().unwrap());
+        assert!(applied_limits("vendor-resale", &q).is_empty());
+    }
+
+    #[test]
+    fn quick_picks_carry_basic_filters_and_override_saved_all_trade_defaults() {
+        let q = Query::parse(&"/?scan=all&world=Gilgamesh&q=Iron+%26+Steel&source=Cactuar&confidence=high&quality=hq&last-sold=7d&tax=0&profit=2400&rank=profit_per_day&metrics=tax&page=3".parse().unwrap());
+        let quick = Query::parse(
+            &format!("/flip-finder{}", flips::quick_link(&q))
+                .parse()
+                .unwrap(),
+        );
+        assert!(supports("flip-finder", &quick));
+        assert!(!flips::full(&quick));
+        assert_eq!(quick.get("page"), "1");
+        assert_eq!(quick.get("world"), "Gilgamesh");
+        assert_eq!(quick.get("q"), "Iron & Steel");
+        assert_eq!(quick.get("quality"), "hq");
+        assert_eq!(quick.get("sold"), "Week");
+        assert_eq!(quick.get("profit"), "2400");
+        let custom = Query::parse(&"/?scan=all&last-sold=12h".parse().unwrap());
+        assert_eq!(flips::quick_link(&custom), "?page=1");
     }
 
     #[test]

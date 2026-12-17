@@ -68,6 +68,9 @@ module.exports=async function inventory(browser,base,world,artifacts){
         assert.equal(scans().length,0,'No private calculation until opt-in');
         await click(editor+' .tc-controls button');
         await visible('#tc-craft-quote[data-included=true]');
+        const craftUrl=await page.$eval('#tc-craft-quote a',a=>a.href);
+        assert.equal(new URL(craftUrl).searchParams.get('stock'),'1');
+        assert.ok(!craftUrl.includes('5111'),'The recipe link must never expose inventory');
         const after=await cost();
         assert.ok(after<before,'Using two of three Iron Ore should reduce crafting cost');
         assert.deepEqual(JSON.parse(scans()[0].body),{5111:2});
@@ -79,16 +82,26 @@ module.exports=async function inventory(browser,base,world,artifacts){
         await page.setViewport({width:1440,height:910});
         const scan='/recipe-analyzer/'+world+'?q=Iron+Ingot&suspicious=1';
         await visit(scan);
-        const row='#tc-trades tr:has(a[href="/recipe/43"])';
+        const row='#tc-trades tr:has(a[href^="/recipe/43?"])';
+        const plan=()=>page.$eval(row+' td:last-child a',a=>Object.fromEntries(new URL(a.href).searchParams));
         const readCost=()=>page.$eval(row,r=>Number(r.cells[1].innerText.replace(/[^0-9]/g,'')));
         const priced=process.env.TEST_PRICING==='1'&&await page.$(row);
         const full=priced?await readCost():null;
+        if(priced){
+            const options=await plan();
+            assert.equal(options.world,world);
+            assert.equal(options['buy-scope'],'datacenter');
+            assert.equal(options.stock,undefined);
+        }
         await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}), click('#tc-stock-scan [data-stock-start]')]);
         await visible('#tc-stock-results #tc-results');
         assert.equal(new URL(page.url()).searchParams.get('on-hand'),'1');
         if(priced){
             const partial=await readCost();
             assert.ok(partial<full);
+            const options=await plan();
+            assert.equal(options.stock,'1');
+            assert.equal(options.owned,undefined,'Inventory quantities stay in the browser');
             const csv=await page.evaluate(async key=>{
                 const target=new URL(document.querySelector('#tc-stock-scan').dataset.endpoint,location.origin);
                 target.pathname+='.csv';

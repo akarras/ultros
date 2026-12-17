@@ -266,11 +266,17 @@ mod tests {
         );
         assert_eq!(&records[0][2], "1200");
         assert_eq!(&records[0][6], "a \"quote\"\nand a new line");
-        assert!(records[0][7].ends_with("/item/Gilgamesh/5057"));
+        assert!(records[0][7].ends_with("/item/Gilgamesh/5057?quality=nq"));
 
         let mut offer = rows().next().unwrap();
-        offer.listing_world = Some("Faerie".into());
+        offer.hq = None;
+        assert_eq!(offer.market_path("Gilgamesh"), "/item/Gilgamesh/5057");
         offer.hq = Some(true);
+        assert_eq!(
+            offer.market_path("Gilgamesh"),
+            "/item/Gilgamesh/5057?quality=hq"
+        );
+        offer.listing_world = Some("Faerie".into());
         offer.meta = "HQ".into();
         offer.warning.clear();
         assert_eq!(

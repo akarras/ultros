@@ -3,6 +3,17 @@
 #tc-page :is(.tc-project,#tc-shopping) { overflow-wrap:anywhere; min-width:0; }
 #tc-page :is(.tc-project,#tc-shopping) .tc-tabs { flex-wrap:wrap; }
 .tc-project .tc-tabs { margin:.5rem 0 .8rem; }
+.tc-list-sections {
+    display:flex; align-items:center; gap:.35rem .8rem; flex-wrap:wrap;
+    margin-block:.5rem; min-width:0;
+}
+.tc-list-sections .tc-tabs { margin:0; padding:0; }
+.tc-goal-count {
+    margin-inline-start:.35rem; padding:.08rem .32rem; border-radius:.35rem;
+    background:var(--tc-tint); font-size:var(--tc-caption); font-variant-numeric:tabular-nums;
+}
+.tc-list-sections .tc-trip { margin:0 0 0 auto; }
+.tc-list-sections .tc-trip:has([open],[role=status]) { flex-basis:100%; }
 .tc-project .tc-controls { align-items:end; flex-wrap:wrap; min-width:0; }
 .tc-project .tc-title .tc-controls { align-items:center; }
 .tc-project .tc-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10.75rem),1fr)); }
@@ -11,6 +22,13 @@
 .tc-project :is(input[type=number]), #tc-shopping .tc-doc-progress input { width:6.1rem; font-variant-numeric:tabular-nums; }
 .tc-project .tc-controls label { min-width:0; }
 .tc-project .tc-controls select { max-width:15rem; }
+#tc-find-recipe [role=search] label { flex:1 1 14rem; max-width:24rem; }
+#tc-find-recipe input[type=search] { width:100%; max-width:100%; }
+#tc-page .tc-controls .tc-cross-search {
+    background:var(--tc-panel); border:1px solid var(--tc-line);
+    color:var(--tc-link); box-shadow:none;
+}
+#tc-page .tc-controls .tc-cross-search:hover { background:var(--tc-tint); }
 .tc-project summary, #tc-shopping .tc-manual summary { cursor:pointer; color:var(--tc-link); padding:.55rem .15rem; }
 .tc-project .tc-identity, .tc-project .tc-identity div { min-width:0; }
 .tc-project .tc-identity img { flex-shrink:0; width:2.25rem; height:2.25rem; border-radius:.38rem; }
@@ -55,9 +73,52 @@
 .tc-project.tc-log li { display:grid; grid-template-columns:12rem minmax(0,1fr) minmax(10rem,.5fr); gap:.5rem; align-items:center; border-bottom:1px solid var(--tc-line); padding:.62rem .5rem; }
 .tc-project.tc-log time { color:var(--tc-dim); font-size:var(--tc-label); }
 #tc-proposal ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); list-style:none; padding:0; gap:.5rem; }
-#tc-shopping .tc-doc-progress { min-width:0; display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:.35rem; }
-#tc-shopping .tc-doc-progress :is(input,button) { min-height:2rem; padding:.35rem .5rem; }
-#tc-shopping .tc-doc-progress input { width:4.8rem; }
+#tc-project .tc-list-settings { padding-block:0; }
+#tc-list-settings { padding-block:.35rem .85rem; }
+#tc-shopping :is(.tc-doc-progress,.tc-progress):not([hidden]) {
+    display:flex; gap:.3rem; align-items:center; justify-content:flex-end; flex-wrap:wrap;
+    font-variant-numeric:tabular-nums;
+}
+#tc-shopping :is(.tc-doc-progress,.tc-progress) :is(input,button) { padding-inline:.45rem; }
+#tc-shopping :is(.tc-doc-progress,.tc-progress) input { width:4.75rem; text-align:end; }
+#tc-shopping :is(.tc-doc-progress,.tc-progress) output:empty { display:none; }
+#tc-shopping :is(.tc-doc-progress,.tc-progress) output:not(:empty) { white-space:normal; overflow-wrap:anywhere; }
+#tc-shopping .tc-count-shortcut { min-width:3.65rem; }
+#tc-shopping .tc-count-shortcut,
+#tc-shopping :is(.tc-doc-progress,.tc-progress):has(.tc-count-shortcut):not(.tc-count-edited) button[type=submit] {
+    background:var(--tc-tint); color:var(--tc-link); box-shadow:none;
+}
+#tc-shopping .tc-count-edited input { border-color:var(--tc-link); background:var(--tc-tint); }
+#tc-shopping .tc-shopping-items .tc-done > th { box-shadow:inset 3px 0 var(--tc-green); }
+.tc-shop-count { position:relative; }
+.tc-shop-count progress {
+    position:absolute; inset-inline-start:0; bottom:0; width:100%; height:.2rem;
+    appearance:none; border:0; background:var(--tc-line); accent-color:var(--tc-green);
+}
+.tc-shop-count progress::-webkit-progress-bar { background:var(--tc-line); }
+.tc-shop-count progress::-webkit-progress-value { background:var(--tc-depth); }
+.tc-shop-count progress::-moz-progress-bar { background:var(--tc-depth); }
+@media(min-width:721px) {
+    #tc-shopping-rows { container:tc-orders / inline-size; }
+    #tc-shopping td[data-column=Acquired] { min-width:16.5rem; }
+    #tc-shopping :is(.tc-doc-progress,.tc-progress) > span { min-width:2.2rem; text-align:start; }
+    .tc-shopping-items tbody th { white-space:normal; }
+    .tc-shopping-items .tc-target, .tc-shopping-items .tc-row-actions { display:inline-flex; vertical-align:middle; }
+    #tc-shopping .tc-target { margin-inline:.08rem .55rem; }
+    #tc-shopping .tc-target + .tc-row-actions .tc-plan { margin-left:0; }
+    /* The sidebar changes width independently of the viewport. Keep names
+       and both count buttons together in a narrower table. */
+    @container tc-orders (max-width:56rem) {
+        #tc-shopping .tc-shopping-items :is(th,td) { padding-inline:.35rem; }
+        #tc-shopping td[data-column=Acquired] { min-width:13.75rem; }
+        #tc-shopping :is(.tc-doc-progress,.tc-progress) input { width:4rem; }
+        #tc-shopping :is(.tc-doc-progress,.tc-progress) > span { min-width:1.6rem; }
+        #tc-shopping .tc-count-shortcut { min-width:3.25rem; }
+        #tc-shopping .tc-row-actions { gap:.3rem; }
+        #tc-shopping .tc-plan, #tc-shopping .tc-target { margin-inline:0; }
+        #tc-shopping td[data-column=From] small { white-space:normal; max-width:6.8rem; }
+    }
+}
 #tc-shopping .tc-manual { overflow-wrap:anywhere; white-space:normal; max-width:18rem; }
 #tc-shopping .tc-manual .tc-controls { flex-wrap:wrap; font-weight:400; }
 #tc-shopping .tc-manual input { width:7rem; }
@@ -80,21 +141,31 @@
     .tc-project .tc-controls label:has(select),.tc-project .tc-controls label:has(input[type=search]) { flex-basis:100%; }
     #tc-page .tc-project .tc-controls :is(input,select) { max-width:100%; width:100%; font-size:1rem; }
     #tc-page .tc-project .tc-controls button { flex:1 1 5.4rem; }
-    #tc-shopping .tc-doc-progress :is(input,button), .tc-project summary { min-height:44px; font-size:1rem; }
+    #tc-shopping :is(.tc-doc-progress,.tc-progress) input, .tc-project summary { min-height:44px; font-size:1rem; }
+    #tc-find-recipe [role=search] label { flex-basis:100%; max-width:none; }
+    #tc-project-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #tc-project-options button { grid-column:1/-1; }
+    #tc-proposal table.tc-compact tbody tr { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #tc-page .tc-list-sections .tc-tabs { width:100%; gap:.15rem; }
+    #tc-page .tc-list-sections .tc-tabs a { flex:1 0 auto; justify-content:center; padding-inline:.32rem; }
+    .tc-list-sections .tc-trip { width:100%; }
     .tc-project .tc-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .tc-project .tc-stats :last-child:nth-child(odd) { grid-column:1/-1; }
     #tc-shopping .tc-manual { max-width:100%; }
 }
+@media(max-width:380px){
+    .tc-step-materials table.tc-compact tbody tr { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 #tc-shopping .tc-row-actions .tc-plan { display:inline-flex; align-items:center; min-height:28px; }
 #tc-shopping .tc-manual .tc-controls { padding-block:.35rem .55rem; }
-#tc-shopping .tc-doc-progress { justify-content:flex-start; }
 @media(max-width:720px){
     #tc-shopping .tc-row-actions .tc-plan { min-height:44px; margin:0; }
-    #tc-shopping :is(.tc-doc-progress,.tc-manual .tc-controls) { flex-wrap:wrap; }
-    #tc-shopping .tc-doc-progress { display:inline-flex; margin-left:.6rem; }
-    #tc-shopping .tc-doc-progress input { max-width:5rem; }
-    #tc-shopping td:has(.tc-doc-progress) { display:flex; align-items:center; gap:.3rem; flex-wrap:wrap; }
-    #tc-shopping td:has(.tc-doc-progress) .tc-doc-progress { margin-inline-start:auto; }
+    #tc-shopping .tc-manual .tc-controls { flex-wrap:wrap; }
+    #tc-shopping td:has(.tc-doc-progress,.tc-progress:not([hidden])) { display:flex; align-items:center; gap:.25rem; flex-wrap:wrap; }
+    #tc-shopping :is(.tc-doc-progress,.tc-progress) { margin-inline-start:auto; }
+    #tc-shopping :is(.tc-doc-progress,.tc-progress) input { width:4.15rem; }
+    #tc-shopping :is(.tc-doc-progress,.tc-progress) button { min-width:44px; min-height:44px; }
+    #tc-shopping :is(.tc-doc-progress,.tc-progress) .tc-count-shortcut { min-width:3.35rem; }
 }
 /* Live controls sit outside the personalized fragment. Pausing, reconnecting
    or replacing a shopping estimate must not move keyboard focus. */
@@ -190,11 +261,10 @@
 /* Give purchases the first screen on phones. Large prices and long item
    names can still wrap without compressing the editing controls. */
 @media(max-width:720px) {
-    #tc-shopping .tc-title { gap:.4rem; margin-block:.4rem; }
+    :is(#tc-shopping,#tc-project) .tc-title { gap:.4rem; margin-block:.4rem; }
     .tc-shop-name { width:100%; }
     .tc-shop-name .tc-to-items { min-height:44px; }
-    #tc-shopping > .tc-tabs { padding-block:0; }
-    #tc-shopping > .tc-trip { margin-block:.35rem; }
+    .tc-list-sections { margin-block:.35rem; }
     #tc-shopping .tc-stats { margin-block:.4rem; }
     #tc-shopping .tc-stats > div {
         display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap;
@@ -218,9 +288,8 @@
     #tc-shopping .tc-shopping-bar .tc-view-button { font-size:var(--tc-label); }
     #tc-shopping .tc-shopping-items tbody th { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem; }
     #tc-shopping .tc-shopping-items tbody th > :is(small,details) { flex-basis:100%; }
-    #tc-shopping .tc-row-actions, #tc-shopping .tc-progress { margin-inline-start:auto; }
+    #tc-shopping .tc-row-actions { margin-inline-start:auto; }
     #tc-shopping .tc-edit-row { min-width:44px; }
-    #tc-shopping td:has(.tc-progress:not([hidden])) { display:flex; align-items:center; gap:.3rem; flex-wrap:wrap; }
     #tc-page #tc-shopping-rows { scroll-margin-top:.5rem; }
     #tc-shopping .tc-shopping-bar .tc-tabs { padding:0; }
     #tc-shopping .tc-shopping-bar .tc-tabs a { padding-inline:.57rem; }
@@ -236,8 +305,8 @@
 }
 #tc-copy [role=status]:empty { margin:0; }
 @media(max-width:720px) {
-    #tc-shopping .tc-shop-tools { display:flex; width:100%; gap:.3rem; }
-    #tc-shopping .tc-shop-tools :is(a,button) {
+    :is(#tc-shopping,#tc-project) .tc-shop-tools { display:flex; width:100%; gap:.3rem; }
+    :is(#tc-shopping,#tc-project) .tc-shop-tools :is(a,button) {
         display:flex; flex:1 1 3.8rem; justify-content:center; align-items:center; text-align:center; min-height:44px;
         border:1px solid var(--tc-line); border-radius:6px; background:var(--tc-panel); box-shadow:none;
         font-weight:600; padding:.3rem .1rem; font-size:var(--tc-label);
@@ -373,6 +442,22 @@
     display:flex; flex-wrap:wrap; align-items:center; gap:.45rem;
 }
 .tc-lock-controls { margin-block:.65rem .35rem; }
+/* Keep the first trip action above the bottom navigation on small tablets.
+   The list and amount stay legible even when the quote needs two lines. */
+@media (max-width:1023px) {
+    #tc-page .tc-trip-head > .tc-title { margin-block:.35rem; }
+    #tc-page .tc-trip-head > p.tc-dim { margin:.35rem 0; font-size:var(--tc-label); }
+    #tc-route-results .tc-stats { margin-block:.45rem; }
+    #tc-route-results .tc-stats > div { padding:.45rem .62rem; }
+    #tc-route-results > .tc-title { margin-block:.2rem 0; }
+    #tc-route-results h2 { margin-block:.2rem; }
+    #tc-route-results .tc-route { margin-block:.26rem .5rem; }
+    #tc-route-results .tc-route > summary { min-height:2.75rem; padding-block:.45rem; }
+    .tc-lock-controls { margin-block:.22rem; }
+    #tc-page #dl-trips :is(button,input,summary,a) {
+        scroll-margin-block-end:calc(4rem + env(safe-area-inset-bottom));
+    }
+}
 .tc-lock-controls .tc-button, .tc-active-trip .tc-button {
     background:var(--tc-link); color:var(--tc-page);
 }

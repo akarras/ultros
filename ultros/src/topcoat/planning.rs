@@ -4,6 +4,10 @@ use super::*;
 use crate::web::agent::{
     is_shard_item, recipes_by_output, shared_heavy_semaphore, vendor_price_map,
 };
+use ::topcoat::{
+    context::Cx,
+    view::{ViewExt, view},
+};
 use axum::{
     Form, Json,
     extract::{Path, State},
@@ -11,7 +15,11 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use std::{collections::BTreeSet, sync::OnceLock};
-use ultros_api_types::{list::ListPermission, world_helper::AnySelector};
+use ultros_api_types::{
+    list::ListPermission,
+    world::World,
+    world_helper::{AnyResult, AnySelector},
+};
 use ultros_app::{
     craft_options::{COOKIE_NAME, CraftOptions},
     planner_inputs as links,
@@ -24,6 +32,7 @@ use xiv_gen::ItemId;
 
 mod results;
 const MATERIAL_LIMIT: usize = 128;
+pub(super) const MAX_UNITS: i64 = 9999;
 
 fn catalog() -> &'static BTreeMap<i32, Recipe> {
     static RECIPES: OnceLock<BTreeMap<i32, Recipe>> = OnceLock::new();
@@ -42,7 +51,7 @@ fn crystals() -> &'static BTreeSet<i32> {
     })
 }
 
-fn flag(q: &Query, key: &str, default: bool) -> bool {
+pub(super) fn flag(q: &Query, key: &str, default: bool) -> bool {
     match q.get(key) {
         "true" | "1" => true,
         "false" | "0" => false,
@@ -50,7 +59,7 @@ fn flag(q: &Query, key: &str, default: bool) -> bool {
     }
 }
 
-fn valid(q: &Query) -> bool {
+pub(super) fn valid(q: &Query) -> bool {
     q.supports(&[
         "quantity",
         "world",
@@ -106,11 +115,25 @@ struct Plan {
     weights: planner::TravelWeights,
 }
 
-fn can_hq(item: i32) -> bool {
+pub(super) fn can_hq(item: i32) -> bool {
     xiv_gen_db::data()
         .items
         .get(&ItemId(item))
         .is_some_and(|i| i.can_be_hq)
+}
+
+/// Prefer the player's actual starting world when a link names a whole DC or region.
+pub(super) fn starting_world<'a>(scope: AnyResult<'a>, home: Option<&str>) -> Option<&'a World> {
+    home.and_then(|name| {
+        scope
+            .all_worlds()
+            .find(|w| w.name.eq_ignore_ascii_case(name))
+    })
+    .or_else(|| scope.all_worlds().next())
+}
+
+pub(super) fn per_unit(total: i64, quantity: i64) -> i64 {
+    total / quantity + i64::from(total % quantity != 0)
 }
 
 impl Plan {
@@ -134,8 +157,8 @@ impl Plan {
             Some(q.get("world"))
         };
         let chosen = selected.and_then(|name| helper.lookup_world_by_name(name));
-        let world = if let Some(scope) = chosen.as_ref() {
-            scope.all_worlds().next()?
+        let world = if let Some(scope) = chosen {
+            starting_world(scope, home)?
         } else {
             helper.iter().find_map(|w| w.as_world())?
         };
@@ -169,7 +192,11 @@ impl Plan {
             world_hop: cost("world-cost", default.world_hop),
             dc_hop: cost("dc-cost", default.dc_hop),
         };
-        let quantity = q.get("quantity").parse::<i64>().unwrap_or(1).clamp(1, 9999);
+        let quantity = q
+            .get("quantity")
+            .parse::<i64>()
+            .unwrap_or(1)
+            .clamp(1, MAX_UNITS);
         let exclude = flag(&q, "shards-exclude", options.exclude_shards);
         q.0.insert("shards-exclude".into(), exclude.to_string());
         Some(Self {
@@ -589,8 +616,6 @@ pub(super) async fn render(
     let q = &plan.query;
     let title = item_name(plan.root.output);
     let recipe = xiv_gen_db::data().recipes.get(&xiv_gen::RecipeId(id))?;
-    let job =
-        crate::web::agent::craft_type_info(recipe.craft_type).map_or("Crafting", |(_, name)| name);
     let show_save = q.get("save") == "1" && !plan.buy;
     let local_request = if show_save
         && lists::device::bundle().is_some()
@@ -619,9 +644,15 @@ pub(super) async fn render(
     } else {
         vec![]
     };
-    let runs = (plan.quantity + plan.root.yield_amount - 1) / plan.root.yield_amount;
+    let runs = per_unit(plan.quantity, plan.root.yield_amount);
     let produced = runs * plan.root.yield_amount;
     let base = format!("/recipe/{id}");
+    let estimate = q.url(&[
+        ("market", &plan.scope),
+        ("batches", &runs.to_string()),
+        ("project", ""),
+        ("save", ""),
+    ]);
     let public = q.url(&[
         ("purchases", ""),
         ("stock", ""),
@@ -631,7 +662,8 @@ pub(super) async fn render(
     ]);
     let actions = q.url(&[("save", ""), ("project", "")]);
     let private = flag(q, "stock", false) || flag(q, "purchases", false);
-    let content = markup! {
+    let cx = &Cx::new();
+    let content = view! {
         <section id="tc-plan" data-recipe=(id) data-stock=(flag(q,"stock",false).to_string())
                 data-purchases=(flag(q,"purchases",false).to_string())
                 data-endpoint=(format!("/market-beta/recipe/{id}/quote{actions}"))
@@ -639,27 +671,27 @@ pub(super) async fn render(
                 data-buy=(plan.buy.to_string())>
             <div class="tc-title">
                 <div class="tc-identity"><img src=(icon(plan.root.output)) width="44" height="44" alt="">
-                    <div><small>(job)" · Recipe #"(id)" · Yields "(plan.root.yield_amount)</small><h1>(title)</h1></div>
+                    <div><small>(crafting::recipe_label(recipe))</small><h1>(title)</h1></div>
                 </div>
-                <div class="tc-controls">
-                    <a href=(format!("/item/{}/{}",plan.world,plan.root.output))>"Item market"</a>
+                <nav class="tc-controls tc-plan-nav" aria-label="Recipe tools">
+                    <a href=(format!("/item/{}/{}?quality={}",plan.scope,plan.root.output,if plan.output_hq{"hq"}else{"nq"}))>"Item market"</a>
                     <a href=(format!("/recipe-analyzer/{}",plan.world))>"Recipes"</a>
-                    <a href=(format!("{base}?market={}&batches={runs}",plan.scope))>"Quick estimate"</a>
-                    <a id="tc-plan-share" href=(format!("{base}{public}"))>"Share plan"</a>
-                </div>
+                    <a id="tc-plan-estimate" href=(&estimate) aria-label="Quick estimate">"Estimate"</a>
+                    <a id="tc-plan-share" href=(format!("{base}{public}")) aria-label="Share plan">"Share"</a>
+                </nav>
             </div>
-            <form action=(&base) class="tc-controls tc-plan-controls" method="get" id="tc-plan-options">
+            <form action=(format!("{base}#tc-trip")) class="tc-controls tc-plan-controls" method="get" id="tc-plan-options">
                 for (k,v) in &q.0{
-                    if matches!(k.as_str(),"owned"|"craft"|"stock"|"purchases"|"unavailable"|"route"|"visits"|"lang"){
+                    if matches!(k.as_str(),"owned"|"craft"|"stock"|"purchases"|"unavailable"|"route"|"visits"|"lang"|"subcrafts"){
                         <input type="hidden" name=(k) value=(v)>
                     }
                 }
-                <label>"Output units"<input name="quantity" type="number" min="1" max="9999" required="required" value=(plan.quantity)></label>
+                <label>"Output units"<input name="quantity" type="number" min="1" max=(MAX_UNITS) required="required" value=(plan.quantity)></label>
                 <label>"Source"<select name="output-source">
-                    <option value="craft" selected=(!plan.buy)>"Craft"</option><option value="buy" selected=(plan.buy)>"Buy finished"</option>
+                    <option value="craft" selected=(!plan.buy)>"Craft item"</option><option value="buy" selected=(plan.buy)>"Buy finished"</option>
                 </select></label>
-                <label>"Home world"<select name="world">
-                    for w in site.worlds(){<option value=(w) selected=(w==plan.world)>(w)</option>}
+                <label>"Start on"<select name="world" data-place="true">
+                    world_options(site:site,selected:plan.world.as_str())
                 </select></label>
                 <label>"Buy within"<select name="buy-scope">
                     for (k,v) in [("world","World"),("datacenter","Data center"),("region","Region")]{
@@ -668,7 +700,9 @@ pub(super) async fn render(
                 </select></label>
                 <button type="submit">"Plan purchases"</button>
                 <details class="tc-plan-more">
-                    <summary>"Quality, vendors and travel costs"</summary>
+                    <summary>"Options · "(quality(plan.output_hq)) if plan.input_hq{" · HQ ingredients"}
+                        (if plan.vendors{" · NPCs"}else{" · No NPCs"})(if plan.exclude{" · No crystals"}else{" · Crystals"})
+                    </summary>
                     <div class="tc-controls">
                         for (key,label,active,yes,no) in [
                             ("require-hq","Ingredients",plan.input_hq,"Only HQ when possible","Any quality"),
@@ -684,21 +718,23 @@ pub(super) async fn render(
                         <label>"Data center hop · gil"<input name="dc-cost" min="0" max="10000000" type="number" value=(plan.weights.dc_hop)></label>
                         <button type="submit">"Update plan"</button>
                     </div>
-                    <p class="tc-dim">"Travel values start from your saved preferences and only affect route ranking. They do not change the cash total."</p>
+                    <p class="tc-dim">"Travel costs affect route ranking only. Your shopping total includes purchases alone."</p>
                 </details>
             </form>
             <div class="tc-controls tc-plan-actions">
                 if !plan.buy{
-                    <span class="tc-dim">(runs)(if runs==1{" craft"}else{" crafts"})" · "(gil(produced))(if produced==1{" unit"}else{" units"})</span>
-                    <button type="button" data-stock-open="true" hidden="hidden">"On hand"</button>
-                    if flag(q,"stock",false){<a href=(plan.link(&[("stock","")],"tc-plan"))>"Exclude on-hand items"</a>}
-                    else{<button type="button" id="tc-plan-stock" hidden="hidden">"Apply on-hand items"</button>}
+                    <button type="button" data-stock-open="true" hidden="hidden" aria-label="On hand · Edit inventory">"On hand"</button>
+                    if flag(q,"stock",false){<a href=(plan.link(&[("stock","")],"tc-plan"))>"Ignore stock"</a>}
+                    else{<button type="button" id="tc-plan-stock" hidden="hidden" aria-label="Use stock from on-hand inventory">"Use stock"</button>}
                     if !show_save{<a href=(format!("{}#tc-plan-save",q.url(&[("save","1"),("project","")])))>"Save project"</a>}
                 }
-                <a id="tc-plan-refresh" href=(format!("{base}{actions}"))>"Refresh prices"</a>
+                <a id="tc-plan-refresh" href=(format!("{base}{actions}")) aria-label="Refresh prices">"Refresh"</a>
                 if private{<a id="tc-plan-public" href=(format!("{base}{public}"))>"Reset private inputs"</a>}
                 <span class="tc-dim" id="tc-plan-message" role="status"></span>
             </div>
+            if !plan.buy && produced>plan.quantity {
+                <p class="tc-dim">(gil(runs))(if runs==1{" craft yields "}else{" crafts yield "})(gil(produced))" units · "(gil(produced-plan.quantity))" extra."</p>
+            }
             if flag(q,"subcrafts",false) && !plan.buy && q.get("craft").is_empty(){
                 <p class="tc-note">"Your analyzer priced subcrafts. Choose Craft in the materials table to include them in this plan."</p>
             }
@@ -723,7 +759,7 @@ pub(super) async fn render(
                             </form>
                         }
                     }else{
-                        <a href=(format!("/login?next=/recipe/{id}"))>"Sign in with Discord to save an account project"</a>
+                        <a href=(format!("/login{}",Query::default().url(&[("next",&format!("{base}{}#tc-plan-save",q.url(&[("project","")])))])))>"Sign in with Discord to save an account project"</a>
                     }
                     if let Some(input)=local_request{
                         <div class="tc-device-targets" data-craft-request=(input)>
@@ -738,7 +774,7 @@ pub(super) async fn render(
                 </div>
             }
         </section>
-    };
+    }.single().await.ok()?.render(cx);
     let mut page = site.page(
         format!("{title} recipe planner"),
         format!("Compare stack prices, vendors, subcrafts and travel for {title}."),

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "high",
+  "title": "See what a whole stack costs",
+  "blurb": "Compare the lowest unit price with the cheapest stack on the item page. See which world has it, find cheaper NPC vendors, and return from a world comparison with your filters intact.",
+  "link": "/item/5057",
+  "labs": true
+}

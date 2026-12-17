@@ -21,6 +21,10 @@ async function checkGil(tab,visit) {
     assert.equal(report.people,summary.characters.length);
     assert.equal(report.next,summary.has_more_events);
     assert.deepEqual(report.events,summary.events.map(e=>e.category));
+    if (!report.people) {
+        assert.ok(await tab.$('#tc-ledger a[href="/plugin"]'));
+        assert.equal(await tab.$('#tc-balances form, #tc-ledger form'),null);
+    }
     if (summary.has_data) {
         assert.equal(report.total,summary.total_gil.toLocaleString('en-US'));
         const plots=await tab.$$('#tc-wallet-charts svg.tc-plot');
@@ -75,6 +79,20 @@ async function checkGil(tab,visit) {
         await visit('/profile/gil?category='+category+'#tc-ledger');
         const categories=await tab.$$eval('#tc-ledger tbody tr',rows=>rows.map(n=>n.dataset.category));
         assert.ok(categories.length && categories.every(value=>value===category));
+        const event=summary.events[0];
+        await visit('/profile/gil?category='+category+'&q='+encodeURIComponent(event.character_name)+'&page=2');
+        await tab.select('#tc-balances select[name=character_id]',event.character_id);
+        await tab.click('#tc-balances input[name=include_transfers]');
+        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('#tc-balances button')]);
+        const scope=new URL(tab.url()).searchParams;
+        assert.equal(scope.get('category'),category);
+        assert.equal(scope.get('q'),event.character_name);
+        assert.equal(scope.get('character_id'),event.character_id);
+        assert.equal(scope.get('include_transfers'),'true');
+        assert.equal(scope.has('page'),false);
+        assert.ok(await tab.$('#tc-ledger tbody tr'));
+        await visit('/profile/gil?category=retainer_transfer#tc-ledger');
+        assert.ok(await tab.$('#tc-ledger a[href*="include_transfers=true"]'));
         await visit('/profile/gil?q=%25%3Cimg%20src%3Dmissing%3E#tc-ledger');
         assert.equal(await tab.$('#tc-ledger tbody tr, #tc-ledger img'),null);
     }

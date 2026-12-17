@@ -19,6 +19,8 @@ use std::sync::{Arc, LazyLock};
 static STATIC_DIR: include_dir::Dir<'static> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/static");
 
+static APP_ICONS: include_dir::Dir<'static> = include_dir::include_dir!("$OUT_DIR/app-icons");
+
 /// In release mode, return the files from a statically included dir
 #[cfg(not(debug_assertions))]
 pub(crate) fn get_static_file(path: &str) -> Option<&'static [u8]> {
@@ -47,7 +49,11 @@ pub(crate) async fn get_file(path: &str) -> Result<impl IntoResponse + use<>, We
     }
 
     let mime_type = mime_guess::from_path(path).first_or_text_plain();
-    match get_static_file(path) {
+    let file = APP_ICONS
+        .get_file(path)
+        .map(|file| body::Bytes::from_static(file.contents()))
+        .or_else(|| get_static_file(path).map(body::Bytes::from));
+    match file {
         None => Ok(Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::new(http_body_util::Empty::new()))?),

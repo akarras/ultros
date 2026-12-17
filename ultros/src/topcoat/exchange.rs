@@ -335,9 +335,9 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
                     <input type="hidden" name=(key) value=(value)>
                 }
             }
-            <label>"World"<select name="world" required="required">
+            <label>"World"<select name="world" data-place="true" required="required">
                 if world.is_empty(){ <option value="">"Choose a world"</option> }
-                for w in site.worlds(){<option value=(w) selected=(world==w)>(w)</option>}
+                world_options(site:site,selected:world)
             </select></label>
             <label>"Amount"<input type="number" inputmode="numeric" name="currency_amount" value=(amount) min="1" max="2147483647" required="required"></label>
             <label>"Show"<select name="show">

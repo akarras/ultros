@@ -1,6 +1,65 @@
 // Account rule controls. Normal form submissions remain available if the
 // browser cannot install a worker or get permission to deliver Web Push.
-export function enable({one,all,viewer}){
+// The preview mirrors baseline_is_usable and the inclusive integer check in
+// is_below_median. Never substitute NQ history for missing HQ sales.
+export function medianPreview(variants,hq,percent,minSales){
+    const row=variants.find(v=>v.hq===hq);
+    if(!row || row.confidence_band==='unusable' || !(row.cleaned_sample_size_30d>=minSales)
+        || !Number.isSafeInteger(row.p50_30d) || row.p50_30d<=0)return;
+    return {median:row.p50_30d,cap:Math.floor(row.p50_30d*(100-percent)/100)};
+}
+
+function showMedians(output,el){
+    const form=output.form, f=form.elements, min=Number(output.dataset.minSales);
+    let request,variants;
+    const gil=n=>el('span',n.toLocaleString('en'),'tc-gil');
+    function draw(){
+        if(!variants)return;
+        if(!f.percent.validity.valid){
+            output.textContent='Enter a whole percentage from '+f.percent.min+' to '+f.percent.max+'.';
+            return;
+        }
+        output.replaceChildren();
+        for(const hq of (f.hq?.checked?[true]:f.hq?[false,true]:[false])){
+            const row=el('span',hq?'HQ · ':'NQ · ');
+            const preview=medianPreview(variants,hq,f.percent.valueAsNumber,min);
+            if(!preview)row.append('Waiting for reliable sales');
+            else{
+                row.append('Median ',gil(preview.median));
+                if(preview.cap)row.append(' · Alert up to ',gil(preview.cap));
+                else row.append(' · No positive price qualifies');
+            }
+            output.append(row);
+        }
+    }
+    async function refresh(){
+        request?.abort();
+        request=new AbortController();
+        const {signal}=request;
+        variants=null;
+        output.textContent='Checking 30-day sales…';
+        try{
+            const item=f.namedItem('item').value;
+            const res=await fetch('/api/v1/item_stats/'+encodeURIComponent(f.market.value)+'/'+item,{signal});
+            if(!res.ok)throw new Error();
+            const data=await res.json();
+            if(signal.aborted)return;
+            if(data.item_id!==Number(item)||!Array.isArray(data.variants))throw new Error();
+            variants=data.variants;
+            draw();
+        }catch{
+            if(!signal.aborted)output.textContent='Median preview unavailable. You can still save the alert.';
+        }
+    }
+    f.percent.addEventListener('input',draw);
+    f.hq?.addEventListener('change',draw);
+    f.market.addEventListener('change',refresh);
+    void refresh();
+}
+
+export function enable({one,all,viewer,el}){
+    const preview=one('#tc-alert-median');
+    if(preview)showMedians(preview,el);
     const filter=one('.tc-rule-filter');
     if(filter){
         filter.hidden=false;

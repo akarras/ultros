@@ -4,9 +4,19 @@ use super::*;
 use std::borrow::Cow;
 use ultros_grid_core::metrics::MetricFilters;
 
+fn unit_price(row: &ExplorerRow, key: &str) -> Option<i64> {
+    match key {
+        "price" => row.nq.map(i64::from),
+        "hq" if row.item.can_be_hq => row.hq.map(i64::from),
+        "vendor" => row.vendor.map(i64::from),
+        _ => None,
+    }
+}
+
 pub(super) struct Report {
     pub query: Query,
     pub market: String,
+    pub filtered: bool,
     pub ids: Cow<'static, [usize]>,
     pub columns: Vec<Column>,
     pub widths: BTreeMap<String, f64>,
@@ -23,6 +33,7 @@ impl Report {
         let Self {
             query,
             market,
+            filtered,
             ids,
             columns,
             widths,
@@ -146,7 +157,13 @@ impl Report {
                     <p class="tc-note">"Market prices are unavailable. " <a href=(q.url(&[]))>"Retry prices"</a></p>
                 }
                 if count == 0 {
-                    <p class="tc-note">"No matching items. Try a shorter name or remove a filter."</p>
+                    <p class="tc-note" role="status">"No matching items. "
+                        if filtered {
+                            <a href=(filters::clear(q,market))>"Clear filters"</a>" to keep browsing on "(market)"."
+                        }else{
+                            <a href=(format!("/items{}",filters::clear(q,market)))>"Browse all items on "(market)</a>
+                        }
+                    </p>
                 } else {
                     <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label="Item results"><table class=(if customized {"tc-compact tc-custom"}else{"tc-compact"}) aria-label=(format!("Items on {market}"))>
                         <thead><tr>
@@ -164,6 +181,7 @@ impl Report {
                         </tr></thead>
                         <tbody>
                             for row in &rows {
+                                let lowest=columns.iter().filter_map(|(key,_)|unit_price(row,key)).min();
                                 <tr>
                                     <th scope="row" data-list-item=(row.item_id) data-list-quality=(list_quality(row.item_id,None))><a href=(format!("/item/{market}/{}",row.item_id))>
                                         <img loading="lazy" alt="" src=(icon(row.item_id))>
@@ -182,16 +200,27 @@ impl Report {
                                         } else if key=="world" {
                                             <td data-column=(label)>
                                                 if let Some(best)=row.cheapest {
-                                                    <a href=(format!("/item/{}/{}", world_name_by_id(&state.world_helper,best.world_id),row.item_id))>(world_name_by_id(&state.world_helper,best.world_id))</a>
+                                                    let world=world_name_by_id(&state.world_helper,best.world_id);
+                                                    <a href=(format!("/item/{world}/{}?quality={}#listings",row.item_id,if best.hq{"hq"}else{"nq"}))
+                                                        aria-label=(format!("{world} · Lowest {} listings for {}",quality(best.hq),row.item.name))>(world)</a>
                                                 } else { "—" }
                                             </td>
                                         } else {
-                                            let price=match key {
-                                                "price"=>row.nq.map(gil),
-                                                "hq"=>row.hq.filter(|_|row.item.can_be_hq).map(gil),
-                                                _=>row.vendor.map(gil),
-                                            };
-                                            if let Some(value)=price { <td data-column=(label) class="tc-gil">(value)</td> }
+                                            if let Some(price)=unit_price(row,key) {
+                                                let value=gil(price);
+                                                let basis=if lowest==Some(price){"Lowest shown unit price"}else{"Unit price"};
+                                                let target=match key {
+                                                    "price"=>"quality=nq#listings",
+                                                    "hq"=>"quality=hq#listings",
+                                                    _=>"view=sources#tc-vendors",
+                                                };
+                                                <td data-column=(label)>
+                                                    <a href=(format!("/item/{market}/{}?{target}",row.item_id))
+                                                        class=(if lowest==Some(price){"tc-gil tc-price"}else{"tc-gil"})
+                                                        title=(basis)
+                                                        aria-label=(if key=="vendor"{format!("{value} gil · {basis} · Find vendors for {}",row.item.name)}else{format!("{value} gil · {basis} · {label} listings for {} on {market}",row.item.name)})>(value)</a>
+                                                </td>
+                                            }
                                             else {<td data-column=(label) class="tc-dim">"—"</td>}
                                         }
                                     }

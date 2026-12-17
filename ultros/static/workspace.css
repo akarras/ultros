@@ -51,6 +51,23 @@
     color: var(--tc-link);
     box-shadow: inset 3px 0 var(--tc-accent);
 }
+.ad-block-notice.tc-ad-notice {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .4rem .65rem;
+    font-size: .875rem;
+    line-height: 1.35;
+}
+.tc-ad-notice a, .tc-ad-notice button {
+    display: grid;
+    align-content: center;
+    min-height: 2.75rem;
+    color: inherit;
+}
+.tc-ad-notice a span { text-decoration: underline; text-underline-offset: .16em; font-weight: 600; }
+.tc-ad-notice :is(a,button):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .tc-nav-account { border-block: 1px solid var(--tc-line); padding: .35rem .6rem; }
 .tc-nav-account button.side-nav-item { width: 100%; cursor: pointer; }
 .app-shell:has(#ultros-workspace) .panel {
@@ -72,7 +89,7 @@
     font-variant-numeric: tabular-nums;
     text-align: left;
 }
-#ultros-workspace { position: relative; z-index: 20; }
+#ultros-workspace { position: relative; z-index: 20; container: tc-tools / inline-size; }
 .tc-tools, .tc-title, .tc-links, .tc-actions, .tc-axis, .tc-controls, .tc-tabs, .tc-pager {
     display: flex;
     align-items: center;
@@ -116,7 +133,7 @@
 }
 .tc-search button { min-height: 1.9rem; padding-block: .36rem; }
 #tc-page a.tc-button, .tc-controls button { background: var(--tc-link); color: var(--tc-page); }
-#ultros-workspace .tc-mode { color: var(--tc-dim); border: 1px solid var(--tc-line); }
+#ultros-workspace .tc-mode { color: var(--tc-dim); border: 1px solid var(--tc-line); column-gap: .24em; }
 .tc-controls button:hover, .tc-button:hover { filter: brightness(1.1); text-decoration: underline; }
 .tc-world, .tc-account { white-space: nowrap; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; }
 .tc-dot { display: inline-block; width: .45rem; height: .45rem; border-radius: 50%; background: var(--tc-accent); margin-right: .5rem; vertical-align: .13em; }
@@ -167,6 +184,32 @@
 .tc-dock-body h2 { font-weight: 700; padding: .35rem .6rem; }
 .tc-dock-body p { margin: .5rem .6rem; color: var(--tc-dim); }
 #tc-page { padding-bottom: 1.2rem; }
+/* Keep the old results readable. A slow response marks just the action
+   being applied, with no veil, animation of the text or layout change. */
+#tc-page[data-updating] [aria-busy="true"] { cursor: progress; }
+#tc-page[data-updating] :is(a[aria-busy="true"],form[aria-busy="true"] button[type=submit],form[aria-busy="true"] button:not([type])) {
+    outline: 2px dotted var(--tc-link);
+    outline-offset: 2px;
+}
+#tc-page[data-updating]::before {
+    content: "";
+    position: fixed;
+    z-index: 52;
+    pointer-events: none;
+    inset: 0 0 auto;
+    height: 3px;
+    background: var(--tc-link);
+}
+@media (prefers-reduced-motion: no-preference) {
+    #tc-page[data-updating]::before { animation: tc-update 1.8s ease-in-out infinite alternate; }
+}
+@keyframes tc-update {
+    from { transform: translateX(-38%) scaleX(.24); }
+    to { transform: translateX(38%) scaleX(.24); }
+}
+@media (forced-colors: active) {
+    #tc-page[data-updating]::before { border-top: 3px solid Highlight; }
+}
 #tc-page::part(loading) {
     display: grid;
     place-items: center;
@@ -269,6 +312,67 @@
     }
 }
 .tc-controls input { width: 7.25rem; }
+/* The field retains the native form value and its existing layout. Only
+   enhanced fields delegate picking to the searchable world directory. */
+.tc-place {
+    display: inline-flex;
+    position: relative;
+    align-items: center;
+    vertical-align: middle;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.tc-place > select {
+    pointer-events: none;
+    appearance: none;
+    padding-inline-end: 1.55rem !important;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+/* Only the selected name is the button's visible label. Some browsers
+   include every option in a closed select when computing button text. */
+.tc-place select[inert] option:not(:checked) { display: none; }
+.tc-place::after {
+    content: "";
+    position: absolute;
+    right: .65rem;
+    width: .45rem;
+    height: .45rem;
+    border: solid var(--tc-dim);
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-.12rem) rotate(45deg);
+}
+.tc-place[aria-invalid] { outline: 2px solid var(--tc-red); }
+.tc-place:is(:hover,:focus-visible,[aria-expanded=true])::after { border-color: var(--tc-link); }
+.tc-place:focus-visible { outline: 2px solid var(--tc-link); outline-offset: 2px; }
+.tc-place[aria-busy] { cursor: progress; }
+.tc-place[aria-busy]::after { border-width: 2px; border-radius: 50%; border-inline-end-color: transparent; }
+@media (prefers-reduced-motion:no-preference) {
+    .tc-place[aria-busy]::after { animation: tc-wait-place .7s linear .15s infinite; }
+    @keyframes tc-wait-place { to { transform: translateY(-.12rem) rotate(405deg); } }
+}
+@supports (field-sizing: content) {
+    .tc-controls .tc-place select:is([name="world"],[name="market"]) { min-width: min(9.5rem, 100%); }
+}
+.tc-market-bar .tc-place { flex: 1; }
+/* The top bar can arrive before the rest of the document. Reserve space
+   for the buttons the script will reveal without exposing dead controls. */
+@layer base {
+    @media (scripting: enabled) {
+        #ultros-workspace #tc-appearance[hidden],
+        #overview .tc-item-heading .tc-copy[hidden],
+        #overview .tc-actions button[data-stock-open][hidden] {
+            display: block !important;
+            visibility: hidden;
+        }
+        #overview #tc-watch[hidden] {
+            display: flex !important;
+            visibility: hidden;
+        }
+    }
+}
 .tc-controls > a { padding: .5rem; }
 .tc-tabs { overflow-x: auto; max-width: 100%; white-space: nowrap; gap: .2rem; scrollbar-width: thin; padding: .25rem; }
 /* Fade only the edges with more links. Leave keyboard focus rings intact. */
@@ -298,6 +402,55 @@
 #tc-page .tc-tabs a[aria-current=true] { box-shadow: inset 0 -2px var(--tc-accent); }
 .tc-jumps a { min-height: 44px; }
 .tc-jumps, .tc-section-tabs { border-bottom: 1px solid var(--tc-line); margin-bottom: .8rem; }
+
+/* One keyboard path for the item and analyzer sections. The native
+   disclosure remains available where ::details-content is unsupported. */
+#tc-page .tc-tabs.tc-section-tabs {
+    container: tc-sections / inline-size;
+    flex-wrap: wrap;
+    overflow: visible;
+    padding-inline: 0;
+    gap: .2rem;
+}
+#tc-page .tc-tabs.tc-section-tabs a, .tc-section-tabs summary {
+    padding: .4rem .56rem;
+    min-height: 2.25rem;
+    gap: .28rem;
+    border-radius: .4rem;
+    font-weight: 500;
+}
+.tc-section-tabs summary { cursor: pointer; color: var(--tc-link); }
+.tc-section-tabs summary:is(:hover,[data-selected=true]) { background: var(--tc-tint); }
+#tc-page .tc-tabs.tc-section-tabs details a { scroll-margin-block: 1rem 6rem; }
+.tc-section-tabs details[open] { flex-basis: 100%; }
+.tc-section-tabs details > div { display: flex; flex-wrap: wrap; gap: .2rem; }
+@supports selector(details::details-content) {
+    .tc-section-tabs details { display: contents; }
+    .tc-section-tabs details[open]::details-content { flex-basis: 100%; }
+    @container tc-sections (width < 58rem) {
+        .tc-section-tabs details:not([open])::details-content { display: none; }
+    }
+    @container tc-sections (min-width: 58rem) {
+        .tc-section-tabs details > summary { display: none; }
+        .tc-section-tabs details::details-content { display: contents; content-visibility: visible; }
+        .tc-section-tabs details > div { display: contents; }
+    }
+}
+@container tc-sections (max-width: 34rem) {
+    #tc-page .tc-tabs.tc-section-tabs a, .tc-section-tabs summary {
+        font-size: var(--tc-label);
+        min-height: 2.75rem;
+        align-content: center;
+        padding: .34rem .46rem;
+    }
+    .tc-section-tabs details > div { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .tc-section-tabs details > div a { background: var(--tc-panel); }
+}
+@container tc-sections (width < 18.5rem) {
+    .tc-section-tabs details > div { grid-template-columns: minmax(0,1fr); }
+    #tc-page .tc-section-tabs details > div a { white-space: normal; }
+}
+
 .tc-stats, .tc-shortcuts, .tc-charts, .tc-guide-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit,minmax(min(8rem,100%),1fr));
@@ -328,8 +481,6 @@
 .tc-stats .tc-delta { font-size: var(--tc-label); letter-spacing: 0; font-weight: 500; color: var(--tc-dim); }
 .tc-stats .tc-delta span { font-weight: 600; }
 .tc-stats .tc-gil { color: var(--tc-gold); }
-#overview .tc-stats .tc-mark-price { color:inherit; text-underline-offset:.2em; }
-#overview .tc-mark-price:is(:hover,:focus-visible) { text-decoration:underline; }
 #overview .tc-mark-price::after {
     content:""; display:inline-block; width:.8em; height:.6em; margin-inline-start:.3em;
     background:currentColor; opacity:.7; vertical-align:.07em;
@@ -339,10 +490,6 @@
     background: linear-gradient(115deg, color-mix(in srgb, var(--tc-tint) 35%, var(--tc-panel)), var(--tc-panel));
     box-shadow: inset 0 1px color-mix(in srgb, var(--tc-ink) 5%, transparent);
 }
-#overview .tc-stats > div:first-child {
-    background: linear-gradient(120deg, color-mix(in srgb, var(--tc-gold) 10%, var(--tc-panel)), var(--tc-panel));
-}
-#overview .tc-stats > div:nth-child(2) { background: linear-gradient(115deg, var(--tc-tint), var(--tc-panel)); }
 .tc-shortcuts { grid-template-columns: repeat(auto-fit,minmax(min(11rem,100%),1fr)); }
 .tc-shortcuts a { display: grid; grid-template-columns: auto 1fr; gap: .1rem .8rem; align-content: center; }
 .tc-shortcuts a img { grid-row: span 2; align-self: center; filter: drop-shadow(0 3px 4px #0004); }
@@ -407,14 +554,20 @@
 .tc-chart-table li { padding-block: .25rem; border-bottom: 1px solid var(--tc-line); }
 @media(max-width:720px), (pointer:coarse) {
     .tc-compare :is(select,.tc-view-button,a) { min-height: 44px; }
+    .tc-compare .tc-place { flex: 1 1 8rem; }
     .tc-compare select { flex: 1 1 8rem; font-size: 1rem; min-width: 0; }
 }
 @container tc-history (width < 28rem) {
     .tc-compare:has(a) { display: grid; grid-template-columns: auto minmax(0,1fr) auto; }
-    .tc-compare:has(a) select { grid-column: 2 / -1; width: 100%; }
+    .tc-compare:has(a) :is(select,.tc-place) { grid-column: 2 / -1; width: 100%; }
     .tc-compare:not(:has(a)) label { flex-basis: 100%; }
     .tc-compare a { justify-content: center; }
     .tc-plot:has(.tc-peer) ~ .tc-observation output { flex-basis: 100%; text-align: start; min-height: 3.5rem; }
+}
+@container tc-history (width < 16rem) {
+    .tc-charts .tc-title .tc-tabs { flex-wrap: wrap; }
+    .tc-compare:has(a) { display: flex; }
+    .tc-compare:has(a) :is(label,select,.tc-place) { flex-basis: 100%; }
 }
 .tc-charts .tc-observation { align-items: start; }
 .tc-observation output { flex: 1 1 14rem; }
@@ -798,6 +951,10 @@
         padding: .6rem .7rem;
         gap: .35rem .65rem;
     }
+}
+/* The ad rail and text size can leave desktop users with a narrow book.
+   Size trade rows against their section, including the depth table. */
+@container tc-book (max-width: 43.5rem) {
     /* Keep a compact header (including every sort link) in the same grid as
        the rows. Unit, quantity and total share the first line of each trade. */
     #listings table:is([data-view=listings], [data-view=sales]),
@@ -843,6 +1000,12 @@
     #listings table[data-view=depth] :is(th,td) { white-space: normal; padding: .58rem .35rem; overflow-wrap: anywhere; }
     #listings table[data-view=depth] thead th { vertical-align: bottom; }
     #listings table[data-view=depth] thead th:last-child { width: 31%; }
+    @media (min-width: 721px) {
+        #listings table[data-view=worlds] :is(th,td) { padding-inline: .15rem; white-space: normal; }
+        #listings table[data-view=worlds] .tc-stock { display: none; }
+    }
+}
+@media(max-width:720px) {
     #tc-trades tbody tr:first-child { border-top: 0; }
     #tc-trades tbody tr { grid-template-columns: repeat(3,minmax(0,1fr)); }
     .tc-trace { display: block; width: 4rem; height: 1rem; margin: 0 0 .15rem auto; }
@@ -919,6 +1082,7 @@
     #tc-explorer .tc-title .tc-links { gap: .38rem; margin-block: .2rem; }
     #tc-explorer .tc-title .tc-view-button { padding-inline: .5rem; font-size: var(--tc-label); }
     table.tc-vendors tbody tr > td:nth-child(2) { grid-column: 1 / 4; }
+    table.tc-vendors .tc-map-link { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     table.tc-vendors tbody tr > td:last-child { text-align: end; color: var(--tc-dim); }
     .tc-sources .tc-links { gap: .45rem; }
     .tc-sources .tc-links a { font-size: var(--tc-label); flex: 1 1 46%; }
@@ -943,7 +1107,8 @@
     #tc-trades tbody tr > td:last-child a { display: inline-block; padding-block: .25rem; font-size: var(--tc-label); }
     table[data-view=worlds] tbody tr { grid-template-columns: repeat(4, minmax(0,1fr)); }
     table[data-view=worlds] tbody tr > th { grid-column: 1 / 3; }
-    table[data-view=worlds] tbody tr > td:nth-child(4) { grid-area: 1 / 3 / 2 / 5; text-align: end; }
+    table[data-view=worlds] tbody tr > td[data-column="Cheapest stack"] { grid-area: 1 / 3 / 2 / 5; text-align: end; }
+    table[data-view=worlds] tbody tr > td:nth-child(2):nth-last-child(4) { grid-column: span 2; }
     table[data-view=worlds] .tc-stock { display: none; }
     .tc-axis { gap: .45rem; flex-wrap: wrap; }
     .tc-observation output { flex: 1; }
@@ -1102,4 +1267,168 @@
 @media(max-width:680px) {
     .tc-actions:has([data-stock-open]) { flex-wrap:wrap; gap:.35rem .65rem; }
     .tc-actions [data-stock-open] { min-height:44px; }
+}
+
+/* Preserve room for live prices alongside the four main shortcuts. */
+#tc-movers td a:has(.tc-spark) {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    min-height: 26px;
+    max-width: 100%;
+    border-radius: 4px;
+}
+#tc-movers td a:has(.tc-spark):hover { background: var(--tc-panel); }
+#tc-movers .tc-gain .tc-spark { color: var(--tc-green); }
+#tc-movers .tc-loss .tc-spark { color: var(--tc-red); }
+#tc-movers .tc-dim .tc-spark { color: var(--tc-dim); }
+@media (max-width: 720px) {
+    #tc-home .tc-title small { display: none; }
+    #tc-home-market { flex: 1 1 18rem; gap: .45rem; }
+    #tc-home-market label { display: flex; align-items: center; flex: 1; min-width: 0; gap: .5rem; }
+    #tc-home-market :is(select,.tc-place) { min-width: 0; max-width: none; flex: 1; }
+    #tc-home .tc-shortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); margin-block: .6rem; }
+    #tc-page #tc-home .tc-shortcuts a {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: .4rem;
+        min-height: 44px;
+        padding: .4rem .5rem;
+        font-size: var(--tc-label);
+    }
+    #tc-home .tc-shortcuts img { width: 1.5rem; height: 1.5rem; }
+    #tc-home .tc-shortcuts span { display: none; }
+    #tc-activity > .tc-stats { margin-block: .6rem; }
+    #tc-activity .tc-dashboard { margin-bottom: .4rem; }
+    #tc-activity .tc-title { gap: .3rem; margin-block: .3rem; }
+    #tc-movers td a:has(.tc-spark) { display: flex; min-height: 28px; }
+}
+
+/* Keep gil totals in view when the sidebar first opens. */
+@media (min-width: 721px) {
+    #tc-movers tbody th, #tc-opportunities tbody th { white-space: normal; overflow-wrap: anywhere; min-width: 9rem; }
+    #tc-movers .tc-spark { width: clamp(4.5rem,7vw,7rem); }
+}
+@media (min-width: 721px) and (max-width: 1199px) {
+    :is(#tc-movers,#tc-opportunities) :is(td,th) { padding-inline: .45rem; }
+    #tc-opportunities thead th { white-space: normal; }
+}
+
+#tc-home { container: tc-home-header / inline-size; }
+@container tc-home-header (width < 18.5rem) {
+    #tc-home .tc-shortcuts { grid-template-columns: minmax(0,1fr); }
+    #tc-home .tc-shortcuts strong { overflow-wrap: anywhere; }
+    #tc-home-market label { flex: 1 0 100%; flex-wrap: wrap; }
+    #tc-home-market :is(select,.tc-place) { flex: 1 0 100%; }
+}
+
+/* Keep the market visible on small screens. The search field is still the
+   first focus target and expands over the tools while typing. The full GET
+   form stays visible for devices without the scripted bottom menu. */
+@media (scripting: enabled) and (max-width: 880px) {
+    #ultros-workspace .tc-tools {
+        position: relative;
+        padding-block: 0 .35rem;
+        margin-block-end: .4rem;
+        flex-wrap: nowrap;
+        gap: .3rem;
+    }
+    .tc-tools .tc-search { flex: 1 1 auto; min-width: 2.75rem; min-height: 2.75rem; }
+    .tc-tools .tc-search:not(:focus-within) {
+        justify-content: center;
+        padding: 0 .4rem;
+        gap: .34rem;
+        cursor: text;
+    }
+    .tc-search:not(:focus-within) #tc-find {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0;
+        cursor: text;
+    }
+    .tc-search:not(:focus-within) button {
+        background: transparent;
+        padding: 0;
+        border: 0;
+        pointer-events: none;
+    }
+    .tc-search:focus-within { position: absolute; inset: 0 0 auto; z-index: 3; }
+    .tc-tools .tc-world {
+        display: block;
+        line-height: 2.75rem;
+        min-width: 0;
+        margin-inline-end: auto;
+        flex: 0 1 auto;
+    }
+    .tc-tools .tc-dot { margin-inline-end: .3rem; }
+    #ultros-workspace .tc-tools :is(.tc-mode, .tc-dock > summary) {
+        padding-inline: .45rem;
+        font-size: var(--tc-label);
+        min-width: 2.75rem;
+    }
+    #ultros-workspace .tc-dock-body { right: 0; width: min(100%,26rem); }
+}
+@media (max-width: 440px) {
+    .tc-search:not(:focus-within) button, .tc-tools .tc-world { font-size: var(--tc-label); }
+    .tc-tools .tc-world { line-height: 2.75rem; }
+    .tc-tools .tc-mode span { display: none; }
+}
+@media (max-width: 355px) {
+    .tc-tools .tc-world .tc-dot { display: none; }
+    #ultros-workspace .tc-tools :is(.tc-mode, .tc-dock > summary) { padding-inline: .33rem; font-size: var(--tc-label); }
+    #ultros-workspace .tc-tools #tc-appearance > summary { min-width: 2.3rem; }
+    #ultros-workspace .tc-tools { gap: .2rem; }
+}
+
+/* Match the available width in text units too. At large text sizes the
+   normal phone layout can run out of space before a pixel breakpoint. */
+@container tc-tools (width < 34rem) {
+    @media (min-width: 881px), (scripting: none) {
+        #ultros-workspace .tc-tools { flex-wrap: wrap; }
+        .tc-tools .tc-search { flex-basis: 100%; }
+        .tc-tools .tc-world { margin-inline-end: auto; }
+    }
+}
+@container tc-tools (width < 18.5rem) {
+    #ultros-workspace .tc-tools { flex-wrap: wrap; justify-content: space-between; gap: .2rem; }
+    #ultros-workspace .tc-tools :is(.tc-mode, .tc-dock > summary) {
+        padding-inline: .28rem;
+        min-width: 44px;
+    }
+    #ultros-workspace .tc-tools #tc-appearance > summary { min-width: 44px; }
+    .tc-dock-body :is(a, .tc-controls label) { flex-wrap: wrap; }
+    .tc-dock-body .tc-controls select { min-width: 0; max-width: 100%; }
+    .tc-tools .tc-world { flex: 1 0 calc(100% - 4rem); max-width: none; }
+    .tc-tools .tc-search { padding-inline: .25rem; gap: .22rem; }
+    .tc-tools .tc-search button { padding-inline: .28rem; }
+}
+@container tc-tools (max-width: 22.25rem) {
+    .tc-tools .tc-mode span { display: none; }
+    @media (scripting: enabled) and (max-width: 880px) {
+        .tc-tools .tc-search:not(:focus-within) { flex: 0 0 2.75rem; }
+        .tc-search:not(:focus-within) button { display: none; }
+    }
+}
+
+.app-shell:not(.app-shell-collapsed) #tc-site-nav { container: tc-nav / inline-size; }
+@container tc-nav (width < 14rem) {
+    #tc-site-nav .side-nav-label { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+    #tc-site-nav .side-nav-item { padding-inline: .25rem; gap: .35rem; }
+    #tc-site-nav .side-nav-kbd { display: none; }
+    #tc-site-nav .side-nav-brand { padding-inline: .25rem; height: auto; min-height: 56px; }
+    #tc-site-nav .side-nav-brand-link { gap: .2rem; }
+    #tc-site-nav .side-nav-footer { flex-wrap: wrap; }
+}
+@media (forced-colors: active) {
+    #tc-site-nav .side-nav-item[aria-current=page],
+    #tc-page .tc-tabs a[aria-current=true],
+    #tc-page .tc-section-tabs summary[data-selected=true],
+    #tc-page [aria-pressed=true] {
+        text-decoration: underline double;
+        text-underline-offset: .16em;
+    }
+    .tc-search:focus-within { outline: 2px solid Highlight; }
 }

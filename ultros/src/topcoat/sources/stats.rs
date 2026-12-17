@@ -31,7 +31,7 @@ pub(in crate::topcoat) async fn item_stats(
         <div id="tc-item-details" popover="auto" role="dialog" aria-labelledby="tc-item-name">
             <div class="tc-title">
                 <img src=(icon(id)) alt="" width="36" height="36" loading="lazy">
-                <div><small>"Item level "(entry.level_item)" · #"(id)</small><h2 id="tc-item-name">(&entry.name)</h2></div>
+                <div><small>"Item level "(entry.level_item)</small><h2 id="tc-item-name">(&entry.name)</h2></div>
                 <button type="button" class="tc-view-button" popovertarget="tc-item-details" popovertargetaction="hide" autofocus="autofocus">"Close"</button>
             </div>
             if let Some(category)=job {

@@ -246,7 +246,7 @@ pub(super) async fn charts(q: &Query, data: &GilDashboardResponse) -> Option<Str
         <div class="tc-charts" id="tc-wallet-charts">
             <section>
                 <div class="tc-title"><h2>"Balance over time"</h2>
-                    if !q.get("hide").is_empty() {<a href=(q.url(&[("hide","")]))>"Show all"</a>}
+                    if !q.get("hide").is_empty() {<a href=(format!("{}#tc-wallet-charts",q.url(&[("hide","")])))>"Show all"</a>}
                 </div>
                 if lines.len()>1 {
                     <nav class="tc-series" aria-label="Toggle balance series">

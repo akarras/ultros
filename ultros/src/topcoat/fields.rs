@@ -176,6 +176,14 @@ impl Filters {
             .collect()
     }
 
+    pub(super) fn without(&self, key: &str) -> Option<Query> {
+        let mut raw = self.raw.clone();
+        raw.remove(key);
+        let mut q = self.query.clone();
+        store(&mut q, &raw)?;
+        Some(q)
+    }
+
     pub(super) fn chips(&self, specs: &[Spec]) -> Vec<(String, String)> {
         self.raw
             .iter()
@@ -206,10 +214,7 @@ impl Filters {
                         _ => return None,
                     },
                 };
-                let mut raw = self.raw.clone();
-                raw.remove(key);
-                let mut q = self.query.clone();
-                store(&mut q, &raw)?;
+                let q = self.without(key)?;
                 Some((format!("{title} {value}"), q.url(&[("page", "")])))
             })
             .collect()

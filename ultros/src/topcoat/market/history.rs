@@ -457,7 +457,7 @@ impl Study {
                 </div>
                 <div>
                     <a href=(self.compact())>"Quick comparison"</a>
-                    <a href=(self.classic())>"Full tools ↗"</a>
+                    <a href=(self.classic())>"Classic view ↗"</a>
                 </div>
             </header>
             <div class="tc-study-bar">

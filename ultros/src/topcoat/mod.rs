@@ -40,6 +40,7 @@ mod community;
 pub(crate) use community::actions::update as edit_access;
 mod crafting;
 mod discovery;
+use discovery::world_options;
 mod exchange;
 mod explorer;
 mod fields;
@@ -58,6 +59,7 @@ pub(crate) use lists::stream as live_list;
 mod maps;
 use maps::map_view;
 mod market;
+pub(crate) mod navigation;
 mod planning;
 pub(crate) use planning::{adjust as plan_adjust, save as plan_save, update as plan_update};
 mod plugin;
@@ -256,6 +258,7 @@ impl Site<'_> {
                 _ => &[],
             },
             canonical: format!("https://ultros.app{}", self.path),
+            classic_href: self.query.url(&[("full", "1")]),
             noindex: matches!(
                 self.path.trim_end_matches('/'),
                 "/history"
@@ -450,12 +453,7 @@ pub async fn render(
             ["currency-exchange", id] => exchange::render(&site, id).await,
             ["help"] => discovery::guide(&site, None).await,
             ["help", slug] => discovery::guide(&site, Some(slug)).await,
-            ["recipe", id]
-                if q.supports(&["batches", "market"])
-                    && (!q.get("market").is_empty() || !q.get("batches").is_empty()) =>
-            {
-                crafting::recipe(&site, id, &zone).await
-            }
+            ["recipe", id] if crafting::is_estimate(q) => crafting::recipe(&site, id, &zone).await,
             ["recipe", id] => planning::render(&site, id, user, &zone).await,
             ["npc", id] if q.supports(&[]) => crafting::vendor(&site, id).await,
             ["list"] if q.supports(&["page", "find", "manage", "status"]) => {
@@ -511,7 +509,10 @@ pub async fn render(
     };
     // Fragment requests keep the user's toolbar and dialogs in place. Skip
     // generating any of their HTML or checking for a browser editor bundle.
-    if live_list::requested(path, headers) || live_market::requested(path, headers) {
+    if live_list::requested(path, headers)
+        || live_market::requested(path, headers)
+        || navigation::requested(path, headers)
+    {
         return Some(Frame {
             toolbar: Default::default(),
             page,
@@ -543,6 +544,14 @@ pub async fn render(
                 "item" | "recipe" | "items" | "currency-exchange" | "npc" | "retainers"
             )
             || analysis::TOOLS.iter().any(|(tool, _)| *tool == parts[0]));
+    let renderer_href = match parts.as_slice() {
+        ["list", id] if id.parse::<i32>().is_ok_and(|id| id > 0) => {
+            Some(lists::view_url(q, server))
+        }
+        _ if !server => Some(q.url(&[("full", "")])),
+        _ => page.as_ref().map(|page| page.classic_href.clone()),
+    }
+    .unwrap_or_else(|| q.url(&[("full", "1")]));
     let toolbar = markup! {
         <div class="tc-tools" data-viewer=(user.map(|u|u.id.to_string()).unwrap_or_default())
             data-device=(editor_bundle.unwrap_or_default())
@@ -554,7 +563,7 @@ pub async fn render(
                 <button type="submit" aria-label="Run search">"Search"</button>
             </form>
             if server { <a href="#tc-site-nav" class="tc-menu-jump">"Menu"</a> }
-            <a href="/settings" class="tc-world" title="World, region and appearance settings"><span class="tc-dot"></span>(home.unwrap_or("Set world"))</a>
+            <a href="/settings" class="tc-world" title="Home world and market defaults" aria-label=(home.map(|w|format!("Home world {w}, change market defaults")).unwrap_or_else(||"Set world and market defaults".into()))><span class="tc-dot"></span>(home.unwrap_or("Set world"))</a>
             if server && !plugin_page {
                 <dialog id="tc-worlds" aria-labelledby="tc-world-heading">
                     <div class="tc-title"><h2 id="tc-world-heading">"Market defaults"</h2>
@@ -562,8 +571,8 @@ pub async fn render(
                     </div>
                     <p role="status">"Loading worlds…"</p>
                     <form id="tc-world-form" class="tc-controls" hidden="hidden">
-                        <label>"Home world"<select name="home" data-value=(home.unwrap_or(""))><option value="">"No home world"</option></select></label>
-                        <label>"Price zone"<select name="zone" data-value=(cookie(headers,"PRICE_ZONE").unwrap_or_default())><option value="">"Automatic"</option></select></label>
+                        <label>"Home world"<select name="home" data-place="true" data-value=(home.unwrap_or(""))><option value="">"No home world"</option></select></label>
+                        <label>"Price zone"<select name="zone" data-place="true" data-value=(cookie(headers,"PRICE_ZONE").unwrap_or_default())><option value="">"Automatic"</option></select></label>
                         <button>"Save defaults"</button>
                     </form>
                     <a href="/settings">"All settings →"</a>
@@ -602,8 +611,8 @@ pub async fn render(
                     </div>
                 </details>
             }
-            if server && !plugin_page { <a class="tc-mode" href=(q.url(&[("full","1")])) title="Use all interactive controls on this page">"Full tools"</a> }
-            else if q.get("full")=="1" { <a class="tc-mode" href=(q.url(&[("full","")]))>"Quick view"</a> }
+            if server && !plugin_page { <a class="tc-mode" href=(&renderer_href) title="Open this page in Classic and stay in the beta for other pages" aria-label="Classic view for this page">"Classic"<span>" view"</span></a> }
+            else if q.get("full")=="1" { <a class="tc-mode" href=(&renderer_href)>"Beta view"</a> }
             if server {
                 <details id="tc-appearance" class="tc-dock" hidden="hidden">
                     <summary aria-label="Change appearance" title="Appearance">

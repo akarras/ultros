@@ -31,3 +31,16 @@ test('guest matching fails closed on unknown scopes, wrong items, disabled rules
     assert.equal(bestMatch(recent,event,worlds,60000).id,1);
     assert.equal(bestMatch(base,{...event,listings:[offer(3,100,999)]},worlds,0),undefined);
 });
+
+test('account median previews use usable same-quality samples and round the inclusive cap down',async()=>{
+    const js=readFileSync(require.resolve('../ultros/static/workspace-alerts.js'),'utf8');
+    const {medianPreview}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+    const nq={hq:false,p50_30d:101,confidence_band:'unknown',cleaned_sample_size_30d:10};
+    const hq={...nq,hq:true,p50_30d:500};
+    assert.deepEqual(medianPreview([nq,hq],false,30,10),{median:101,cap:70});
+    assert.deepEqual(medianPreview([nq,hq],true,30,10),{median:500,cap:350});
+    assert.equal(medianPreview([nq],true,30,10),undefined);
+    for(const patch of [{p50_30d:0},{confidence_band:'unusable'},{cleaned_sample_size_30d:9}]){
+        assert.equal(medianPreview([nq,{...hq,...patch}],true,30,10),undefined);
+    }
+});

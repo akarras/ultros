@@ -66,7 +66,7 @@ pub(super) async fn detail(
                     </span>
                 </div>
                 <form method="get" class="tc-controls">
-                    <label>"Market"<select name="market">
+                    <label>"Market"<select name="market" data-place="true">
                         for region in &site.state.world_helper.world_data().regions {
                             <optgroup label=(&region.name)>
                                 <option value=(&region.name) selected=(region.name==market)>(&region.name)" · Region"</option>

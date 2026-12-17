@@ -142,7 +142,7 @@ module.exports = async function grid(tab, visit, world) {
         '?metrics=profit,travel,last_sale&buy=region&sell-scope=datacenter';
     await visit('/recipe-analyzer/'+world+'?v=1&cols=hop-gain'+query({'hop-gain':{op:'eq',value:'needed'}}));
     assert.deepEqual((await rules()).travel,{op:'eq',value:'needed'});
-    const advanced=new URL(await tab.$eval('#tc-analysis .tc-title a[aria-label="Advanced table"]',a=>a.href));
+    const advanced=new URL(await tab.$eval('#tc-analysis .tc-title a[aria-label="Advanced table · Classic"]',a=>a.href));
     assert.deepEqual(JSON.parse(advanced.searchParams.get('gf'))['hop-gain'],{op:'eq',value:'needed'});
     await visit(recipe);
     const selectField=async field=>{
@@ -250,7 +250,7 @@ module.exports = async function grid(tab, visit, world) {
         assert.deepEqual(headings,['Item','24h price','VWAP','Details']);
         assert.equal(await tab.$('#tc-trades thead th:nth-child(2) a'),null);
         assert.equal(await tab.$('#tc-add-rule [name=field] option[value=trend]'),null);
-        const advanced=new URL(await tab.$eval('#tc-analysis .tc-title a[aria-label="Advanced table"]',a=>a.href));
+        const advanced=new URL(await tab.$eval('#tc-analysis .tc-title a[aria-label="Advanced table · Classic"]',a=>a.href));
         assert.equal(advanced.searchParams.get('cols'),'trend,vwap');
         const first=await tab.$('#tc-trades td[data-field=trend] .tc-trace');
         if(first){

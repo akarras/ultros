@@ -19,16 +19,54 @@ fn vendor_cost(p: &Purchase) -> i64 {
     p.cost - p.offers.iter().map(|o| o.quantity * o.price).sum::<i64>()
 }
 
-fn source_link(plan: &Plan, source: &str) -> String {
+fn source_link(plan: &Plan, source: &str, selected: &ShoppingPlan) -> String {
+    if (source == "buy") == plan.buy {
+        return "#tc-plan-materials".into();
+    }
+    // The comparison is priced at the selected stops. Carry them into the
+    // other source so a click can't silently switch to a different trip.
     plan.link(
         &[
             ("output-source", source),
-            ("route", ""),
+            ("route", &links::write_route(&selected.worlds)),
             ("visits", ""),
             ("purchases", ""),
         ],
         "tc-plan-results",
     )
+}
+
+fn item_link(scope: &str, item: i32, hq: Option<bool>) -> String {
+    let filter = match hq {
+        Some(true) => "?quality=hq",
+        Some(false) => "?quality=nq",
+        None => "",
+    };
+    format!("/item/{scope}/{item}{filter}#listings")
+}
+
+fn step_link(plan: &Plan, step: &Material) -> String {
+    let Some(id) = step.recipe.filter(|id| *id != plan.root.id) else {
+        return "#tc-plan".into();
+    };
+    let query = plan.query.url(&[
+        (
+            "quantity",
+            &step.remaining().clamp(1, MAX_UNITS).to_string(),
+        ),
+        (
+            "output-hq",
+            if plan.quality(step.item) == Some(true) {
+                "true"
+            } else {
+                "false"
+            },
+        ),
+        ("purchases", ""),
+        ("project", ""),
+        ("save", ""),
+    ]);
+    format!("/recipe/{id}{query}")
 }
 
 fn unavailable_link(plan: &Plan, item: i32, world: i32) -> String {
@@ -60,71 +98,90 @@ async fn routes(
     output: &work::Output,
     selected: &ShoppingPlan,
 ) -> ::topcoat::Result<impl View> {
-    let crafting = output.craft_comparison.as_ref();
-    let buying = output.finished.as_ref();
-    let savings = crafting
-        .filter(|p| p.missing == 0)
-        .zip(buying.filter(|p| p.missing() == 0))
-        .map(|(a, b)| b.cost - a.cost);
+    let crafting = output
+        .craft_comparison
+        .as_ref()
+        .map(|p| (p.cost, p.missing));
+    // The alternative is priced with today's listings. When buying finished
+    // items the selected spend also includes any stacks already paid for.
+    let buying = if plan.buy {
+        Some((selected.cost, selected.missing))
+    } else {
+        output.finished.as_ref().map(|p| (p.cost, p.missing()))
+    };
+    let savings = match (crafting, buying) {
+        (Some((make, 0)), Some((buy, 0))) => Some(buy - make),
+        _ => None,
+    };
+    let plans = &output.cards.plans;
     Ok(view! {
         <section id="tc-trip" aria-label="Shopping options">
             <div class="tc-title">
-                <h2>"Shopping in "(&plan.scope)</h2>
+                <h2>"Shopping in "(&plan.scope)" · "(gil(plan.quantity))" × "(quality(plan.output_hq))</h2>
                 <nav class="tc-controls" aria-label="Planner sections">
-                    <a href="#tc-plan-materials">"Materials"</a>
+                    <a href="#tc-plan-materials">(if plan.buy{"Finished item"}else{"Materials"})</a>
                     <a href="#tc-stops">"Itinerary"</a>
                     <button type="button" class="tc-secondary" data-plan-copy="true" hidden="hidden">"Copy steps"</button>
                 </nav>
             </div>
+            <div class="tc-plan-comparison">
+                for (key,label,price) in [("craft","Craft item",crafting),("buy","Buy finished",buying)]{
+                    <a aria-current=(((key=="buy")==plan.buy).to_string()) href=(source_link(plan,key,selected))>
+                        (label)
+                        if let Some((cost,missing))=price{
+                            if missing==0 || cost>0{<strong class="tc-gil">(gil(cost))</strong>}
+                            if missing>0{<small class="tc-loss">"Short "(gil(missing))" units"</small>}
+                        }else{<small class="tc-loss">"No price"</small>}
+                    </a>
+                }
+                if let Some(amount)=savings{
+                    if amount!=0{
+                        <p>(if amount>0{"Crafting saves "}else{"Buying saves "})<strong class="tc-gil tc-gain">(gil(amount.abs()))</strong>" at these stops."</p>
+                    }else{<p>"Same spend at these stops."</p>}
+                }else{<p class="tc-dim">"A complete comparison needs enough stock on both sides."</p>}
+            </div>
             if selected.missing>0{
-                <p role="status" class="tc-note tc-loss">"Short by "(gil(selected.missing))" units. Totals cover available purchases only."</p>
+                <p role="status" class="tc-note tc-loss">"Short by "(gil(selected.missing))" units. Totals cover available purchases only. "<a href="#tc-shortfall">"See missing items"</a></p>
             }
             <dl class="tc-stats">
                 <div><dt>(if selected.missing>0 {"Partial spend"}else{"Planned spend"})</dt><dd class="tc-gil">(gil(selected.cost))</dd></div>
-                <div><dt>"Travel allowance"</dt><dd class="tc-gil">(gil(selected.effective.saturating_sub(selected.cost)))</dd></div>
+                <div><dt>"Per requested unit"</dt>
+                    if selected.missing==0{<dd class="tc-gil">(gil(per_unit(selected.cost,plan.quantity)))</dd>}else{<dd>"—"</dd>}
+                </div>
                 <div><dt>"Other worlds"</dt><dd>(selected.worlds.len())</dd></div>
-                <div><dt>"Requested"</dt><dd>(gil(plan.quantity))" × "(quality(plan.output_hq))</dd></div>
+                <div><dt>"Travel weight"</dt><dd class="tc-gil">(gil(selected.effective.saturating_sub(selected.cost)))</dd></div>
             </dl>
-            if output.cards.plans.len()>1 || !plan.query.get("route").is_empty(){
+            if plans.len()>1 || !plan.query.get("route").is_empty() || !plan.query.get("visits").is_empty(){
+                <div class="tc-title">
+                    <h3>"Choose a route"</h3>
+                    if !plan.query.get("route").is_empty() || !plan.query.get("visits").is_empty(){
+                        <a href=(plan.link(&[("route",""),("visits","")],"tc-trip"))>"Choose automatically"</a>
+                    }
+                </div>
                 <nav class="tc-route-choices" aria-label="Choose a shopping route">
-                    for (index,route) in output.cards.plans.iter().enumerate(){
+                    for (index,route) in plans.iter().enumerate(){
                         <a aria-current=((output.selected_index==Some(index)).to_string())
                             href=(plan.link(&[("route",&links::write_route(&route.worlds)),("visits","")],"tc-trip"))>
                             <span>(hops(route))</span>
                             <strong class="tc-gil">(gil(route.cost))</strong>
-                            if !route.worlds.is_empty(){<small>(route_name(route,state))</small>}
+                            <small>(if route.worlds.is_empty(){plan.world.clone()}else{route_name(route,state)})</small>
                             if route.missing>0{<small class="tc-loss">"Missing "(gil(route.missing))</small>}
                             else if output.cards.best_value==Some(index){<small class="tc-gain">"Best with travel"</small>}
                             else if output.cards.cheapest==Some(index){<small class="tc-gain">"Lowest spend"</small>}
                             else if output.cards.pinned==Some(index){<small>"Pinned route"</small>}
+                            if let Some(line)=planner::marginal_saving_line(plans,index){
+                                if let planner::SavingLine::Saved(amount)=line{
+                                    <small>"Save "<span class="tc-gil">(gil(amount))</span>" vs previous"</small>
+                                }else if let planner::SavingLine::Dearer(amount)=line{
+                                    <small><span class="tc-gil">(gil(amount))</span>" more than previous"</small>
+                                }
+                            }
                         </a>
                     }
                 </nav>
-                if !plan.query.get("route").is_empty() || !plan.query.get("visits").is_empty(){
-                    <a href=(plan.link(&[("route",""),("visits","")],"tc-trip"))>"Choose automatically"</a>
-                }
             }
-            <div class="tc-plan-comparison">
-                <a aria-current=((!plan.buy).to_string()) href=(source_link(plan,"craft"))>"Craft materials"
-                    if let Some(p)=crafting{
-                        <strong class="tc-gil">(gil(p.cost))</strong>
-                        if p.missing>0{<small>"Short "(gil(p.missing))</small>}
-                    }
-                </a>
-                <a aria-current=(plan.buy.to_string()) href=(source_link(plan,"buy"))>"Buy finished"
-                    if let Some(p)=buying{
-                        <strong class="tc-gil">(gil(p.cost))</strong>
-                        if p.missing()>0{<small>"Short "(gil(p.missing()))</small>}
-                    }
-                </a>
-                if let Some(amount)=savings{
-                    if amount!=0{
-                        <p>(if amount>0{"Crafting saves "}else{"Buying saves "})<strong class="tc-gil tc-gain">(gil(amount.abs()))</strong>" on this route."</p>
-                    }else{<p>"Same spend on this route."</p>}
-                }else{<p class="tc-dim">"A complete comparison needs enough stock on both sides."</p>}
-            </div>
             if selected.approximate{<p class="tc-note">"Large order. The stack combination is an estimate."</p>}
-            <p class="tc-dim">"Whole stacks included. Prices exclude taxes and teleport fees. Leftovers have no assumed resale value."</p>
+            <p class="tc-dim">"Whole stacks included. Unit cost rounds up. Travel weight ranks routes. Prices exclude taxes, teleport fees and the resale value of leftovers."</p>
         </section>
     })
 }
@@ -136,6 +193,7 @@ struct Line<'a> {
     bought: Option<&'a Purchase>,
     explicit: Option<i64>,
     hq: &'static str,
+    market: String,
 }
 fn material_rows<'a>(
     plan: &Plan,
@@ -164,6 +222,7 @@ fn material_rows<'a>(
                 qty: if m.recipe.is_none() { m.remaining() } else { 0 },
                 explicit: manual.get(&m.item).copied(),
                 hq: list_quality(m.item, plan.quality(m.item)),
+                market: item_link(&plan.scope, m.item, plan.quality(m.item)),
             }
         })
         .collect()
@@ -184,38 +243,42 @@ async fn materials(
         <section id="tc-plan-materials">
             <div class="tc-title">
                 <h2>(if plan.buy{"Finished item"}else{"Materials"})</h2>
-                if !choices.is_empty(){<a href=(plan.link(&[("craft","")],"tc-plan-materials"))>"Buy all intermediates"</a>}
+                if !plan.buy && !choices.is_empty(){<a href=(plan.link(&[("craft","")],"tc-plan-materials"))>"Buy all intermediates"</a>}
             </div>
             if lines.is_empty(){<p class="tc-note">"No purchases required with these options."</p>}
             else{
                 <form method="post" action=(format!("/market-beta/recipe/{}/adjust{query}",plan.root.id))>
                     <div class="tc-scroll" role="region" aria-label="Materials and costs" tabindex="0">
-                        <table data-list-batch=(if plan.buy{"Add finished item"}else{"Add missing materials"}) id="tc-plan-table">
-                            <thead><tr>
-                                <th>"Item"</th><th>"Needed"</th><th>"Owned"</th><th>"Source"</th><th>"Buy"</th><th>"Extra"</th><th>"Spend"</th>
+                        <table data-list-batch=(if plan.buy{"Add finished item"}else{"Add missing materials"}) id="tc-plan-table" role="table">
+                            <thead role="rowgroup"><tr role="row">
+                                for label in ["Item","Needed","Owned","Source","Buy / craft","Extra","Spend"]{<th role="columnheader" scope="col">(label)</th>}
                             </tr></thead>
-                            <tbody>
+                            <tbody role="rowgroup">
                                 for row in &lines{
-                                    <tr data-material=(row.m.item)>
+                                    <tr data-material=(row.m.item) role="row">
                                         if row.qty>0{
-                                            <th data-list-item=(row.m.item) data-list-quantity=(row.qty) data-list-quality=(row.hq)>
-                                                <a href=(format!("/item/{}/{}",plan.scope,row.m.item))><img width="25" height="25" loading="lazy" src=(icon(row.m.item)) alt="">(item_name(row.m.item))</a>
+                                            <th role="rowheader" scope="row" data-list-item=(row.m.item) data-list-quantity=(row.qty) data-list-quality=(row.hq)>
+                                                <a href=(&row.market)><img width="25" height="25" loading="lazy" src=(icon(row.m.item)) alt="">(item_name(row.m.item))</a>
                                             </th>
                                         }else{
-                                            <th><a href=(format!("/item/{}/{}",plan.scope,row.m.item))><img width="25" height="25" loading="lazy" src=(icon(row.m.item)) alt="">(item_name(row.m.item))</a></th>
+                                            <th role="rowheader" scope="row"><a href=(&row.market)><img width="25" height="25" loading="lazy" src=(icon(row.m.item)) alt="">(item_name(row.m.item))</a></th>
                                         }
-                                        <td>(gil(row.m.needed))</td>
-                                        <td>
+                                        <td role="cell" data-label="Needed">(gil(row.m.needed))</td>
+                                        <td role="cell" data-label="Owned">
                                             if plan.buy{"—"}else{
-                                                <input aria-label=(format!("Allocated {} in this shared plan",item_name(row.m.item)))
+                                                <input aria-label=(format!("Owned {} in this shared plan",item_name(row.m.item)))
                                                     type="number" min="0" max="1000000000" name=(format!("qty_{}",row.m.item))
                                                     value=(row.explicit.map(|n|n.to_string()).unwrap_or_default()) placeholder=(gil(row.m.owned))>
                                             }
                                         </td>
-                                        <td>
+                                        <td role="cell" data-label="Source">
                                             if !row.options.is_empty(){
-                                                <select name=(format!("make_{}",row.m.item)) aria-label=(format!("How to obtain {}",item_name(row.m.item)))>
-                                                    <option value="0" selected=(row.m.recipe.is_none())>"Buy"</option>
+                                                <select name=(format!("make_{}",row.m.item)) aria-label=(format!("Source for {}",item_name(row.m.item)))>
+                                                    <option value="0" selected=(row.m.recipe.is_none())>"Buy"
+                                                        if let Some(p)=row.bought{
+                                                            (if p.vendor_quantity==0{" · Market"}else if p.offers.is_empty(){" · NPC shop"}else{" · Shop + market"})
+                                                        }
+                                                    </option>
                                                     for recipe in &row.options{
                                                         <option value=(recipe.key_id.0) selected=(row.m.recipe==Some(recipe.key_id.0))>
                                                             "Craft · "(crate::web::agent::craft_type_info(recipe.craft_type).map_or("Recipe",|(_,name)|name))" #"(recipe.key_id.0)
@@ -228,22 +291,25 @@ async fn materials(
                                             }else{"Market"}
                                         </td>
                                         if row.m.recipe.is_some(){
-                                            <td>(gil(row.m.crafts))" crafts"</td><td>(gil(row.m.surplus))</td><td>"—"</td>
+                                            <td role="cell" data-label="Crafts">(gil(row.m.crafts))<span class="tc-plan-suffix">(if row.m.crafts==1{" craft"}else{" crafts"})</span></td>
+                                            <td role="cell" data-label="Extra">(gil(row.m.surplus))</td><td role="cell" data-label="Spend">"—"</td>
                                         }else if let Some(p)=row.bought{
-                                            <td>(gil(p.quantity)) if p.missing()>0{<small class="tc-loss">"Short "(gil(p.missing()))</small>}</td>
-                                            <td>(gil((p.quantity-row.qty).max(0)))</td>
-                                            <td class="tc-gil">(gil(p.cost))</td>
-                                        }else{<td>"—"</td><td>"—"</td><td>"—"</td>}
+                                            <td role="cell" data-label="Buy">(gil(p.quantity)) if p.missing()>0{<small class="tc-loss">"Short "(gil(p.missing()))</small>}</td>
+                                            <td role="cell" data-label="Extra">(gil((p.quantity-row.qty).max(0)))</td>
+                                            <td role="cell" data-label="Spend"><span class="tc-price tc-gil">(gil(p.cost))</span></td>
+                                        }else{
+                                            <td role="cell" data-label="Buy">"—"</td><td role="cell" data-label="Extra">"—"</td><td role="cell" data-label="Spend">"—"</td>
+                                        }
                                     </tr>
                                 }
                             </tbody>
                         </table>
                     </div>
                     if !plan.buy{
-                        <div class="tc-controls">
+                        <div class="tc-controls tc-material-controls">
                             <button type="submit">"Update materials"</button>
                             if manual{<a href=(plan.link(&[("owned","")],"tc-plan-materials"))>"Clear allocations"</a>}
-                            <span class="tc-dim">"Quantities entered here are included in shared links and replace saved stock for those materials. Clear a field to use saved stock again."</span>
+                            <span class="tc-dim">"Owned amounts entered here are shared in plan links. Clear a field to use your private stock instead."</span>
                         </div>
                     }
                 </form>
@@ -306,10 +372,10 @@ async fn itinerary(
                         for (item,o) in offers{
                             <li data-stop=(*world) data-item=(*item) data-quantity=(o.quantity) data-price=(o.price) data-listing=(o.id) data-hq=(high_quality.contains(&(*item,o.id)).to_string())>
                                 <input type="checkbox" hidden="hidden" aria-label=(format!("Bought {} × {}{} at {} gil on {}",o.quantity,item_name(*item),if high_quality.contains(&(*item,o.id)){" HQ"}else{""},o.price,name(*world)))>
-                                <a href=(format!("/item/{}/{}",name(*world),item))>(item_name(*item)) if high_quality.contains(&(*item,o.id)){" HQ"}</a>
+                                <a href=(item_link(&name(*world),*item,Some(high_quality.contains(&(*item,o.id)))))>(item_name(*item)) if high_quality.contains(&(*item,o.id)){" HQ"}</a>
                                 <span>(gil(o.quantity))" × "<span class="tc-gil">(gil(o.price))</span></span>
                                 <strong class="tc-gil">(gil(o.price*o.quantity))</strong>
-                                <a class="tc-omit-stop" aria-label=(format!("Exclude {} on {}",item_name(*item),name(*world)))
+                                <a class="tc-omit-stop" aria-label=(format!("Unavailable · Exclude {} on {}",item_name(*item),name(*world)))
                                     href=(unavailable_link(plan,*item,*world))>"Unavailable"</a>
                             </li>
                         }
@@ -325,7 +391,7 @@ async fn itinerary(
                     <ul>
                         for (item,p) in vendor{
                             <li>
-                                <a href=(format!("/item/{}/{}?view=sources#vendor-sources",plan.world,item))>(item_name(*item))</a>
+                                <a href=(format!("/item/{}/{}?view=sources#tc-vendors",plan.scope,item))>(item_name(*item))" · Vendors"</a>
                                 <span>(gil(p.vendor_quantity))" × "<span class="tc-gil">(gil(vendor_cost(p)/p.vendor_quantity))</span></span>
                                 <strong class="tc-gil">(gil(vendor_cost(p)))</strong>
                             </li>
@@ -336,11 +402,11 @@ async fn itinerary(
                 <p>"No shopping stops needed."</p>
             }
             if selected.missing>0{
-                <div class="tc-stop">
+                <div class="tc-stop" id="tc-shortfall">
                     <h3>"Still needed"</h3>
                     <ul>
                         for (item,p) in selected.purchases.iter().filter(|(_,p)|p.missing()>0) {
-                            <li><a href=(format!("/item/{}/{item}",plan.scope))>(item_name(*item))</a><span class="tc-loss">(gil(p.missing()))" missing"</span></li>
+                            <li><a href=(item_link(&plan.scope,*item,plan.quality(*item)))>(item_name(*item))</a><span class="tc-loss">(gil(p.missing()))" missing"</span></li>
                         }
                     </ul>
                 </div>
@@ -350,9 +416,10 @@ async fn itinerary(
                 <ol class="tc-craft-order">
                     for m in crafts{
                         <li>
-                            <a href=(format!("/recipe/{}?quantity={}&world={}",m.recipe.unwrap_or_default(),m.remaining().max(1),plan.world))>(item_name(m.item))</a>
+                            <a href=(step_link(plan,m))>(item_name(m.item))</a>
                             " · "(gil(m.crafts))(if m.crafts==1{" craft"}else{" crafts"})
                             if m.surplus>0{" · "(gil(m.surplus))" left over"}
+                            if m.remaining()>MAX_UNITS{" · plan up to "(gil(MAX_UNITS))" units at a time"}
                         </li>
                     }
                 </ol>

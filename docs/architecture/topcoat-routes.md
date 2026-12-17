@@ -35,7 +35,7 @@ These counts describe the default path through the application. They say nothing
 
 ## Design rules for the next page
 
-Use the [shared shell](../../ultros/static/workspace.css) for navigation, search, market selection, lists, appearance and account actions. The sidebar preserves familiar tool names. On a phone, reserve bottom space for the menu, search and items. Keep the list switcher in reach without making the list editor part of every page.
+Server-only beta pages use a [small foundation stylesheet](../../ultros/static/workspace-foundation.css) and feature styles. Hydrated editors and Classic keep the existing Tailwind bundle. Use the [shared shell](../../ultros/static/workspace.css) for navigation, search, market selection, lists, appearance and account actions. The sidebar preserves familiar tool names. On a phone, reserve bottom space for the menu, search and items. Keep the list switcher in reach without making the list editor part of every page.
 
 | When the player wants to… | Lead with | Keep close by |
 | --- | --- | --- |
@@ -45,6 +45,8 @@ Use the [shared shell](../../ultros/static/workspace.css) for navigation, search
 | Inspect a chart | Metric, units, market, time window and quality | Distinguish series by line style or labels as well as color. Preserve gaps where observations are missing. Provide keyboard and text access to the same observations. |
 | Manage an account or connect a device | Current identity, scope, permissions and consequences | Explain changes near their controls. Reserve confirmations for consequential actions. Keep approval documents isolated from the ordinary navigation and ad system. |
 | Learn or browse the catalog | Search, headings, stable deep links and useful examples | Leave reading space for explanations. Group optional settings into native disclosures. Keep articles and basic navigation usable without JavaScript. |
+
+For a world or market, keep the [regional picker](topcoat-beta.md#world-and-market-controls) close to the prices it affects. Offer a whole data center or region only when the tool supports that scope. Keep this selection separate from the home world saved in Settings.
 
 Use theme variables for surfaces, borders, focus rings and text. Reserve the gil coin for amounts. Align numbers by place value and state whether a figure is per unit, per stack or for the whole plan. A missing quote, an unavailable feed and zero gil mean different things. Keep the distinction in text even if the chart or icon fails. Let a dismissed or empty ad placement return its space to the content.
 

@@ -178,10 +178,14 @@ module.exports = async function trips({ page, create, load, checked, market, own
   const getShared = async () => (await checked("GET","/api/v1/list/"+shared.id))[1][0];
   const updateShared = async acquired => checked("POST", "/api/v1/list/item/edit?viewer="+owner,
     {...await getShared(),acquired});
+  const purchase = await page.waitForSelector(buy + ":enabled");
+  await purchase.focus();
   await page.setOfflineMode(true);
   try {
-    await page.waitForFunction(() => !navigator.onLine);
-    await page.click(buy);
+    await page.waitForSelector(review + ":disabled");
+    assert.ok(await purchase.evaluate(el => !navigator.onLine && el.isConnected && document.activeElement === el),
+      "losing the network must keep an unchanged purchase control mounted and focused");
+    await purchase.click();
     await page.waitForSelector(".tc-trip-line[data-state=done]");
     await updateShared(1);
   } finally { await page.setOfflineMode(false); }

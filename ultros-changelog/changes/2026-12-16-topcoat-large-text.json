@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Keep market controls in reach with larger text",
+  "blurb": "Enlarge text without losing the world picker or search field. In high contrast, an underline marks the selected quality and item tab.",
+  "link": "/item/5057",
+  "labs": true
+}

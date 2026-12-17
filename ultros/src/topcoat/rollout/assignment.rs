@@ -1,7 +1,7 @@
 //! Assignment is a rendering preference only. Use the existing shared cookie
 //! key to authenticate an independent random nonce per study and tool. Never
 //! derive a bucket from a player, session, IP address, language or device.
-use super::super::{Query, eligible_language, live_list, live_market};
+use super::super::{Query, eligible_language, live_list, live_market, navigation as updates};
 use super::policy::{self, Mode, Rule};
 use crate::web::country_code_decoder::Region;
 use axum::http::{HeaderMap, HeaderValue, Uri, header};
@@ -87,7 +87,9 @@ impl Landing<'_> {
 }
 
 pub(super) fn fragment(path: &str, headers: &HeaderMap) -> bool {
-    live_market::requested(path, headers) || live_list::requested(path, headers)
+    live_market::requested(path, headers)
+        || live_list::requested(path, headers)
+        || updates::requested(path, headers)
 }
 
 /// Auxiliary requests can reuse a treatment but never enroll or change arms.

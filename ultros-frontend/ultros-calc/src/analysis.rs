@@ -163,6 +163,20 @@ impl RealPriceBreakdown {
     }
 }
 
+/// Raw per-sale prices for the history summary, for the selected sales. Retains
+/// the existing upper-middle median convention; average arithmetic stays i64
+/// until after division so large prices cannot overflow the displayed result.
+pub fn recent_sale_summary(prices: impl Iterator<Item = i32>) -> Option<(i32, i32)> {
+    let mut prices = prices.collect::<Vec<_>>();
+    if prices.is_empty() {
+        return None;
+    }
+    let count = prices.len();
+    let average = (prices.iter().map(|&price| i64::from(price)).sum::<i64>() / count as i64) as i32;
+    let median = median_in_place(&mut prices);
+    Some((average, median))
+}
+
 /// Median of a slice, sorting it in place. Uses the upper-middle element for even
 /// lengths, matching the upper-middle pick used by `item_view` / `sale_history_table`.
 /// Caller guarantees non-empty.

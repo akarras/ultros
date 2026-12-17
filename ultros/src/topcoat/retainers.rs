@@ -11,6 +11,13 @@ use ultros_api_types::{
     world_helper::AnySelector,
 };
 
+// Match the markets used by RetainerPrices. A cheaper HQ listing can
+// undercut NQ, so an NQ-only book can hide the very offer we're comparing.
+fn market_link(world: &str, id: i32, hq: bool) -> String {
+    let quality = if hq { "?quality=hq" } else { "" };
+    format!("/item/{world}/{id}{quality}#listings")
+}
+
 pub(super) async fn detail(site: &Site<'_>, user: Option<&UserData>, raw: &str) -> Option<Page> {
     let id = raw.parse::<i32>().ok().filter(|id| *id > 0)?;
     let q = &site.query;
@@ -75,7 +82,7 @@ async fn offers(
     let visible = &offers[start..offers.len().min(start + PAGE_SIZE)];
     let name = retainer.name;
     let retainer_label = format!("{name} listings on {world}");
-    let world_link = &world;
+    let world_link = world.as_str();
     let report = markup! {
         <section id="tc-retainer-report" data-seller=(id) data-subscription=(&subscription)>
             <dl class="tc-stats">
@@ -84,7 +91,7 @@ async fn offers(
                 <div><dt>"Value before tax"</dt><dd class="tc-gil">(gil(total))</dd></div>
             </dl>
             if pending > 0 {
-                <p class="tc-note">"Only you can see listings from the game that are awaiting confirmation by Universalis. They’re included in these totals."</p>
+                <p class="tc-shop-note">(pending)" private "(if pending==1 {"listing is"} else {"listings are"})" included while awaiting confirmation by Universalis."</p>
             }
             if count == 0 {
                 <p class="tc-note">"No listings found for this retainer."</p>
@@ -96,7 +103,7 @@ async fn offers(
                             for offer in visible {
                                 <tr data-item=(offer.item_id) data-hq=(offer.hq.to_string()) data-retainer=(id)>
                                     <th scope="row" data-list-item=(offer.item_id) data-list-quality=(list_quality(offer.item_id,Some(offer.hq)))>
-                                        <a href=(format!("/item/{world_link}/{}",offer.item_id))>
+                                        <a href=(market_link(world_link,offer.item_id,offer.hq))>
                                             <img loading="lazy" width="32" height="32" alt="" src=(icon(offer.item_id))>
                                             (item_name(offer.item_id))
                                         </a>
@@ -111,7 +118,7 @@ async fn offers(
                                     </td>
                                     <td class="tc-gil" data-column="Total">(gil(i64::from(offer.price_per_unit)*i64::from(offer.quantity)))</td>
                                     if matches!(offer.id,RetainerListingId::InGame{..}) {
-                                        <td data-listing-source="in-game">"Awaiting confirmation"
+                                        <td data-listing-source="in-game" title="Private in-game listing"><span class="tc-sr">"Private · "</span>"Awaiting confirmation"
                                             <small>(offer.timestamp.format("%Y-%m-%d %H:%M UTC").to_string())</small>
                                         </td>
                                     } else {

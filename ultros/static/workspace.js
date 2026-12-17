@@ -6,6 +6,8 @@ const revision = new URL(import.meta.url).search;
 const tools = one('#ultros-workspace');
 const page = one('#tc-page');
 const find = one('#tc-find');
+const places = ()=>import('./workspace-locations.js' + revision);
+let inspectRanking;
 
 function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -33,7 +35,7 @@ function afterParse(fn) {
 function shortcuts() {
     const focus = () => { find.focus(); find.select(); };
     document.addEventListener('keydown', event => {
-        if (event.isComposing || event.altKey || event.defaultPrevented) return;
+        if (event.isComposing || event.altKey || event.defaultPrevented || event.target.closest('dialog[open]')) return;
         const command = event.metaKey || event.ctrlKey;
         if ((command && event.key.toLowerCase() === 'k') ||
             (!command && event.key === '/' && !event.target.closest('input,select,textarea,[contenteditable]'))) {
@@ -270,7 +272,7 @@ function lists() {
         .catch(()=>{ /* All market prices and public project forms work without this module. */ }));
     if (one('#tc-plan')) afterParse(()=>import('./workspace-plan.js'+revision)
         .then(({enable})=>enable({one,all,el,revision,guardProject}))
-        .catch(()=>{one('#tc-plan-message').textContent='Private planning is unavailable. Use the public plan or Full tools.';}));
+        .catch(()=>{one('#tc-plan-message').textContent='Private planning is unavailable. Use the public plan or Classic view.';}));
     if(one('.tc-tools').dataset.device) afterParse(()=>{
         const destination=one('[data-craft-request]');
         if(destination)import('./workspace-project.js'+revision)
@@ -326,37 +328,44 @@ function worldSettings() {
         event.preventDefault();
         dialog.showModal();
         if (loading) return;
-        if (!form.hidden) { home.focus(); return; }
+        if (!form.hidden) { (home.closest('.tc-place') || home).focus(); return; }
         loading = true;
         try {
-            const response = await fetch('/api/v1/world_data');
-            if (!response.ok) throw new Error();
-            const {regions} = await response.json();
+            const {locations,regions:load} = await places();
+            const regions = await load();
             for (const region of regions) {
                 zone.add(new Option(region.name + ' · Region',region.name));
                 for (const dc of region.datacenters) {
                     zone.add(new Option(dc.name + ' · Data center',dc.name));
                     const group = document.createElement('optgroup');
-                    group.label = dc.name;
+                    group.label = region.name.replaceAll('-',' ') + ' · ' + dc.name;
                     for (const w of dc.worlds) group.append(new Option(w.name,w.name));
                     home.append(group);
                     zone.append(group.cloneNode(true));
                 }
             }
             for (const field of [home,zone]) {
-                if (field.dataset.value && ![...field.options].some(o=>o.value === field.dataset.value)) {
-                    field.add(new Option(field.dataset.value,field.dataset.value));
+                const value = field.dataset.value;
+                if (value && ![...field.options].some(o=>o.value === value)) {
+                    field.add(new Option(value,value));
                 }
-                field.value = field.dataset.value;
+                field.value = value;
+                field.selectedOptions[0].defaultSelected = true;
             }
             message.textContent = 'Your home world sets the default for analyzers. The price zone controls item and gear prices.';
             form.hidden = false;
-            if (dialog.open) home.focus();
+            locations(form);
+            if (dialog.open) (home.closest('.tc-place') || home).focus();
         } catch { message.textContent = 'Worlds could not be loaded. Try again or open Settings.'; }
         finally { loading = false; }
     });
+    dialog.addEventListener('close',()=>form.reset());
     form.addEventListener('submit', event => {
         event.preventDefault();
+        if (home.value === home.dataset.value && zone.value === zone.dataset.value) {
+            dialog.close();
+            return;
+        }
         for (const [field,key,sameSite] of [[home,'HOME_WORLD','Lax'],[zone,'PRICE_ZONE','Strict']]) {
             if (field.value === field.dataset.value) continue;
             document.cookie = key + '=' + encodeURIComponent(field.value) + '; Path=/; SameSite=' + sameSite +
@@ -376,46 +385,15 @@ function item() {
             storageSet('recently_viewed', [id,...ids.filter(value => value !== id)].slice(0,1000));
         }
         afterParse(() => {
-            const live = one('#tc-watch');
-            if (live && window.WebSocket) {
-                const key = 'ultros.market.live.v1';
-                const button = one('button',live);
-                const start = async ()=>{
-                    button.disabled = true;
-                    try {
-                        const [{watchItem},{exploreChart}] = await Promise.all([
-                            import('./workspace-live.js' + revision),import('./workspace-chart.js' + revision)
-                        ]);
-                        watchItem({one,all,exploreChart,remember:value=>storageSet(key,value)});
-                        button.removeEventListener('click',start);
-                    } catch {
-                        one('#tc-live-status').textContent = 'Live prices unavailable';
-                    } finally { button.disabled = false; }
-                };
-                button.addEventListener('click',start);
-                live.hidden = false;
-                if (read(key) === true) start();
+            if (one('.tc-study')) {
+                import('./workspace-study.js' + revision)
+                    .then(({enableStudy}) => enableStudy())
+                    .catch(() => {}); // Server links, dates and readings still work.
+                return;
             }
-            if (one('.tc-study')) import('./workspace-study.js' + revision)
-                .then(({enableStudy}) => enableStudy())
-                .catch(() => {}); // Server links, dates and readings still work.
-            // The phone preview is a native SVG. Load inspection controls
-            // only when the graph opens or the layout grows to desktop.
-            const chart = one('#tc-chart-fold');
-            if (chart && one('.tc-plot',chart)) {
-                const wide = matchMedia('(min-width: 721px)');
-                const activate = () => {
-                    if (!wide.matches && !chart.open) return;
-                    wide.removeEventListener('change',activate);
-                    chart.removeEventListener('toggle',activate);
-                    import('./workspace-chart.js' + revision)
-                        .then(({exploreChart}) => exploreChart(one,all,chart))
-                        .catch(() => { one('#tc-point')?.replaceChildren('Open Chart values for readings'); });
-                };
-                wide.addEventListener('change',activate);
-                chart.addEventListener('toggle',activate);
-                activate();
-            }
+            Promise.all([import('./workspace-item.js' + revision),import('./workspace-navigate.js' + revision)])
+                .then(([{market},{navigate}]) => market({one,all,revision,read,storageSet,tabStrip,enhanceMaps,navigate}))
+                .catch(() => {}); // The same links and forms also work without this module.
         });
         const aliases = { history: 'sales', sources: 'sources', related: 'sources', 'bulk-basket': 'basket', 'item-verdicts': 'verdicts' };
         function jump() {
@@ -500,6 +478,7 @@ if (tools && find && one('meta#ultros-plugin-document')) {
         shortcuts();
         appearance();
         worldSettings();
+        enhancePlaces();
         item();
         savedViews();
         afterParse(enhanceResults);
@@ -509,7 +488,7 @@ if (tools && find && one('meta#ultros-plugin-document')) {
             import('./workspace-inbox.js'+revision).then(({notifications})=>{
                 afterParse(()=>notifications({one,all,el,link,viewer,read,revision}));
             }).catch(()=>{
-                if(alerts)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Full tools to retry.';
+                if(alerts)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
             });
         }
     } else {
@@ -538,8 +517,13 @@ function tabStrip(strip) {
     };
     strip.addEventListener('scroll', edges, {passive:true});
     // Initial notification follows layout and catches later phone rotations.
-    if ('ResizeObserver' in window) new ResizeObserver(align).observe(strip);
+    const observer = window.ResizeObserver && new ResizeObserver(align);
+    if (observer) observer.observe(strip);
     else align();
+    return () => {
+        observer?.disconnect();
+        strip.removeEventListener('scroll', edges);
+    };
 }
 function enhanceCopy(root = document) {
     if (navigator.clipboard) for (const button of all('.tc-copy',root)) {
@@ -566,8 +550,8 @@ function enhanceCopy(root = document) {
         });
     }
 }
-function enhanceResults() {
-    for (const box of all('.tc-map')) {
+function enhanceMaps(root) {
+    for (const box of all('.tc-map',root)) {
         const activate = () => {
             if (!(box.open || (box.hasAttribute('popover') && box.matches(':popover-open')))) return;
             box.removeEventListener('toggle', activate);
@@ -577,13 +561,30 @@ function enhanceResults() {
         box.addEventListener('toggle', activate);
         activate();
     }
+}
+
+// A streamed toolbar is usable before analytics finish. Pick up any
+// additional comparison fields once the rest of the document arrives.
+function enhancePlaces() {
+    if (!one('select[data-place]',page)) {
+        if (document.readyState === 'loading') afterParse(enhancePlaces);
+        return;
+    }
+    places().then(({locations})=>{
+        locations(page);
+        if (document.readyState === 'loading') afterParse(()=>locations(page));
+        page.addEventListener('ultros:content',event=>locations(event.target));
+    }).catch(()=>{ /* Standard form fields still work. */ });
+}
+function enhanceResults() {
+    enhanceMaps(document);
     const runner = one('#tc-runner');
     if (runner) import('./workspace-reference.js' + revision)
         .then(({enable}) => enable(runner)).catch(() => {
             const status = one('#tc-result-status',runner);
             if (status) status.textContent = 'The request console could not load. The cURL example still works in a terminal.';
         });
-    all('.tc-tabs').forEach(tabStrip);
+    if (!one('#overview[data-item]') || one('.tc-study')) all('.tc-tabs').forEach(tabStrip);
     if (one('.tc-copy-access, #tc-group[data-watch=true]')) {
         import('./workspace-access.js' + revision)
             .catch(()=>{ /* The original links and refresh action still work. */ });
@@ -594,7 +595,7 @@ function enhanceResults() {
             .catch(()=>{ /* Chart values are always available as text. */ });
         if (one('#tc-consent')) import('./workspace-wallet.js' + revision)
             .then(({walletControls})=>walletControls({one,all}))
-            .catch(()=>{ /* Consent actions remain available in Full tools. */ });
+            .catch(()=>{ /* Consent actions remain available in Classic view. */ });
     }
     if (one('#tc-manage .tc-position')) {
         import('./workspace-retainers.js' + revision)
@@ -618,6 +619,11 @@ function enhanceResults() {
             .catch(()=>{ /* The report and refresh link work without live updates. */ });
     }
     enhanceRanking();
+    if (one('#tc-explorer, #tc-exchange')) {
+        Promise.all([import('./workspace-browse.js' + revision),import('./workspace-navigate.js' + revision)])
+            .then(([{browse},{navigate}]) => browse({one,enhanceRanking,savedViews,navigate}))
+            .catch(() => {}); // Browsing works with the original GETs too.
+    }
     const inventory=()=>import('./workspace-inventory.js'+revision);
     for(const button of all('[data-stock-open]')){
         button.hidden=false;
@@ -699,9 +705,13 @@ function enhanceRanking(){
             .then(({setupColumns})=>setupColumns({one,all,el}))
             .catch(()=>{ /* Native checkboxes and the form still work. */ });
     }, {once:true});
-    if (one('#tc-inspect')) import('./workspace-analysis.js' + revision)
-        .then(({inspector})=>inspector({one,all,el,link}))
-        .catch(()=>{ /* Table links and pagination work without enhancements. */ });
+    if (one('#tc-analysis') && one('#tc-results')) {
+        const helpers = {one,all,el,link,enhanceRanking,revision,savedViews};
+        if (inspectRanking) inspectRanking(helpers);
+        else import('./workspace-analysis.js' + revision)
+            .then(({inspector})=>{ inspectRanking = inspector; inspector(helpers); })
+            .catch(()=>{ /* Table links and pagination work without enhancements. */ });
+    }
 }
 function classicLinks() {
     // Let same-page editor state and query updates stay in the router.

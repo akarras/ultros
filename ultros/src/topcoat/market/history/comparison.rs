@@ -119,6 +119,14 @@ impl Study {
             .zones
             .iter()
             .filter(|p| level(*p) == self.levels[0] && p.get_name() != self.scope)
+            // Peers travel in the URL by name. A region and its only
+            // datacenter can share that name. Match the resolution in
+            // peer() so choosing a DC never silently compares a region.
+            .filter(|p| {
+                self.zones
+                    .lookup_world_by_name(p.get_name())
+                    .is_some_and(|other| level(other) == self.levels[0])
+            })
             .map(|p| p.get_name().to_owned())
             .collect::<Vec<_>>();
         choices.sort_unstable();
@@ -138,7 +146,7 @@ impl Study {
                         }
                     }
                     <label for="tc-peer">(&self.scope)" vs"</label>
-                    <select id="tc-peer" name="against" required="required" data-study="peer">
+                    <select id="tc-peer" name="against" data-place="true" required="required" data-study="peer">
                         <option value="">"Choose "(self.levels[0].label().to_lowercase())</option>
                         for place in &choices {
                             <option selected=(peer==Some(place.as_str()))>(place)</option>

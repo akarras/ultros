@@ -68,7 +68,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                 </div>
                 <div class="tc-controls">
                     <label>"Home world"
-                        <select name="home" required=(welcome)>
+                        <select name="home" data-place="true" required=(welcome)>
                             <option value="">(if welcome{"Choose a world"}else{"Not set"})</option>
                             for area in &site.state.world_helper.world_data().regions {
                                 for dc in &area.datacenters {
@@ -82,7 +82,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                         </select>
                     </label>
                     <label>"Price zone"
-                        <select name="zone">
+                        <select name="zone" data-place="true">
                             <option value="">"Automatic"</option>
                             for area in &site.state.world_helper.world_data().regions {
                                 <optgroup label=(&area.name)>

@@ -10,7 +10,7 @@ pub(crate) mod stream;
 mod travel;
 use ::topcoat::{
     context::Cx,
-    view::{ViewExt, view},
+    view::{View, ViewExt, component, view},
 };
 use travel::{Travel, travel_controls, travel_fields};
 use ultros_api_types::{
@@ -87,6 +87,110 @@ fn access(entry: &ListWithPermission) -> &'static str {
     }
 }
 
+/// Keep the same task when the toolbar switches renderers. Classic calls
+/// the editable cart Build, and reserves Shop (`buy=true`) for planning a
+/// trip. Its activity disclosure and sharing dialog also live in Build.
+pub(super) fn view_url(q: &Query, classic: bool) -> String {
+    let routes = q.get("mode") == "routes";
+    let buying = matches!(q.get("buy"), "true" | "1");
+    if classic {
+        if routes || buying {
+            return q.url(&[("full", "1"), ("buy", "true")]);
+        }
+        if q.get("mode") == "optimize" {
+            return q.url(&[("full", "1"), ("mode", "craft")]);
+        }
+        if q.get("remaining") == "1" {
+            return q.url(&[("full", "1"), ("remaining", ""), ("hide-acquired", "true")]);
+        }
+        return q.url(&[("full", "1")]);
+    }
+    // Topcoat gives buy precedence over mode. Remove the Classic flag
+    // when switching back to the same trip, or we'd reopen the cart.
+    let trip = routes || (buying && q.get("mode") == "shop");
+    let remaining = match q.get("hide-acquired") {
+        "true" => "1",
+        "false" => "",
+        _ => q.get("remaining"),
+    };
+    q.url(&[
+        ("full", ""),
+        ("buy", if trip { "" } else { q.get("buy") }),
+        ("mode", if trip { "routes" } else { q.get("mode") }),
+        ("hide-acquired", ""),
+        ("remaining", remaining),
+    ])
+}
+
+#[component]
+async fn list_tools(
+    cx: &Cx,
+    id: i32,
+    trip: &Travel,
+    owner: bool,
+    offline: bool,
+) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <nav class="tc-controls tc-shop-tools" aria-label="List tools">
+            <a href=(format!("/alerts?tab=new&kind=list&list={id}")) aria-label="List alerts">"Alerts"</a>
+            if owner {
+                <a class="tc-view-button" href=(format!("/list/{id}?share=1"))>"Share"<span class="tc-sr">" list"</span></a>
+                if offline {
+                    <button id="tc-copy-start" type="button" class="tc-view-button" aria-haspopup="dialog" hidden="hidden" aria-label="Offline options">"Offline"</button>
+                }
+                <a class="tc-view-button" href=(format!("/list/{id}?mode=build{}#tc-list-settings",trip.suffix))
+                    aria-label="Settings for list name and market">"Settings"</a>
+            }
+        </nav>
+    })
+}
+
+#[component]
+async fn list_sections(
+    cx: &Cx,
+    site: &Site<'_>,
+    trip: &Travel,
+    market: &str,
+    mode: &str,
+    targets: usize,
+) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <div class="tc-list-sections">
+            <nav class="tc-tabs" aria-label="List workspace">
+                for (key,label) in [("shop","Shop"),("build","Recipes"),("craft","Craft"),("activity","Activity")]{
+                    <a href=(format!("?mode={key}{}",trip.suffix)) aria-current=((key==mode).to_string())>
+                        (label)
+                        if key=="craft" && targets>0 {<span class="tc-goal-count">(targets)<span class="tc-sr">" recipe targets"</span></span>}
+                    </a>
+                }
+            </nav>
+            if mode!="activity"{travel_controls(site:site,trip:trip,market:market)}
+        </div>
+    })
+}
+
+// Keep recipe and manual counts visually identical. Their forms still
+// submit through separate, version-checked paths.
+#[component]
+async fn progress_fields(
+    cx: &Cx,
+    item: &ListItem,
+    requested: i32,
+    acquired: i32,
+) -> ::topcoat::Result<impl View> {
+    let name = item_name(item.item_id);
+    let grade = item.hq.map(quality).unwrap_or("Any");
+    let total = gil(requested);
+    Ok(view! {
+        <input type="number" inputmode="numeric" name="complete"
+            aria-label=(format!("Acquired {name}")) aria-description=(format!("{grade} quality, {total} requested"))
+            value=(acquired) min="0" max=(requested) required="required">
+        <span>" / "(total)</span>
+        <button type="submit" aria-label=(format!("Save progress for {name}"))>"Save"</button>
+        <output></output>
+    })
+}
+
 pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option<Page> {
     let id = id.parse::<i32>().ok().filter(|id| *id > 0)?;
     let db = &site.state.db;
@@ -105,7 +209,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
         "" => None,
         value => Some(value.parse::<i32>().ok().filter(|id| *id > 0)?),
     };
-    if term.len() > 320
+    if term.chars().count() > 160
         || find.chars().count() > 160
         || !matches!(q.get("remaining"), "" | "1")
         || (mode != "shop" && (!find.is_empty() || review.is_some()))
@@ -157,7 +261,15 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
         return room.wrap(page).await;
     }
     let item_exclusions = trip.item_query(scope);
+    let item_exclusions = item_exclusions.as_str();
     let item_query = item_exclusions.replacen('&', "?", 1);
+    let market_link = move |item_id, quality: Option<bool>| match quality {
+        Some(hq) => format!(
+            "/item/{name}/{item_id}?quality={}{item_exclusions}",
+            if hq { "hq" } else { "nq" }
+        ),
+        None => format!("/item/{name}/{item_id}{item_query}"),
+    };
     let trip = &trip;
     let carry = &trip.suffix;
     let craft = project.as_ref().filter(|p| !p.targets.is_empty());
@@ -208,17 +320,19 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
     // assign the same offer to another row or change the totals above it.
     if let Some(row) = review {
         rows.retain(|(item, _)| item.id == row);
-    } else {
-        if remaining_only {
-            rows.retain(|(_, line)| line.remaining > 0);
-        }
-        if !find.is_empty() {
-            let needle = find.to_lowercase();
-            rows.retain(|(item, _)| {
-                item.item_id.to_string().contains(&needle)
-                    || item_name(item.item_id).to_lowercase().contains(&needle)
-            });
-        }
+    } else if !find.is_empty() {
+        let needle = find.to_lowercase();
+        rows.retain(|(item, _)| {
+            item.item_id.to_string().contains(&needle)
+                || item_name(item.item_id).to_lowercase().contains(&needle)
+        });
+    }
+    let matched = rows.len();
+    // Completed rows sort last. Keep both tab counts relative to the
+    // current name filter, even when showing just one page of matches.
+    let outstanding = rows.partition_point(|(_, line)| line.remaining > 0);
+    if remaining_only {
+        rows.truncate(outstanding);
     }
     let count = rows.len();
     let page = q.page(count, 50);
@@ -232,16 +346,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                         <a class="tc-to-items" href="#tc-shopping-rows"><span class="tc-sr">"Jump to "</span>(gil(count as u64))(if count==1 {" item"} else {" items"})<span aria-hidden="true">"↓"</span></a>
                     }
                 </div>
-                <nav class="tc-controls tc-shop-tools" aria-label="List tools">
-                    <a href=(format!("/alerts?tab=new&kind=list&list={id}")) aria-label="List alerts">"Alerts"</a>
-                    if entry.permission==ListPermission::Owner && editable {
-                        <a class="tc-view-button" href=(format!("/list/{id}?share=1"))>"Share"<span class="tc-sr">" list"</span></a>
-                        if total>0 {
-                            <button id="tc-copy-start" type="button" class="tc-view-button" aria-haspopup="dialog" hidden="hidden" aria-label="Offline options">"Offline"</button>
-                        }
-                    }
-                    <a class="tc-view-button" href=(format!("/list/{id}?full=1{carry}")) aria-label="Full editor ↗">"Editor ↗"</a>
-                </nav>
+                list_tools(id:id,trip:trip,owner:entry.permission==ListPermission::Owner && editable,offline:total>0)
             </div>
             if total>0 && entry.permission==ListPermission::Owner && editable {
                 <dialog id="tc-copy" aria-labelledby="tc-copy-title" data-count=(total)>
@@ -260,19 +365,15 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                     </div>
                 </dialog>
             }
-            <nav class="tc-tabs" aria-label="List workspace">
-                <a href=(format!("?mode=build{carry}"))>"Build"</a>
-                <a href=(format!("?mode=craft{carry}"))>"Craft" if let Some(p)=craft{" · "(p.targets.len())}</a>
-                <a href=(format!("?mode=shop{carry}")) aria-current="true">"Shop"</a>
-                <a href=(format!("?mode=activity{carry}"))>"Activity"</a>
-            </nav>
-            travel_controls(site:site,trip:trip,market:name)
+            list_sections(site:site,trip:trip,market:name,mode:"shop",targets:craft.map_or(0,|p|p.targets.len()))
             if !response.is_empty(){<p role="status" class="tc-note">(response)</p>}
             if craft.is_some(){<p class="tc-dim">"Shopping quantities include recipe materials and manual orders. "<a href=(format!("?mode=build{carry}"))>"Edit recipe targets"</a></p>}
             if total>0 {
                 <dl class="tc-stats">
-                    <div><dt>"Acquired"</dt><dd>(gil(required-remaining))" / "(gil(required))</dd></div>
-                    <div><dt>"To buy"<span class="tc-sr">" (units)"</span></dt><dd>(gil(remaining))</dd></div>
+                    <div class="tc-shop-count"><dt>"Acquired"</dt><dd>(gil(required-remaining))" / "(gil(required))
+                        <progress aria-hidden="true" value=(required-remaining) max=(required.max(1))></progress>
+                    </dd></div>
+                    <div><dt>"Units left"</dt><dd>(gil(remaining))</dd></div>
                     <div><dt>(if missing>0 {"Partial estimate"}else{"Estimate"})<span class="tc-sr">" (gil)"</span></dt>
                         if missing>0 && missing==remaining { <dd>"No supply"</dd> }
                         else { <dd class="tc-gil">(if cart.saturated{"≥ "}else{""})(gil(cart.total))</dd> }
@@ -314,10 +415,10 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
             }
             <div class="tc-title tc-shopping-bar">
                 if editable {
-                    <form class="tc-controls" method="get" action="#tc-item-matches" role="search" aria-label="Add a shopping list item">
+                    <form class="tc-controls" id="tc-add-search" method="get" action="#tc-item-matches" role="search" aria-label="Add a shopping list item">
                         travel_fields(trip:trip)
                         if remaining_only {<input type="hidden" name="remaining" value="1">}
-                        <label>"Add an item"<input type="search" value=(term) name="q" maxlength="160" placeholder="Item name"></label>
+                        <label>"Add an item"<input type="search" id="tc-find-item" value=(term) name="q" maxlength="160" placeholder="Item name" required="required"></label>
                         <button aria-label="Find items">"Find"</button>
                     </form>
                     <button type="button" id="tc-import-start" class="tc-view-button" hidden="hidden" aria-haspopup="dialog" aria-label="Import items">"Import"</button>
@@ -334,22 +435,27 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                     </form>
                 }
                 if total>0 && review.is_none() {
-                    <nav class="tc-tabs" aria-label="Shopping list rows">
-                        <a href=(q.url(&[("page",""),("remaining","")])) aria-current=((!remaining_only).to_string())>"All · "(total)</a>
-                        <a href=(q.url(&[("page",""),("remaining","1")])) aria-current=(remaining_only.to_string())>"Still needed"</a>
+                    <nav class="tc-tabs" id="tc-row-filter" aria-label="Shopping list rows">
+                        <a href=(format!("{}#tc-row-filter",q.url(&[("page",""),("remaining","")]))) aria-current=((!remaining_only).to_string())>"All · "(gil(matched as u64))</a>
+                        <a href=(format!("{}#tc-row-filter",q.url(&[("page",""),("remaining","1")]))) aria-current=(remaining_only.to_string())>"Still needed · "(gil(outstanding as u64))</a>
                     </nav>
                 }
             </div>
             if editable && !term.is_empty() {
                 <section id="tc-item-matches" aria-label="Item matches">
-                    <div class="tc-title"><h2>"Matches for “"(term)"”"</h2><a href=(q.url(&[("q","")]))>"Clear search"</a></div>
+                    <div class="tc-title"><h2>"Items matching “"(term)"”"</h2>
+                        <div class="tc-controls">
+                            <button class="tc-cross-search" type="submit" name="mode" value="build" form="tc-add-search" formaction="#tc-find-recipe">"Find recipes"</button>
+                            <a href=(format!("{}#tc-find-item",q.url(&[("q","")])))>"Clear search"</a>
+                        </div>
+                    </div>
                     if matches.is_empty() {<p class="tc-note">"No matching items."</p>}
                     else {
                         <div class="tc-scroll"><table><tbody>
                             for found in matches {
                                 <tr>
                                     <th scope="row" data-list-item=(found) data-list-quality=(list_quality(found,None))>
-                                        <a href=(format!("/item/{name}/{found}{item_query}"))><img src=(icon(found)) alt="" loading="lazy">(item_name(found))</a>
+                                        <a href=(market_link(found,None))><img src=(icon(found)) alt="" loading="lazy">(item_name(found))</a>
                                     </th>
                                 </tr>
                             }
@@ -364,11 +470,15 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                 </p>
             } else if !find.is_empty() {
                 <p class="tc-note tc-shop-filter" role="status">
-                    (if count==0 {"No matching items.".to_owned()} else {format!("{} of {} rows. Totals cover the whole list.",gil(count as u64),gil(total as u64))})
-                    <a href=(q.url(&[("find",""),("page","")]))>"Clear filter"</a>
+                    (if count==0 && matched>0 {"No matching items left to buy. Select All to see acquired items.".to_owned()} else if count==0 {"No matching items.".to_owned()} else {format!("{} of {} rows. Totals cover the whole list.",gil(count as u64),gil(total as u64))})
+                    <a href=(format!("{}#tc-row-filter",q.url(&[("find",""),("page","")])))>"Clear filter"</a>
                 </p>
             } else if count==0 {
-                <p class="tc-note">(if total>0 {"Everything on the list is acquired."} else if editable {"Search for items, import a shopping list or add a recipe in Build."} else {"No items saved online."})</p>
+                <p class="tc-note">
+                    if total>0 {"Everything on the list is acquired."}
+                    else if editable {"Find an item above, import a list or "<a href=(format!("?mode=build{carry}#tc-find-recipe"))>"add a recipe"</a>" to shop for its ingredients."}
+                    else {"No items saved online."}
+                </p>
             }
             if count>0 {
                 if let Some(p) = batch {
@@ -405,10 +515,10 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                     </form>
                 }
                 <div class="tc-scroll" id="tc-shopping-rows" tabindex="-1" role="region" aria-label="Shopping items"><table class="tc-compact tc-shopping-items"><thead>
-                    <tr><th>"Item"</th><th>"Quality"</th><th>"Acquired"</th><th>"Need"</th><th>"Buy on"</th><th>"From"</th><th>"Estimate"</th></tr>
+                    <tr><th>"Item"</th><th>"Quality"</th><th>"Acquired"</th><th>"Need"</th><th>"Buy on"</th><th>"From / unit"</th><th>"Estimate"</th></tr>
                 </thead><tbody>
                     for (item,line) in rows.into_iter().skip((page-1)*50).take(50) {
-                        <tr id=(format!("tc-line-{}",item.id)) data-can-hq=((list_quality(item.item_id,None)!="plain").to_string())><th><a href=(format!("/item/{name}/{}{item_query}",item.item_id))><img src=(icon(item.item_id)) alt="" loading="lazy">(item_name(item.item_id))</a>
+                        <tr id=(format!("tc-line-{}",item.id)) class=(if line.remaining==0 {"tc-done"}else{""}) data-can-hq=((list_quality(item.item_id,None)!="plain").to_string())><th scope="row"><a href=(market_link(item.item_id,item.hq))><img src=(icon(item.item_id)) alt="" loading="lazy">(item_name(item.item_id))</a>
                             if let Some(target)=item.target_price {
                                 <small class="tc-target">
                                     if (1..=i64::from(i32::MAX)).contains(&target) {
@@ -433,6 +543,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                                             <input type="hidden" name="mode" value="shop">
                                             <input type="hidden" name="action" value="manual">
                                             <input type="hidden" name="row" value=(item.id)>
+                                            if remaining_only {<input type="hidden" name="filter" value="remaining">}
                                             <label>"Manual units"<input name="count" type="number" required="required" min="0" max="2147483647" value=(manual.need)></label>
                                             <label>"Target price"<input name="price" type="number" min="1" max="2147483647" value=(manual.target.map(|n|n.to_string()).unwrap_or_default())></label>
                                             <small>"Set manual units to zero to remove this order. Recipe needs and purchases stay intact."</small>
@@ -459,7 +570,6 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                             </div>
                         </th>
                         <td data-column="Quality">(item.hq.map(quality).unwrap_or("Any"))</td><td data-column="Acquired">
-                            <span>(line.requested-line.remaining)" / "(line.requested)</span>
                             if let Some(p)=craft.filter(|_|editable){
                                 <form class="tc-controls tc-doc-progress" method="post" action=(format!("/market-beta/list/{id}/project"))
                                     data-row=(item.id) data-quality=(item.hq.map(quality).unwrap_or("")) data-item=(item.item_id)>
@@ -469,17 +579,18 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                                     <input type="hidden" name="action" value="progress">
                                     <input type="hidden" name="row" value=(item.id)>
                                     <input type="hidden" name="mode" value="shop">
-                                    <input type="number" name="complete" aria-label=(format!("Acquired {}",item_name(item.item_id))) value=(line.requested-line.remaining) min="0" max=(line.requested) required="required">
-                                    <button type="submit" aria-label=(format!("Save progress for {}",item_name(item.item_id)))>"Save"</button><output></output>
+                                    if remaining_only {<input type="hidden" name="filter" value="remaining">}
+                                    progress_fields(item:&item,requested:line.requested,acquired:line.requested-line.remaining)
                                 </form>
-                            }else if editable && item.acquired.unwrap_or(0)==line.requested-line.remaining && line.requested==item.quantity.unwrap_or(1) {
-                                <form class="tc-controls tc-write tc-progress" hidden="hidden" data-row=(item.id) data-quality=(item.hq.map(quality).unwrap_or("")) data-item=(item.item_id)>
-                                    <input aria-label=(format!("Acquired {}",item_name(item.item_id))) type="number" required="required" min="0" max=(line.requested) value=(line.requested-line.remaining)>
-                                    <span>" / "(line.requested)</span>
-                                    <button aria-label=(format!("Save progress for {}",item_name(item.item_id)))>"Save"</button><output></output>
-                                </form>
+                            }else{
+                                <span>(gil(line.requested-line.remaining))" / "(gil(line.requested))</span>
+                                if editable && item.acquired.unwrap_or(0)==line.requested-line.remaining && line.requested==item.quantity.unwrap_or(1) {
+                                    <form class="tc-controls tc-write tc-progress" hidden="hidden" data-row=(item.id) data-quality=(item.hq.map(quality).unwrap_or("")) data-item=(item.item_id)>
+                                        progress_fields(item:&item,requested:line.requested,acquired:line.requested-line.remaining)
+                                    </form>
+                                }
                             }
-                        </td><td data-column="Need">(line.remaining)</td>
+                        </td><td data-column="Need">(gil(line.remaining))</td>
                         <td data-column="Buy on">
                             if let Some(first)=line.allocations.first() {
                                 (site.world(first.world_id))
@@ -500,7 +611,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                             } else { "—" }
                         </td>
                         <td data-column="Estimate">
-                            if line.remaining==0 { "Done" }
+                            if line.remaining==0 { <span class="tc-gain">"Done"</span> }
                             else if line.priced_units==0 { "No supply" }
                             else {
                                 <span class="tc-gil">(gil(line.total))</span>
@@ -547,4 +658,34 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
     );
     page.styles = &["project"];
     room.wrap(page).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(suffix: &str) -> Query {
+        Query::parse(&format!("/list/17{suffix}").parse().unwrap())
+    }
+
+    #[test]
+    fn switching_renderers_preserves_cart_filter_and_trip() {
+        let cart = query("?mode=shop&remaining=1&travel=dc&excluded-worlds=1%2C2");
+        let classic = query(&view_url(&cart, true));
+        assert_eq!(classic.get("full"), "1");
+        assert_eq!(classic.get("hide-acquired"), "true");
+        assert_eq!(classic.get("buy"), "");
+        assert_eq!(query(&view_url(&classic, false)).0, cart.0);
+
+        let trip = query("?mode=routes&travel=dc");
+        let planner = query(&view_url(&trip, true));
+        assert_eq!(planner.get("buy"), "true");
+        let back = query(&view_url(&planner, false));
+        assert_eq!(project::mode(&back), Some("routes"));
+        assert_eq!(back.0, trip.0);
+        assert_eq!(
+            query(&view_url(&query("?mode=optimize"), true)).get("mode"),
+            "craft"
+        );
+    }
 }

@@ -90,6 +90,9 @@ function inspect(section) {
     const zoom=box?.querySelector('a');
     const density=mode==='density';
     const perChart=charts[0].caption;
+    // Keep a single comparison fully readable at large text sizes. An
+    // overlay with many series gets a keyboard-scrollable reading instead.
+    if(!perChart && names.length>2) reading.tabIndex=0;
     let start=null, end=null, drag=null, index;
     const position=(i,width)=>Math.max(0,Math.min(100,points[i][1]*10/width));
 
@@ -212,11 +215,12 @@ function refreshLinks(url) {
         if(!field.isConnected) form.append(field);
     };
     for(const key of [...keys,'hq','view']) set(key,url.searchParams.get(key));
-    for(const a of document.querySelectorAll('.tc-market-bar a,.tc-jumps a,.tc-section-tabs a')){
+    for(const a of document.querySelectorAll('.tc-market-bar a,.tc-section-tabs a')){
         if(a.getAttribute('href')?.startsWith('#')) continue;
         const target=new URL(a.href);
-        const quality=a.closest('.tc-market-bar');
-        for(const key of [...keys,'show',quality?'view':'hq']){
+        const scope=a.closest('.tc-scopes');
+        const quality=a.closest('.tc-quality');
+        for(const key of [...keys,'show',...(scope?['view','hq']:[quality?'view':'hq'])]){
             const value=url.searchParams.get(key);
             if(value) target.searchParams.set(key,value);
             else target.searchParams.delete(key);
@@ -271,6 +275,7 @@ export function enableStudy(){
             section.replaceWith(next);
             section=next;
             current=url;
+            section.dispatchEvent(new Event('ultros:content',{bubbles:true}));
             activate();
             refreshLinks(url);
             const focus=[...section.querySelectorAll('[data-study]')].find(a=>
@@ -278,7 +283,7 @@ export function enableStudy(){
                 a.closest('.tc-series-control')?.textContent===source.closest('.tc-series-control')?.textContent));
             if(source){
                 const target=folded?section.querySelector('.tc-study-options summary'):focus;
-                (target||section.querySelector('h2')).focus({preventScroll:true});
+                (target?.closest('.tc-place')||target||section.querySelector('h2')).focus({preventScroll:true});
             }
             if(push){
                 if(url.hash==='#tc-readings') section.querySelector('#tc-readings')?.scrollIntoView({block:'nearest'});

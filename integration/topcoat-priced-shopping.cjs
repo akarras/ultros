@@ -154,7 +154,13 @@ async function main() {
       await submit(".tc-route-link a");
       assert.equal(current().get("mode"), "routes");
       assert(await page.$("#tc-route-results"), "results must stream and be readable without scripts");
-      assert(await page.$('#tc-shopping a[href*="full=1"][href*="mode=shop"]'));
+      assert(await page.$('#tc-shopping a[href*="full=1"][href*="mode=shop"][href*="buy=true"]'));
+      const classicTrip = new URL(await page.$eval('.tc-tools .tc-mode', a => a.href));
+      assert.equal(classicTrip.searchParams.get("full"), "1");
+      assert.equal(classicTrip.searchParams.get("buy"), "true");
+      for (const [key, value] of new URLSearchParams(query)) {
+        assert.equal(classicTrip.searchParams.get(key), value, "Classic trip should keep "+key);
+      }
       const header = await page.$$eval("#tc-route-results .tc-stats dd:not(.tc-delta)", nodes => nodes.map(n => n.textContent.trim()));
       assert.equal(header[1], estimate === null ? "No supply" : String(estimate));
       const cards = await page.$$eval("details.tc-route", nodes => nodes.map(card => {
@@ -225,7 +231,18 @@ async function main() {
       assert.equal(current().get("remaining"), "1");
       assert.deepEqual(current().getAll("excluded-worlds").map(Number).sort(), [a.id, c.id].sort());
       await summary(36, 5, [b]);
-      const links = await page.$$eval(".tc-plan, .tc-target-chart", nodes => nodes.map(n => n.href));
+      const rows = await page.$$eval("#tc-shopping-rows tbody tr", nodes => nodes.map(row => [
+        row.querySelector('[data-column="Quality"]').textContent.trim(),
+        row.querySelector('th > a').href,
+      ]));
+      assert.deepEqual(rows.map(([quality]) => quality).sort(), ["Any", "HQ", "NQ"]);
+      for (const [quality, href] of rows) {
+        const choice = new URL(href).searchParams;
+        assert.equal(choice.get("quality"), quality === "Any" ? null : quality.toLowerCase());
+        assert.deepEqual(choice.get("exclude-worlds"), new URL(rows[0][1]).searchParams.get("exclude-worlds"));
+      }
+      const links = await page.$$eval(".tc-plan, .tc-target-chart, #tc-shopping-rows tbody th > a:first-child",
+        nodes => nodes.map(n => n.href));
       assert(links.some(href => href.includes("view=basket")), "link to whole stacks");
       assert(links.some(href => href.includes("view=overlay")), "link to target history");
       for (const href of links) {

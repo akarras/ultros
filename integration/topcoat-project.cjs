@@ -41,6 +41,25 @@ module.exports=async function project(browser,base,world,artifacts){
         assert.equal(new URL(tab.url()).searchParams.get('status'),status,selector+' '+tab.url());
     };
     const set=(tab,sel,val)=>tab.$eval(sel,(n,v)=>{n.value=v},val);
+    const follow=async(tab,selector)=>{
+        await tab.waitForSelector(selector,{visible:true});
+        await tab.$eval(selector,n=>n.scrollIntoView({block:'center'}));
+        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
+        assert.equal(response?.headers()['x-ultros-renderer'],'server',selector);
+    };
+    const checkFill=async(tab,form)=>{
+        const action=form+' .tc-count-shortcut';
+        const field=form+' input[type=number]';
+        await tab.waitForSelector(action,{visible:true});
+        await tab.$eval(action,n=>n.scrollIntoView({block:'center'}));
+        assert.equal(await tab.$eval(action,n=>n.textContent),'Fill');
+        await tab.click(action);
+        assert.ok(await tab.$eval(field,n=>n.value===n.max && n.value!==n.defaultValue));
+        assert.equal(await tab.$eval(action,n=>n.textContent),'Undo');
+        await tab.keyboard.press('Enter');
+        assert.ok(await tab.$eval(field,n=>n.value===n.defaultValue));
+        assert.equal(await tab.$eval(action,n=>n.textContent),'Fill');
+    };
     const shot=async(tab,label)=>{
         assert.ok(await tab.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),label+' fits viewport');
         await tab.screenshot({path:join(artifacts,'project-'+label+'.png')});
@@ -61,7 +80,47 @@ module.exports=async function project(browser,base,world,artifacts){
         const ore=async()=> (await api(owner,'list/'+id))[1].find(r=>r.item_id===5111);
         await api(owner,edit+'add/item','POST',{id:0,list_id:id,item_id:5111,hq:null,quantity:5,acquired:1,target_price:42});
         await share('Write');
-        await go(owner,path+'?mode=build&q=Iron+Plate');
+        await go(owner,path+'?travel=world');
+        await follow(owner,'.tc-shop-tools a[href$="#tc-list-settings"]');
+        await owner.waitForSelector('.tc-list-settings[open] input[name=name]',{visible:true});
+        assert.equal(new URL(owner.url()).searchParams.get('travel'),'world');
+        await go(owner,path+'?travel=world');
+        await checkFill(owner,'form.tc-progress');
+        assert.equal((await ore()).acquired,1,'Filling the field does not save it');
+        const savedCount=value=>owner.waitForFunction(expected=>
+            document.querySelector('#tc-shopping .tc-stats dd')?.textContent===expected,{},value+' / 5');
+        await owner.waitForSelector('.tc-list-live .tc-online');
+        await owner.click('.tc-progress .tc-count-shortcut');
+        // Keep keyboard focus on the count shortcut through a live refresh.
+        await owner.$eval('.tc-progress button[type=submit]',button=>button.click());
+        await savedCount(5);
+        assert.ok(await owner.$eval('.tc-count-shortcut',n=>n===document.activeElement));
+        assert.equal((await ore()).acquired,5);
+        assert.equal(await owner.$eval('#tc-row-filter a:last-child',a=>a.textContent),'Still needed · 0');
+        await follow(owner,'#tc-row-filter a:last-child');
+        assert.equal(await owner.$('#tc-shopping-rows'),null);
+        await follow(owner,'#tc-row-filter a:first-child');
+        await owner.waitForSelector('.tc-count-shortcut',{visible:true});
+        assert.equal(await owner.$eval('.tc-count-shortcut',n=>n.textContent),'Reset');
+        await owner.click('.tc-count-shortcut');
+        assert.equal(await owner.$eval('.tc-progress input',n=>n.value),'0');
+        await owner.focus('.tc-progress input');
+        await owner.keyboard.press('ArrowUp');
+        await owner.click('.tc-progress button[type=submit]');
+        await savedCount(1);
+        await owner.type('#tc-find-item','Iron Plate');
+        await follow(owner,'#tc-add-search button');
+        await follow(owner,'#tc-item-matches button[value=build]');
+        assert.equal(await owner.$eval('#tc-find-recipe input[type=search]',n=>n.value),'Iron Plate');
+        assert.equal(new URL(owner.url()).searchParams.get('travel'),'world');
+        // Both searches are native forms and keep the current travel scope.
+        await owner.setJavaScriptEnabled(false);
+        await follow(owner,'#tc-find-recipe button[value=shop]');
+        assert.equal(new URL(owner.url()).hash,'#tc-find-item');
+        assert.equal(await owner.$eval('#tc-find-item',n=>n.value),'Iron Plate');
+        assert.equal(new URL(owner.url()).searchParams.get('travel'),'world');
+        await follow(owner,'#tc-item-matches button[value=build]');
+        await owner.setJavaScriptEnabled(true);
         const found=await owner.$$eval('.tc-add-goal',rows=>rows.map(r=>[r.querySelector('a').textContent,r.elements.recipe.value]));
         const recipe=found.find(([name])=>name==='Iron Plate')?.[1];
         assert.ok(recipe,'Recipe search for Iron Plate returned '+JSON.stringify(found));
@@ -93,6 +152,9 @@ module.exports=async function project(browser,base,world,artifacts){
         const step='#tc-step-5057';
         await member.waitForSelector(step);
         await member.click(step+' summary');
+        assert.ok(await member.$eval(step+' .tc-step-materials .tc-scroll',n=>
+            n.scrollWidth<=n.clientWidth+1 && !!n.querySelector('[data-column="Short"]')),
+            'Missing materials should be visible without sideways scrolling on a phone');
         await shot(member,'craft-mobile');
         await set(member,step+' [name=stock]',1);
         await submit(member,step);
@@ -103,18 +165,22 @@ module.exports=async function project(browser,base,world,artifacts){
         const initial=await ore();
         assert.ok(initial.quantity>5,'combined ingredients exceed manual demand');
         const line='#tc-line-'+initial.id;
-        await go(member,path+'?buy=true');
+        await go(member,path+'?buy=true&remaining=1');
         await member.waitForSelector(line);
         assert.equal(await member.$(line+' .tc-edit-row'),null);
         const progress=line+' .tc-doc-progress';
+        await checkFill(member,progress);
+        assert.deepEqual(await ore(),initial,'Recipe demand and acquired counts remain unchanged before Save');
         await set(member,progress+' [name=complete]',4);
         await submit(member,progress);
+        assert.equal(new URL(member.url()).searchParams.get('remaining'),'1');
         assert.equal((await ore()).acquired,4);
         assert.equal((await ore()).quantity,initial.quantity);
         await member.click(line+' .tc-manual summary');
         await shot(member,'shop-mobile');
         await set(member,line+' .tc-manual [name=count]',2);
         await submit(member,line+' .tc-manual');
+        assert.equal(new URL(member.url()).searchParams.get('remaining'),'1');
         const newOre=await ore();
         assert.equal(newOre.quantity,initial.quantity-3);
         assert.equal(newOre.target_price,42);

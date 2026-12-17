@@ -2,19 +2,25 @@
 // subscriptions, edits and reconnects use native WebSockets and the real server.
 const assert = require('node:assert/strict');
 const puppeteer = require('puppeteer');
+const { cleanupOwnedLists, finishCleanup } = require('./list-fixture-cleanup.cjs');
 const base = process.env.BASE_URL || 'http://127.0.0.1:8080';
 const needed = 'input[aria-label^="Needed for "]';
-async function api(page, method, route, body) {
+async function request(page, method, route, body) {
   return page.evaluate(async ({ method, route, body }) => {
     const response = await fetch(route, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!response.ok) throw new Error(`${method} ${route}: ${response.status}`);
-    const text = await response.text(); return text ? JSON.parse(text) : null;
+    const text = await response.text();
+    return { status: response.status, body: text ? JSON.parse(text) : null };
   }, { method, route, body });
+}
+async function api(page, method, route, body) {
+  return (await request(page, method, route, body)).body;
 }
 async function main() {
   const browser = await puppeteer.launch({ headless: true });
   const page = await browser.newPage();
   const errors = [], lists = [];
+  let originalError;
   page.setDefaultTimeout(90000);
   page.setDefaultNavigationTimeout(90000);
   page.on('pageerror', error => errors.push(String(error.stack || error)));
@@ -106,10 +112,18 @@ async function main() {
     }, {}, lists[1]);
     assert.deepEqual(errors, [], 'browser application errors');
     console.log('PASS: reconnect events coalesce and the successor keeps the real list subscription and syncs edits');
+  } catch (error) {
+    originalError = error;
+    throw error;
   } finally {
     for (const error of errors) console.error('Browser application error:', error);
-    for (const id of lists) await api(page, 'DELETE', `/api/v1/list/${id}/delete`).catch(error => console.error('Cleanup:', error.message));
-    await browser.close();
+    // Leave the live editor before cleanup. Its final sync can still hold
+    // the document lock after the new quantity appears in the listings.
+    await finishCleanup([
+      async () => { if (lists.length) await page.goto(`${base}/api/v1/list`); },
+      async () => { if (lists.length) await cleanupOwnedLists((method, route) => request(page, method, route), lists); },
+      () => browser.close(),
+    ], originalError);
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

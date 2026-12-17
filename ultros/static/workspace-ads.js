@@ -30,7 +30,7 @@ for (const badge of document.querySelectorAll('.ad-badge-trigger')) {
         note.className = 'ad-disclaimer-popover';
         note.textContent = 'Ads support Ultros. You can disable them anytime in ';
         const settings = document.createElement('a');
-        settings.href = '/settings';
+        settings.href = '/settings#ads';
         settings.className = 'ad-disclaimer-link';
         settings.textContent = 'Settings';
         note.append(settings);
@@ -47,8 +47,8 @@ function blocked() {
     track('ad_blocked','loader','none');
     try { if (localStorage.getItem(blockedKey)) return; } catch { /* optional */ }
     const notice = document.createElement('aside');
-    notice.className = 'ad-block-notice';
-    notice.textContent = 'Ads help support Ultros. You can also turn them off in Settings.';
+    notice.className = 'ad-block-notice tc-ad-notice';
+    notice.setAttribute('aria-label', 'Ad preferences');
     const close = document.createElement('button');
     close.textContent = 'Dismiss';
     close.className = 'btn-ghost ad-block-notice-btn';
@@ -57,9 +57,11 @@ function blocked() {
         try { localStorage.setItem(blockedKey,'1'); } catch { /* optional */ }
     });
     const settings = document.createElement('a');
-    settings.href = '/settings';
-    settings.className = 'btn-secondary ad-block-notice-btn';
-    settings.textContent = 'Settings';
+    settings.href = '/settings#ads';
+    settings.textContent = 'Ads support Ultros. ';
+    const action = document.createElement('span');
+    action.textContent = 'Turn ads off in Settings';
+    settings.append(action);
     notice.append(settings, close);
     document.body.append(notice);
     try {

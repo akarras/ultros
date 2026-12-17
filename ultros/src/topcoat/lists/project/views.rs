@@ -37,21 +37,11 @@ pub(super) async fn header(
         <section class="tc-project" id="tc-project" data-list=(id) data-trip=(&p.trip.suffix)>
             <div class="tc-title">
                 <div><a href="/list">"← Lists"</a><h1>(&entry.list.name)</h1>
-                    <span class="tc-dim">(market)" · "(access(entry))" · Saved online"</span>
+                    <span class="tc-dim">(market)" · "(access(entry))" · Account list"</span>
                 </div>
-                <div class="tc-controls">
-                    if editable && entry.permission==ListPermission::Owner {
-                        <a class="tc-view-button" href=(format!("/list/{id}?share=1"))>"Share list"</a>
-                    }
-                    <a href=(format!("/list/{id}?full=1&mode={title}{}",p.trip.suffix))>"Full editor ↗"</a>
-                </div>
+                list_tools(id:id,trip:&p.trip,owner:editable && entry.permission==ListPermission::Owner,offline:false)
             </div>
-            <nav class="tc-tabs" aria-label="List workspace">
-                for (key,label) in [("build","Build"),("craft","Craft"),("shop","Shop"),("activity","Activity")]{
-                    <a href=(format!("/list/{id}?mode={key}{}",p.trip.suffix)) aria-current=((key==title).to_string())>(label)</a>
-                }
-            </nav>
-            if mode!="activity"{travel_controls(site:site,trip:&p.trip,market:market)}
+            list_sections(site:site,trip:&p.trip,market:market,mode:title,targets:p.targets.len())
             if !notice.is_empty(){<p class="tc-note" role="status">(notice)</p>}
             if mode=="build" && editable && entry.permission==ListPermission::Owner{
                 <details class="tc-list-settings">
@@ -63,7 +53,7 @@ pub(super) async fn header(
                         <input type="hidden" name="mode" value="build">
                         <input type="hidden" name="action" value="settings">
                         <label>"List name"<input name="name" maxlength="100" required="required" value=(&entry.list.name)></label>
-                        <label>"Market"<select name="market">
+                        <label>"Market"<select name="market" data-place="true">
                             for region in &site.state.world_helper.world_data().regions{
                                 <optgroup label=(&region.name)>
                                     <option selected=(region.name==market) value=(&region.name)>(&region.name)" · Region"</option>
@@ -163,11 +153,10 @@ pub(super) async fn search(site: &Site<'_>, p: &Project, term: &str) -> Option<S
     Some(view! {
         <section class="tc-project" id="tc-find-recipe">
             <form class="tc-controls" method="get" action="#tc-find-recipe" role="search" aria-label="Add recipe target">
-                <input type="hidden" name="mode" value="build">
                 travel_fields(trip:&p.trip)
                 <label>"Add a recipe"<input name="q" type="search" value=(term) maxlength="160" placeholder="Item name or recipe #"></label>
-                <button type="submit">"Find recipes"</button>
-                <a href=(format!("/list/{}?mode=shop{}#tc-item-matches",p.id,p.trip.suffix))>"Add a shopping item"</a>
+                <button type="submit" name="mode" value="build">"Find recipes"</button>
+                <button type="submit" name="mode" value="shop" formaction="#tc-find-item" class="tc-cross-search">"Find items"</button>
                 if !term.is_empty(){<a href=(format!("?mode=build{}",p.trip.suffix))>"Clear search"</a>}
             </form>
             if !term.is_empty(){
@@ -324,16 +313,16 @@ async fn step(
             </div>
             <details class="tc-step-materials"><summary>"Ingredients and uses"</summary>
                 <div class="tc-scroll" tabindex="0" role="region" aria-label=(format!("Ingredients for {}",s.item_name))>
-                    <table><thead><tr><th>"Ingredient"</th><th>"Per craft"</th><th>"Required"</th><th>"Available"</th><th>"Short"</th></tr></thead>
+                    <table class="tc-compact"><thead><tr><th>"Ingredient"</th><th>"Per craft"</th><th>"Required"</th><th>"Available"</th><th>"Short"</th></tr></thead>
                         <tbody>
                             for ingredient in &s.ingredients{
                                 <tr><th scope="row">
                                     <a href=(format!("/item/{}",ingredient.item_id))>(&ingredient.name)</a>
                                     if ingredient.is_crafted_step{" · "<a href=(format!("#tc-step-{}",ingredient.item_id))>"Step"</a>}
                                 </th>
-                                <td>(gil(ingredient.per_craft))</td><td>(gil(ingredient.needed_total))</td>
-                                <td>(gil(ingredient.available))</td>
-                                <td class=(if ingredient.available<ingredient.needed_total{"tc-loss"}else{"tc-gain"})>(gil((ingredient.needed_total-ingredient.available).max(0)))</td></tr>
+                                <td data-column="Per craft">(gil(ingredient.per_craft))</td><td data-column="Required">(gil(ingredient.needed_total))</td>
+                                <td data-column="Available">(gil(ingredient.available))</td>
+                                <td data-column="Short" class=(if ingredient.available<ingredient.needed_total{"tc-loss"}else{"tc-gain"})>(gil((ingredient.needed_total-ingredient.available).max(0)))</td></tr>
                             }
                         </tbody>
                     </table>
@@ -367,14 +356,14 @@ async fn proposals(
             if let Some(choice)=recommendation{
                 <p class="tc-dim">"Based on available stacks, shops and your current materials. Unpriced units can make a partial total look cheaper."</p>
                 <div class="tc-scroll" tabindex="0" role="region" aria-label="Sourcing costs">
-                    <table><thead><tr><th>"Approach"</th><th>"Spend"</th><th>"Missing units"</th></tr></thead>
+                    <table class="tc-compact"><thead><tr><th>"Approach"</th><th>"Spend"</th><th>"Missing units"</th></tr></thead>
                         <tbody>
                             for (title,total,missing) in [
                                 ("Recommended",choice.plan.total_cost,choice.plan.total_missing),
                                 ("Craft intermediates",choice.plan.craft_all_cost,choice.plan.craft_all_missing),
                                 ("Buy intermediates",choice.plan.buy_all_cost,choice.plan.buy_all_missing)
                             ]{
-                                <tr><th>(title)</th><td class="tc-gil">(gil(total))</td><td>(gil(missing))</td></tr>
+                                <tr><th scope="row">(title)</th><td data-column="Spend" class="tc-gil">(gil(total))</td><td data-column="Missing units">(gil(missing))</td></tr>
                             }
                         </tbody>
                     </table>
@@ -427,7 +416,8 @@ pub(super) async fn body(
             if let Some(error)=&v.error{<p class="tc-note" role="alert">(error)" · "<a href=(format!("?full=1{}",p.trip.suffix))>"Review project in the full editor"</a></p>}
             if !v.has_targets{
                 <p class="tc-note">"No crafting targets yet. "
-                    if mode!="build" && editable{<a href=(format!("?mode=build{}",p.trip.suffix))>"Find recipes"</a>}
+                    if editable && mode!="build"{<a href=(format!("?mode=build{}#tc-find-recipe",p.trip.suffix))>"Find recipes"</a>}
+                    else if editable {"Add a recipe to put its ingredients in Shop and track your steps in Craft."}
                 </p>
             }else{
                 <dl class="tc-stats">

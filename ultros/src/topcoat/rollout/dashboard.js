@@ -80,7 +80,7 @@
     const stats = [
       ["Documents",number(complete),"Completed responses"],
       ["Topcoat served",number(topcoat),percent(topcoat,complete)+" of documents"],
-      ["Automatic fallbacks",number(count(rows,"fallback","locale")),number(count(rows,"full"))+" Full tools requests"],
+      ["Automatic fallbacks",number(count(rows,"fallback","locale")),number(count(rows,"full"))+" Classic view requests"],
       ["Errors",number(count(rows,"http_error","error")),number(count(rows,"dropped"))+" interrupted"],
       ["Labs changes",number(count(data.counts,"join"))+" / "+number(count(data.counts,"leave")),"Joins / exits · actions"]
     ];
@@ -135,7 +135,7 @@
     }
     table($("activity"),"Recent document delivery by source",
       ["Source","Completed","Mean delivery","Mean HTML","Fallbacks","Errors","Dropped"],output);
-    $("details").replaceChildren(...[["full","Full tools"],["locale","Language fallback"],["fallback","Other fallback"],["redirect","Redirects"]].map(([k,name])=>{
+    $("details").replaceChildren(...[["full","Classic view"],["locale","Language fallback"],["fallback","Other fallback"],["redirect","Redirects"]].map(([k,name])=>{
       const span=el("span",name);span.prepend(el("b",number(count(rows,k))));return span;
     }),el("p","Delivery and uncompressed HTML averages exclude fallbacks and interruptions. These per-document totals can span multiple releases.","hint"));
     const candidates=sum(rows.filter(r=>r.source==="candidate"));

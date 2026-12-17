@@ -149,12 +149,12 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
         onToggle?.(!paused);
         toggle.textContent = paused ? 'Resume' : 'Pause';
         resume();
-    });
-    document.addEventListener('visibilitychange',()=>{hidden = document.hidden; resume();});
-    window.addEventListener('pagehide',()=>{hidden = true; disconnect();});
-    window.addEventListener('pageshow',e=>{if(e.persisted) {hidden = document.hidden; resume();}});
-    window.addEventListener('online',resume);
-    window.addEventListener('offline',resume);
+    },{signal});
+    document.addEventListener('visibilitychange',()=>{hidden = document.hidden; resume();},{signal});
+    window.addEventListener('pagehide',()=>{hidden = true; disconnect();},{signal});
+    window.addEventListener('pageshow',e=>{if(e.persisted) {hidden = document.hidden; resume();}},{signal});
+    window.addEventListener('online',resume,{signal});
+    window.addEventListener('offline',resume,{signal});
     if (active()) connect();
     else resume();
     // An acknowledged local write can race the next socket subscription.
@@ -216,8 +216,12 @@ export function watchRetainers({one,enhanceCopy}) {
             const changed = replacement.dataset.subscription !== report.dataset.subscription;
             const scroller = one('.tc-scroll',report);
             const left = scroller?.scrollLeft || 0;
-            const details = one('details',replacement);
-            if (details) details.open = !!one('details[open]',report);
+            // The roster and pricing guide open independently. Market
+            // updates should preserve both, even while tabbing through shops.
+            for (const panel of report.querySelectorAll('details[open]')) {
+                const nextPanel = panel.id && replacement.querySelector('#'+CSS.escape(panel.id));
+                if (nextPanel) nextPanel.open = true;
+            }
             const focus = document.activeElement;
             const row = focus?.closest('#tc-retainer-report tr[data-item]');
             let nextFocus;
@@ -231,7 +235,10 @@ export function watchRetainers({one,enhanceCopy}) {
                 const control = [...row.querySelectorAll('a,button')].indexOf(focus);
                 nextFocus = ()=>nextRow?.querySelectorAll('a,button')[control];
             } else if (focus?.matches('summary')) {
-                nextFocus = ()=>one('summary',replacement);
+                const panel = focus.closest('details');
+                if (panel?.id) nextFocus = ()=>one('#'+CSS.escape(panel.id)+' summary',replacement);
+            } else if (focus?.matches('a')) {
+                nextFocus = ()=>[...replacement.querySelectorAll('a')].find(a=>a.href===focus.href);
             }
             const hadFocus = report.contains(focus);
             report.replaceWith(replacement);
@@ -251,7 +258,7 @@ export function watchRetainers({one,enhanceCopy}) {
 // Follow one item without rerunning the document shell, history queries,
 // third-party scripts or toolbar. Live mode is a local preference. A user
 // comparing prices can pause and keep their position in a stable book.
-export function watchItem({one,all,exploreChart,remember}) {
+export function watchItem({one,all,exploreChart,remember,signal}) {
     const controls = one('#tc-watch');
     const status = one('#tc-live-status');
     const toggle = one('#tc-live-toggle');
@@ -263,23 +270,25 @@ export function watchItem({one,all,exploreChart,remember}) {
     let sales = true, lastBook, lastChart;
     let pressing = false;
     const table = one('#listings');
-    const dynamic = node=>!node.matches('#history, .tc-stack-search, .tc-links');
+    const dynamic = node=>!node.matches('#history, .tc-book-heading, .tc-stack-search, .tc-links');
     const rows = node=>[...node.children].filter(dynamic);
     // An in-flight update must not move a retainer link under a pointer
     // or discard a text selection. A focused table catches up after blur.
-    table.addEventListener('pointerdown',()=>{pressing = true;});
+    table.addEventListener('pointerdown',()=>{pressing = true;},{signal});
     for (const event of ['pointerup','pointercancel','blur']) {
-        window.addEventListener(event,()=>{pressing = false;});
+        window.addEventListener(event,()=>{pressing = false;},{signal});
     }
     const inUse = ()=>{
         const selection = window.getSelection();
         const selected = selection && !selection.isCollapsed && table.contains(selection.anchorNode);
         return pressing || selected || rows(table).some(row=>row.contains(document.activeElement)) ||
+            !!one('#overview .tc-stats:focus-within') ||
+            (CSS.supports('selector(:popover-open)') && !!one('#tc-real-prices:popover-open')) ||
             !!one('#tc-market-series:focus-within');
     };
     toggle.textContent = 'Pause';
     remember(true);
-    watchMarkets({subscriptions,status,toggle,initial:true,
+    watchMarkets({subscriptions,status,toggle,signal,initial:true,
         resync(){ sales=true; },
         onToggle:remember,
         relevant(event) {
@@ -291,7 +300,8 @@ export function watchItem({one,all,exploreChart,remember}) {
             const full = sales && controls.dataset.recent==='true';
             sales = false;
             try {
-                const result=await fetch(location.href,{signal,cache:'no-store',redirect:'error',
+                const address = location.pathname + location.search;
+                const result=await fetch(address,{signal,cache:'no-store',redirect:'error',
                     headers:{'X-Ultros-Market':full?'recent':'book'}});
                 if (signal.aborted) return;
                 if (result.status===409) {
@@ -302,6 +312,9 @@ export function watchItem({one,all,exploreChart,remember}) {
                 if (!result.ok || !result.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
                 const html = await result.text();
                 if (signal.aborted) return;
+                // A tab, price sort or quality change can keep this socket.
+                // Discard any response for the previous filter set.
+                if (address !== location.pathname + location.search) { sales = true; return 'busy'; }
                 const template = document.createElement('template');
                 template.innerHTML = html;
                 const fragment = template.content;
@@ -319,10 +332,12 @@ export function watchItem({one,all,exploreChart,remember}) {
                 if (lastBook!==next.innerHTML) {
                     const scroller = one('.tc-scroll',table);
                     const left = scroller?.scrollLeft || 0;
-                    const tabs = all('#history a',table);
-                    all('#history a',next).forEach((tab,i)=>{
-                        if (tabs[i]) tabs[i].textContent = tab.textContent;
-                    });
+                    // Leave the section disclosure, link labels and keyboard focus
+                    // intact. Only the three book counts can change on a tick.
+                    for (const count of all('[data-market-count]',next)) {
+                        const current = one(`[data-market-count="${count.dataset.marketCount}"]`,table);
+                        if (current) current.textContent = count.textContent;
+                    }
                     lastBook=next.innerHTML;
                     rows(table).forEach(node=>node.remove());
                     const end = one('nav.tc-links',table);
@@ -330,7 +345,9 @@ export function watchItem({one,all,exploreChart,remember}) {
                     const moved = one('.tc-scroll',table);
                     if (moved) moved.scrollLeft=left;
                 }
-                one('#tc-updated').textContent=stamp.textContent;
+                const updated = one('#tc-updated');
+                updated.textContent=stamp.textContent;
+                updated.dataset.freshness=stamp.dataset.freshness;
                 if (one('.tc-stats',root).innerHTML!==stats.innerHTML) one('.tc-stats',root).replaceWith(stats);
                 const currentDepth = one('#tc-market-depth');
                 if (currentDepth && currentDepth.innerHTML!==depth.innerHTML) currentDepth.replaceWith(depth);

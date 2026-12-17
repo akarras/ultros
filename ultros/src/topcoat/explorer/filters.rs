@@ -2,6 +2,56 @@
 use super::super::fields::{Filters, Spec};
 use super::*;
 
+pub(super) const BOUNDS: &[(&str, &str, &str)] = &[
+    ("min-ilvl", "Min iLvl", "iLvl ≥"),
+    ("max-ilvl", "Max iLvl", "iLvl ≤"),
+    ("min-lv", "Min level", "Level ≥"),
+    ("max-price", "Max gil", "Gil ≤"),
+];
+
+/// Removing a criterion must keep the current market, columns, and ordering.
+/// Page 1 also prevents the user's saved default from restoring a cleared filter.
+pub(super) fn catalog_chips(query: &Query, market: &str) -> Vec<(String, String)> {
+    let mut chips = Vec::new();
+    let mut add = |key: &str, label: String| {
+        chips.push((
+            label,
+            query.url(&[(key, ""), ("world", market), ("page", "1")]),
+        ));
+    };
+    let name = query.get("q").trim();
+    if !name.is_empty() {
+        add("q", format!("“{name}”"));
+    }
+    let kind = query.get("category");
+    if !kind.is_empty() {
+        add("category", format!("Type · {kind}"));
+    }
+    for &(key, _, label) in BOUNDS {
+        if let Some(Some(value)) = number(query, key) {
+            add(key, format!("{label} {}", gil(value)));
+        }
+    }
+    for &(key, label) in FILTERS {
+        if query.get(key).trim() == "true" {
+            add(key, label.into());
+        }
+    }
+    chips
+}
+
+pub(super) fn clear(query: &Query, market: &str) -> String {
+    let mut clean = query.clone();
+    for key in ["q", "category", "gf"]
+        .into_iter()
+        .chain(BOUNDS.iter().map(|field| field.0))
+        .chain(FILTERS.iter().map(|field| field.0))
+    {
+        clean.0.remove(key);
+    }
+    clean.url(&[("world", market), ("page", "1")])
+}
+
 pub(super) fn schema() -> Vec<Spec> {
     std::iter::once(("item", "Item"))
         .chain(COLUMNS)
@@ -35,6 +85,30 @@ pub(super) fn read(q: &Query, specs: &[Spec]) -> Option<Filters> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_filters_preserves_display_settings_and_market() {
+        let q = Query::parse(
+            &"/items?q=iron%26gold&category=Metal&listed=true&max-price=50000&world=Aether&metrics=hq,price&col-widths=hq.145&sort=hq&dir=asc&lang=en&page=4"
+                .parse().unwrap(),
+        );
+        let chips = catalog_chips(&q, "Aether");
+        assert_eq!(chips.len(), 4);
+        assert_eq!(chips[0].0, "“iron&gold”");
+        assert_eq!(chips[2].0, "Gil ≤ 50,000");
+        let read = |query: &str| Query::parse(&format!("/items{query}").parse().unwrap());
+        let no_price = read(&chips[2].1);
+        assert_eq!(no_price.get("q"), "iron&gold");
+        assert_eq!(no_price.get("max-price"), "");
+        assert_eq!(no_price.get("listed"), "true");
+        assert_eq!(no_price.get("page"), "1");
+        let clear = read(&clear(&q, "Aether"));
+        assert!(catalog_chips(&clear, "Aether").is_empty());
+        assert_eq!(clear.get("page"), "1");
+        for key in ["metrics", "col-widths", "sort", "dir", "lang", "world"] {
+            assert_eq!(clear.get(key), q.get(key));
+        }
+    }
 
     #[test]
     fn typed_forms_round_trip_into_classic_grid_rules_and_remove_cleanly() {

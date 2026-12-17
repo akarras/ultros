@@ -58,6 +58,7 @@ mod client {
         list_doc_subscriptions: RefCell<HashSet<u64>>,
         pending_messages: RefCell<Vec<String>>,
         next_subscription_id: Cell<u64>,
+        suspended: Cell<bool>,
         reconnect_attempt: Cell<u32>,
         connection_generation: Cell<u64>,
         reconnect_timer: RefCell<Option<Timeout>>,
@@ -113,6 +114,7 @@ mod client {
                     list_doc_subscriptions: RefCell::new(HashSet::new()),
                     pending_messages: RefCell::new(Vec::new()),
                     next_subscription_id: Cell::new(1),
+                    suspended: Cell::new(false),
                     reconnect_attempt: Cell::new(0),
                     connection_generation: Cell::new(0),
                     reconnect_timer: RefCell::new(None),
@@ -126,8 +128,36 @@ mod client {
                     onerror: RefCell::new(None),
                 })),
             };
+            client.watch_page_lifecycle();
             client.connect();
             client
+        }
+
+        // A background tab can freeze without a navigation. A cached
+        // document can receive both pairs of events. Retire the connection
+        // once, preserving subscriptions for the normal onopen replay.
+        fn watch_page_lifecycle(&self) {
+            use leptos::ev::Custom;
+            use leptos_use::{use_document, use_event_listener, use_window};
+
+            let client = self.clone();
+            let suspend = move |_: Event| {
+                if !client.inner.suspended.replace(true) {
+                    client.inner.retire_socket();
+                }
+            };
+            let client = self.clone();
+            let resume = move |_: Event| {
+                if client.inner.suspended.replace(false) {
+                    client.inner.set_status.set("connecting".to_string());
+                    client.connect();
+                }
+            };
+
+            let _ = use_event_listener(use_window(), Custom::new("pagehide"), suspend.clone());
+            let _ = use_event_listener(use_window(), Custom::new("pageshow"), resume.clone());
+            let _ = use_event_listener(use_document(), Custom::new("freeze"), suspend);
+            let _ = use_event_listener(use_document(), Custom::new("resume"), resume);
         }
 
         pub fn subscribe_market(
@@ -323,6 +353,9 @@ mod client {
         }
 
         fn connect(&self) {
+            if self.inner.suspended.get() {
+                return;
+            }
             if let Some(socket) = self.inner.socket.borrow().as_ref() {
                 let ready_state = socket.ready_state();
                 if ready_state == WebSocket::OPEN || ready_state == WebSocket::CONNECTING {

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Keep your place while comparing prices",
+  "blurb": "Switch markets, change item quality or sort results without waiting for the whole page to reload. Item pages, analyzers, Items Explorer and Currency Exchange keep the previous results visible until the next set is ready.",
+  "link": "/item/5057",
+  "labs": true
+}

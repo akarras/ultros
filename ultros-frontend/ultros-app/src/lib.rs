@@ -512,7 +512,13 @@ pub fn shell_with_ads(
                     rel="stylesheet"
                     href="/static/classjob-icons/src/xivicon.css"
                 /> })}
-                <link id="leptos" rel="stylesheet" href=sheet_url />
+                // Classic and hydrated editors still use the full utility sheet.
+                // The server workspace shares its palettes, with a smaller shell.
+                {if hydrate {
+                    view! { <link id="leptos" rel="stylesheet" href=sheet_url /> }.into_any()
+                } else {
+                    view! { <link rel="stylesheet" href=format!("/static/workspace-foundation.css?v={}", env!("GIT_HASH")) /> }.into_any()
+                }}
                 {assets}
                 <meta name="twitter:card" content="summary_large_image" />
                 <meta name="twitter:site" content="@ultros_app" />

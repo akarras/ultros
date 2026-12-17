@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Spot unverified recipe prices",
+  "blurb": "The recipe analyzer now marks listings without a matching sales comparison. Check recent sales before counting on the projected profit.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

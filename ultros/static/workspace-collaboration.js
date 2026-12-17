@@ -56,8 +56,8 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     function busy(){
         const active=document.activeElement;
         return trip?.saving || edited.size>0 || !!one('#tc-shopping.tc-selecting') ||
-            (room.contains(active) && active.matches('input:not([readonly]),select,textarea') && !active.matches('form.tc-progress input:valid[data-confirmed]')) ||
-            !!one('#tc-adjust[open],#tc-add[open],#tc-import[open],#tc-copy[open],.tc-progress[data-sending]');
+            (room.contains(active) && active.matches('input:not([readonly]),select,textarea,.tc-place') && !active.matches('form.tc-progress input:valid[data-confirmed]')) ||
+            !!one('#tc-place-dialog[open],#tc-adjust[open],#tc-add[open],#tc-import[open],#tc-copy[open],.tc-progress[data-sending]');
     }
     function localWork(){
         const pending=!!meta() && pendingLocalEdits()(listId);
@@ -180,6 +180,7 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
             const hadFocus=room.contains(focus);
             const title=one('h1',header)?.textContent;
             room.replaceChildren(next);
+            room.dispatchEvent(new Event('ultros:content',{bubbles:true}));
             if(title && header.id==='tc-project') document.title=title+' · '+
                 (one('.tc-log',room)?'Activity':'Crafting project')+' • Ultros';
             last=html;
@@ -195,7 +196,10 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
                 // exact shopping row, including focus restored after review.
                 const line=focus.closest('tr[id^="tc-line-"]')?.id;
                 const scope=line ? document.getElementById(line) : room;
+                // The shortcut changes from Fill to Reset on completion.
+                // Restoring by tag alone would put the next Enter on Save.
                 const match=focus.id==='tc-shopping-rows' ? one('#tc-shopping-rows',room) :
+                    focus.matches('.tc-count-shortcut') ? scope && one('.tc-count-shortcut',scope) :
                     row ? one('form.tc-progress[data-row="'+row+'"] '+focus.tagName,room) :
                     scope && all('a,button,summary',scope).find(node=>
                     node.tagName===focus.tagName && node.textContent===focus.textContent &&

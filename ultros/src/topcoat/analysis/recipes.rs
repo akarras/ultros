@@ -89,6 +89,36 @@ fn comparison_cost(key: &str) -> Option<PriceSignal> {
     }
 }
 
+// Carry over only the planner's own inputs. A private quote may ask the
+// planner to use this browser's inventory, never include counts in the URL.
+pub(super) fn plan_options(q: &Query, world: &str, with_stock: bool) -> String {
+    let scope = match q.get("buy") {
+        "world" => "world",
+        // Scrips can use partner regions. The result summary explains the
+        // planner's narrower scope before the player follows a craft link.
+        "region" | "connected" => "region",
+        _ => "datacenter",
+    };
+    let flag = |enabled| if enabled { "true" } else { "false" };
+    Query::default().url(&[
+        ("world", world),
+        ("buy-scope", scope),
+        ("require-hq", flag(q.get("hq") == "1")),
+        ("shards-exclude", flag(q.get("crystals") != "1")),
+        ("subcrafts", flag(q.get("subcrafts") == "1")),
+        (
+            "include-vendors",
+            if q.get("prices") == "listings" {
+                "false"
+            } else {
+                ""
+            },
+        ),
+        ("stock", if with_stock { "1" } else { "" }),
+        ("lang", q.get("lang")),
+    ])
+}
+
 pub(super) async fn calculate(
     state: &WebState,
     world: &str,
@@ -185,6 +215,7 @@ pub(super) async fn calculate(
         } else {
             Default::default()
         };
+    let planner = plan_options(q, world, pricing.stock.is_some());
     let world_helper = state.world_helper.clone();
     let q = q.clone();
     let rank_recipes = move || {
@@ -307,6 +338,8 @@ pub(super) async fn calculate(
                 let mut warning = partial_warning(usize::from(r.missing));
                 if r.suspicious {
                     warning.push_str(" · Unusually high listing");
+                } else if r.unverified {
+                    warning.push_str(" · Unverified listing");
                 }
                 let trip = match &r.travel_worlds {
                     Some(worlds) if worlds.is_empty() => " · No travel needed".to_string(),
@@ -346,16 +379,27 @@ pub(super) async fn calculate(
                         gil(ultros_calc::analysis::ROI_DISPLAY_CEILING)
                     ));
                 }
+                detail.push_str(&source);
+                detail.push_str(&warning);
+                if r.unverified {
+                    detail.push_str(". No matching sales comparison for this listing and quality. Check recent sales before crafting.");
+                }
+                detail.push_str(&trip);
                 Row {
                     item: r.item_id,
                     hq: Some(r.hq),
                     meta: format!("{} {} · {}{source}", r.job, r.recipe_level, quality(r.hq)),
                     values,
-                    detail: format!("{detail}{source}{warning}{trip}"),
+                    detail,
                     warning,
                     trace: None,
                     listing_world: None,
-                    action: Some((format!("/recipe/{}", r.recipe_id), "Plan craft")),
+                    action: (!q.export).then(|| {
+                        (
+                            format!("/recipe/{}{planner}&output-hq={}", r.recipe_id, r.hq),
+                            "Plan craft",
+                        )
+                    }),
                 }
             },
         )?;
@@ -376,4 +420,37 @@ pub(super) async fn calculate(
         Some(table)
     };
     tokio::task::spawn_blocking(rank_recipes).await.ok()?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planner_carries_craft_options_and_only_requests_stock_after_a_private_quote() {
+        let q = Query::parse(
+            &"/?buy=region&hq=1&crystals=1&subcrafts=1&on-hand=1&q=keep-private"
+                .parse()
+                .unwrap(),
+        );
+        let options = plan_options(&q, "Gilgamesh", false);
+        assert_eq!(
+            options,
+            "?world=Gilgamesh&buy-scope=region&require-hq=true&shards-exclude=false&subcrafts=true"
+        );
+        assert_eq!(
+            plan_options(&q, "Gilgamesh", true),
+            format!("{options}&stock=1")
+        );
+        assert_eq!(
+            plan_options(&Query::default(), "Cactuar", false),
+            "?world=Cactuar&buy-scope=datacenter&require-hq=false&shards-exclude=true&subcrafts=false"
+        );
+        let q = Query::parse(&"/?buy=connected&prices=listings".parse().unwrap());
+        assert_eq!(
+            plan_options(&q, "Cactuar", false),
+            "?world=Cactuar&buy-scope=region&require-hq=false&shards-exclude=true&subcrafts=false&include-vendors=false"
+        );
+        assert!(results_note("scrip-sources", &q).contains("home region"));
+    }
 }

@@ -7,6 +7,18 @@ module.exports=async function checkHome(tab,visit,world){
     assert.equal(await tab.$eval(active,node=>node.textContent),'Movers');
     assert.equal(await tab.$eval('nav[aria-label="Rank movers"] [aria-current=true]',node=>node.textContent),'Gil');
     assert.equal(await tab.$('#tc-ticker, #tc-opportunities'),null);
+    const explorer='#tc-home .tc-shortcuts a[href^="/items"]';
+    const shortcutWorld=()=>tab.$eval(explorer,a=>new URL(a.href).searchParams.get('world'));
+    assert.equal(await shortcutWorld(),world);
+    assert.ok(await tab.$$eval('nav[aria-label="Rank movers"] a',links=>links.every(a=>a.hash==='#tc-activity-tabs')));
+    const trends=await tab.$$eval('#tc-movers tbody tr',rows=>rows.map(row=>{
+        const link=row.querySelector('a[href$="#market-history"]');
+        if(!link)return null;
+        return link.href===row.querySelector('th a').href+'#market-history' &&
+            !!link.getAttribute('aria-label') && !!link.querySelector('polyline')?.getAttribute('points');
+    }).filter(value=>value!==null));
+    assert.ok(trends.every(Boolean),'Movers must keep item, market and quality on chart links');
+    if(process.env.TEST_PRICING==='1')assert.ok(trends.length>0);
     if(await tab.$('#tc-heat')){
         await tab.click('#tc-heat summary');
         const meters=await tab.$$eval('#tc-heat meter',rows=>rows.map(m=>[m.getAttribute('aria-label').split(' ')[0],m.value]));
@@ -45,6 +57,19 @@ module.exports=async function checkHome(tab,visit,world){
         assert.ok(await tab.$('#tc-ticker'));
         assert.equal(await tab.$eval('#tc-live-toggle',n=>n.hidden),true);
         assert.ok(await tab.$('#tc-activity a[href*="panel=sales"]'));
+        // A home-world shortcut must respect this visit's market, even
+        // when that market is a data center and the home cookie differs.
+        await visit(home+'&panel=flips');
+        const picker='#tc-home-market [name=world]';
+        const dc=await tab.$eval(picker,node=>[...node.options].find(o=>o.textContent.endsWith(' · DC')).value);
+        await tab.select(picker,dc);
+        const follow=selector=>Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
+        await follow('#tc-home-market button');
+        assert.equal(await tab.$eval(active,node=>node.textContent),'Opportunities');
+        assert.ok(await tab.$('#tc-activity a[href="#tc-home-market"]'));
+        assert.equal(await shortcutWorld(),dc);
+        await follow(explorer);
+        assert.equal(await tab.$eval('#tc-explorer [name=world]:is(select)',select=>select.value),dc);
     } finally {
         await tab.setJavaScriptEnabled(true);
     }

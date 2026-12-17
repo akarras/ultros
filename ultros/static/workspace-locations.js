@@ -1,0 +1,125 @@
+// The existing select remains the successful form control. Making just
+// that visual label inert prevents the OS menu from opening on touch. The
+// same field still submits normally and works natively without this module.
+const rev = new URL(import.meta.url).search;
+let directory, sheet;
+export function regions() {
+    return directory ??= fetch('/api/v1/world_data',{redirect:'error'})
+        .then(async response=>{
+            if (!response.ok) throw new Error();
+            const data = await response.json();
+            if (!data.regions?.length) throw new Error();
+            return data.regions;
+        }).catch(error=>{ directory = null; throw error; });
+}
+
+function styles() {
+    return sheet ??= new Promise((resolve,reject)=>{
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = new URL('./workspace-worlds.css'+rev,import.meta.url);
+        link.onload = resolve;
+        link.onerror = ()=>{ sheet = null; link.remove(); reject(); };
+        document.head.append(link);
+    });
+}
+
+function prepare(select,load) {
+    if (select.closest('.tc-place') || select.multiple || select.disabled || select.inert) return;
+    const label = select.labels?.[0];
+    const title = select.getAttribute('aria-label') || label?.firstChild?.textContent?.trim() || 'Market';
+    const trigger = document.createElement('span');
+    trigger.className = 'tc-place';
+    trigger.tabIndex = 0;
+    trigger.setAttribute('role','button');
+    trigger.setAttribute('aria-haspopup','dialog');
+    trigger.setAttribute('aria-expanded','false');
+    select.inert = true;
+    select.replaceWith(trigger);
+    trigger.append(select);
+    const sync = ()=>{
+        const text = select.selectedOptions[0]?.textContent || 'Choose';
+        trigger.setAttribute('aria-label',title+', '+text);
+        trigger.title = title+' · '+text;
+        trigger.removeAttribute('aria-invalid');
+    };
+    sync();
+    select.addEventListener('change',sync);
+    const reset = ()=>queueMicrotask(sync);
+    const form = select.form;
+    // Avoid one listener per redraw on forms that stay mounted.
+    if (form && !form.dataset.places) {
+        form.dataset.places = 'true';
+        form.addEventListener('reset',()=>{
+            for (const field of form.querySelectorAll('.tc-place select')) field.dispatchEvent(new Event('ultros:place-reset'));
+        });
+    }
+    select.addEventListener('ultros:place-reset',reset);
+
+    const clickLabel = event=>{
+        if (trigger.contains(event.target) || event.target.closest('a,button')) return;
+        event.preventDefault();
+        open();
+    };
+    label?.addEventListener('click',clickLabel);
+    const useNative = ()=>{
+        label?.removeEventListener('click',clickLabel);
+        trigger.replaceWith(select);
+        select.inert = false;
+        if (document.activeElement===document.body) select.focus({preventScroll:true});
+    };
+    let pending;
+    const cancel = ()=>{
+        clearTimeout(pending?.timer);
+        pending = null;
+        trigger.removeAttribute('aria-busy');
+    };
+    const open = async (key='')=>{
+        if (select.disabled || !trigger.isConnected) return;
+        if (pending) { pending.search+=key; return; }
+        trigger.dispatchEvent(new Event('ultros:pick',{bubbles:true}));
+        trigger.focus({preventScroll:true});
+        trigger.setAttribute('aria-busy','true');
+        // Do not strand an otherwise usable form on a stalled connection.
+        const request = pending = {search:key, timer:setTimeout(()=>{
+            cancel();
+            if (trigger.isConnected) useNative();
+        },10000)};
+        try {
+            const [{choose},areas] = await Promise.all([import('./workspace-worlds.js'+rev),load(),styles()]);
+            if (pending!==request || !trigger.isConnected || document.activeElement!==trigger || select.disabled) return;
+            choose({select, trigger, title, areas, search:request.search});
+        } catch {
+            if (pending===request && trigger.isConnected) useNative();
+        } finally { if (pending===request) cancel(); }
+    };
+    trigger.addEventListener('blur',cancel);
+    trigger.addEventListener('click',event=>{ event.preventDefault(); open(); });
+    trigger.addEventListener('keydown',event=>{
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.isComposing) return;
+        if (event.key==='Escape' && pending) {
+            event.preventDefault();
+            cancel();
+        } else if (['Enter',' ','ArrowDown','ArrowUp'].includes(event.key)) {
+            event.preventDefault();
+            open();
+        } else if (!event.altKey && event.key.length===1 && event.key!=='/') {
+            event.preventDefault();
+            open(event.key);
+        }
+    });
+    select.addEventListener('invalid',event=>{
+        if (!select.inert) return;
+        event.preventDefault();
+        trigger.setAttribute('aria-invalid','true');
+        if (select === form?.querySelector('input:invalid, select:invalid, textarea:invalid')) {
+            trigger.scrollIntoView({block:'nearest'});
+            open();
+        }
+    });
+}
+
+export function locations(root,load=regions) {
+    if (!window.HTMLDialogElement?.prototype.showModal || !('inert' in HTMLElement.prototype)) return;
+    for (const field of root.querySelectorAll('select[data-place]')) prepare(field,load);
+}

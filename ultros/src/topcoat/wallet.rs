@@ -46,6 +46,24 @@ fn ledger_link(q: &Query, changes: &[(&str, &str)]) -> String {
     format!("{}#tc-ledger", q.url(changes))
 }
 
+async fn heading(title: &str, wallet: Option<&GilDashboardResponse>) -> Option<String> {
+    Some(markup! {
+        <header class="tc-title">
+            <div><span class="tc-dim">"Private · "<a href="/profile">"My profile"</a></span>
+                 <h1>(title)</h1></div>
+            if wallet.is_some_and(|data| !data.characters.is_empty()) {
+                <nav class="tc-tabs" aria-label="Gil history">
+                    <a href="#tc-balances">"Balances"</a>
+                    <a href="#tc-ledger">"Ledger"</a>
+                    <a href="#tc-characters">"Characters & uploads"</a>
+                </nav>
+            } else if wallet.is_none() {
+                <p class="tc-note"><a href="/login?next=/profile/gil">"Sign in with Discord"</a>" to see your balances and gil history."</p>
+            }
+        </header>
+    })
+}
+
 pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Option<Page> {
     let q = &site.query;
     if !q.supports(&[
@@ -63,23 +81,12 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
     }
     let title = "Gil history";
     let description = "Your private balances, income, spending and transaction history.";
-    let header = markup! {
-        <header class="tc-title">
-            <div><span class="tc-dim">"Private · "<a href="/profile">"My profile"</a></span>
-                 <h1>(title)</h1></div>
-            if user.is_some() {
-                <nav class="tc-tabs" aria-label="Gil history">
-                    <a href="#tc-balances">"Balances"</a>
-                    <a href="#tc-ledger">"Ledger"</a>
-                    <a href="#tc-characters">"Characters & uploads"</a>
-                </nav>
-            } else {
-                <p class="tc-note"><a href="/login?next=/profile/gil">"Sign in with Discord"</a>" to see your balances and gil history."</p>
-            }
-        </header>
-    };
     let Some(user) = user else {
-        return Some(site.page(title.into(), description.into(), header));
+        return Some(site.page(
+            title.into(),
+            description.into(),
+            heading(title, None).await?,
+        ));
     };
     let range = match q.get("range") {
         "" => GilTimeframe::Month,
@@ -123,13 +130,35 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
         .await
         .ok()?;
     let data = &data;
+    let mut content = heading(title, Some(data)).await?;
+    if data.characters.is_empty() {
+        content.push_str(&markup! {
+            <section class="tc-shop-start" id="tc-ledger">
+                <h2>"Start recording gil"</h2>
+                <p>"Connect the Ultros plug-in and enable gil uploads for a character. Your private ledger will show retainer sales, purchases and other activity as you play."</p>
+                <div class="tc-actions">
+                    <a class="tc-button" href="/plugin">"Connect the plug-in"</a>
+                    <a href="/retainers/listings">"See my listings"</a>
+                </div>
+            </section>
+        });
+        return Some(site.page(title.into(), description.into(), content));
+    }
     let char_id = selected.map(|id| id.to_string()).unwrap_or_default();
     let character = data.characters.iter().find(|c| c.id == char_id);
     let chosen = character
         .map(|c| format!("{} · {}", c.name, site.world(c.home_world)))
-        .unwrap_or_else(|| "All characters".into());
+        .unwrap_or_else(|| {
+            if selected.is_some() {
+                "Unavailable character"
+            } else {
+                "All characters"
+            }
+            .into()
+        });
+    let chosen = chosen.as_str();
     let amount_visible = character.map_or(data.has_data, |c| c.last_observed_at.is_some());
-    let mut content = header;
+    let transaction_net = data.period_earned.saturating_sub(data.period_spent);
     content.push_str(&markup!{
         <section id="tc-balances" aria-label="Gil summary">
             <div class="tc-title">
@@ -142,6 +171,9 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
                 </nav>
                 <form class="tc-controls" method="get">
                     <input type="hidden" name="range" value=(range.as_str())>
+                    for key in ["q", "category"] {
+                        if !q.get(key).is_empty() {<input type="hidden" name=(key) value=(q.get(key))>}
+                    }
                     <label>"Character"
                         <select name="character_id">
                             <option value="">"All characters"</option>
@@ -166,22 +198,25 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
                 </form>
             </div>
             if selected.is_some() && character.is_none() {
-                <p class="tc-note">"That character isn’t available. "<a href="/profile/gil">"Show my characters"</a></p>
+                <p class="tc-note">"That character isn’t available. "<a href=(q.url(&[("character_id",""),("page",""),("hide","")]))>"Show my characters"</a></p>
             } else if !amount_visible {
                 <p class="tc-note">"No balances recorded here yet. "<a href="/plugin">"Connect the Ultros plug-in"</a>" and enable gil uploads for a character to get started."</p>
             } else {
                 <dl class="tc-stats">
                     <div><dt>"Total balance"</dt><dd class="tc-gil">(gil(data.total_gil))</dd></div>
                     <div><dt>"Balance change"</dt><dd class=(money_style(data.period_net))>(signed(data.period_net))</dd></div>
+                    <div><dt>"Daily average"</dt><dd class=(money_style(data.daily_avg_net))>(signed(data.daily_avg_net))</dd></div>
                     <div><dt>"Earned"</dt><dd class="tc-gil">(gil(data.period_earned))</dd></div>
                     <div><dt>"Spent"</dt><dd class="tc-gil">(gil(data.period_spent))</dd></div>
-                    <div><dt>"Daily average"</dt><dd class=(money_style(data.daily_avg_net))>(signed(data.daily_avg_net))</dd></div>
                 </dl>
                 <div class="tc-axis tc-wallet-split">
-                    <span>(&chosen)</span>
+                    <span>(chosen)</span>
                     <span>"Pocket "<strong class="tc-gil">(gil(data.pocket_gil))</strong></span>
                     <span>"Retainers "<strong class="tc-gil">(gil(data.retainer_gil))</strong></span>
                 </div>
+                if transaction_net != data.period_net {
+                    <p class="tc-chart-hint">"Recorded income minus spending is "<span class=(money_style(transaction_net))>(signed(transaction_net))</span>". Balance changes can also include activity between uploads."</p>
+                }
             }
         </section>
     });
@@ -189,7 +224,7 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
         content.push_str(&plots::charts(q, data).await?);
         content.push_str(&categories(q, data).await?);
     }
-    content.push_str(&transactions(site, data, page, category).await?);
+    content.push_str(&transactions(site, data, page, category, chosen).await?);
     content.push_str(&characters(site, data).await?);
     Some(site.page(title.into(), description.into(), content))
 }
@@ -208,13 +243,12 @@ async fn categories(q: &Query, data: &GilDashboardResponse) -> Option<String> {
     Some(markup! {
         <section class="tc-wallet-block" id="tc-categories">
             <div class="tc-title"><h2>"Income & spending"</h2><span class="tc-dim">"Select a category to see its transactions."</span></div>
-            <p class="tc-chart-hint">"Income and spending use recorded transactions. Balance changes can include activity between uploads."</p>
             <div class="tc-scroll">
                 <table class="tc-compact" aria-label="Gil by category">
                     <thead><tr><th>"Category"</th><th>"Events"</th><th>"Earned"</th><th>"Spent"</th><th>"Net"</th></tr></thead>
                     <tbody>
                         for c in &data.categories {
-                            <tr>
+                            <tr class=(if q.get("category")==c.category.as_str() {"tc-selected"}else{""})>
                                 <th scope="row"><a href=(ledger_link(q,&[("category",c.category.as_str()),("q",""),("page","")]))>(category_name(c.category))</a></th>
                                 <td data-column="Events">(gil(c.count))</td>
                                 <td data-column="Earned">
@@ -240,13 +274,17 @@ async fn transactions(
     data: &GilDashboardResponse,
     page: u32,
     category: Option<GilCategory>,
+    chosen: &str,
 ) -> Option<String> {
     let q = &site.query;
     let filtered = category.is_some() || !q.get("q").trim().is_empty();
     Some(markup! {
         <section id="tc-ledger" class="tc-wallet-block">
             <div class="tc-title">
-                <h2>"Transaction ledger"</h2>
+                <div>
+                    <h2>"Transaction ledger"</h2>
+                    <a class="tc-ledger-scope" href="#tc-balances">(chosen)" · "(if data.range==GilTimeframe::All {"All time"}else{data.range.as_str()})</a>
+                </div>
                 <form class="tc-controls" method="get" action="#tc-ledger">
                     for k in ["range","character_id","include_transfers","hide"] {
                         if !q.get(k).is_empty() {<input type="hidden" name=(k) value=(q.get(k))>}
@@ -272,8 +310,16 @@ async fn transactions(
                     }
                 </form>
             </div>
-            if filtered { <p class="tc-dim">"These filters apply to transactions only. The charts show the full period."</p> }
-            if data.events.is_empty() {
+            if filtered {
+                <p class="tc-dim">"These filters apply to transactions only. The charts show the full period."
+                    if category==Some(GilCategory::RetainerSale) { " "<a href="/retainers/listings">"View active listings"</a> }
+                </p>
+            }
+            if category.is_some_and(|c|c.is_transfer()) && q.get("include_transfers")!="true" {
+                <p class="tc-note">"Transfers are hidden. "<a href=(ledger_link(q,&[("include_transfers","true"),("page","")]))>"Include transfers"</a>" to see this category."</p>
+            } else if data.events.is_empty() && page>1 {
+                <p class="tc-note">"No more transactions. "<a href=(ledger_link(q,&[("page","")]))>"Show newest"</a></p>
+            } else if data.events.is_empty() {
                 <p class="tc-note">"No transactions found. Try a longer period or include transfers."</p>
             } else {
                 <div class="tc-scroll">

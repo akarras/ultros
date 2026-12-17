@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Stay on the same market while browsing",
+  "blurb": "Item Explorer keeps the market you chose on the home page. Switch categories with your search and prices in place, or remove one filter at a time without losing your columns.",
+  "link": "/items",
+  "labs": true
+}

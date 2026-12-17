@@ -15,6 +15,12 @@ export async function enableLists(helpers) {
                 (!record.online.list_id || record.online.acknowledged < record.revision))));
     }
     if (devices) {
+        const active=read(key);
+        for(const entry of all('#tc-directory [data-account-list]')){
+            if(active==='/list/'+entry.dataset.accountList){
+                one('.tc-dim',entry).prepend(el('strong','Active','tc-active-list'));
+            }
+        }
         const jump=one('#tc-account-create');
         if(jump){
             jump.hidden=false;
@@ -53,8 +59,12 @@ export async function enableLists(helpers) {
         }
         deviceLists(true).then(records => {
             if (!records.length) devices.replaceChildren(el('p','No lists saved on this device yet.','tc-dim'));
-            else devices.replaceChildren(...records.map(record =>
-                link('/list/device/' + encodeURIComponent(record.id), record.name+(record.online?' · Finish sync':''))));
+            else devices.replaceChildren(...records.map(record =>{
+                const path='/list/device/'+encodeURIComponent(record.id);
+                const item=link(path,record.name+(record.online?' · Finish sync':''));
+                if(path===active)item.prepend(el('strong','Active','tc-active-list'));
+                return item;
+            }));
         }).catch(() => { /* Leave the recovery link available. */ });
     }
     const page = one('#tc-shopping, #tc-project')?.dataset;
@@ -87,6 +97,7 @@ export async function enableLists(helpers) {
     function attachEditors() {
         if (!viewer) return;
         queued?.attachCopy();
+        for(const form of all('form.tc-progress,form.tc-doc-progress')) enableCountShortcut(helpers,form);
         if (listId && one('#tc-adjust')) enableRowEditing(helpers,viewer,listId);
         const importer=one('#tc-import-start');
         if(importer && listId && window.HTMLDialogElement){
@@ -169,7 +180,11 @@ export async function enableLists(helpers) {
                         return;
                     }
                     if (!response.ok || response.redirected) throw new Error();
-                    if (progress && queued) {
+                    if (!progress) {
+                        // A name filter, later page or previous deletion
+                        // review can hide the newly created account list.
+                        location.assign('/list?status=created');
+                    } else if (queued) {
                         if(await response.json()!==null)throw new Error();
                         queued.confirm(form,body);
                     } else location.reload();
@@ -251,6 +266,34 @@ export async function enableLists(helpers) {
     };
     menu.addEventListener('toggle', update);
     if (menu.open) update();
+}
+
+// Only change the input. Keep the same explicit Save, validation, draft
+// protection and offline/conflict handling as a count typed by the shopper.
+function enableCountShortcut({one,el},form) {
+    const input=one('input[type=number]',form);
+    const item=one('th a',form.closest('tr')).textContent.trim();
+    const name=item+(form.dataset.quality?' '+form.dataset.quality:'');
+    const button=el('button','','tc-count-shortcut');
+    button.type='button';
+    const update=()=>{
+        const dirty=input.value!==input.defaultValue;
+        const done=input.defaultValue===input.max;
+        form.classList.toggle('tc-count-edited',dirty);
+        button.textContent=dirty?'Undo':done?'Reset':'Fill';
+        const action=dirty?'Undo count edit for '+name:
+            done?'Reset '+name+' to zero':'Fill '+name+' to '+input.max;
+        button.title=action+(dirty?'':'. Press Save to confirm.');
+        button.setAttribute('aria-label',button.title);
+    };
+    button.addEventListener('click',()=>{
+        if(input.readOnly || form.dataset.sending || form.dataset.queued)return;
+        input.value=input.value!==input.defaultValue ? input.defaultValue : input.defaultValue===input.max?'0':input.max;
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    input.addEventListener('input',update);
+    one('output',form).before(button);
+    update();
 }
 
 // The row and account rendered in this tab must still match on submit.

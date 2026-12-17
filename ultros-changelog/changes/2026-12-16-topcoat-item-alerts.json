@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Preview a price alert before you save it",
+  "blurb": "Open a Topcoat alert from an item and keep your market, quality and target through sign-in. For below-median alerts, see the current gil cutoff for each quality with enough sales.",
+  "link": "/alerts?tab=new",
+  "labs": true
+}

@@ -7,7 +7,8 @@ const puppeteer = require('puppeteer');
 
 const base = new URL(process.env.BASE_URL || 'http://127.0.0.1:8080');
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname), 'Local server required');
-const routes = ['/settings#labs', '/item/Gilgamesh/5057', '/scrip-sources/Gilgamesh', '/items', '/list'];
+const picker = '/item/Aether/5057#market-picker';
+const routes = ['/settings#labs', '/item/Gilgamesh/5057', picker, '/scrip-sources/Gilgamesh', '/items', '/list'];
 
 // Populated deployments can also exercise the chart's private controls,
 // a local stock count, date filters and column controls in each layout.
@@ -69,7 +70,11 @@ async function run() {
                 assert.equal(response.status(), 200, route);
                 assert.equal(response.headers()['x-ultros-renderer'], 'server', route);
                 await page.waitForSelector('#tc-appearance:not([hidden])');
-                if (route === study) {
+                if (route === picker) {
+                    await page.waitForSelector('.tc-market-bar .tc-place', {visible:true});
+                    await page.click('.tc-market-bar .tc-place');
+                    await page.waitForSelector('#tc-place-dialog[open] .wp-scope[aria-current]', {visible:true});
+                } else if (route === study) {
                     await page.waitForSelector('.tc-read-steps', {visible:true});
                     await page.$eval('.tc-study-plan', panel => { panel.open = true; });
                 } else if (route === basket) {
@@ -103,6 +108,9 @@ async function run() {
                     await page.select('#tc-theme-mode', mode);
                     for (const palette of palettes) {
                         const issues = await checkTheme(page, mode, palette);
+                        if (route === picker) {
+                            assert.ok(await page.$('#tc-place-dialog[open] .wp-scope[aria-current]'));
+                        }
                         if (route === editor) {
                             assert.ok(await page.$('#tc-columns:popover-open.tc-sizing'));
                         }

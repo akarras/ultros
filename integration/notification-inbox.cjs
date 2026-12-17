@@ -267,6 +267,45 @@ async function main() {
     }, itemId);
     console.log(`[ok] AddSubscribe observed for item ${itemId} (subscription ${marketSubId})`);
 
+    // Chromium can freeze a tab without navigating. Observe the socket at
+    // freeze time so a delayed onerror retry cannot pass for a clean pause.
+    const sentBeforeFreeze = await page.evaluate(() => {
+      const socket = window.__ultrosSockets.find(
+        (s) => s.url.endsWith("/api/v1/realtime/events") && s.readyState === WebSocket.OPEN,
+      );
+      if (!socket) throw new Error("Missing realtime connection");
+      document.addEventListener("freeze", () => {
+        window.__ultrosRetired = socket.readyState >= WebSocket.CLOSING;
+      }, { once: true });
+      return window.__ultrosSent.length;
+    });
+    // "active" unfreezes the renderer, but Chromium still considers it
+    // hidden until another tab actually yields the foreground.
+    const foreground = await browser.newPage();
+    const session = await page.createCDPSession();
+    try {
+      assert.ok(await page.evaluate(() => document.hidden && window.__ultrosSockets.some(
+        (s) => s.url.endsWith("/api/v1/realtime/events") && s.readyState === WebSocket.OPEN,
+      )), "Background tabs should still receive alerts until frozen");
+      await session.send("Page.setWebLifecycleState", { state: "frozen" });
+      await session.send("Page.setWebLifecycleState", { state: "active" });
+    } finally {
+      await session.detach();
+      await page.bringToFront();
+      await foreground.close();
+    }
+    assert.equal(await page.evaluate(() => document.hidden), false);
+    assert.equal(await page.evaluate(() => window.__ultrosRetired), true);
+    await page.waitForFunction(
+      (start, id) => window.__ultrosSent.slice(start).some(
+        (m) => m.AddSubscribe?.subscription_id === id,
+      ),
+      { timeout: 10000 },
+      sentBeforeFreeze,
+      marketSubId,
+    );
+    console.log("[ok] Browser freeze retires the socket and resume restores the alert subscription");
+
     const worldId = await resolveWorldId(page, guestRule.world_selector);
     await page.evaluate(
       (payload) => window.__ultrosInject(payload),

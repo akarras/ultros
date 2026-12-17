@@ -82,12 +82,169 @@ function closeExports(event) {
     if (!event.target.closest?.('.tc-csv')) document.querySelector('.tc-csv[open]')?.removeAttribute('open');
 }
 
-export function inspector({one, all, el, link}) {
+// Changing the form is local until Apply. A sort link, export or saved view
+// still describes the server snapshot, including after a stock refresh.
+function watchFilters({one, el}) {
+    const fold = one('#tc-filter-fold');
+    const form = fold?.querySelector('form');
+    if (!form || one('.tc-unapplied')) return;
+    const snapshot = () => new URLSearchParams(new FormData(form)).toString();
+    const applied = snapshot();
+    const note = el('div', '', 'tc-unapplied');
+    const message = el('span');
+    message.setAttribute('role', 'status');
+    const apply = el('button', 'Apply changes');
+    const undo = el('button', 'Undo edits');
+    apply.type = undo.type = 'button';
+    apply.addEventListener('click', () => form.requestSubmit());
+    undo.addEventListener('click', () => {
+        form.reset();
+        refresh();
+        const toggle = one('summary', fold);
+        (toggle.getClientRects().length ? toggle : one('button[type=submit]', form)).focus();
+    });
+    note.append(message, apply, undo);
+    note.hidden = true;
+    fold.after(note);
+    function refresh() {
+        const clean = snapshot() === applied;
+        if (note.hidden === clean) return;
+        note.hidden = clean;
+        message.textContent = clean ? '' : 'Results still use the previous filters.';
+    }
+    form.addEventListener('input', refresh);
+    form.addEventListener('change', refresh);
+}
+
+// A ranking and its filters form one snapshot. Keep the existing document,
+// list picker and stock editor alive, then install both server sections in
+// the same task. Private on-hand estimates use a separate opt-in POST flow.
+function navigation({one, enhanceRanking, revision, savedViews}) {
+    const root = one('#tc-analysis');
+    if (!root || one('#tc-page[data-navigate], #tc-stock-results')) return;
+    const tool = one('#tc-results')?.dataset.tool;
+    // Use the server-selected option even when the form has unapplied edits.
+    const market = 'select[name=world] option[selected]';
+    let world = one(market, root)?.value;
+    const worlds = new Set(Array.from(one('select[name=world]',root)?.options || [],o=>o.value));
+    const fold = one('#tc-filter-fold', root);
+    const tabs = one('.tc-section-tabs', root);
+    const active = tabs && one('a[aria-current=true]', tabs);
+    const modes = one('.tc-flip-modes .tc-tabs', root);
+    const stock = one('#tc-stock-scan', root);
+    const stockLink = stock && one('[data-stock-start]', stock);
+    if (!tool || !world || !fold || !active || (stock && !stockLink)) return;
+    const controls = [
+        '#tc-filter-fold > form', '#tc-filter-fold form > a', '#tc-add-rule',
+        '.tc-flip-modes a', '.tc-applied-limits a', '.tc-rule-chips a', '#tc-column-filters > a',
+        '#tc-trades thead a', '#tc-results .tc-pager :is(a,form)', '#tc-columns', '#tc-columns a',
+        '#tc-results .tc-market-fields', '#tc-results .tc-estimates a', '#tc-results .tc-note a',
+    ].join(',');
+    function accept(url, control) {
+        if (url.pathname !== '/' + tool && !url.pathname.startsWith('/' + tool + '/')) return false;
+        const query = url.searchParams;
+        if (query.has('full') || query.get('on-hand') === '1') return false;
+        return !control || control.matches(controls);
+    }
+    function apply(fragment, url, control) {
+        const next = one('#tc-analysis', fragment);
+        const results = one('#tc-results', fragment);
+        const previous = one('#tc-results');
+        const destination = next && one(market, next)?.value;
+        if (!next || !previous || results?.dataset.tool !== tool || !one('h2', results) ||
+            !destination || !worlds.has(destination) || one('#tc-stock-results', next)) return false;
+        const changed = world !== destination;
+        const title = one(':scope > .tc-title', next);
+        const fresh = one('#tc-filter-fold', next);
+        const selected = one('.tc-section-tabs a[aria-current=true][href]', next);
+        const scan = one('.tc-flip-modes .tc-tabs', next);
+        const start = one('#tc-stock-scan [data-stock-start][href]', next);
+        if (!title || !fresh || !selected || Boolean(start) !== Boolean(stock) ||
+            Boolean(scan) !== Boolean(modes)) return false;
+
+        const sort = control?.closest('#tc-trades thead');
+        const columns = control?.closest('#tc-columns');
+        const paging = control?.closest('.tc-pager');
+        const switchMode = control?.closest('.tc-flip-modes');
+        const filters = control?.matches('#tc-filter-fold > form');
+        const left = one('#tc-table-page', previous)?.scrollLeft || 0;
+        const details = filters && document.activeElement?.closest('#tc-limits, #tc-model');
+        const picker = one(':scope > .tc-title .tc-view-button', root);
+        // Changing the table should leave the controls above it in place.
+        if (sort || paging || columns) {
+            for (const selector of ['#tc-limits','#tc-model','#tc-column-filters','.tc-market-scope']) {
+                const after = one(selector, fragment);
+                if (after) after.open = !!one(selector)?.open;
+            }
+        }
+        const density = one('#tc-dense', results);
+        if (density && one('#tc-dense', previous)?.checked) density.checked = true;
+        // These elements own persistent listeners for saved views, tab
+        // alignment, mobile folding and browser stock changes.
+        one('#tc-views[open]', root)?.close();
+        // The active world also determines sibling tool links, the saved
+        // view's pinned market, and where on-hand pricing will be applied.
+        if (!changed && picker) title.append(picker);
+        const freshTabs = selected.closest('.tc-section-tabs');
+        tabs.replaceChildren(...freshTabs.childNodes);
+        freshTabs.replaceWith(tabs);
+        if (modes) {
+            modes.replaceChildren(...scan.childNodes);
+            scan.replaceWith(modes);
+        }
+        if (stock) {
+            const panel = start.closest('#tc-stock-scan');
+            stock.dataset.endpoint = panel.dataset.endpoint;
+            stockLink.setAttribute('href', start.getAttribute('href'));
+            panel.replaceWith(stock);
+        }
+        fold.replaceChildren(...fresh.childNodes);
+        if (filters) fold.open = false;
+        fresh.replaceWith(fold);
+        root.replaceChildren(...next.childNodes);
+        previous.replaceWith(results);
+        world = destination;
+
+        return () => {
+            if (changed) savedViews();
+            enhanceRanking();
+            results.dispatchEvent(new CustomEvent('ultros:offers', {bubbles:true}));
+            const table = one('#tc-table-page', results);
+            if (table) table.scrollLeft = left;
+            const error = one('#tc-column-filters [role=alert]', root);
+            if (error) return error;
+            if (sort && table) return one('th[aria-sort] a', table) || table;
+            if (paging && table) return table;
+            if (columns && table) return one('.tc-pick', results);
+            if (switchMode) return one('[aria-current=true]', modes);
+            if (control?.matches('#tc-add-rule, .tc-rule-chips a') || url.hash === '#tc-column-filters') {
+                return one('#tc-column-filters summary', root);
+            }
+            if (filters) {
+                const toggle = one('summary', fold);
+                if (toggle.getClientRects().length) return toggle;
+                const drawer = details && one('#' + details.id, fold);
+                if (drawer) drawer.open = true;
+                return one('button', drawer || fold);
+            }
+            return one('h2', results);
+        };
+    }
+    import('./workspace-navigate.js' + revision)
+        .then(({navigate}) => navigate({key:'analysis', accept, apply}))
+        .catch(() => { /* Native forms and links remain available. */ });
+}
+
+export function inspector(helpers) {
+    const {one, all, el, link} = helpers;
+    navigation(helpers);
+    watchFilters({one, el});
     const panel = one('#tc-inspect');
     if (!panel || panel.childElementCount) return;
     exportButton({one, el});
     const rows = all('#tc-trades tbody tr');
-    let current, pinned;
+    const triggers = new Map();
+    let current, pinned, opener;
     const name = row => one('th span', row).firstChild.textContent;
     const context = row => one('th small', row)?.textContent;
     const identity = row => [name(row), context(row)].filter(Boolean).join(' · ');
@@ -122,9 +279,10 @@ export function inspector({one, all, el, link}) {
         panel.hidden = true;
         current?.classList.remove('tc-selected');
         current?.removeAttribute('aria-current');
+        triggers.get(current)?.setAttribute('aria-expanded', 'false');
         pinned?.classList.remove('tc-pinned');
-        current?.focus({preventScroll:true});
-        current = pinned = null;
+        (opener || current)?.focus({preventScroll:true});
+        current = pinned = opener = null;
     }
     function togglePin() {
         pinned?.classList.remove('tc-pinned');
@@ -173,7 +331,10 @@ export function inspector({one, all, el, link}) {
     function inspect(row) {
         current?.classList.remove('tc-selected');
         current?.removeAttribute('aria-current');
+        triggers.get(current)?.setAttribute('aria-expanded', 'false');
         current = row;
+        triggers.get(row).setAttribute('aria-expanded', 'true');
+        opener = document.activeElement === triggers.get(row) ? triggers.get(row) : null;
         row.classList.add('tc-selected');
         row.setAttribute('aria-current','true');
         prev.setAttribute('aria-disabled', String(row === rows[0]));
@@ -204,6 +365,30 @@ export function inspector({one, all, el, link}) {
     }
     panel.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
     rows.forEach(row => {
+        // The row shortcut alone is undiscoverable, especially on a phone.
+        // Preserve the direct market / planner link and its script-free fallback.
+        const action = one('td:last-child a', row);
+        const actions = el('div', '', 'tc-result-actions');
+        // On a narrow card keep the action verb next to the inspector.
+        // The link's full name stays available to assistive technology.
+        const [verb, ...detail] = action.textContent.split(' ');
+        action.replaceChildren(verb, el('span', ' ' + detail.join(' ')));
+        const trigger = el('button', '', 'tc-inspect-open');
+        trigger.type = 'button';
+        trigger.append(el('span', 'Inspect'));
+        trigger.title = 'View calculation and compare results';
+        trigger.setAttribute('aria-label', 'Inspect ' + identity(row));
+        trigger.setAttribute('aria-controls', panel.id);
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.addEventListener('click', e => {
+            if (current === row) { clear(); return; }
+            inspect(row);
+            if (!e.detail) (pin.hidden ? body : pin).focus({preventScroll:true});
+        });
+        trigger.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
+        triggers.set(row,trigger);
+        action.replaceWith(actions);
+        actions.append(trigger,action);
         row.tabIndex = 0;
         row.setAttribute('aria-controls', panel.id);
         row.setAttribute('aria-keyshortcuts', 'Enter ArrowUp ArrowDown Escape P');

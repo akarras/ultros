@@ -4,6 +4,8 @@
 
 On a simulated 10 Mbps connection, a cold desktop Iron Ingot visit transferred **108.6 KB in Topcoat and 5.34 MB in classic**, a 98% reduction. The 866-gil NQ price appeared at **340 ms in Topcoat and 404 ms in classic**. A return through a blank page favored classic at 148 ms versus 208 ms. From a settled category search the two were within 4 ms of each other. The [current measurements](#current-release-measurements) separate these cases.
 
+The [market controls follow-up](../qa/topcoat-market-controls/README.md) covers the revised item page, hierarchical world picker, in-place updates and newer release measurements. Its local network timings use different conditions from the throttled measurements below.
+
 ## Where parity stands
 
 The [route inventory](topcoat-routes.md) covers all 56 patterns in the site router. Topcoat handles 49 English defaults, five informational pages use shared server markup without hydration and two older analyzer URLs redirect. This is route coverage. **Full feature parity remains open.** A route can contain multiple documents, saved layouts, market modes, permission levels and client-side states.

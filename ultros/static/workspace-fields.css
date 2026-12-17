@@ -95,8 +95,12 @@
 }
 @media (max-width: 720px) {
     #tc-page #tc-results .tc-title { margin-block: .45rem .2rem; gap: .25rem .55rem; }
-    #tc-results .tc-title > .tc-dim { font-size: var(--tc-caption); }
-    #tc-page #tc-results .tc-exports { align-items: center; }
+    #tc-results .tc-title > .tc-dim {
+        font-size: var(--tc-caption); flex: 1 1 10rem; order: 1;
+        text-align: end; line-height: 1.35; text-wrap: balance;
+    }
+    #tc-page #tc-results .tc-exports { align-items: center; flex: 1 0 100%; }
+    #tc-analysis #tc-filter-fold > summary { min-height: 44px; }
     #tc-page #tc-results .tc-exports > :is(a,button), #tc-page #tc-results .tc-csv summary {
         padding-inline: .45rem; font-size: var(--tc-label);
     }
@@ -108,6 +112,7 @@
     #tc-page #tc-trades tbody tr { grid-template-columns: repeat(6,minmax(0,1fr)); gap: .5rem .25rem; }
     #tc-page #tc-trades tbody tr > th { grid-area: 1 / 1 / 3 / 5; }
     #tc-page #tc-trades tbody tr > td { grid-column: span 3; }
+    #tc-page #tc-trades tbody tr:has(>td:nth-child(6):last-child) > td:nth-last-child(n+3) { grid-column: span 2; }
     #tc-page #tc-trades tbody tr > td:nth-last-child(2) { grid-area: 1 / 5 / 2 / 7; }
     #tc-page #tc-trades tbody tr > td:last-child { grid-area: 2 / 5 / 3 / 7; }
     #tc-page #tc-results .tc-exports > :is(a,button), #tc-page #tc-results .tc-csv summary { padding-inline: .35rem; }
@@ -115,6 +120,47 @@
 }
 
 /* The pin is a comparison against a row in this snapshot, local to this table. */
+.tc-result-actions {
+    /* Keep the visually hidden action labels inside the scrolling table. */
+    position: relative;
+    display: flex; align-items: center; justify-content: end; gap: .75rem;
+}
+#tc-trades .tc-inspect-open {
+    display: inline-flex; align-items: center; justify-content: center; gap: .3rem;
+    min-height: 1.75rem; padding: .18rem .4rem; border-radius: .38rem;
+    cursor: pointer; color: var(--tc-dim); background: transparent;
+    font-size: var(--tc-label); font-weight: 550;
+}
+#tc-trades .tc-inspect-open::before {
+    content: "i" / ""; width: 1rem; height: 1rem; border-radius: 50%;
+    font: 700 .72rem/.9rem system-ui, sans-serif; border: 1.5px solid currentColor;
+    text-align: center;
+}
+#tc-trades .tc-inspect-open:is(:hover,:focus-visible,[aria-expanded=true]) {
+    color: var(--tc-link); background: var(--tc-tint);
+}
+@media(max-width: 1040px), (pointer: coarse) {
+    #tc-trades .tc-inspect-open span {
+        position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
+    }
+    #tc-trades .tc-result-actions { gap: .28rem; }
+}
+@media(max-width: 720px), (pointer: coarse) {
+    #tc-trades .tc-inspect-open { width: 44px; height: 44px; padding: 0; flex: none; }
+    #tc-page #tc-trades .tc-result-actions a {
+        min-height: 44px; display: inline-block; line-height: 44px; padding: 0;
+    }
+    #tc-trades .tc-result-actions { gap: .12rem; }
+}
+@media(max-width:470px) {
+    #tc-page:not(:has(#tc-dense:checked)) #tc-trades .tc-result-actions { gap: 0; }
+    #tc-page:not(:has(#tc-dense:checked)) #tc-trades .tc-result-actions a {
+        min-width: 44px; white-space: nowrap;
+    }
+    #tc-page:not(:has(#tc-dense:checked)) #tc-trades .tc-result-actions a span {
+        position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
+    }
+}
 #tc-trades .tc-pinned > th {
     box-shadow: inset 3px 0 var(--tc-gold);
     background-image: linear-gradient(90deg, color-mix(in srgb,var(--tc-gold) 12%,transparent), transparent);
@@ -199,6 +245,27 @@
     display: flex; align-items: center; gap: .35rem 1rem; flex-wrap: wrap;
     padding-block: .2rem .55rem; border-bottom: 1px solid var(--tc-line);
     color: var(--tc-dim); font-size: var(--tc-label);
+}
+#tc-analysis .tc-section-tabs small { display: none; }
+@container tc-sections (width < 58rem) {
+    #tc-analysis .tc-section-tabs details > div {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+    }
+    #tc-analysis .tc-section-tabs details a {
+        display: grid;
+        align-content: center;
+        gap: .1rem;
+        background: var(--tc-panel);
+        color: var(--tc-link);
+        white-space: normal;
+    }
+    #tc-analysis .tc-section-tabs details a:is(:hover,[aria-current=true]) { background: var(--tc-tint); }
+    #tc-analysis .tc-section-tabs small { display: block; font-size: var(--tc-caption); color: var(--tc-dim); font-weight: 400; }
+}
+@media (max-width: 720px) {
+    #tc-analysis .tc-section-tabs { justify-content: space-between; }
+    #tc-analysis .tc-section-tabs summary { align-content: center; }
 }
 #tc-page .tc-flip-modes .tc-tabs {
     display: flex; gap: .15rem; border: 1px solid var(--tc-line);
@@ -327,7 +394,7 @@
 }
 #tc-presets small { color:var(--tc-dim); font-size:var(--tc-label); font-weight:400; }
 @media(max-width:720px) {
-    #tc-analysis .tc-starting-views { grid-column:1/-1; }
+    #tc-analysis .tc-controls > label:last-of-type:nth-of-type(even) ~ .tc-starting-views { grid-column:1/-1; }
 }
 .tc-default-view { border-top:1px solid var(--tc-line); margin-top:.8rem; padding-top:.75rem; }
 .tc-default-view p { margin:0 0 .5rem; }

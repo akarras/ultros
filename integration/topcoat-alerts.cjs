@@ -38,13 +38,17 @@ module.exports=async (browser,base,world,artifacts)=>{
         return body?JSON.parse(body):null;
     };
     try{
-        await tab.setViewport({width:390,height:860});
+        await tab.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
         await tab.setCookie(...Object.entries({TOPCOAT:'1',HOME_WORLD:world,HIDE_ADS:'true',
             theme_mode:'dark',theme_palette:'ishgard'}).map(([name,value])=>({url:base.href,name,value})));
         const script=await tab.evaluateOnNewDocument(()=>{
             const WS=WebSocket;
             window.WebSocket=class extends EventTarget{
-                constructor(url){super();this.url=url;this.readyState=WS.OPEN;setTimeout(()=>this.onopen?.());}
+                constructor(url){
+                    super();this.url=url;this.readyState=WS.OPEN;
+                    (window.alertSockets??=[]).push(this);
+                    setTimeout(()=>this.onopen?.());
+                }
                 send(data){
                     const msg=JSON.parse(data);
                     if(msg.AddSubscribe?.msg_type==='Listings' && msg.AddSubscribe.filter?.Items){
@@ -63,20 +67,55 @@ module.exports=async (browser,base,world,artifacts)=>{
         await nav('#overview a[href^="/alerts?"]');
         const rule='#tc-new-rule';
         await visible(rule+' button:enabled');
+        const href=selector=>tab.$eval(selector,a=>a.getAttribute('href'));
+        const loginDraft=async()=>new URL(new URL(await href('#tc-alert-login'),base).searchParams.get('next'),base);
+        const inView=selector=>tab.$eval(selector,n=>n.getBoundingClientRect().bottom<=innerHeight-58);
+        const hqPath='/item/'+world+'/5057?quality=hq';
+        assert.equal(await href('#tc-alert-item'),hqPath);
+        assert.equal(await tab.$('#tc-alert-search'),null);
+        assert.ok(await inView(rule+' button'),'The save action fits above phone navigation');
         assert.equal(await tab.$eval(rule+' [name=market]',el=>el.value),world);
         assert.equal(await tab.$eval(rule+' [name=hq]',el=>el.checked),true);
         const scope=await tab.$eval(rule+' [name=market]',el=>Number(el.selectedOptions[0].dataset.scope.split(':')[1]));
         await tab.type(rule+' [name=price]','1250');
+        await tab.select(rule+' [name=cooldown]','900');
+        const next=await loginDraft();
+        assert.equal(next.pathname,'/alerts');
+        for(const [k,v] of Object.entries({tab:'new',item:'5057',market:world,price:'1250',hq:'1',cooldown:'900'})){
+            assert.equal(next.searchParams.get(k),v,'Guest sign-in keeps '+k);
+        }
+        const change=new URL(await href('#tc-alert-change'),base);
+        assert.equal(change.searchParams.has('price'),false,'Do not apply one item’s target to another');
+        assert.equal(change.searchParams.get('hq'),'1');
+        assert.equal(change.searchParams.get('market'),world);
         await snap('guest-new');
         await nav(rule+' button');
         await tab.waitForFunction(()=>window.sendOffer&&document.querySelector('#tc-local-rules')?.innerText.includes('Iron Ingot'));
         const guest=await tab.evaluate(()=>JSON.parse(localStorage.getItem('ultros.guest_alerts.v1'))[0]);
         assert.equal(guest.price_threshold,1250);
+        assert.equal(guest.cooldown_seconds,900);
         assert.equal(guest.world_selector.World,scope);
+        assert.equal(await href('#tc-local-rules li a'),hqPath);
         await snap('guest-rules');
         await visit('/items');
         await tab.waitForFunction(()=>!!window.sendOffer);
         assert.deepEqual(await tab.evaluate(()=>window.guestSubscription.filter),{Items:[5057]});
+        // A freeze alone and a cached navigation can deliver different
+        // combinations of events. Each round trip must restore one listener.
+        for (const navigation of [false,true]) {
+            const count=await tab.evaluate(navigation=>{
+                const n=window.alertSockets.length;
+                window.sendOffer=null;
+                if(navigation)window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+                document.dispatchEvent(new Event('freeze'));
+                if(window.alertSockets.at(-1).readyState!==3)throw Error('Guest socket not retired');
+                document.dispatchEvent(new Event('resume'));
+                if(navigation)window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+                return n;
+            },navigation);
+            await tab.waitForFunction(()=>!!window.sendOffer);
+            assert.equal(await tab.evaluate(()=>window.alertSockets.length),count+1);
+        }
         await tab.evaluate(id=>{
             const base={id:720,item_id:5057,price_per_unit:1200,world_id:id,hq:true};
             window.sendOffer({...base,hq:false});
@@ -92,20 +131,68 @@ module.exports=async (browser,base,world,artifacts)=>{
         const hits=await history();
         assert.equal(hits.length,1);
         assert.equal(hits[0].source_key,guest.id+':720');
+        assert.equal(await href('#tc-local-history li a'),hqPath);
         await tab.click('#tc-local-history li button');
         await tab.waitForFunction(()=>JSON.parse(localStorage.getItem('ultros.inbox.local.v1'))[0].read);
         assert.ok(!tab.url().includes('full=1'));
         await tab.removeScriptToEvaluateOnNewDocument(script.identifier);
+        await visit('/alerts?tab=new&kind=stock&item=5057&market='+world);
+        assert.equal(await tab.$(rule),null,'Account-only rules must not become browser price alerts');
+        assert.equal((await loginDraft()).searchParams.get('kind'),'stock');
+        await tab.setJavaScriptEnabled(false);
+        await visit(next.pathname+next.search);
+        assert.equal((await loginDraft()).searchParams.get('price'),'1250');
+        assert.equal(await href('#tc-alert-item'),hqPath);
+        await nav('#tc-alert-change');
+        await tab.type('#tc-alert-search [name=find]','Iron Ingot');
+        await nav('#tc-alert-search button');
+        await nav('#tc-create-alert .tc-access-tags a[href*="item=5057"]');
+        assert.equal(await tab.$eval(rule+' [name=price]',el=>el.value),'');
+        assert.equal(await tab.$eval(rule+' [name=hq]',el=>el.checked),true);
+        assert.equal(await tab.$eval(rule+' [name=market]',el=>el.value),world);
+        await tab.setJavaScriptEnabled(true);
         if(process.env.TEST_AUTH!=='1')return;
-        await tab.setViewport({width:1440,height:900});
-        await visit('/test/login?'+new URLSearchParams({user_id:user,username:'Alert'+seed,redirect:'/alerts?tab=rules'}));
+        await tab.evaluate(guest=>localStorage.setItem('ultros.guest_alerts.v1',JSON.stringify([
+            guest,{...guest,id:crypto.randomUUID(),price_threshold:1300,enabled:false}
+        ])),guest);
+        await visit('/test/login?'+new URLSearchParams({user_id:user,username:'Alert'+seed,redirect:next.pathname+next.search}));
         await visible('#tc-adopt button');
+        assert.equal(await tab.$eval(rule+' [name=price]',el=>el.value),'1250');
+        assert.equal(await tab.$eval(rule+' [name=cooldown]',el=>el.value),'900');
+        assert.equal(await tab.$eval(rule+' [name=hq]',el=>el.checked),true);
+        assert.equal(await tab.$$eval('.tc-alert-kinds a',nodes=>nodes.length),3);
+        assert.ok(await inView(rule+' button'),'The account action fits above phone navigation');
+        await snap('account-new');
+        await tab.click(rule+' [name=hq]');
+        await tab.select(rule+' [name=market]','Aether');
+        await nav('.tc-alert-kinds a[href*="kind=stock"]');
+        assert.equal(await tab.$eval(rule+' [name=hq]',el=>el.checked),false);
+        assert.equal(await tab.$eval(rule+' [name=market]',el=>el.value),'Aether');
+        await nav('.tc-alert-kinds a[href*="kind=price"]');
+        assert.equal(await tab.$eval(rule+' [name=price]',el=>el.value),'1250');
+        await nav('.tc-alert-all');
+        assert.equal(await tab.$$eval('.tc-alert-kinds a',nodes=>nodes.length),7);
+        await tab.setViewport({width:1440,height:900});
+        await visit('/alerts?tab=rules');
+        await visible('#tc-adopt button');
+        assert.ok(await tab.$('#tc-adopt input:not(:checked)'));
         await nav('#tc-adopt button');
         const saved=await api('alerts');
         assert.equal(saved.length,1);
+        assert.equal(await href('#tc-rules [data-rule] a'),hqPath);
+        assert.deepEqual(await tab.evaluate(()=>JSON.parse(localStorage.getItem('ultros.guest_alerts.v1')).map(r=>r.enabled)),[false],
+            'Paused rules stay local until explicitly enabled');
         assert.equal(saved[0].trigger.hq_only,true);
         assert.equal(saved[0].trigger.price_threshold,1250);
         assert.ok(await tab.evaluate(([owner,id])=>JSON.parse(localStorage.getItem('ultros:guest-alert-adoption:v1:'+owner+':'+id)).alert_id,[user,guest.id]));
+        await visible('#tc-adopt input');
+        assert.ok(await tab.$('#tc-adopt button:disabled'));
+        await tab.click('#tc-adopt input');
+        await nav('#tc-adopt button');
+        const resumed=(await api('alerts')).find(r=>r.trigger.price_threshold===1300);
+        assert.ok(resumed?.enabled,'Only an explicit choice activates a previously paused rule');
+        assert.equal(await tab.evaluate(()=>JSON.parse(localStorage.getItem('ultros.guest_alerts.v1')).length),0);
+        await api('alerts/'+resumed.id,'DELETE');
         await tab.evaluate(guest=>localStorage.setItem('ultros.guest_alerts.v1',JSON.stringify([guest])),guest);
         await visit('/alerts?tab=rules');
         await nav('#tc-adopt button');
@@ -124,7 +211,29 @@ module.exports=async (browser,base,world,artifacts)=>{
         const kinds=['stock','median','list','update','undercut','sale'];
         for(const kind of kinds){
             await visit('/alerts?tab=new&kind='+kind+'&item=5057&market='+world+'&list='+listId);
-            if(kind==='median')await snap('median');
+            if(kind==='median'){
+                await tab.waitForFunction(()=>/NQ|unavailable/.test(document.querySelector('#tc-alert-median')?.textContent));
+                if(await tab.$('#tc-alert-median span')){
+                    const requests=()=>resources.filter(path=>path.startsWith('/api/v1/item_stats/')).length;
+                    const initial=requests();
+                    await tab.click(rule+' [name=hq]');
+                    assert.doesNotMatch(await tab.$eval('#tc-alert-median',el=>el.textContent),/NQ/);
+                    await tab.click(rule+' [name=hq]');
+                    assert.match(await tab.$eval('#tc-alert-median',el=>el.textContent),/NQ/);
+                    const percent=async value=>{
+                        await tab.$eval(rule+' [name=percent]',el=>el.select());
+                        await tab.type(rule+' [name=percent]',value);
+                    };
+                    await percent('50');
+                    for(const values of await tab.$$eval('#tc-alert-median > span',rows=>rows.map(row=>
+                        [...row.querySelectorAll('.tc-gil')].map(n=>Number(n.textContent.replaceAll(',','')))))){
+                        if(values.length===2)assert.equal(values[1],Math.floor(values[0]/2));
+                    }
+                    await percent('20');
+                    assert.equal(requests(),initial,'One request provides all percentages and both qualities');
+                }
+                await snap('median');
+            }
             assert.equal(await tab.$eval(rule+' [name=kind]',el=>el.value),kind);
             await nav(rule+' button[value=create]');
         }
@@ -132,7 +241,7 @@ module.exports=async (browser,base,world,artifacts)=>{
         assert.deepEqual((await api('alerts')).map(row=>row.trigger.type).sort(),[
             'back_in_stock','below_median','below_threshold','list_item_threshold','list_update','retainer_sold','retainer_undercut'
         ]);
-        await tab.setViewport({width:320,height:820});
+        await tab.setViewport({width:320,height:820,isMobile:true,hasTouch:true});
         await visit('/alerts?tab=rules');
         await snap('account-mobile');
         await visit('/alerts?tab=destinations');

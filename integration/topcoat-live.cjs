@@ -76,6 +76,21 @@ module.exports = async function liveItem(tab,visit,world) {
         assert.deepEqual(updates,['recent','book']);
         assert.ok(await tab.evaluate(()=>originalChart.isConnected && originalHeading.isConnected &&
                 originalForm.isConnected && originalShell.isConnected));
+        await tab.waitForSelector('#tc-page[data-navigate=item]');
+        const switchView = async selector => {
+            const [response] = await Promise.all([
+                tab.waitForNavigation({waitUntil:'domcontentloaded'}), tab.click(selector)
+            ]);
+            assert.equal(response,null,selector);
+            await tab.waitForSelector('#tc-live-status.tc-online');
+        };
+        await switchView('.tc-quality [data-filter-quality=hq]');
+        assert.equal(await tab.evaluate(()=>marketSockets.length),1,'Same market keeps its subscription');
+        await switchView('#history .tc-compare-worlds');
+        await tab.waitForFunction(()=>marketSockets[0].readyState===WebSocket.CLOSED);
+        assert.ok(await tab.evaluate(()=>marketSockets.length===2 &&
+            JSON.stringify(marketSockets[1].sent[0])!==JSON.stringify(marketSockets[0].sent[0])));
+        assert.equal(await tab.evaluate(()=>marketSockets.filter(s=>s.readyState===WebSocket.OPEN).length),1);
         await visit(path+'?period=30&view=worlds&need=2');
         await tab.waitForSelector('#tc-live-status.tc-online');
         await tab.focus('input[name=need][type=number]');

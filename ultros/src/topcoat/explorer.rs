@@ -1,6 +1,7 @@
 //! URL-compatible, paged item explorer. The catalog is static for the life
 //! of one server process. Price maps, account data and queries are never put
 //! in that index.
+use super::discovery::market_select;
 use super::*;
 use crate::web::agent::{prices_for_items, vendor_price_map};
 use std::sync::LazyLock;
@@ -282,13 +283,9 @@ pub(super) async fn browse(
         .get(&category.map(|c| c.key_id.0))
         .unwrap_or(&EMPTY);
     let kind = q.get("category");
-    let heading = if !kind.is_empty() {
-        kind
-    } else {
-        category
-            .map(|c| c.name.as_str())
-            .unwrap_or("Marketable items")
-    };
+    let heading = category
+        .map(|c| c.name.as_str())
+        .unwrap_or("Marketable items");
     let term = q.get("q").trim().to_lowercase();
     let min_ilvl = number(q, "min-ilvl")?.unwrap_or(0);
     let max_ilvl = number(q, "max-ilvl")?.unwrap_or(i32::MAX);
@@ -360,31 +357,14 @@ pub(super) async fn browse(
     let count_known = !listed && rules.is_empty();
     let sort_options = sort_choices(&columns, sort);
     let &(sort, sort_label) = sort_options.iter().find(|(key, _)| *key == sort)?;
-    let mut summary = vec![format!(
-        "{sort_label} {}",
-        if dir == "asc" { "↑" } else { "↓" }
-    )];
-    if !term.is_empty() {
-        summary.push(format!("“{}”", q.get("q").trim()));
-    }
-    for (key, label) in [
-        ("min-ilvl", "iLvl ≥"),
-        ("max-ilvl", "iLvl ≤"),
-        ("min-lv", "Level ≥"),
-        ("max-price", "Gil ≤"),
-    ] {
-        if !q.get(key).is_empty() {
-            summary.push(format!("{label} {}", q.get(key)));
-        }
-    }
-    for (key, label) in FILTERS {
-        if q.get(key).trim() == "true" {
-            summary.push((*label).into());
-        }
-    }
-    if !chips.is_empty() {
-        summary.push(format!("{} advanced", chips.len()));
-    }
+    let catalog_chips = filters::catalog_chips(q, market);
+    let filter_count = catalog_chips.len() + chips.len();
+    let clear = filters::clear(q, market);
+    let reset = Query::default().url(&[("world", market), ("lang", q.get("lang")), ("page", "1")]);
+    let all_items = format!(
+        "/items{}",
+        q.url(&[("page", "1"), ("world", market), ("category", "")])
+    );
     let market_fields = research
         || !chips.is_empty()
         || market_sort
@@ -407,7 +387,11 @@ pub(super) async fn browse(
     let cx = &Cx::new();
     let content = view! {
             <div class="tc-title">
-                <div><small>"Item explorer · "(market)</small><h1>(heading)</h1></div>
+                <div><small>
+                    if category.is_some() {<a href=(&all_items)>"← All categories"</a>}
+                    else {"Item explorer"}
+                    " · "(market)
+                </small><h1>(heading)</h1></div>
                 <div class="tc-links">if count_known {<strong>(gil(count as u64))(if count==1{" result"}else{" results"})</strong>}
                     <a class="tc-view-button" href=(research_link) aria-label=(if research{"Hide market tools"}else{"Show market data tools"})>(if research{"Data tools ×"}else{"Market data"})</a>
                     table_tools()
@@ -415,7 +399,7 @@ pub(super) async fn browse(
             </div>
             column_picker(query: q, world: market, options: options, widths: &form_widths)
             <details id="tc-filter-fold">
-                <summary>"Filters & sort"<span class="tc-dim">(summary.join(" · "))</span></summary>
+                <summary>"Filters & sort"<span class="tc-dim">(sort_label)(if dir=="asc"{" ↑"}else{" ↓"})</span></summary>
             <form method="get" class="tc-controls tc-filters">
                 if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                 if customized { <input type="hidden" name="metrics" value=(&metrics)> }
@@ -423,30 +407,17 @@ pub(super) async fn browse(
                 for key in ["window","research","gf","v"]{
                     if !q.get(key).is_empty(){<input type="hidden" name=(key) value=(q.get(key))>}
                 }
-                <label class="tc-filter-text">"Name"
-                    <input name="q" type="search" placeholder="Contains…" maxlength="160" value=(q.get("q"))>
+                <label class="tc-filter-text">"Item name"
+                    <input name="q" type="search" placeholder="Filter by name…" maxlength="160" value=(q.get("q"))>
                 </label>
                 <label>"Item type"<select name="category">
                     if !kind.is_empty(){<option value=(kind)>(kind)</option>}
-                    <option value="">"All categories"</option>
+                    <option value="">"All types"</option>
                     for (name,n) in &group.categories {
                         if *name!=kind {<option value=(*name)>(*name)" · "(n)</option>}
                     }
                 </select></label>
-                <label>"Market"<select name="world">
-                    <option value=(market)>(market)</option>
-                    for region in &site.state.world_helper.world_data().regions {
-                        <optgroup label=(&region.name)>
-                            if region.name != market { <option value=(&region.name)>(&region.name)" · Region"</option> }
-                            for dc in &region.datacenters {
-                                if dc.name != market { <option value=(&dc.name)>(&dc.name)" · DC"</option> }
-                                for w in &dc.worlds {
-                                    if w.name != market { <option value=(&w.name)>(&w.name)</option> }
-                                }
-                            }
-                        </optgroup>
-                    }
-                </select></label>
+                market_select(site:site,market:market)
                 <label>"Sort by"<select name="sort">
                     <option value=(sort)>(sort_label)</option>
                     for (id,label) in sort_options {
@@ -461,7 +432,7 @@ pub(super) async fn browse(
                     }
                 </select></label>
                 <div class="tc-controls tc-filter-range">
-                    for (key,label) in [("min-ilvl","Min iLvl"),("max-ilvl","Max iLvl"),("min-lv","Min level"),("max-price","Max gil")] {
+                    for &(key,label,_) in filters::BOUNDS {
                         <label>(label)<input type="number" min="0" max="2147483647" name=(key) value=(q.get(key)) placeholder="Any"></label>
                     }
                     for (key,label) in FILTERS {
@@ -475,17 +446,23 @@ pub(super) async fn browse(
                         </label>
                     }
                     <button type="submit">"Apply"</button>
-                    <a href="?page=1">"Reset"</a>
-                    <a href=(q.url(&[("full","1"),("metrics","")]))>"Advanced grid →"</a>
+                    <a href=(reset)>"Reset"</a>
+                    <a href=(q.url(&[("full","1"),("metrics","")]))>"Classic grid →"</a>
                 </div>
             </form>
             </details>
-            if !chips.is_empty(){
-                <nav class="tc-links tc-rule-chips" aria-label="Market filters">
-                    for (caption,target) in &chips{
-                        <a href=(target) class="tc-view-button" aria-label=(format!("Remove {caption}"))>(caption)" ×"</a>
+            if filter_count>0 {
+                <nav class="tc-links tc-rule-chips" aria-label="Applied filters">
+                    for (caption,target) in chips.iter().chain(&catalog_chips) {
+                        <a href=(if filter_count==1{&clear}else{target}) class="tc-view-button" aria-label=(format!("Remove {caption}"))>(caption)" ×"</a>
                     }
+                    if filter_count>1 {<a href=(&clear)>"Clear filters"</a>}
                 </nav>
+            }
+            if min_ilvl>max_ilvl {
+                <p class="tc-note" role="alert">"Minimum item level is higher than maximum. "
+                    <a href=(q.url(&[("min-ilvl",q.get("max-ilvl")),("max-ilvl",q.get("min-ilvl")),("page","1")]))>"Swap levels"</a>
+                </p>
             }
             if research {
                 <details id="tc-research" open=(filters.problem.is_some() || !customized && chips.is_empty())>
@@ -508,29 +485,36 @@ pub(super) async fn browse(
             if market_fields && !research {
                 <p class="tc-dim tc-market-scope">"History · "(days)(if days==1{" day"}else{" days"})" on "(market)" · Cheapest quality, NQ on ties or without a listing. Columns with a period keep their own window."</p>
             }
-            <div class="tc-catalog-links">
-            <details class="tc-jobs"><summary>"Market categories"</summary>
-                <div class="tc-category-index">
-                    for (id, label) in [(1,"Weapons"),(2,"Tools"),(3,"Armor"),(4,"Items"),(5,"Housing")] {
-                        <div>
-                            <h2>(label)</h2>
+            <form id="tc-category-form" method="get" action="/items">
+                <input type="hidden" name="world" value=(market)>
+                <input type="hidden" name="page" value="1">
+                for (key,value) in &q.0 {
+                    if !matches!(key.as_str(),"category"|"world"|"page"|"full") {
+                        <input type="hidden" name=(key) value=(value)>
+                    }
+                }
+            </form>
+            <nav class="tc-catalog-links" aria-label="Market categories">
+                for (id, label) in [(1,"Weapons"),(2,"Tools"),(3,"Armor"),(4,"Items"),(5,"Housing")] {
+                    <details class="tc-jobs" name="tc-catalog"><summary>(label)</summary>
+                        <div class="tc-links">
                             for ((group,_,key),title) in &links {
                                 if id==*group {
-                                    <a href=(if customized {format!("/items/category/{key}?world={market}&metrics={metrics}")}else{format!("/items/category/{key}?world={market}")})>(*title)</a>
+                                    <button type="submit" form="tc-category-form" formaction=(format!("/items/category/{key}"))
+                                        aria-current=(if category.is_some_and(|c|c.key_id.0==*key){"page"}else{"false"})>(*title)</button>
                                 }
                             }
                         </div>
-                    }
-                </div>
-            </details>
-            <details class="tc-jobs"><summary>"Gear by job"</summary>
+                    </details>
+                }
+                <details class="tc-jobs" name="tc-catalog"><summary>"Job gear"</summary>
                     <div class="tc-links">
                         for job in ["PLD","WAR","DRK","GNB","WHM","SCH","AST","SGE","MNK","DRG","NIN","SAM","RPR","VPR","BRD","MCH","DNC","BLM","SMN","RDM","PCT","BLU","CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL","MIN","BTN","FSH"] {
                             <a href=(format!("/items/jobset/{job}?world={market}"))>(job)</a>
                         }
                     </div>
                 </details>
-            </div>
+            </nav>
     }.single().await.ok()?.render(cx);
     let mut page = site.page(
         format!("{heading} · Items Explorer"),
@@ -541,11 +525,12 @@ pub(super) async fn browse(
     page.styles = if market_fields {
         &["grid", "fields", "explorer"]
     } else {
-        &["grid"]
+        &["grid", "explorer"]
     };
     let report = results::Report {
         query: filters.query,
         market: market.to_owned(),
+        filtered: filter_count > 0,
         ids,
         columns,
         widths,
@@ -560,7 +545,7 @@ pub(super) async fn browse(
     let api = site.api.clone();
     page.section_id = Some("tc-explorer");
     page.deferred=Some(async move {
-        report.render(&state,&api).await.unwrap_or_else(|| "<p class=\"tc-note\" role=\"status\">Could not load market results. Retry this view or use Full tools.</p>".to_string())
+        report.render(&state,&api).await.unwrap_or_else(|| "<p class=\"tc-note\" role=\"status\">Could not load market results. Retry or open Classic view.</p>".to_string())
     }.boxed().shared());
     Some(page)
 }
