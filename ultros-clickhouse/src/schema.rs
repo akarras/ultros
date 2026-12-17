@@ -189,12 +189,14 @@ async fn apply_listing_events_seed_marker(client: &Client) -> Result<(), ClickHo
 /// measured at `computed_at`), so a datacenter or region median is an exact
 /// merge of its worlds rather than a re-scan of the event log.
 ///
-/// Every key with any post-seed event gets a row on each refresh, including
-/// keys whose board has emptied (`alive_count = 0`, aggregates at their
-/// defaults): under `ReplacingMergeTree` a key that simply stopped being
-/// emitted would keep serving its last non-zero snapshot forever. Readers
-/// skip the zero rows. Previously nonzero keys also get zero rows when every
-/// replayable event disappears after a seed cutoff change or event expiry.
+/// Each refresh builds a complete snapshot in a staging table and swaps it in
+/// whole (see [`crate::rollups::refresh_listing_alive`]), so the table only
+/// ever holds one snapshot. Every key with any post-seed event has a row,
+/// including keys whose board has emptied (`alive_count = 0`, aggregates at
+/// their defaults); readers skip the zero rows. A key with no replayable
+/// events left is absent. The `ReplacingMergeTree` engine is kept so the
+/// staging copy (`CREATE TABLE … AS listing_alive`) inherits it and readers'
+/// `FINAL` stays valid, but nothing depends on merges any more.
 async fn apply_listing_alive(client: &Client) -> Result<(), ClickHouseError> {
     client
         .query(

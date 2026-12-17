@@ -22,11 +22,18 @@
 //! This keeps the source data faithful and lets us re-tune the filter without
 //! a backfill.
 
+use std::{
+    future::Future,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
 use clickhouse::Client;
 use tracing::{info, instrument};
 
 use crate::{
-    ClickHouseClient, ClickHouseError,
+    ClickHouseClient, ClickHouseError, ClickHouseErrorKind,
+    integrity::{INTEGRITY_CHECK_SECS, IntegrityMonitor},
     schema::{LISTING_ALIVE_REFRESH_MARKER_TABLE, LISTING_EVENTS_SEED_MARKER_TABLE},
 };
 
@@ -36,6 +43,53 @@ pub(crate) const SALE_STATS_1D_REFRESH_SECS: u64 = 15 * 60;
 pub(crate) const SALE_STATS_7D_REFRESH_SECS: u64 = 60 * 60;
 pub(crate) const SALE_STATS_LONG_REFRESH_SECS: u64 = 6 * 60 * 60;
 pub(crate) const LISTING_ALIVE_REFRESH_SECS: u64 = 15 * 60;
+
+/// Name prefix of the tables [`refresh_listing_alive`] builds each snapshot
+/// in. The rest of the name is `{unix_secs}_{nanos}_{sequence}`, so two
+/// refreshes never share one, even from different processes.
+pub const LISTING_ALIVE_STAGING_PREFIX: &str = "listing_alive_staging_";
+
+/// A staging table older than this belongs to a refresh that died before it
+/// could drop it (a refresh takes minutes). The next refresh drops it.
+const LISTING_ALIVE_STAGING_MAX_AGE_SECS: u64 = 60 * 60;
+
+/// Pause before retrying a refresh that hit corrupted data. Short enough not
+/// to matter to a schedule measured in minutes.
+const CORRUPTION_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// Run `refresh`, and run it once more if ClickHouse rejected a block as
+/// corrupted.
+///
+/// A checksum failure that does not repeat is a bit flipped while the block
+/// was being read or decompressed, and the same read succeeds a moment
+/// later. Without the
+/// retry a single flip costs a whole cadence: on 2026-12-17 one in a `sales`
+/// read failed the 90-day refresh at startup, which then waited six hours for
+/// its next tick. A failure that does repeat is a damaged part on disk; the
+/// second attempt fails the same way and the caller logs it as before. Either
+/// way [`crate::integrity`] reports the server-side count, so retrying hides
+/// nothing.
+///
+/// Every refresh here writes a complete replacement for the keys it covers,
+/// so whatever a failed attempt managed to insert is superseded by the retry.
+async fn retrying_corruption<T, F, Fut>(what: &str, mut refresh: F) -> Result<T, ClickHouseError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, ClickHouseError>>,
+{
+    match refresh().await {
+        Err(error) if error.kind() == ClickHouseErrorKind::Corruption => {
+            tracing::warn!(
+                ?error,
+                what,
+                "rollup refresh hit corrupted data; retrying once"
+            );
+            tokio::time::sleep(CORRUPTION_RETRY_DELAY).await;
+            refresh().await
+        }
+        other => other,
+    }
+}
 
 /// Refresh `item_stats_window` for a single window size.
 ///
@@ -471,9 +525,28 @@ fn build_sale_stats_refresh_sql(window_days: u16) -> String {
 /// cutoff is the snapshot's own time — a removal observed mid-stream must not
 /// be dropped, or its listing stays alive forever. A database that has never
 /// been seeded replays everything it has.
-/// Previously nonzero rollup keys also participate as non-alive inputs, so
-/// advancing the seed cutoff or expiring every event for a key writes a zero
-/// row instead of leaving the prior snapshot alive indefinitely.
+///
+/// ## Build, then swap
+///
+/// Each refresh is a complete snapshot, so it is built in a fresh staging
+/// table (`CREATE TABLE … AS listing_alive`) and swapped in with one atomic
+/// `EXCHANGE TABLES`; the previous snapshot is then dropped whole. Readers
+/// never see a half-written refresh, and a key that stops being emitted is
+/// simply absent, with no need to carry the previous snapshot forward as zero
+/// rows.
+///
+/// It also means old snapshots cannot pile up. Until December 2026 refreshes
+/// appended to one `ReplacingMergeTree` and relied on background merges to
+/// discard superseded rows. One damaged block in an October part made every
+/// merge that included it fail, so for weeks the table carried a dozen
+/// overlapping snapshots, every `FINAL` read merged them all, and the server
+/// burned a core retrying the merge. Now any part, damaged or not, is gone
+/// within one cadence.
+///
+/// Staging names are unique per call, so overlapping refreshes (the post-seed
+/// refresh racing a scheduled one, or a lease handover) each swap in their own
+/// complete snapshot and the last one wins. A staging table left behind by a
+/// process that died mid-refresh is dropped by a later refresh.
 ///
 /// One `INSERT ... SELECT`. Every alias differs from the columns it reads:
 /// ClickHouse resolves a same-scope alias in preference to the column, so
@@ -481,8 +554,32 @@ fn build_sale_stats_refresh_sql(window_days: u16) -> String {
 /// [`crate::queries::bulk_sale_stats`]).
 #[instrument(skip(ch))]
 pub async fn refresh_listing_alive(ch: &ClickHouseClient) -> Result<u64, ClickHouseError> {
-    let sql = build_listing_alive_refresh_sql();
-    ch.timed_query(&sql).execute().await?;
+    drop_abandoned_listing_alive_staging(ch).await;
+    let staging = listing_alive_staging_name();
+    ch.timed_query(&format!("CREATE TABLE {staging} AS listing_alive"))
+        .execute()
+        .await?;
+    let swapped = async {
+        ch.timed_query(&build_listing_alive_refresh_sql(&staging))
+            .execute()
+            .await?;
+        ch.timed_query(&format!("EXCHANGE TABLES listing_alive AND {staging}"))
+            .execute()
+            .await?;
+        Ok::<_, ClickHouseError>(())
+    }
+    .await;
+    // `staging` now holds either the previous snapshot (after the swap) or a
+    // partial one (after a failure). Neither is wanted. A failed drop leaves
+    // it for the abandoned-staging sweep.
+    if let Err(error) = ch
+        .timed_query(&format!("DROP TABLE IF EXISTS {staging}"))
+        .execute()
+        .await
+    {
+        tracing::warn!(?error, %staging, "could not drop listing_alive staging table");
+    }
+    swapped?;
     ch.timed_query(&format!(
         "INSERT INTO {LISTING_ALIVE_REFRESH_MARKER_TABLE} (refreshed_at) VALUES (now())"
     ))
@@ -494,23 +591,93 @@ pub async fn refresh_listing_alive(ch: &ClickHouseClient) -> Result<u64, ClickHo
         n: u64,
     }
     let count: Count = ch
-        .timed_query("SELECT count() AS n FROM listing_alive FINAL WHERE alive_count > 0")
+        .timed_query("SELECT count() AS n FROM listing_alive WHERE alive_count > 0")
         .fetch_one()
         .await?;
     tracing::info!(keys_with_stock = count.n, "listing_alive refresh done");
     Ok(count.n)
 }
 
-fn build_listing_alive_refresh_sql() -> String {
+fn listing_alive_staging_name() -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "{LISTING_ALIVE_STAGING_PREFIX}{}_{}_{}",
+        now.as_secs(),
+        now.subsec_nanos(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The creation time encoded in a staging table's name, if it is one.
+fn listing_alive_staging_created_at(name: &str) -> Option<u64> {
+    name.strip_prefix(LISTING_ALIVE_STAGING_PREFIX)?
+        .split('_')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Drop staging tables whose refresh died more than an hour ago. Best effort:
+/// a failure here must not stop the refresh itself.
+async fn drop_abandoned_listing_alive_staging(ch: &ClickHouseClient) {
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Table {
+        name: String,
+    }
+    let tables = match ch
+        .timed_query(
+            "SELECT name FROM system.tables \
+             WHERE database = currentDatabase() AND startsWith(name, ?)",
+        )
+        .bind(LISTING_ALIVE_STAGING_PREFIX)
+        .fetch_all::<Table>()
+        .await
+    {
+        Ok(tables) => tables,
+        Err(error) => {
+            tracing::warn!(?error, "could not list listing_alive staging tables");
+            return;
+        }
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    for table in tables {
+        let Some(created) = listing_alive_staging_created_at(&table.name) else {
+            continue;
+        };
+        if now.saturating_sub(created) < LISTING_ALIVE_STAGING_MAX_AGE_SECS {
+            continue;
+        }
+        match ch
+            .timed_query(&format!("DROP TABLE IF EXISTS {}", table.name))
+            .execute()
+            .await
+        {
+            Ok(()) => {
+                tracing::info!(table = %table.name, "dropped abandoned listing_alive staging table")
+            }
+            Err(error) => {
+                tracing::warn!(?error, table = %table.name, "could not drop abandoned listing_alive staging table")
+            }
+        }
+    }
+}
+
+fn build_listing_alive_refresh_sql(target: &str) -> String {
     // Stream the identity replay in listing_events sort order. ClickHouse
     // can finalize a board (item_id, hq, world_id) as soon as the prefix
     // changes. A single tuple argMax also keeps the winning row together.
-    // The outer aggregate still has millions of boards and the prior stock
-    // rows to merge. Spill it at 1 GiB, leave headroom for merging, and
-    // bound read/insert buffers. These settings apply only to this replay.
+    // The outer aggregate still has millions of boards to merge. Spill it at
+    // 1 GiB, leave headroom for merging, and bound read/insert buffers. These
+    // settings apply only to this replay.
     format!(
         r#"
-        INSERT INTO listing_alive
+        INSERT INTO {target}
         SELECT
             world_id,
             item_id,
@@ -558,19 +725,6 @@ fn build_listing_alive_refresh_sql() -> String {
                 )
                 GROUP BY item_id, hq, world_id, listing_key
             )
-            UNION ALL
-            SELECT
-                world_id,
-                item_id,
-                hq,
-                false AS is_alive,
-                toUInt16(0) AS last_quantity,
-                toInt32(0) AS last_retainer_id,
-                toDateTime(0) AS last_reviewed_at,
-                toUInt32(0) AS age_secs,
-                toUInt32(0) AS last_price
-            FROM listing_alive FINAL
-            WHERE alive_count > 0
         )
         GROUP BY world_id, item_id, hq
         SETTINGS
@@ -667,7 +821,13 @@ pub async fn refresh_vendor_prices(ch: &ClickHouseClient) -> Result<u64, ClickHo
 }
 
 /// Refresh all standard windows once, then quality scores. Used by tests and
-/// by an initial-seed run on first deploy.
+/// by the initial-seed run on every scheduler start.
+///
+/// One failing refresh no longer cancels the rest: each is attempted (with
+/// [`retrying_corruption`]), failures are logged, and the first is returned
+/// once everything has had its turn. Before, a single checksum failure in the
+/// 90-day window skipped quality scores, KPIs, the hourly series and
+/// `listing_alive` until their own ticks came round.
 pub async fn refresh_all(ch: &ClickHouseClient) -> Result<(), ClickHouseError> {
     // Vendor prices first — the window refresh's noise filter references
     // them. Skipping or failing this leaves the table empty, in which case
@@ -679,19 +839,34 @@ pub async fn refresh_all(ch: &ClickHouseClient) -> Result<(), ClickHouseError> {
     if let Err(e) = refresh_item_category_map(ch).await {
         tracing::warn!(error = ?e, "category map refresh failed; Market Heat will show no data");
     }
+    let mut first_error = None;
     for w in [1u16, 7, 30, 90] {
-        refresh_window(ch, w).await?;
-        refresh_sale_stats_window(ch, w).await?;
+        if let Err(e) = retrying_corruption("item_stats_window", || refresh_window(ch, w)).await {
+            tracing::warn!(error = ?e, window_days = w, "rollup window refresh failed");
+            first_error.get_or_insert(e);
+        }
+        if let Err(e) =
+            retrying_corruption("sale_stats_window", || refresh_sale_stats_window(ch, w)).await
+        {
+            tracing::warn!(error = ?e, window_days = w, "sale-stats window refresh failed");
+            first_error.get_or_insert(e);
+        }
     }
-    refresh_quality_scores(ch).await?;
-    if let Err(e) = refresh_world_kpi_5min(ch).await {
+    if let Err(e) = retrying_corruption("item_quality_score", || refresh_quality_scores(ch)).await {
+        tracing::warn!(error = ?e, "quality score refresh failed");
+        first_error.get_or_insert(e);
+    }
+    if let Err(e) = retrying_corruption("world_kpi_5min", || refresh_world_kpi_5min(ch)).await {
         tracing::warn!(error = ?e, "world_kpi_5min refresh failed");
     }
-    if let Err(e) = refresh_sales_hourly(ch).await {
+    if let Err(e) = retrying_corruption("sales_hourly", || refresh_sales_hourly(ch)).await {
         tracing::warn!(error = ?e, "sales_hourly refresh failed");
     }
     refresh_listing_alive_if_seeded(ch).await;
-    Ok(())
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Run [`refresh_listing_alive`] only once `_listing_events_seed` exists so a
@@ -700,7 +875,8 @@ pub async fn refresh_all(ch: &ClickHouseClient) -> Result<(), ClickHouseError> {
 async fn refresh_listing_alive_if_seeded(ch: &ClickHouseClient) {
     match crate::listing_seed::already_seeded(ch).await {
         Ok(true) => {
-            if let Err(e) = refresh_listing_alive(ch).await {
+            if let Err(e) = retrying_corruption("listing_alive", || refresh_listing_alive(ch)).await
+            {
                 tracing::warn!(error = ?e, "listing_alive refresh failed");
             }
         }
@@ -733,6 +909,11 @@ pub async fn refresh_window_with(client: &Client, window_days: u16) -> Result<()
 /// - Quality score: every 60 minutes (depends on the 30d window)
 /// - `listing_alive`: every 15 minutes (a listing-event replay, independent
 ///   of the sale windows)
+/// - [`crate::integrity`] check: every 5 minutes, starting right after the
+///   seed pass. Server-wide, so it belongs to the single leader too.
+///
+/// Every refresh gets one retry when ClickHouse rejects a block as corrupted
+/// (see [`retrying_corruption`]).
 ///
 /// All four window refreshers share a single tokio task with a `select!`
 /// over named intervals, so there's no resource contention between cadences
@@ -769,6 +950,10 @@ pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::Cancel
     // without a second full replay of listing_events per cadence.
     let mut tick_listing_alive =
         tokio::time::interval(std::time::Duration::from_secs(LISTING_ALIVE_REFRESH_SECS));
+    // Not burned below: the first check runs as soon as the seed pass is done.
+    let mut tick_integrity =
+        tokio::time::interval(std::time::Duration::from_secs(INTEGRITY_CHECK_SECS));
+    let mut integrity = IntegrityMonitor::new();
 
     // All intervals fire immediately on first .tick() — burn those since
     // we already seeded above.
@@ -789,6 +974,7 @@ pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::Cancel
     tick_kpi.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick_hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick_listing_alive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick_integrity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -798,52 +984,55 @@ pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::Cancel
                     break;
                 }
                 _ = tick_1d.tick() => {
-                    if let Err(e) = refresh_window(&ch, 1).await {
+                    if let Err(e) = retrying_corruption("item_stats_window", || refresh_window(&ch, 1)).await {
                         tracing::warn!(error = ?e, "1d rollup refresh failed");
                     }
-                    if let Err(e) = refresh_sale_stats_window(&ch, 1).await {
+                    if let Err(e) = retrying_corruption("sale_stats_window", || refresh_sale_stats_window(&ch, 1)).await {
                         tracing::warn!(error = ?e, "1d sale-stats refresh failed");
                     }
                 }
                 _ = tick_7d.tick() => {
-                    if let Err(e) = refresh_window(&ch, 7).await {
+                    if let Err(e) = retrying_corruption("item_stats_window", || refresh_window(&ch, 7)).await {
                         tracing::warn!(error = ?e, "7d rollup refresh failed");
                     }
-                    if let Err(e) = refresh_sale_stats_window(&ch, 7).await {
+                    if let Err(e) = retrying_corruption("sale_stats_window", || refresh_sale_stats_window(&ch, 7)).await {
                         tracing::warn!(error = ?e, "7d sale-stats refresh failed");
                     }
                 }
                 _ = tick_30d_90d.tick() => {
-                    if let Err(e) = refresh_window(&ch, 30).await {
+                    if let Err(e) = retrying_corruption("item_stats_window", || refresh_window(&ch, 30)).await {
                         tracing::warn!(error = ?e, "30d rollup refresh failed");
                     }
-                    if let Err(e) = refresh_sale_stats_window(&ch, 30).await {
+                    if let Err(e) = retrying_corruption("sale_stats_window", || refresh_sale_stats_window(&ch, 30)).await {
                         tracing::warn!(error = ?e, "30d sale-stats refresh failed");
                     }
-                    if let Err(e) = refresh_window(&ch, 90).await {
+                    if let Err(e) = retrying_corruption("item_stats_window", || refresh_window(&ch, 90)).await {
                         tracing::warn!(error = ?e, "90d rollup refresh failed");
                     }
-                    if let Err(e) = refresh_sale_stats_window(&ch, 90).await {
+                    if let Err(e) = retrying_corruption("sale_stats_window", || refresh_sale_stats_window(&ch, 90)).await {
                         tracing::warn!(error = ?e, "90d sale-stats refresh failed");
                     }
                 }
                 _ = tick_quality.tick() => {
-                    if let Err(e) = refresh_quality_scores(&ch).await {
+                    if let Err(e) = retrying_corruption("item_quality_score", || refresh_quality_scores(&ch)).await {
                         tracing::warn!(error = ?e, "quality score refresh failed");
                     }
                 }
                 _ = tick_kpi.tick() => {
-                    if let Err(e) = refresh_world_kpi_5min(&ch).await {
+                    if let Err(e) = retrying_corruption("world_kpi_5min", || refresh_world_kpi_5min(&ch)).await {
                         tracing::warn!(error = ?e, "world_kpi_5min refresh failed");
                     }
                 }
                 _ = tick_hourly.tick() => {
-                    if let Err(e) = refresh_sales_hourly(&ch).await {
+                    if let Err(e) = retrying_corruption("sales_hourly", || refresh_sales_hourly(&ch)).await {
                         tracing::warn!(error = ?e, "sales_hourly refresh failed");
                     }
                 }
                 _ = tick_listing_alive.tick() => {
                     refresh_listing_alive_if_seeded(&ch).await;
+                }
+                _ = tick_integrity.tick() => {
+                    crate::integrity::check(&ch, &mut integrity).await;
                 }
         }
     }
@@ -903,8 +1092,10 @@ mod tests {
     /// and a mergeable age state rather than a finalized median.
     #[test]
     fn listing_alive_refresh_replays_from_the_seed_with_a_deterministic_tie_break() {
-        let sql = build_listing_alive_refresh_sql();
-        assert!(sql.contains("INSERT INTO listing_alive"));
+        let sql = build_listing_alive_refresh_sql("listing_alive_staging_1_2_3");
+        assert!(sql.contains("INSERT INTO listing_alive_staging_1_2_3\n"));
+        // A fresh table per refresh: nothing is read back from the live one.
+        assert!(!sql.contains("FROM listing_alive"));
         assert!(sql.contains("GROUP BY world_id, item_id, hq\n"));
         assert!(sql.contains("WHERE source = 'snapshot'"));
         assert!(sql.contains("SELECT max(seeded_at) FROM _listing_events_seed"));
@@ -926,5 +1117,72 @@ mod tests {
         // `-StateIf`, never `-IfState`: the latter's state type is
         // `quantileTDigestIf`, which the column would refuse.
         assert!(!sql.contains("IfState"));
+    }
+
+    #[test]
+    fn staging_names_are_unique_and_carry_their_age() {
+        let a = listing_alive_staging_name();
+        let b = listing_alive_staging_name();
+        assert_ne!(a, b);
+        assert!(a.starts_with(LISTING_ALIVE_STAGING_PREFIX));
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let created = listing_alive_staging_created_at(&a).expect("parses");
+        assert!(now.abs_diff(created) <= 1);
+        assert_eq!(
+            listing_alive_staging_created_at("listing_alive_staging_1797400000_5_0"),
+            Some(1_797_400_000)
+        );
+        assert_eq!(listing_alive_staging_created_at("listing_alive"), None);
+        assert_eq!(
+            listing_alive_staging_created_at("listing_alive_staging_x_1_2"),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn corruption_is_retried_once_and_nothing_else_is() {
+        use std::sync::atomic::AtomicUsize;
+
+        fn server_error(text: &str) -> ClickHouseError {
+            ClickHouseError::Client(clickhouse::error::Error::BadResponse(text.into()))
+        }
+        let checksum = "Code: 40. DB::Exception: Checksum doesn't match: corrupted data";
+
+        // A one-off flip: the retry succeeds.
+        let calls = AtomicUsize::new(0);
+        let result = retrying_corruption("t", || async {
+            match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(server_error(checksum)),
+                _ => Ok(7),
+            }
+        })
+        .await;
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // A damaged part: both attempts fail, and the error comes back.
+        let calls = AtomicUsize::new(0);
+        let result: Result<(), _> = retrying_corruption("t", || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err(server_error(checksum))
+        })
+        .await;
+        assert_eq!(result.unwrap_err().kind(), ClickHouseErrorKind::Corruption);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Anything else is not retried here.
+        let calls = AtomicUsize::new(0);
+        let result: Result<(), _> = retrying_corruption("t", || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err(server_error(
+                "Code: 241. DB::Exception: memory limit exceeded",
+            ))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
