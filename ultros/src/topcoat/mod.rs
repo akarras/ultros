@@ -569,6 +569,10 @@ pub async fn render(
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
                 <input id="tc-find" type="search" name="search" placeholder="Find items, recipes and tools" aria-label="Search Ultros" autocomplete="off" maxlength="160" value=(search)>
                 <button type="submit" aria-label="Run search">"Search"</button>
+                if !plugin_page {
+                    <div id="tc-suggestions" class="tc-suggestions" role="listbox" aria-label="Search suggestions" hidden="hidden"></div>
+                    <template id="tc-search-hit"><a role="option" tabindex="-1"><span></span><small></small></a></template>
+                }
             </form>
             if server { <a href="#tc-site-nav" class="tc-menu-jump">"Menu"</a> }
             <a href="/settings" class="tc-world" title="Home world and market defaults" aria-label=(home.map(|w|format!("Home world {w}, change market defaults")).unwrap_or_else(||"Set world and market defaults".into()))><span class="tc-dot"></span>(home.unwrap_or("Set world"))</a>

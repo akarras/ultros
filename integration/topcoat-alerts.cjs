@@ -233,6 +233,49 @@ module.exports=async (browser,base,world,artifacts)=>{
                     assert.equal(requests(),initial,'One request provides all percentages and both qualities');
                 }
                 await snap('median');
+                // Complete two markets out of order while the player edits
+                // quality and discount. The older result must never win.
+                const race=await tab.$eval(rule,async form=>{
+                    const {market,percent,hq}=form.elements;
+                    const output=form.querySelector('#tc-alert-median');
+                    const original=market.value;
+                    const calls=[],send=window.fetch;
+                    window.fetch=(url,options)=>{
+                        if(!String(url).startsWith('/api/v1/item_stats/'))return send(url,options);
+                        return new Promise(resolve=>calls.push({signal:options.signal,finish:median=>resolve(Response.json({
+                            item_id:5057,variants:[false,true].map(hq=>({hq,p50_30d:median,
+                                confidence_band:'high',cleaned_sample_size_30d:1000})),
+                        }))}));
+                    };
+                    const frame=()=>new Promise(requestAnimationFrame);
+                    const change=async value=>{
+                        market.value=value;
+                        market.dispatchEvent(new Event('change',{bubbles:true}));
+                        await frame();
+                    };
+                    try{
+                        await change('Aether');
+                        await change(original);
+                        if(calls.length!==2)return {calls:calls.length};
+                        percent.value='50';
+                        percent.dispatchEvent(new Event('input'));
+                        hq.checked=true;
+                        hq.dispatchEvent(new Event('change'));
+                        calls[1].finish(802);
+                        await frame();
+                        calls[0].finish(100);
+                        await frame();
+                        const result={count:calls.length,aborted:calls[0].signal.aborted,prices:output.textContent};
+                        form.reset();
+                        await frame();
+                        return {...result,reset:output.textContent};
+                    }finally{window.fetch=send;}
+                });
+                assert.equal(race.count,2);
+                assert.ok(race.aborted);
+                assert.match(race.prices,/HQ .*802.*401/);
+                assert.doesNotMatch(race.prices,/NQ/);
+                assert.match(race.reset,/NQ .*802.*641/);
             }
             assert.equal(await tab.$eval(rule+' [name=kind]',el=>el.value),kind);
             await nav(rule+' button[value=create]');
@@ -244,6 +287,12 @@ module.exports=async (browser,base,world,artifacts)=>{
         await tab.setViewport({width:320,height:820,isMobile:true,hasTouch:true});
         await visit('/alerts?tab=rules');
         await snap('account-mobile');
+        await visible('.tc-rule-filter input');
+        await tab.type('.tc-rule-filter input','no matching rule');
+        assert.equal(await tab.$$eval('[data-rule]:not([hidden])',rows=>rows.length),0);
+        assert.match(await tab.$eval('.tc-filtered',n=>n.textContent),/^0 of 7/);
+        await tab.keyboard.press('Escape');
+        await tab.waitForFunction(()=>document.querySelectorAll('[data-rule]:not([hidden])').length===7);
         await visit('/alerts?tab=destinations');
         await snap('destinations-mobile');
         assert.equal(await tab.$('[data-destination] button[value=remove]'),null);

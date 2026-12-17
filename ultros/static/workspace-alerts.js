@@ -9,20 +9,51 @@ export function medianPreview(variants,hq,percent,minSales){
     return {median:row.p50_30d,cap:Math.floor(row.p50_30d*(100-percent)/100)};
 }
 
-function showMedians(output,el){
+function showMedians(output,el,{signal,effect}){
     const form=output.form, f=form.elements, min=Number(output.dataset.minSales);
-    let request,variants;
+    const item=f.namedItem('item').value;
+    const readPercent=()=>f.percent.validity.valid?f.percent.valueAsNumber:null;
+    const market=signal(f.market.value);
+    const percent=signal(readPercent());
+    const hqOnly=signal(!!f.hq?.checked);
+    const report=signal(null);
     const gil=n=>el('span',n.toLocaleString('en'),'tc-gil');
-    function draw(){
-        if(!variants)return;
-        if(!f.percent.validity.valid){
+    let request;
+    async function load(scope,signal){
+        try{
+            const res=await fetch('/api/v1/item_stats/'+encodeURIComponent(scope)+'/'+item,{signal});
+            if(!res.ok)throw new Error();
+            const data=await res.json();
+            if(signal.aborted)return;
+            if(data.item_id!==Number(item)||!Array.isArray(data.variants))throw new Error();
+            report.set({variants:data.variants});
+        }catch{
+            if(!signal.aborted)report.set({error:'Median preview unavailable. You can still save the alert.'});
+        }
+    }
+    // Only a market change needs a new quote. Edits made while it is
+    // pending are read when the response arrives, including a form reset.
+    effect(()=>{
+        request?.abort();
+        request=new AbortController();
+        report.set(null);
+        void load(market(),request.signal);
+    });
+    effect(()=>{
+        const data=report();
+        if(!data || data.error){
+            output.textContent=data?.error||'Checking 30-day sales…';
+            return;
+        }
+        const discount=percent();
+        if(discount===null){
             output.textContent='Enter a whole percentage from '+f.percent.min+' to '+f.percent.max+'.';
             return;
         }
         output.replaceChildren();
-        for(const hq of (f.hq?.checked?[true]:f.hq?[false,true]:[false])){
+        for(const hq of (hqOnly()?[true]:f.hq?[false,true]:[false])){
             const row=el('span',hq?'HQ · ':'NQ · ');
-            const preview=medianPreview(variants,hq,f.percent.valueAsNumber,min);
+            const preview=medianPreview(data.variants,hq,discount,min);
             if(!preview)row.append('Waiting for reliable sales');
             else{
                 row.append('Median ',gil(preview.median));
@@ -31,50 +62,43 @@ function showMedians(output,el){
             }
             output.append(row);
         }
-    }
-    async function refresh(){
-        request?.abort();
-        request=new AbortController();
-        const {signal}=request;
-        variants=null;
-        output.textContent='Checking 30-day sales…';
-        try{
-            const item=f.namedItem('item').value;
-            const res=await fetch('/api/v1/item_stats/'+encodeURIComponent(f.market.value)+'/'+item,{signal});
-            if(!res.ok)throw new Error();
-            const data=await res.json();
-            if(signal.aborted)return;
-            if(data.item_id!==Number(item)||!Array.isArray(data.variants))throw new Error();
-            variants=data.variants;
-            draw();
-        }catch{
-            if(!signal.aborted)output.textContent='Median preview unavailable. You can still save the alert.';
-        }
-    }
-    f.percent.addEventListener('input',draw);
-    f.hq?.addEventListener('change',draw);
-    f.market.addEventListener('change',refresh);
-    void refresh();
+    });
+    const sync=()=>{
+        market.set(f.market.value);
+        percent.set(readPercent());
+        hqOnly.set(!!f.hq?.checked);
+    };
+    f.percent.addEventListener('input',sync);
+    f.hq?.addEventListener('change',sync);
+    f.market.addEventListener('change',sync);
+    form.addEventListener('reset',()=>queueMicrotask(sync));
 }
 
-export function enable({one,all,viewer,el}){
+function filterRules(filter,{one,all},{signal,effect}){
+    const rows=all('[data-rule]').map(row=>[row,row.innerText.toLowerCase()]);
+    const input=one('input',filter);
+    const query=signal(input.value);
+    effect(()=>{
+        const needle=query().trim().toLowerCase();
+        let matched=0;
+        for(const [row,text] of rows){
+            row.hidden=!text.includes(needle);
+            if(!row.hidden)matched++;
+        }
+        one('.tc-filtered').textContent=needle?matched+' of '+rows.length+' rules':'';
+    });
+    input.addEventListener('input',()=>query.set(input.value));
+    filter.hidden=false;
+}
+
+export function enable(ctx){
+    const {one,all,viewer,el,state}=ctx;
     const preview=one('#tc-alert-median');
-    if(preview)showMedians(preview,el);
     const filter=one('.tc-rule-filter');
-    if(filter){
-        filter.hidden=false;
-        const rows=all('[data-rule]').map(row=>[row,row.innerText.toLowerCase()]);
-        const input=one('input',filter);
-        input.oninput=()=>{
-            const needle=input.value.trim().toLowerCase();
-            let matched=0;
-            for(const [row,text] of rows){
-                row.hidden=!text.includes(needle);
-                if(!row.hidden)matched++;
-            }
-            one('.tc-filtered').textContent=needle?matched+' of '+rows.length+' rules':'';
-        };
-    }
+    if(preview||filter)state().then(runtime=>{
+        if(preview)showMedians(preview,el,runtime);
+        if(filter)filterRules(filter,ctx,runtime);
+    }).catch(()=>{ /* The saved rules and native form are already visible. */ });
     function bind(form){
         const toggles=all('input[name=endpoint]',form);
         if(!toggles.length)return;

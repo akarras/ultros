@@ -1,6 +1,6 @@
 // Server links and forms cover public planning. Only paid listing snapshots
 // and on-hand stock need a private POST. The clipboard gets a public URL.
-export function enable({one,all,el,revision,guardProject},{signal,effect}) {
+export function enable({one,all,el,revision},{signal,effect}) {
     const panel=one('#tc-plan');
     const note=one('#tc-plan-message');
     const options=one('#tc-plan-options');
@@ -80,9 +80,6 @@ export function enable({one,all,el,revision,guardProject},{signal,effect}) {
             }catch{notice('Use Copy link on Share to copy the public plan.');}
         });
     }
-    const save=one('#tc-plan-save form[method=post]');
-    guardProject(save,note);
-
     function bind() {
         const report=one('#tc-plan-results');
         const status=one('#tc-purchase-message');

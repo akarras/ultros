@@ -158,72 +158,27 @@ function appearance() {
 }
 
 function suggestions() {
-    const box = el('div', '', 'tc-suggestions');
-    box.id = 'tc-suggestions';
-    box.setAttribute('role', 'listbox');
-    box.setAttribute('aria-label', 'Search suggestions');
-    find.form.append(box);
-    find.setAttribute('role', 'combobox');
-    find.setAttribute('aria-controls', box.id);
-    find.setAttribute('aria-autocomplete', 'list');
-    let timer, request, index;
-    function clear() {
-        clearTimeout(timer);
-        request?.abort();
-        box.hidden = true;
-        box.replaceChildren();
-        index = -1;
-        find.removeAttribute('aria-activedescendant');
-        find.setAttribute('aria-expanded', 'false');
+    // Do not load state on focus. A cancelled search can beat both imports,
+    // so deliver clears and edits in order to the same Topcoat signal.
+    let ready;
+    function suggest(text) {
+        if (!text && !ready) return;
+        const edit = text ? {text, at:performance.now()} : null;
+        ready ??= Promise.all([import('./workspace-search.js' + revision),state()])
+            .then(([{setup},runtime]) => setup(find,runtime))
+            .catch(() => { ready = null; }); // The GET form remains usable.
+        ready.then(update => update?.(edit));
     }
-    clear();
-    find.addEventListener('input', event => {
-        clear();
+    const input = e => {
         const text = find.value.trim();
-        if (event.isComposing || text.length < 2) return;
-        timer = setTimeout(async () => {
-            request = new AbortController();
-            const { signal } = request;
-            try {
-                const res = await fetch('/api/v1/search?q=' + encodeURIComponent(text), { signal });
-                if (!res.ok) return;
-                const results = await res.json();
-                if (signal.aborted || !Array.isArray(results)) return;
-                for (const hit of results.slice(0, 8)) {
-                    const url = new URL(hit.url, location.origin);
-                    if (url.origin !== location.origin) continue;
-                    const option = link(url.href, hit.title);
-                    option.id = 'tc-hit-' + box.childElementCount;
-                    option.setAttribute('role', 'option');
-                    option.tabIndex = -1;
-                    option.append(el('small', hit.category || hit.result_type));
-                    box.append(option);
-                }
-                box.hidden = !box.childElementCount;
-                find.setAttribute('aria-expanded', String(!box.hidden));
-            } catch { /* The GET form is always available. */ }
-        }, 160);
-    });
-    find.addEventListener('keydown', e => {
-        if (e.isComposing) return;
-        if (e.key === 'Escape') { clear(); return; }
-        if (box.hidden) return;
-        if (e.key === 'Enter' && index >= 0) {
-            e.preventDefault();
-            box.children[index].click();
-            return;
-        }
-        if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
-        e.preventDefault();
-        const n = box.childElementCount;
-        index = e.key === 'ArrowDown' ? (index + 1) % n : index <= 0 ? n - 1 : index - 1;
-        [...box.children].forEach((a,i) => a.setAttribute('aria-selected', String(i === index)));
-        const choice = box.children[index];
-        find.setAttribute('aria-activedescendant', choice.id);
-        choice.scrollIntoView({ block: 'nearest' });
-    });
-    document.addEventListener('focusin', e => { if (!find.form.contains(e.target)) clear(); });
-    document.addEventListener('pointerdown', e => { if (!find.form.contains(e.target)) clear(); });
+        suggest(!e.isComposing && text.length >= 2 ? text : '');
+    };
+    find.addEventListener('input',input);
+    find.addEventListener('compositionend',input);
+    find.addEventListener('keydown',e => { if (e.key === 'Escape' && !e.isComposing) suggest(''); });
+    const outside = e => { if (!find.form.contains(e.target)) suggest(''); };
+    document.addEventListener('focusin',outside);
+    document.addEventListener('pointerdown',outside);
 }
 
 function lists() {
@@ -276,12 +231,19 @@ function lists() {
         addEventListener('pageshow',()=>{submit.disabled=false;});
     }
     guardProject(one('#tc-manage-list'),one('#tc-manage-list output'));
-    if (one('#tc-set')) afterParse(()=>import('./workspace-gear.js'+revision)
-        .then(({enable})=>enable({one,all,revision,guardProject}))
-        .catch(()=>{ /* All market prices and public project forms work without this module. */ }));
-    if (one('#tc-plan')) afterParse(()=>Promise.all([import('./workspace-plan.js'+revision),state()])
-        .then(([{enable},runtime])=>enable({one,all,el,revision,guardProject},runtime))
-        .catch(()=>{one('#tc-plan-message').textContent='Private planning is unavailable. Use the public plan or Classic view.';}));
+    if (one('#tc-set')) afterParse(()=>{
+        guardProject(one('#tc-set-save form[method=post]'),one('#tc-set-status'));
+        if (one('#tc-set-owned')) Promise.all([import('./workspace-gear.js'+revision),state()])
+            .then(([{enable},runtime])=>enable({one,all,revision},runtime))
+            .catch(()=>{ /* Server-rendered prices remain available. */ });
+    });
+    if (one('#tc-plan')) afterParse(()=>{
+        const note=one('#tc-plan-message');
+        guardProject(one('#tc-plan-save form[method=post]'),note);
+        Promise.all([import('./workspace-plan.js'+revision),state()])
+            .then(([{enable},runtime])=>enable({one,all,el,revision},runtime))
+            .catch(()=>{note.textContent='Private planning is unavailable. Use the public plan or Classic view.';});
+    });
     if(one('.tc-tools').dataset.device) afterParse(()=>{
         const destination=one('[data-craft-request]');
         if(destination)import('./workspace-project.js'+revision)
@@ -488,7 +450,7 @@ if (tools && find && one('meta#ultros-plugin-document')) {
         const alerts=one('#tc-alerts');
         if (viewer || alerts || read('ultros.guest_alerts.v1')?.length || read('ultros.inbox.local.v1')?.length) {
             import('./workspace-inbox.js'+revision).then(({notifications})=>{
-                afterParse(()=>notifications({one,all,el,link,viewer,read,revision}));
+                afterParse(()=>notifications({one,all,el,link,viewer,read,revision,state}));
             }).catch(()=>{
                 if(alerts)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
             });
