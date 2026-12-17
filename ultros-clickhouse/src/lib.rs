@@ -16,6 +16,7 @@
 pub mod backend;
 pub mod backfill;
 pub mod floor_history;
+pub mod integrity;
 pub mod listing_history;
 pub mod listing_seed;
 pub mod listing_snapshots;
@@ -71,6 +72,15 @@ pub enum ClickHouseErrorKind {
     Timeout,
     /// The server could not be reached at all.
     Unavailable,
+    /// The server refused to return data it could not verify: a compressed
+    /// block whose checksum does not match (`Code: 40`), one that will not
+    /// decompress (`Code: 271`), or a data part with the wrong file sizes.
+    ///
+    /// This is the storage or the host failing, not the query. A one-off is
+    /// usually a bit flipped in memory while the block was read, and the same
+    /// read succeeds on retry; one that repeats on the same block means the
+    /// part on disk is damaged. `docs/clickhouse-recovery.md` covers both.
+    Corruption,
     /// Anything else — including decode failures, which are the shape a schema
     /// drift between a row struct and the live table takes.
     Other,
@@ -85,6 +95,7 @@ impl ClickHouseErrorKind {
             Self::MemoryLimitExceeded => "memory_limit_exceeded",
             Self::Timeout => "timeout",
             Self::Unavailable => "unavailable",
+            Self::Corruption => "corruption",
             Self::Other => "other",
         }
     }
@@ -146,6 +157,11 @@ fn error_chain_text(error: &(dyn std::error::Error + 'static)) -> String {
 fn classify_client_error(text: &str) -> ClickHouseErrorKind {
     if has_error_code(text, 241) || text.contains("MEMORY_LIMIT_EXCEEDED") {
         ClickHouseErrorKind::MemoryLimitExceeded
+    } else if CORRUPTION_ERROR_CODES
+        .iter()
+        .any(|&(code, name)| has_error_code(text, code) || text.contains(name))
+    {
+        ClickHouseErrorKind::Corruption
     } else if text.contains("Connection refused")
         || text.contains("tcp connect error")
         || text.contains("dns error")
@@ -173,6 +189,17 @@ fn classify_client_error(text: &str) -> ClickHouseErrorKind {
         ClickHouseErrorKind::Other
     }
 }
+
+/// ClickHouse server errors that mean stored data failed verification, by
+/// code and name. Shared with [`integrity`], which reads the server's own
+/// counters for the same set.
+pub(crate) const CORRUPTION_ERROR_CODES: [(u32, &str); 5] = [
+    (40, "CHECKSUM_DOESNT_MATCH"),
+    (228, "BAD_SIZE_OF_FILE_IN_DATA_PART"),
+    (246, "CORRUPTED_DATA"),
+    (271, "CANNOT_DECOMPRESS"),
+    (740, "POTENTIALLY_BROKEN_DATA_PART"),
+];
 
 /// Whether `text` carries ClickHouse server error `Code: {code}`, as a whole
 /// number. When the exception arrives mid-stream (headers already sent with a
@@ -455,6 +482,37 @@ mod error_kind_tests {
         );
     }
 
+    /// Verbatim from the 2026-12-17 production rollup failure: a single bit
+    /// flipped while a block of `sales` was being read. It is a storage or
+    /// host fault, so it must not hide under `other`.
+    #[test]
+    fn checksum_mismatch_is_corruption() {
+        assert_eq!(
+            classify_client_error(
+                "bad response: Code: 40. DB::Exception: Checksum doesn't match: corrupted \
+                 data. Reference: af514461812119fc1a7aeb2c44f418f3. Actual: \
+                 e49c85b4bb0a8aa7a97f1602ff63c512. Size of compressed block: 65803. The \
+                 mismatch is caused by single bit flip in data block at byte 17047, bit 6. \
+                 This is most likely due to hardware failure. (CHECKSUM_DOESNT_MATCH)"
+            ),
+            ClickHouseErrorKind::Corruption
+        );
+        assert_eq!(
+            classify_client_error("bad response: Code: 40"),
+            ClickHouseErrorKind::Corruption,
+            "a mid-stream exception keeps only the head of the body"
+        );
+        assert_eq!(
+            classify_client_error("bad response: Code: 271. DB::Exception: Cannot decompress"),
+            ClickHouseErrorKind::Corruption
+        );
+        assert_eq!(
+            classify_client_error("bad response: Code: 400. DB::Exception: x"),
+            ClickHouseErrorKind::Other,
+            "Code: 40 must match as a whole number"
+        );
+    }
+
     /// These labels reach alert rules, so they are API.
     #[test]
     fn labels_are_stable() {
@@ -463,5 +521,6 @@ mod error_kind_tests {
             "memory_limit_exceeded"
         );
         assert_eq!(ClickHouseErrorKind::Other.as_str(), "other");
+        assert_eq!(ClickHouseErrorKind::Corruption.as_str(), "corruption");
     }
 }

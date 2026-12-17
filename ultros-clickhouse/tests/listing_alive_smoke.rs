@@ -175,7 +175,7 @@ async fn seed_cutoff(ch: &ClickHouseClient, now: DateTime<Utc>) -> (DateTime<Utc
     let marker_at = now - TimeDelta::seconds(300);
     // The scheduler can refresh before the concurrent seed has started.
     // Materialize an old event now, then establish a newer seed cutoff below.
-    // Its old nonzero rollup must be replaced even though no post-seed event
+    // Its old nonzero rollup must disappear even though no post-seed event
     // for this key will participate in the replay.
     let pre_seed = added(
         ITEM_PRE_SEED,
@@ -385,12 +385,13 @@ async fn alive_set_matches_the_scripted_fixture() {
         clear_marker(&ch).await;
     }
     refreshed.expect("refresh listing_alive");
-    // A second refresh includes synthetic non-alive inputs alongside every
-    // live key. All field assertions below must remain unchanged, including
-    // minima and the median; back-to-back snapshots may share a timestamp.
+    // A second refresh replaces the first snapshot whole. All field
+    // assertions below must remain unchanged, including minima and the
+    // median; back-to-back snapshots may share a timestamp.
     rollups::refresh_listing_alive(&ch)
         .await
         .expect("refresh already materialized keys");
+    assert_single_snapshot(&ch).await;
 
     let by_key = |rows: &[queries::BulkListingAliveRow], item: i32, hq: u8| {
         rows.iter()
@@ -462,12 +463,9 @@ async fn alive_set_matches_the_scripted_fixture() {
     assert_eq!(stored_alive_count(&ch, ITEM_SAME_ROW_TIE).await, Some(0));
 
     // Pre-seed: never replayed. If the scheduler ran before the seed, its
-    // earlier nonzero snapshot must now be replaced by a zero row.
+    // earlier nonzero snapshot must be gone, not carried forward.
     assert!(by_key(&world, ITEM_PRE_SEED, 0).is_none());
-    assert_eq!(
-        stored_alive_count(&ch, ITEM_PRE_SEED).await,
-        marker_is_ours.then_some(0)
-    );
+    assert_eq!(stored_alive_count(&ch, ITEM_PRE_SEED).await, None);
 
     // Mid-stream removal is honoured; the other snapshot row is alive.
     let g = by_key(&world, ITEM_SEED_STREAM, 0).expect("seed-stream row");
@@ -535,7 +533,7 @@ async fn alive_set_matches_the_scripted_fixture() {
     assert_eq!(counted, expected);
 
     // Simulate event TTL removing every replayable row. Prior nonzero
-    // snapshots must become zero, even though there is no event left from
+    // snapshots must disappear, even though there is no event left from
     // which the refresher could otherwise discover their keys.
     ch.client()
         .query(&format!(
@@ -552,5 +550,71 @@ async fn alive_set_matches_the_scripted_fixture() {
         .await
         .expect("read after event expiry");
     assert!(expired.iter().all(|r| !ALL_ITEMS.contains(&r.item_id)));
-    assert_eq!(stored_alive_count(&ch, ITEM_REPRICE).await, Some(0));
+    assert_eq!(stored_alive_count(&ch, ITEM_REPRICE).await, None);
+}
+
+/// After a refresh the table holds exactly one snapshot: every row shares the
+/// newest `computed_at` and no key appears twice, without relying on `FINAL`.
+async fn assert_single_snapshot(ch: &ClickHouseClient) {
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Snapshots {
+        snapshots: u64,
+        duplicate_keys: u64,
+    }
+    let seen: Snapshots = ch
+        .client()
+        .query(
+            "SELECT uniqExact(computed_at) AS snapshots, \
+                    toUInt64(count() - uniqExact((world_id, item_id, hq))) AS duplicate_keys \
+             FROM listing_alive",
+        )
+        .fetch_one()
+        .await
+        .expect("count snapshots");
+    assert!(seen.snapshots <= 1, "{} snapshots", seen.snapshots);
+    assert_eq!(seen.duplicate_keys, 0);
+}
+
+/// A staging table abandoned by a refresh that died more than an hour ago is
+/// dropped by the next refresh; a recent one (possibly another refresh still
+/// running) is left alone.
+#[tokio::test]
+async fn refresh_drops_abandoned_staging_tables_only() {
+    if !integration_enabled() {
+        eprintln!("skipped: set ULTROS_CH_INTEGRATION=1 to run");
+        return;
+    }
+    load_env();
+    let ch = ClickHouseClient::from_env();
+    ch.migrate().await.expect("migrate");
+    let prefix = rollups::LISTING_ALIVE_STAGING_PREFIX;
+    let now = Utc::now().timestamp();
+    let stale = format!("{prefix}{}_0_999", now - 2 * 3600);
+    let fresh = format!("{prefix}{}_0_998", now - 60);
+    for table in [&stale, &fresh] {
+        ch.client()
+            .query(&format!("CREATE TABLE {table} AS listing_alive"))
+            .execute()
+            .await
+            .expect("plant staging table");
+    }
+    let refreshed = rollups::refresh_listing_alive(&ch).await;
+    let remaining: Vec<String> = ch
+        .client()
+        .query(
+            "SELECT name FROM system.tables \
+             WHERE database = currentDatabase() AND name IN (?, ?)",
+        )
+        .bind(&stale)
+        .bind(&fresh)
+        .fetch_all::<String>()
+        .await
+        .expect("list planted tables");
+    ch.client()
+        .query(&format!("DROP TABLE IF EXISTS {fresh}"))
+        .execute()
+        .await
+        .expect("drop planted fresh table");
+    refreshed.expect("refresh");
+    assert_eq!(remaining, vec![fresh]);
 }
