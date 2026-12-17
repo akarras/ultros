@@ -1,0 +1,16 @@
+[package]
+name = "ultros-device-trips"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "On-demand market trip solver for browser-local Ultros lists"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ultros-calc = { path = "../ultros-calc" }
+ultros-api-types = { path = "../../ultros-api-types" }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "0.2"

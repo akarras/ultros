@@ -33,6 +33,12 @@ export function viewLink(context, entry, advanced) {
         // A stored string can only select filters on this tool. Never use
         // localStorage as a URL or a path to navigate to.
         params.delete('page');
+        // Carry only the applied market across views. In Flip Finder the
+        // independently selected buying market lives in the source field.
+        if (entry.followWorld === true) {
+            params.delete('world');
+            if (world) params.set('world',world);
+        }
         if (tool==='scrip-sources'||tool==='venture-analyzer') params.delete('item');
         if (tool !== 'items' && tool !== 'currency-exchange') destination = '/' + tool;
         // An intentionally empty saved view must not restore a default.
@@ -42,8 +48,8 @@ export function viewLink(context, entry, advanced) {
     return destination + (query ? '?' + query : '');
 }
 
-// A default follows the market selected on entry. A named view, by
-// contrast, keeps its selected world. Only explicit choices write a cookie.
+// A default always follows the market selected on entry. Only explicit
+// choices write a cookie.
 export function viewCookie(tool,query,secure) {
     if (!/^[a-z]+(?:-[a-z]+)*$/.test(tool)) return null;
     const params=new URLSearchParams(query||'');
@@ -126,7 +132,7 @@ export function openViews(context, {el, link}) {
     close.type = 'button';
     close.addEventListener('click',()=>dialog.close());
     header.append(title, close);
-    const note = el('p', 'Save the applied filters' + (world ? ' for ' + world : '') + ' on this device.','tc-dim');
+    const note = el('p', 'Save the applied filters and columns on this device.','tc-dim');
     const form = el('form','','tc-controls');
     const label = el('label','View name');
     const field = el('input');
@@ -136,7 +142,16 @@ export function openViews(context, {el, link}) {
     label.append(field);
     const save = el('button','Save');
     save.type = 'submit';
-    form.append(label,save);
+    form.append(label);
+    const market=el('select');
+    if (world) {
+        const scope=el('label',tool==='flip-finder'?'Sell on':'Market');
+        market.name='view-market';
+        market.append(new Option('Always '+world,'pin'),new Option('Current world','follow'));
+        scope.append(market);
+        form.append(scope);
+    }
+    form.append(save);
     const status = el('p');
     status.setAttribute('role','status');
     const beta = el('div');
@@ -180,7 +195,11 @@ export function openViews(context, {el, link}) {
                     status.textContent = entry.name + ' removed.';
                 } catch { unavailable(); }
             });
-            row.append(link(viewLink(context,entry,false),entry.name),remove);
+            const title=el('div');
+            title.append(link(viewLink(context,entry,false),entry.name));
+            const market=entry.followWorld===true?'Current world':new URLSearchParams(entry.query).get('world');
+            if (market) title.append(el('small',market,'tc-dim'));
+            row.append(title,remove);
             beta.append(row);
         }
         let views = [];
@@ -216,7 +235,10 @@ export function openViews(context, {el, link}) {
             field.focus();
             return;
         }
-        const query = current().toString();
+        const params=current();
+        const followWorld=market.value==='follow';
+        if(followWorld)params.delete('world');
+        const query = params.toString();
         if (query.length > 16384) {
             status.textContent = 'Too many filters. Try a shorter view.';
             return;
@@ -228,7 +250,9 @@ export function openViews(context, {el, link}) {
                 field.focus();
                 return;
             }
-            localStorage.setItem(key,JSON.stringify([...entries,{name,query}]));
+            // Older records keep their pinned market, even after an upgrade.
+            const entry=followWorld?{name,query,followWorld}:{name,query};
+            localStorage.setItem(key,JSON.stringify([...entries,entry]));
             field.value = '';
             draw();
             status.textContent = name + ' saved.';

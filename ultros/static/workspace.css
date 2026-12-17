@@ -473,6 +473,9 @@
 .tc-scroll img { width: 1.6rem; height: 1.6rem; border-radius: 4px; flex-shrink: 0; }
 .tc-scroll th small { display: block; color: var(--tc-dim); font-weight: 400; font-size: var(--tc-label); }
 .tc-scroll tr:hover > *, .tc-scroll .tc-selected > * { background: var(--tc-tint); }
+/* Keep the row tint and link underline. The global light-theme link tint
+   would stack on top of the row and obscure its secondary text. */
+[data-theme=light] #tc-page .tc-scroll tbody th a:not(.tc-button):hover { background-color: transparent; }
 .tc-scroll .tc-selected th { box-shadow: inset 3px 0 var(--tc-accent); }
 .tc-trace {
     display: inline-block;
@@ -498,7 +501,9 @@
 .tc-links .tc-material { display: inline-flex; gap: .55rem; align-items: center; }
 .tc-guide { max-width: 72rem; margin: auto; }
 .tc-guide p, #sources p { margin-block: .85rem; max-width: 80ch; }
-.tc-skip-source:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.tc-skip-source:not(:focus), .app-shell:has(#ultros-workspace) > .skip-content:not(:focus) {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+}
 #item-verdicts { margin-top: 1rem; scroll-margin-top: 1rem; }
 .tc-verdicts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; }
 .tc-verdicts section {

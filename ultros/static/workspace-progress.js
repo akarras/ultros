@@ -43,6 +43,14 @@ function records(viewer,list) {
     return Object.keys(localStorage).filter(k=>k.startsWith(start))
         .map(key=>parseDraft(key,localStorage.getItem(key),viewer)).filter(Boolean);
 }
+
+function writeProgress(viewer,body,expected,project,signal) {
+    const kind=project?'project_only':'shopping_only';
+    return fetch('/api/v1/list/item/edit?viewer='+encodeURIComponent(viewer)+'&'+kind+'=true&expected_acquired='+expected,{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
+        signal,cache:'no-store',redirect:'error'
+    });
+}
 function replace(draft,state,acquired=draft.body.acquired,expected=draft.expected) {
     if(localStorage.getItem(draft.key)!==draft.raw)return false;
     if(!state) localStorage.removeItem(draft.key);
@@ -114,7 +122,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
     const trip=()=>one('#tc-shopping',room)?.dataset.trip||'';
     const editable=()=>meta()?.editable==='true';
     const canWrite=()=>editable() && !pendingLocalEdits()(listId);
-    let syncing=false, failure='', controller, stale=false, refreshing=false, reviewRow;
+    let syncing=false, failure='', controller, stale=false, refreshing=false, reviewRow, tripListener, tripSnapshot;
     banner.addEventListener('focusin',event=>{
         // While a write is pending the disabled action gives focus to the
         // banner itself. Keep the row until the reviewer picks a new action.
@@ -141,8 +149,16 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
     }
     // The choice is an absolute count, never an inferred delta. Only
     // offer it when the confirmed row is still the same shopping need.
-    function confirmedCount(form,{body,project}){
-        if(!form || project!==form.classList.contains('tc-doc-progress') || Number(form.dataset.item)!==body.item_id ||
+    function confirmedCount(form,{body,project},snapshot){
+        // A locked trip has no shopping form. Use only its most recent
+        // authorized server snapshot, never the optimistic/offline count.
+        if(!form){
+            const row=snapshot?.rows.get(body.id);
+            if(row && snapshot.project===project && row.item_id===body.item_id && row.hq===body.hq &&
+                row.quantity===body.quantity && number(row.acquired) && row.acquired<=body.quantity)return row.acquired;
+            return;
+        }
+        if(project!==form.classList.contains('tc-doc-progress') || Number(form.dataset.item)!==body.item_id ||
             form.dataset.quality!==(body.hq===null?'':body.hq?'HQ':'NQ'))return;
         const input=one('input[type=number]',form);
         const count=Number(input.defaultValue);
@@ -151,6 +167,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
     function render(){
         let drafts;
         try{drafts=records(viewer,listId);}catch{ drafts=[]; }
+        tripListener?.(drafts,syncing);
         const offline=!navigator.onLine;
         const visible=!!meta();
         const editorPending=pendingLocalEdits()(listId);
@@ -202,7 +219,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
             // Rejoin that item at its name, never an adjacent Save button.
             if(returnFocus){
                 const item=forms.get(Number(reviewRow))?.closest('tr')?.querySelector('th a[href]');
-                (item||one('.tc-to-items,.tc-tabs a[aria-current=true]',room)||one('.tc-list-live button'))?.focus();
+                (item||one('#tc-active-trip:not([hidden]) h2')||one('.tc-to-items,.tc-tabs a[aria-current=true]',room)||one('.tc-list-live button'))?.focus();
             }
             reviewRow=undefined;
             notice.textContent='';
@@ -224,6 +241,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
         if(!offline && !disabled && drafts.some(d=>d.state!=='changed')){
             actions.append(button(el,'Check and sync',()=>sync(true)));
         }
+        const snapshot=drafts.length && !offline && !refreshing && !stale && writable ? tripSnapshot?.() : undefined;
         for(const draft of drafts){
             const b=draft.body;
             const li=el('li');
@@ -234,7 +252,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
             const quality=b.hq===null?'':b.hq?' HQ':' NQ';
             const current=draft.state==='changed' && !offline && !stale && !refreshing && writable &&
                 !duplicates.has(b.id) ?
-                confirmedCount(forms.get(b.id),draft) : undefined;
+                confirmedCount(forms.get(b.id),draft,snapshot) : undefined;
             const reason={changed:current===undefined?'List changed. Review the row before entering a new count.':
                     'List changed. '+current+' / '+b.quantity+' confirmed.',
                 locked:'Check access before retrying.',check:'Save unconfirmed. Check before retrying.',queued:'Waiting to sync.'};
@@ -251,7 +269,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
             const controls=el('div','','tc-queue-actions');
             // A completed purchase can move to another page or disappear
             // from Still needed. Ask the server for just this authorized row.
-            if(!offline && !disabled && !forms.has(b.id) &&
+            if(current===undefined && !offline && !disabled && !forms.has(b.id) &&
                 one('#tc-shopping',room)?.dataset.review!==String(b.id)){
                 const review=link('/list/'+listId+'?review='+b.id+trip()+'#tc-pending-progress','Review row');
                 review.className='tc-view-button';
@@ -303,21 +321,42 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
         }
     }
 
+    function newDraft(body,state,expected,project){
+        const bytes=crypto.getRandomValues(new Uint8Array(16));
+        const nonce=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+        const key=scope+body.id+'.'+nonce;
+        const raw=JSON.stringify({state,body,expected,project});
+        const draft=parseDraft(key,raw,viewer);
+        if(!draft || !canWrite())return false;
+        localStorage.setItem(key,raw);
+        if(localStorage.getItem(key)!==raw)throw new Error();
+        return true;
+    }
+
+    // Multiple physical stacks can fill one row offline. Keep one absolute
+    // result against the original count and never replace another tab's
+    // changed, revoked or unconfirmed draft.
+    function queueTrip(body,expected,project){
+        if(navigator.onLine || syncing || !canWrite())return false;
+        const drafts=records(viewer,listId).filter(d=>d.body.id===body.id);
+        if(!drafts.length){
+            if(!newDraft(body,'queued',expected,project))return false;
+        }else{
+            const [draft]=drafts;
+            const prior=draft.body;
+            if(drafts.length!==1 || draft.state!=='queued' || draft.project!==project ||
+                prior.acquired!==expected || prior.item_id!==body.item_id || prior.hq!==body.hq ||
+                prior.quantity!==body.quantity || !number(body.acquired) || body.acquired>body.quantity ||
+                !replace(draft,body.acquired===draft.expected?null:'queued',body.acquired))return false;
+        }
+        render();
+        return true;
+    }
     function keep(form,body,state){
         const input=one('input[type=number]',form);
         const output=one('output',form);
         if(input.valueAsNumber!==body.acquired){
             output.textContent='Count changed. Save the new value instead.';
-            return;
-        }
-        const bytes=crypto.getRandomValues(new Uint8Array(16));
-        const nonce=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
-        const key=scope+body.id+'.'+nonce;
-        const raw=JSON.stringify({state,body,expected:Number(input.defaultValue),
-            project:form.classList.contains('tc-doc-progress')});
-        const draft=parseDraft(key,raw,viewer);
-        if(!draft || !canWrite()){
-            output.textContent='Check the list and enter a different count.';
             return;
         }
         try{
@@ -326,8 +365,10 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
                 return;
             }
             // Distinct keys mean simultaneous tabs cannot erase one another.
-            localStorage.setItem(key,raw);
-            if(localStorage.getItem(key)!==raw)throw new Error();
+            if(!newDraft(body,state,Number(input.defaultValue),form.classList.contains('tc-doc-progress'))){
+                output.textContent='Check the list and enter a different count.';
+                return;
+            }
             if(input.value===String(body.acquired)){
                 input.value=input.defaultValue;
                 input.dispatchEvent(new Event('input',{bubbles:true}));
@@ -381,11 +422,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
             // Before any write, mark it unconfirmed. A timeout, navigation or
             // power loss can only lead to a read, never a blind second write.
             if(!replace(draft,'check',body.acquired,expected))continue;
-            const kind=draft.project?'project_only':'shopping_only';
-            const result=await fetch('/api/v1/list/item/edit'+query+'&'+kind+'=true&expected_acquired='+expected,{
-                method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
-                signal,cache:'no-store',redirect:'error'
-            });
+            const result=await writeProgress(viewer,body,expected,draft.project,signal);
             if (result.ok && await result.json()===null) replace(draft);
             else if([400,409,422].includes(result.status))replace(draft,'changed');
             else if([401,403,404].includes(result.status)){
@@ -517,6 +554,16 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
     void sync();
     return {
         render,confirm,attachCopy,
+        watchTrip(listener,read){tripListener=listener;tripSnapshot=read;render();},
+        async purchase(body,expected,project,signal){
+            if(syncing || !canWrite() || body.list_id!==Number(listId))return false;
+            if(!navigator.onLine)return queueTrip(body,expected,project)?'queued':false;
+            if(records(viewer,listId).some(d=>d.body.id===body.id))return false;
+            const result=await writeProgress(viewer,body,expected,project,signal);
+            if([400,401,403,404,409,422].includes(result.status))return false;
+            if(!result.ok || await result.json()!==null)throw new Error();
+            return 'saved';
+        },
         offline(form,body){
             if(navigator.onLine)return false;
             keep(form,body,'queued');

@@ -746,6 +746,19 @@ mod tests {
         assert_eq!(q.get("rank"), "market-sale-median");
     }
     #[test]
+    fn classic_travel_status_is_retained_in_both_directions() {
+        let tool = "recipe-analyzer";
+        let gf = r#"{"hop-gain":{"op":"eq","value":"needed"}}"#;
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("v", "1")
+            .append_pair("gf", gf)
+            .finish();
+        let q = read(tool, &query).unwrap();
+        let rules: MetricFilters = serde_json::from_str(q.get("gf")).unwrap();
+        assert_eq!(rules["travel"].value, "needed");
+        assert_eq!(classic_rules(tool, &q).as_deref(), Some(gf));
+    }
+    #[test]
     fn recipe_locations_and_predicates_retain_their_own_scopes() {
         let gf=form_urlencoded::Serializer::new(String::new()).append_pair("gf",r#"{"listing-world":{"op":"eq","value":"Balmung"},"daily-sales":{"op":"gte","value":"0.5"},"hop-worlds":{"op":"contains","value":"Aether"}}"#).finish();
         let q=read("recipe-analyzer",&format!("sell-scope=region&cols=listing-world,listing-dc,last-sold,market-world&listing-world=Cactuar&listing-dc=Aether&min-sales=2&{gf}")).unwrap();

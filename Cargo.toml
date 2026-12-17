@@ -25,6 +25,7 @@ members = [
     "xiv-gen-db",
     "ultros-frontend/ultros-client",
     "ultros-frontend/ultros-device-lists",
+    "ultros-frontend/ultros-device-trips",
     "ultros-frontend/ultros-api-client",
     "ultros-frontend/ultros-app",
     "ultros-frontend/ultros-calc",

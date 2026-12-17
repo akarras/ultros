@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Adjust a filter without starting over",
+  "blurb": "In Topcoat, pick an applied column filter to change its values. You can also set a strict price ceiling with Less than, or choose the last 24 hours, 3 days, 7 days or 30 days.",
+  "link": "/items",
+  "labs": true
+}

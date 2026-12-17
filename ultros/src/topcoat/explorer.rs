@@ -499,7 +499,7 @@ pub(super) async fn browse(
                             <button class="tc-view-button tc-pick" type="button" popovertarget="tc-columns">"All columns"</button>
                         </div>
                     </div>
-                    rule_form(q:q,original:&site.query,specs:&specs,days:Some(days),invalid:filters.problem.is_some())
+                    rule_form(q:q,rules:&filters.raw,original:&site.query,specs:&specs,days:Some(days),invalid:filters.problem.is_some())
                     if let Some(message)=filters.problem {<p role="alert" class="tc-note">(message)</p>}
                     <p class="tc-dim">"Leave either range bound blank. Try 50k gil, 2h, or -7d for Last sale. Applying a filter replaces the previous filter for that field."</p>
                     <p class="tc-dim">"Uses the cheapest listed quality, NQ on a tie or when unlisted. Columns marked with a period stay fixed."</p>

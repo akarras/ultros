@@ -15,7 +15,7 @@ const tools = ['item','explorer','lists','home','retainers','flip-finder','vendo
 const snapshot = {
     release:null, can_start:false, host:'cookie',now:1782000000,local_revision:null,
     plan:{revision:0,rules:[]},tools:tools.map((tool,i)=>({tool,name:names[i],active:false})),
-    gaps:['Pages in languages other than English.','Some advanced analyzer filters, saved views and grid controls.','Locked shopping trips and resolving conflicting offline list edits.'],
+    gaps:['Pages in languages other than English.','Some advanced analyzer filters, saved views and grid controls.','Trips with over 256 unfinished rows and conflicting offline list edits from the full editor.'],
     counts:[['item','classic','complete',7750],['item','candidate','complete',7000],['item','labs','complete',121],
         ['item','labs','full',8],['item','labs','fallback',5],['item','labs','locale',2],['item','classic','dropped',2],
         ['item','classic','error',3],['lists','labs','complete',48],['labs','preference','join',20],['labs','preference','leave',2]]

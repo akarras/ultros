@@ -10,12 +10,13 @@ assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname), 'Local se
 const routes = ['/settings#labs', '/item/Gilgamesh/5057', '/scrip-sources/Gilgamesh', '/items', '/list'];
 
 // Populated deployments can also exercise the chart's private controls,
-// a local stock count and the column picker in each layout.
+// a local stock count, date filters and column controls in each layout.
 const pricing = process.env.TEST_PRICING === '1';
 const study = '/item/Gilgamesh/5057?view=overlay&quality=nq&against=Faerie&range=7d&goal=950';
 const basket = '/item/Gilgamesh/5057?view=basket&quality=nq&need=20';
 const editor = '/recipe-analyzer/Gilgamesh?job=BSM&partial=1&metrics=profit,cost,price';
-if (pricing) routes.push(study, basket, editor);
+const resize = '/recipe-analyzer/Gilgamesh?job=BSM&metrics=profit,travel,last_sale';
+if (pricing) routes.push(study, basket, editor, resize);
 
 async function checkTheme(page, mode, palette) {
     await page.select('#tc-theme-palette', palette);
@@ -74,11 +75,25 @@ async function run() {
                 } else if (route === basket) {
                     await page.waitForSelector('#tc-basket-stock', {visible:true});
                     await page.evaluate(() => localStorage.removeItem('ultros.craft.on_hand.v1'));
-                } else if (route === editor) {
+                } else if (route === editor || route === resize) {
+                    if (route === resize) {
+                        await page.click('#tc-column-filters summary');
+                        await page.waitForFunction(()=>document.querySelector('#tc-add-rule option[value=dates]')?.textContent==='Date range (local)');
+                        await page.select('#tc-add-rule [name=field]', 'last_sale');
+                        await page.select('#tc-add-rule [name=op]', 'dates');
+                        if (!await page.$eval('#tc-dense', n=>n.checked)) await page.click('#tc-dense');
+                    }
                     await page.click('#tc-results [popovertarget="tc-columns"]');
                     await page.waitForSelector('#tc-size-toggle', {visible:true});
                     await page.click('#tc-size-toggle');
                     await page.waitForSelector('#tc-size-profit', {visible:true});
+                    if (route === resize) {
+                        await page.click('#tc-adjust-widths');
+                        await page.waitForSelector('.tc-size-bar', {visible:true});
+                        // A link inside a tinted row can pick up a second hover
+                        // background. Exercise the actual caption in every palette.
+                        if (width >= 1024) await page.hover('#tc-trades tbody th a small');
+                    }
                 }
                 await page.evaluate(() => document.fonts.ready);
                 await page.addScriptTag({path: require.resolve('axe-core/axe.min.js')});
@@ -90,6 +105,11 @@ async function run() {
                         const issues = await checkTheme(page, mode, palette);
                         if (route === editor) {
                             assert.ok(await page.$('#tc-columns:popover-open.tc-sizing'));
+                        }
+                        if (route === resize) {
+                            assert.ok(await page.$('#tc-add-rule input[type=datetime-local]'));
+                            assert.ok(await page.$('th[data-width-key=profit] [role=slider]'));
+                            if (width >= 1024) assert.ok(await page.$('#tc-trades tbody th a:hover small'));
                         }
                         if (issues.length) failures.push({width, route, mode, palette, issues});
                         count++;

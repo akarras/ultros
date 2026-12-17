@@ -4747,6 +4747,11 @@ pub(crate) async fn start_web(
                 .layer(axum::extract::DefaultBodyLimit::max(1024)),
         )
         .route(
+            "/market-beta/list/{id}/trip",
+            axum::routing::post(crate::topcoat::live_list::review_trip)
+                .layer(axum::extract::DefaultBodyLimit::max(600_000)),
+        )
+        .route(
             "/market-beta/list/{id}/manage",
             axum::routing::post(crate::topcoat::manage_list)
                 .layer(axum::extract::DefaultBodyLimit::max(2048)),

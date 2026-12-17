@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Find crafts that require a shopping trip",
+  "blurb": "The Trip savings filter in Topcoat’s Recipe Analyzer now recognizes when you need to shop away from home. Saved views for those crafts work again.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

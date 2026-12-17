@@ -153,7 +153,7 @@ impl Report {
                         <table class="tc-compact tc-custom" aria-label=(format!("Exchange offers on {market}"))>
                             <thead><tr>
                                 for (key,title) in std::iter::once(("item","Reward")).chain(columns.iter().copied()){
-                                    <th scope="col" style=(widths.get(key).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if asc{"ascending"}else{"descending"})>
+                                    <th scope="col" data-width-key=(key) style=(widths.get(key).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if asc{"ascending"}else{"descending"})>
                                         if traces::is_chart(key){<span title="Charts use only the current page">(title)</span>}
                                         else{
                                             <a href=(sort_link(q,sort,asc,key))>(title)

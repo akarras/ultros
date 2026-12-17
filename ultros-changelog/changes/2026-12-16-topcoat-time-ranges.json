@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Filter market results by a specific date and time",
+  "blurb": "Pick a local date range for fields like Last sold in Topcoat. A shared link keeps the exact time window, even when your friends live in another time zone.",
+  "link": "/trends",
+  "labs": true
+}

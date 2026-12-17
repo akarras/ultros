@@ -159,6 +159,10 @@ async function compareRanking(tab, url) {
 
 module.exports = compareRanking;
 module.exports.compareTools = async (tab,base,world)=>{
+    const rule = (key,op,value) => '&gf='+encodeURIComponent(JSON.stringify({[key]:{op,value}}));
+    const priced = 'job=BSM&profit=1&revenue=listing-min&cost-basis=listing-min';
+    const travel = priced+'&buy-scope=region&sell-scope=datacenter';
+    const now = Math.floor(Date.now()/1000);
     for (const [tool,query] of [
         ['venture-analyzer','jobs=BTN,MIN&sort=level&dir=desc'],
         ['venture-analyzer','jobs=MIN&sort=avg-price&dir=asc'],
@@ -181,6 +185,12 @@ module.exports.compareTools = async (tab,base,world)=>{
         ['vendor-sell','sort=tax&category=48&dir=desc&market-scope=datacenter'],
         ['vendor-sell','sort=margin&dir=asc&market-scope=world&profit=0'],
         ['vendor-sell','sort=listing&market-scope=connected&profit=1'],
+        ['vendor-sell','sort=listing&dir=asc&profit=0'+rule('listing','lt','2000')],
+        // Use Classic field names. The server must preserve both types of
+        // time window, and a strict comparison must exclude non-numeric trips.
+        ['recipe-analyzer',priced+rule('last-sold','range','-7d,')],
+        ['recipe-analyzer',priced+rule('last-sold','range',(now-10*86400)+','+now)],
+        ['recipe-analyzer',travel+rule('hop-gain','lt','1000')],
         ['fc-crafting-analyzer','sort=profit'],
         ['fc-crafting-analyzer','sort=cost&dir=desc&market-scope=datacenter&shards-exclude=false'],
         ['fc-crafting-analyzer','sort=roi&market-scope=connected'],
@@ -188,10 +198,14 @@ module.exports.compareTools = async (tab,base,world)=>{
         ['trends','sort=pct&window=7&dir=asc&show_suspicious=false'],
         ['trends','sort=spd&window=30&min_sales=2'],
         // 13 sales in 30 days displays as 0.43 but clears a 0.432 threshold.
-        ['trends','sort=units&window=30&gf='+encodeURIComponent(JSON.stringify({
-            'sales-per-day':{op:'gte',value:'0.432'}
-        }))]
+        ['trends','sort=units&window=30'+rule('sales-per-day','gte','0.432')]
     ]) {
         await compareRanking(tab,new URL('/'+tool+'/'+world+'?v=1&'+query,base));
+    }
+    if (process.env.TEST_SPARSE_WORLD) {
+        // On the sparse world, some crafts only have a price after travelling.
+        const sparse=encodeURIComponent(process.env.TEST_SPARSE_WORLD);
+        const query=travel+rule('hop-gain','eq','needed');
+        await compareRanking(tab,new URL('/recipe-analyzer/'+sparse+'?v=1&'+query,base));
     }
 };

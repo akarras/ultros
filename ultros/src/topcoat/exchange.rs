@@ -273,6 +273,7 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
     } = grid_settings(original)?;
     let chips = filters.chips(&SPECS);
     let q = &filters.query;
+    let applied = &filters.raw;
     let name = if q.get("world").is_empty() {
         site.home.unwrap_or_default()
     } else {
@@ -354,7 +355,7 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
         }
         <details id="tc-column-filters" open=(filters.problem.is_some())>
             <summary>"Filter by column · "(days)"d history"</summary>
-            rule_form(q:q,original:original,specs:&SPECS,days:Some(days),invalid:filters.problem.is_some())
+            rule_form(q:q,rules:applied,original:original,specs:&SPECS,days:Some(days),invalid:filters.problem.is_some())
             if let Some(message)=filters.problem{<p role="alert" class="tc-note">(message)</p>}
             <p>"Try 5k gil or 2h. History affects market columns. The resale estimate always uses recent sales."</p>
         </details>

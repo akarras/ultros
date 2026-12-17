@@ -123,6 +123,7 @@ async function main() {
       assert(response?.ok(), selector + " must navigate");
     }
     const current = () => new URL(page.url()).searchParams;
+    await require("./topcoat-locked-trips.cjs")({page, create, load, checked, market, owner, artifacts});
     await page.setJavaScriptEnabled(false);
     await page.setViewport({ width: 1280, height: 900 });
     for (const [query, total, missing, locations] of scenarios) {

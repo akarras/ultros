@@ -138,19 +138,20 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
     if let Some(unchanged) = room.unchanged(site) {
         return Some(unchanged);
     }
-    if mode == "routes" {
-        let page = routes::render(site, &entry, items, trip, world_ids, name).await?;
-        return room.wrap(page).await;
-    }
     let remaining_only = q.get("remaining") == "1";
     let project = if let Some(snapshot) = stored {
         Some(project::Project::read(snapshot, id, user.id, trip.clone()).await?)
-    } else if mode != "shop" {
+    } else if !matches!(mode, "shop" | "routes") {
         let stored = db.list_doc_snapshot(id, user.id as i64).await.ok()?;
         Some(project::Project::read(stored, id, user.id, trip.clone()).await?)
     } else {
         None
     };
+    if mode == "routes" {
+        let craft = project.is_some_and(|p| !p.targets.is_empty());
+        let page = routes::render(site, &entry, items, trip, world_ids, name, craft).await?;
+        return room.wrap(page).await;
+    }
     if mode != "shop" {
         let page = project::render(site, entry, project?, world_ids, name, editable, mode).await?;
         return room.wrap(page).await;

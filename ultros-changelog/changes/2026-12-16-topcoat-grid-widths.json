@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Size columns while you compare prices",
+  "blurb": "In Topcoat, open Columns, then Widths and choose Resize on table. Drag a divider or use the arrow keys to preview changes before applying them.",
+  "link": "/items",
+  "labs": true
+}

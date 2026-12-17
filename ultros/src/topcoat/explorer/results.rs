@@ -151,7 +151,7 @@ impl Report {
                     <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label="Item results"><table class=(if customized {"tc-compact tc-custom"}else{"tc-compact"}) aria-label=(format!("Items on {market}"))>
                         <thead><tr>
                             for (key,title) in std::iter::once(("name","Item")).chain(columns.iter().copied()) {
-                                <th scope="col" style=(widths.get(if key=="name"{"item"}else{key}).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if dir=="desc"{"descending"}else{"ascending"})>
+                                <th scope="col" data-width-key=(if key=="name"{"item"}else{key}) style=(widths.get(if key=="name"{"item"}else{key}).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if dir=="desc"{"descending"}else{"ascending"})>
                                     if traces::is_chart(key) {
                                         <span title="Charts use only the current page">(title)</span>
                                     } else {
