@@ -805,7 +805,7 @@
 #tc-add .tc-title button { padding: .5rem; cursor: pointer; }
 #tc-add a { color: var(--tc-link); }
 #tc-add-form [hidden] { display: none; }
-#tc-add.tc-bulk { width: min(34rem,94vw); }
+#tc-add:has(#tc-batch:not([hidden])) { width: min(34rem,94vw); }
 #tc-batch { grid-column: 1 / -1; min-width: 0; padding: 0; }
 #tc-batch legend { font-weight: 500; color: var(--tc-dim); font-size: var(--tc-label); }
 .tc-batch-items { max-height: min(43dvh,25rem); overflow-y: auto; overscroll-behavior: contain; padding: .24rem; }

@@ -145,6 +145,41 @@ pub(crate) async fn workspace_icons(headers: HeaderMap) -> axum::response::Respo
     asset_response(&ICONS, &headers, "image/svg+xml").await
 }
 
+/// Static Topcoat markup has no request context. Build and compress it once,
+/// and only for browsers that actually open a picker. Each permitted name has
+/// one fixed slot. Query strings and unknown names cannot populate the cache.
+pub(crate) async fn workspace_control(
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    use crate::topcoat::{
+        list_picker_template, picker_template, saved_views_template, stock_template,
+    };
+    use tokio::sync::OnceCell;
+    async fn cached(
+        cell: &OnceCell<Arc<EncodedBody>>,
+        render: impl Future<Output = ::topcoat::Result<String>>,
+    ) -> ::topcoat::Result<&Arc<EncodedBody>> {
+        cell.get_or_try_init(|| async { render.await.map(EncodedBody::new) })
+            .await
+    }
+    static WORLDS: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
+    static ADD: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
+    static STOCK: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
+    static VIEWS: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
+    let template = match name.as_str() {
+        "worlds.html" => cached(&WORLDS, picker_template()).await,
+        "add.html" => cached(&ADD, list_picker_template()).await,
+        "stock.html" => cached(&STOCK, stock_template()).await,
+        "views.html" => cached(&VIEWS, saved_views_template()).await,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match template {
+        Ok(asset) => asset_response(asset, &headers, "text/html; charset=utf-8").await,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 pub(crate) const ITEM_NAME_BLOCK: u32 = 128;
 
 /// Like the static game detail endpoint, these blocks are public and keyed
@@ -317,6 +352,33 @@ mod tests {
         let unavailable = workspace_icons(headers).await;
         assert_eq!(unavailable.status(), StatusCode::NOT_ACCEPTABLE);
         assert_eq!(unavailable.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[tokio::test]
+    async fn picker_is_a_cacheable_local_signal_template_without_a_viewer() {
+        let missing = workspace_control(Path("other.html".into()), HeaderMap::new()).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        for name in ["worlds.html", "add.html", "stock.html", "views.html"] {
+            let response = workspace_control(Path(name.into()), HeaderMap::new()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/html; charset=utf-8"
+            );
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "public, max-age=86400"
+            );
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let markup = std::str::from_utf8(&body).unwrap();
+            let (dialog, _) = markup.split_once("</dialog>").unwrap();
+            let (_, content) = dialog.split_once("<dialog ").unwrap();
+            assert!(content.contains("::topcoat::signal("));
+            assert!(!markup.contains("::topcoat::dep("));
+            assert!(!markup.contains("::topcoat::connect"));
+            assert!(!markup.contains("<script"));
+        }
     }
 
     #[tokio::test]

@@ -58,7 +58,7 @@ function button(cls,text,run) {
     return el;
 }
 
-export function choose({select,trigger,title,areas,search}) {
+export function choose({select,trigger,title,areas,runtime,template,search}) {
     if (document.getElementById('tc-place-dialog')) return;
     const options = Array.from(select.options).filter(o=>!o.matches(':disabled,[hidden]') && !o.closest('optgroup[hidden]'));
     const {regions,choices} = places(areas,options.map(o=>o.value));
@@ -82,58 +82,54 @@ export function choose({select,trigger,title,areas,search}) {
     const initial = current || base || home;
     let region = initial?.parents[0] || initial || regions[0];
     let dc = initial?.parents[1] || (initial?.level===1 ? initial : region.children[0]);
-    let step = initial ? Math.min(initial.level+1,last) : 0;
-
-    const dialog = element('dialog');
-    dialog.id = 'tc-place-dialog';
-    dialog.setAttribute('aria-labelledby','wp-title');
-    dialog.setAttribute('aria-describedby','wp-current');
-    const head = element('div','head');
-    const intro = element('div','intro');
-    const heading = element('h2','title',broad ? 'Choose a market' :
-        ['Choose a region','Choose a data center','Choose a world'][last]);
-    heading.id = 'wp-title';
-    const path = element('p','current');
-    path.id = 'wp-current';
+    const initialStep = initial ? Math.min(initial.level+1,last) : 0;
+    const dialog = document.importNode(template,true);
+    const get = selector=>dialog.querySelector(selector);
+    if (!broad) get('.wp-title').textContent = ['Choose a region','Choose a data center','Choose a world'][last];
+    const path = get('.wp-current');
     path.append(element('span',null,current ? current===home ? 'Home' : 'Current' : title));
     if (current) {
         for (const p of [...current.parents,current]) path.append(element(p===current?'strong':'span',null,p.label));
     } else path.append(element('strong',null,clear?.label || 'Choose below'));
-    intro.append(heading,path);
-    const close = button('close','',()=>dialog.close());
-    close.setAttribute('aria-label','Close picker');
-    head.append(intro,close);
-    const box = element('div','search');
-    const find = element('input');
-    find.type = 'search';
-    find.placeholder = last===0 ? 'Find a region' : 'Search by name';
+    const close = get('.wp-head button');
+    close.addEventListener('click',()=>dialog.close());
+    const find = get('.wp-search input');
+    if (last===0) find.placeholder = 'Find a region';
     find.setAttribute('aria-label',['Find a region','Find a data center or region','Find a world, data center or region'][last]);
-    find.autocomplete = 'off';
-    find.spellcheck = false;
-    find.value = search;
-    const erase = button('close','',()=>{ find.value=''; showResults(); find.focus(); });
-    erase.setAttribute('aria-label','Clear search');
-    box.append(find,erase);
-    const viewport = element('div','viewport');
-    const browse = element('div','browse');
-    const tabs = element('div','tabs');
-    const columns = element('div','columns');
+    get('.wp-search button').addEventListener('click',()=>{ updateSearch(''); find.focus(); });
+    const browse = get('.wp-browse');
+    const tabs = get('.wp-tabs');
+    const columns = get('.wp-columns');
     columns.style.setProperty('--levels',last+1);
-    const entire = element('div','all');
-    browse.append(tabs,columns,entire);
-    const results = element('div','results');
-    const status = element('p','status');
-    status.setAttribute('role','status');
-    const list = element('div','list');
-    results.append(status,list);
-    const tools = element('div','tools');
+    while (columns.children.length>last+1) columns.lastElementChild.remove();
+    while (tabs.children.length>last) tabs.lastElementChild.remove();
+    const entire = get('.wp-all');
+    const results = get('.wp-results');
+    const status = get('.wp-status');
+    const list = get('.wp-list');
+    const tools = get('.wp-tools');
     if (clear) tools.append(button('reset',clear.label,()=>commit('')));
     if (home && home!==current) {
         const use = button('home','Home · '+home.label,()=>commit(home.value));
         tools.append(use);
     }
-    viewport.append(browse,results);
-    dialog.append(head,box,viewport,tools);
+    const life = new AbortController();
+    runtime.mount(dialog,life.signal);
+    for (const tab of tabs.children) {
+        tab.value = String(last);
+        tab.addEventListener('click',()=>queueMicrotask(()=>focusLevel(activeLevel())));
+    }
+
+    function activeLevel() {
+        return Number(columns.querySelector('[data-shown]')?.dataset.level ?? initialStep);
+    }
+    function showLevel(level) {
+        runtime.send(browse,'levelchange',level);
+    }
+    function updateSearch(value) {
+        find.value = value;
+        find.dispatchEvent(new Event('input'));
+    }
 
     function commit(value) {
         dialog.close();
@@ -162,49 +158,35 @@ export function choose({select,trigger,title,areas,search}) {
             dc = [current,home].find(place=>place?.parents[0]===p && place.level>=1);
             dc = dc?.parents[1] || dc || p.children[0];
         } else dc = p;
-        step = p.level+1;
         draw();
-        focusLevel(step);
+        showLevel(p.level+1);
+        queueMicrotask(()=>focusLevel(p.level+1));
     }
     function focusLevel(level) {
         const panel = columns.children[level];
         if (!panel) return;
-        if (level !== step && !panel.getClientRects().length) {
-            step = level;
-            draw();
-        }
-        const currentPanel = columns.children[level];
-        (currentPanel.querySelector('[aria-current],[aria-pressed=true]') ||
-            currentPanel.querySelector('button'))?.focus({preventScroll:true});
-        currentPanel.querySelector(':focus')?.scrollIntoView({block:'nearest'});
+        const focus = ()=>{
+            const target = panel.querySelector('[aria-current],[aria-pressed=true]') || panel.querySelector('button');
+            target?.focus({preventScroll:true});
+            target?.scrollIntoView({block:'nearest'});
+        };
+        if (level !== activeLevel() && !panel.getClientRects().length) {
+            showLevel(level);
+            queueMicrotask(focus);
+        } else focus();
     }
     function draw() {
-        columns.replaceChildren();
-        tabs.replaceChildren();
         entire.replaceChildren();
         const groups = [regions,region.children,dc?.children];
         const active = [region,dc,current];
         for (let level=0;level<=last;level++) {
             const items = groups[level] || [];
-            const section = element('section','column');
-            section.dataset.level = level;
-            if (level===step) section.dataset.shown = '';
-            const label = element('h3',null,levels[level]);
-            label.id = 'wp-level-'+level;
-            section.setAttribute('aria-labelledby',label.id);
-            const grid = element('div','grid');
-            section.append(label,grid);
-            if (level<last && active[level]) {
-                const tab = button('tab','',()=>{
-                    step = step===level ? last : level;
-                    draw();
-                    focusLevel(step);
-                });
-                tab.append(element('span',null,levels[level]),element('strong',null,active[level].label));
-                tab.setAttribute('aria-expanded',String(step===level));
-                section.id = 'wp-group-'+level;
-                tab.setAttribute('aria-controls',section.id);
-                tabs.append(tab);
+            const grid = columns.children[level].querySelector('.wp-grid');
+            grid.replaceChildren();
+            if (level<last) {
+                const tab = tabs.children[level];
+                tab.hidden = !active[level];
+                if (active[level]) tab.querySelector('strong').textContent = active[level].label;
             }
             for (const p of items) {
                 const btn = button('item',p.label,()=>pick(p));
@@ -214,7 +196,6 @@ export function choose({select,trigger,title,areas,search}) {
                 grid.append(btn);
             }
             if (!items.length) grid.append(element('p','none','No available '+levels[level].toLowerCase()+'s here.'));
-            columns.append(section);
         }
         for (const p of [region,dc]) {
             if (p?.value && p.children.length) {
@@ -225,14 +206,9 @@ export function choose({select,trigger,title,areas,search}) {
         }
     }
     function showResults() {
-        const searching = !!find.value.trim();
-        erase.hidden = !find.value;
-        browse.inert = searching;
-        results.hidden = !searching;
-        if (!searching) return;
+        if (!find.value.trim()) return;
         const found = matches(choices,find.value);
-        status.textContent = found.length ? found.length+(found.length===1 ? ' match' : ' matches') :
-            'No matches. Try a different name or clear the search.';
+        runtime.send(status,'matches',found.length);
         list.replaceChildren();
         for (const p of found) {
             const btn = button('item','',()=>commit(p.value));
@@ -258,7 +234,7 @@ export function choose({select,trigger,title,areas,search}) {
         }
         if (input && (key==='ArrowDown' || key==='ArrowUp')) {
             event.preventDefault();
-            if (results.hidden) focusLevel(step);
+            if (results.hidden) focusLevel(activeLevel());
             else list.querySelector('button')?.focus();
             return;
         }
@@ -266,8 +242,7 @@ export function choose({select,trigger,title,areas,search}) {
         if (key.length===1 && key!==' ') {
             event.preventDefault();
             find.focus();
-            find.value+=key;
-            showResults();
+            updateSearch(find.value+key);
         } else if (group && ['ArrowDown','ArrowUp','Home','End','ArrowRight','ArrowLeft'].includes(key)) {
             event.preventDefault();
             const buttons = Array.from(group.querySelectorAll('button'));
@@ -288,8 +263,9 @@ export function choose({select,trigger,title,areas,search}) {
         }
     }
     draw();
-    showResults();
+    showLevel(initialStep);
     find.addEventListener('input',showResults);
+    if (search) updateSearch(search);
     dialog.addEventListener('keydown',move);
     dialog.addEventListener('click',event=>{
         if (event.target!==dialog) return;
@@ -308,6 +284,7 @@ export function choose({select,trigger,title,areas,search}) {
     }
     const leave = ()=>dialog.close();
     dialog.addEventListener('close',()=>{
+        life.abort();
         screen?.removeEventListener('resize',fit);
         screen?.removeEventListener('scroll',fit);
         window.removeEventListener('popstate',leave);
@@ -316,7 +293,7 @@ export function choose({select,trigger,title,areas,search}) {
     },{once:true});
     (select.closest('.app-shell') || document.body).append(dialog);
     try { dialog.showModal(); }
-    catch (error) { dialog.remove(); throw error; }
+    catch (error) { life.abort(); dialog.remove(); throw error; }
     screen?.addEventListener('resize',fit);
     screen?.addEventListener('scroll',fit);
     fit();

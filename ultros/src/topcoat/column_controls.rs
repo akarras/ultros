@@ -1,7 +1,8 @@
 use super::Query;
 use ::topcoat::{
     context::Cx,
-    view::{View, component, view},
+    runtime::{Event, expr, signal},
+    view::{HoistView, View, component, view},
 };
 use std::collections::BTreeMap;
 
@@ -45,6 +46,21 @@ pub(super) async fn column_picker(
     options: Vec<(&'static str, &'static str, bool)>,
     widths: &str,
 ) -> ::topcoat::Result<impl View> {
+    Ok(HoistView::new(view! {
+        <div class="tc-column-panel">
+            column_form(query: query, world: world, options: options, widths: widths)
+        </div>
+    }))
+}
+
+#[component]
+async fn column_form(
+    cx: &Cx,
+    query: &Query,
+    world: &str,
+    options: Vec<(&'static str, &'static str, bool)>,
+    widths: &str,
+) -> ::topcoat::Result<impl View> {
     let reset = [
         ("metrics", ""),
         ("page", "1"),
@@ -68,8 +84,24 @@ pub(super) async fn column_picker(
         .0
         .iter()
         .any(|(key, value)| key != "lang" && keep(key, value));
+    // Native checkboxes remain the source of truth for order and submission.
+    // The adapter reports the count after restoring or reordering the DOM.
+    let sizing = signal(cx, || false);
+    let selected = signal(cx, String::new);
+    let message = signal(cx, String::new);
+    let show_count = expr!(if message.get().is_empty() {
+        if selected.get().is_empty() {
+            false
+        } else {
+            selected.get() != "0"
+        }
+    } else {
+        false
+    });
+    let searchable = options.len() > 12;
     Ok(view! {
-        <form id="tc-columns" method="get" popover="auto" aria-labelledby="tc-columns-title">
+        <form id="tc-columns" method="get" popover="auto" aria-labelledby="tc-columns-title"
+            :class=$(if sizing.get() { "tc-sizing" } else { "" })>
             for (key,value) in &query.0 {
                 if keep(key, value) {
                     <input type="hidden" name=(key) value=(value)>
@@ -80,7 +112,32 @@ pub(super) async fn column_picker(
             if needs_marker { <input type="hidden" name="page" value="1"> }
             <div class="tc-title">
                 <h3 id="tc-columns-title">"Table columns"</h3>
+                <button type="button" class="tc-view-button" id="tc-size-toggle"
+                    :aria-pressed=$(if sizing.get() { "true" } else { "false" })
+                    @click=$(|_e| sizing.toggle())>"Widths"</button>
                 <button type="button" class="tc-view-button" popovertarget="tc-columns" popovertargetaction="hide" aria-label="Close columns">"×"</button>
+            </div>
+            if searchable {
+                <input type="search" id="tc-col-find" autocomplete="off" placeholder="Find a column…"
+                    aria-label="Find a column">
+            }
+            // Keep native checkbox markup small even with 100+ columns.
+            // One client signal filters the existing labels in DOM order.
+            <template id="tc-col-move">
+                <button type="button" data-move="up">"↑"</button>
+                <button type="button" data-move="down">"↓"</button>
+            </template>
+            <template id="tc-width-input">
+                <input type="number" inputmode="numeric" autocomplete="off" min="60" max="800"
+                    placeholder="Auto" class="tc-size-field" aria-describedby="tc-size-hint">
+            </template>
+            <div class="tc-size-tools">
+                <span id="tc-size-hint">"Minimum width · 60–800 px"</span>
+                <button type="button" class="tc-view-button" id="tc-size-reset" aria-label="Reset all column widths to automatic">"Reset all"</button>
+                <button type="button" class="tc-view-button" id="tc-adjust-widths" hidden="hidden">"Resize on table"</button>
+            </div>
+            <div class="tc-col tc-size-first" :hidden=$(!sizing.get())>
+                <label for="tc-size-item">"Item"</label>
             </div>
             <div class="tc-col-choices">
                 for (key,label,checked) in options {
@@ -91,8 +148,15 @@ pub(super) async fn column_picker(
             </div>
             <div class="tc-controls">
                 <a href=(defaults)>"Defaults"</a>
-                <span role="status" id="tc-col-status"></span>
-                <button type="submit">"Apply"</button>
+                <span role="status" id="tc-col-status"
+                    @selection=$(|e: Event| selected.set(e.data))
+                    @announce=$(|e: Event| message.set(e.data))>
+                    <span :hidden=$(!show_count)>$(selected.get())" selected"</span>
+                    $(if message.get().is_empty() {
+                        if selected.get()=="0" { "Choose a column".to_owned() } else { "".to_owned() }
+                    } else { message.get() })
+                </span>
+                <button type="submit" :disabled=$(selected.get()=="0")>"Apply"</button>
             </div>
         </form>
     })

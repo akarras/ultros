@@ -229,7 +229,7 @@ export function enable({one,all,el,revision,guardProject}) {
             else{
                 const action=el('button','Review on-hand items','tc-button');
                 action.type='button';
-                action.addEventListener('click',()=>api.consent(data,()=>load(data)));
+                action.addEventListener('click',()=>api.consent(data,()=>load(data),notice));
                 privateTarget.append(action);
             }
         }).catch(()=>notice('Could not read your saved materials. Reset private inputs to continue.'));
@@ -241,7 +241,7 @@ export function enable({one,all,el,revision,guardProject}) {
         stockStart.addEventListener('click',()=>import('./workspace-inventory.js'+revision).then(api=>{
             const data=api.read();
             if(!Object.keys(data).length){notice('Add a material from On hand first.');return;}
-            api.consent(data,()=>location.assign(planUrl({stock:'1',purchases:committed()})));
+            api.consent(data,()=>location.assign(planUrl({stock:'1',purchases:committed()})),notice);
         }).catch(()=>notice('Could not read your saved materials.')));
     }
     addEventListener('ultros:stock',()=>{if(useStock)location.reload();});

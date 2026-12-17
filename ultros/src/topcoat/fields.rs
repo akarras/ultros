@@ -3,7 +3,8 @@
 use super::Query;
 use ::topcoat::{
     context::Cx,
-    view::{View, component, view},
+    runtime::{Event, expr, signal},
+    view::{HoistView, View, component, view},
 };
 use ultros_grid_core::{
     metrics::{FilterOp, MetricFilter, MetricFilters, ValueKind},
@@ -303,7 +304,9 @@ pub(super) async fn rule_form(
     } else {
         "range"
     };
-    Ok(view! {
+    // Keep the hoisted declarations inside the form. This fragment is also
+    // rendered independently during in-place filter, sort and history changes.
+    Ok(HoistView::new(view! {
         <form method="get" id="tc-add-rule" class="tc-controls">
             for (key,value) in &q.0{
                 if !matches!(key.as_str(),"page"|"full") && (key!="window"||days.is_none()){
@@ -333,24 +336,138 @@ pub(super) async fn rule_form(
                     }
                 }
             </select></label>
-            <label>"Comparison"<select name="op">
-                for (key,label) in [("range","Range"),("lt","Less than"),("contains","Contains"),("eq","Equals"),("ne","Doesn’t equal"),("present","Has data"),("missing","No data")]{
-                    <option value=(key) selected=(key==comparison)>(label)</option>
-                }
-                if specs.iter().any(|s|s.unit == Unit::Timestamp) {
-                    <option value="dates" selected=(comparison=="dates")>"Date range (UTC)"</option>
-                }
-                if specs.iter().any(|s|s.kind == ValueKind::Mixed) {
-                    <option value="needed" selected=(comparison=="needed")>"Travel needed"</option>
-                }
-            </select></label>
-            <label>"Value or min"<input name="bound" maxlength="96" placeholder="Any" value=(if invalid{original.get("bound")}else{""})></label>
-            <label>"Max"<input name="upper" maxlength="96" placeholder="Any" value=(if invalid{original.get("upper")}else{""})></label>
-            <button type="submit">"Apply"</button>
-            if specs.iter().any(|s|s.unit == Unit::Timestamp) {
-                <noscript>"For a date range use UTC times like 2026-01-31T12:30. Leave one end blank for an open range."</noscript>
-            }
+            comparison_controls(
+                comparison: comparison,
+                lower: if invalid { original.get("bound") } else { "" },
+                upper: if invalid { original.get("upper") } else { "" },
+                times: specs.iter().any(|s| s.unit == Unit::Timestamp),
+                mixed: specs.iter().any(|s| s.kind == ValueKind::Mixed)
+            )
         </form>
+    }))
+}
+
+// These signals always start in native mode. A slow, failed or disabled
+// script must leave the full GET form available, even with a validation error.
+#[component]
+async fn comparison_controls(
+    cx: &Cx,
+    comparison: &str,
+    lower: &str,
+    upper: &str,
+    times: bool,
+    mixed: bool,
+) -> ::topcoat::Result<impl View> {
+    let kind = signal(cx, || "native".to_owned());
+    // Read the effective native selection on mount. A malformed comparison
+    // from a shared URL must never become a signal declaration.
+    let op = signal(cx, String::new);
+    // Topcoat 0.12 expresses short-circuit logic with if/else. Keep the
+    // availability of each option and its disabled state on the same binding.
+    let native = expr!(kind.get() == "native");
+    let history = expr!(kind.get().is_empty());
+    let time = expr!(kind.get() == "time");
+    let text = expr!(kind.get() == "text");
+    let travel = expr!(kind.get() == "mixed");
+    let range = expr!(if op.get() == "range" {
+        true
+    } else {
+        op.get() == "dates"
+    });
+    let no_value = expr!(if history {
+        true
+    } else if op.get() == "missing" {
+        true
+    } else if op.get() == "present" {
+        true
+    } else {
+        op.get() == "needed"
+    });
+    let hide_lower = expr!(if native { false } else { no_value });
+    let hide_upper = expr!(if native {
+        false
+    } else if history {
+        true
+    } else {
+        !range
+    });
+    let no_text = expr!(if native {
+        false
+    } else if text {
+        false
+    } else {
+        !travel
+    });
+    let no_dates = expr!(if native { false } else { !time });
+    let no_limit = expr!(if time { true } else { text });
+    let no_status = expr!(if native { false } else { !travel });
+    let required = expr!(if native {
+        false
+    } else if no_value {
+        false
+    } else {
+        !range
+    });
+    let hint = expr!(if native {
+        "Any"
+    } else if op.get() == "dates" {
+        "UTC date and time"
+    } else if time {
+        "e.g. 7d"
+    } else if range {
+        "Any"
+    } else if text {
+        "Text"
+    } else if op.get() == "lt" {
+        "Amount"
+    } else if travel {
+        "Gil or needed"
+    } else {
+        "Amount"
+    });
+    Ok(view! {
+        <label :hidden=$(history)>"Comparison"
+            <select name="op" :disabled=$(history)
+                @fieldkind=$(|e: Event| {
+                    kind.set(e.data);
+                    op.set(e.target.value);
+                })
+                @change=$(|e: Event| op.set(e.target.value))>
+                <option value="range" selected=(comparison=="range") :disabled=$(text) :hidden=$(text)>$(if time { "Time ago" } else { "Range" })</option>
+                <option value="lt" selected=(comparison=="lt") :disabled=$(no_limit) :hidden=$(no_limit)>"Less than"</option>
+                <option value="contains" selected=(comparison=="contains") :disabled=$(no_text) :hidden=$(no_text)>"Contains"</option>
+                <option value="eq" selected=(comparison=="eq") :disabled=$(time) :hidden=$(time)>"Equals"</option>
+                <option value="ne" selected=(comparison=="ne") :disabled=$(time) :hidden=$(time)>"Doesn’t equal"</option>
+                <option value="present" selected=(comparison=="present")>"Has data"</option>
+                <option value="missing" selected=(comparison=="missing")>"No data"</option>
+                if times {
+                    <option value="dates" selected=(comparison=="dates") :disabled=$(no_dates) :hidden=$(no_dates)>"Date range (UTC)"</option>
+                }
+                if mixed {
+                    <option value="needed" selected=(comparison=="needed") :disabled=$(no_status) :hidden=$(no_status)>"Travel needed"</option>
+                }
+            </select>
+        </label>
+        <label :hidden=$(hide_lower)>
+            $(if native { "Value or min" } else if time { "From" } else if range { "Min" } else { "Value" })
+            <input name="bound" maxlength="96" value=(lower)
+                :disabled=$(hide_lower) :required=$(required) :placeholder=$(hint)>
+        </label>
+        <label :hidden=$(hide_upper)>
+            $(if time { "Through" } else { "Max" })
+            <input name="upper" maxlength="96" value=(upper) :disabled=$(hide_upper)
+                :placeholder=$(if op.get() == "dates" { "UTC date and time" } else if time { "e.g. 1d" } else { "Any" })>
+        </label>
+        <button type="submit">$(if native { "Apply" } else if history { "Set history" } else { "Apply filter" })</button>
+        if times {
+            <div class="tc-within" role="group" aria-label="Set time range" :hidden=$(if time { op.get() != "range" } else { true })>
+                "Last"
+                for span in ["24h","3d","7d","30d"]{
+                    <button type="button" value=(span) aria-label=(format!("Last {span}"))>(span)</button>
+                }
+            </div>
+            <noscript>"For a date range use UTC times like 2026-01-31T12:30. Leave one end blank for an open range."</noscript>
+        }
     })
 }
 

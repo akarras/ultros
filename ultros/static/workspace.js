@@ -8,6 +8,14 @@ const page = one('#tc-page');
 const find = one('#tc-find');
 const places = ()=>import('./workspace-locations.js' + revision);
 let inspectRanking;
+const panels = new Map();
+const signals = () => import('./workspace-signals.js' + revision);
+async function dialogControl(name) {
+    const [runtime,response] = await Promise.all([
+        signals(), fetch(new URL('./workspace-controls/' + name + '.html' + revision, import.meta.url), {redirect:'error'}),
+    ]);
+    return {runtime, template:await runtime.template(response, 'tc-' + name)};
+}
 
 function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -291,11 +299,14 @@ function lists() {
     }
     if (menu.open || one('#tc-devices, #tc-shopping, #tc-project')) load();
     else menu.addEventListener('toggle', load);
-    if (one('#tc-add')) {
+    const slot = one('#tc-add-slot');
+    if (slot) {
         let picker;
         registerListActions((items,title)=>{
-            picker ??= import('./workspace-picker.js' + revision).then(({enablePicker}) =>
-                enablePicker({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies}));
+            picker ??= Promise.all([import('./workspace-picker.js' + revision), dialogControl('add')])
+                .then(([{enablePicker}, control])=>enablePicker({
+                    one,link,read,storageSet,pendingLocalEdits,checkCopies,slot,...control
+                }));
             picker.then(open=>open(items,title)).catch(()=>{
                 // The original account and local editors are still available.
                 location.assign(title ? '/list' : items[0].href);
@@ -430,6 +441,7 @@ function renderRecents() {
     }
 }
 
+let views;
 function savedViews() {
     const tool = location.pathname.split('/')[1];
     const root = one('#tc-analysis, #tc-explorer, #tc-exchange');
@@ -450,10 +462,13 @@ function savedViews() {
         if (button.getAttribute('aria-busy') === 'true') return;
         button.setAttribute('aria-busy','true');
         try {
-            const {openViews} = await import('./workspace-views.js' + revision);
+            views ??= Promise.all([import('./workspace-views.js' + revision), dialogControl('views')]);
+            const [{openViews}, control] = await views;
+            if (!button.isConnected) return;
             button.textContent = 'Saved views';
-            openViews(context, {el,link});
+            openViews(context, {one,el,...control});
         } catch {
+            views = null;
             button.textContent = 'Retry saved views';
         } finally { button.removeAttribute('aria-busy'); }
     });
@@ -642,8 +657,8 @@ function enhanceResults() {
             removeEventListener('ultros:stock',activate);
             removeEventListener('storage',changed);
             const task=basket
-                ? Promise.all([inventory(),import('./workspace-basket.js'+revision)])
-                    .then(([stock,{enableBasket}])=>enableBasket(basket,stock))
+                ? Promise.all([inventory(),import('./workspace-basket.js'+revision),signals()])
+                    .then(([stock,{enableBasket},runtime])=>enableBasket(basket,stock,runtime))
                 : inventory().then(({pricing})=>pricing({enhanceRanking}));
             task.catch(()=>{
                 if(note)note.textContent='Could not load on-hand items. Try refreshing.';
@@ -661,7 +676,31 @@ function enhanceResults() {
     }
     if (one('link[rel=preload][href*="adsbygoogle"]')) import('./workspace-ads.js' + revision);
 }
+// Only user-opened server controls need the signal runtime. Keep in-flight
+// imports tied to their own form, including during Back and rapid re-sorts.
+function mountPanel(form, adapter) {
+    if (!form.isConnected || panels.has(form)) return;
+    const controller = new AbortController();
+    panels.set(form, controller);
+    const {signal} = controller;
+    Promise.all([signals(), adapter()])
+        .then(([runtime, setup]) => {
+            if (signal.aborted || !form.isConnected) return;
+            runtime.mount(form.closest('.tc-column-panel') || form, signal);
+            setup(form, {one, all, el, runtime, lifetime:signal});
+        })
+        .catch(() => {
+            controller.abort();
+            // Blocked scripts and native GET forms share the same server markup.
+        });
+}
 function enhanceRanking(){
+    for (const [form, controller] of panels) {
+        if (!form.isConnected) {
+            controller.abort();
+            panels.delete(form);
+        }
+    }
     // Keep the same layout when pricing replaces the table, without tying
     // density to filters, shared URLs or the current account.
     const density=one('#tc-dense');
@@ -684,9 +723,8 @@ function enhanceRanking(){
     const rule=one('#tc-add-rule');
     if (rule && !rule.dataset.ready) {
         rule.dataset.ready = 'true';
-        const enhance = () => import('./workspace-filters.js'+revision)
-            .then(({setupRule}) => setupRule(rule))
-            .catch(() => { /* Native filters remain available. */ });
+        const enhance = () => mountPanel(rule, async () =>
+            (await import('./workspace-filters.js' + revision)).setupRule);
         const drawer = rule.closest('details');
         // Closed details can still report layout rectangles. Only Explorer
         // exposes a closed form via CSS, including after rotating a phone.
@@ -700,10 +738,10 @@ function enhanceRanking(){
             rule.addEventListener('focusin',show);
         } else enhance();
     }
-    one('#tc-columns')?.addEventListener('beforetoggle',()=>{
-        import('./workspace-columns.js' + revision)
-            .then(({setupColumns})=>setupColumns({one,all,el}))
-            .catch(()=>{ /* Native checkboxes and the form still work. */ });
+    const columns = one('#tc-columns');
+    columns?.addEventListener('beforetoggle', () => {
+        mountPanel(columns, async () =>
+            (await import('./workspace-columns.js' + revision)).setupColumns);
     }, {once:true});
     if (one('#tc-analysis') && one('#tc-results')) {
         const helpers = {one,all,el,link,enhanceRanking,revision,savedViews};

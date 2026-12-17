@@ -404,6 +404,7 @@ async function test() {
         const payoutLink=new URL(await tab.$eval('.tc-export-all',a=>a.href));
         assert.deepEqual(Object.fromEntries(payoutLink.searchParams),{world,scrip:'PurpleGatherers',rank:'amount'});
         await exerciseLayout(tab,visit,world);
+        await require('./topcoat-signals.cjs')(tab,visit,world);
         await require('./topcoat-grid.cjs')(tab,visit,world);
         await require('./topcoat-density.cjs').layouts(browser,base,world,artifacts);
         await require('./topcoat-market-columns.cjs')(tab,visit,world);

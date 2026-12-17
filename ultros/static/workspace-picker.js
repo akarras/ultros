@@ -1,31 +1,23 @@
 // The table is authoritative for the item, quality
 // and calculated quantity. Server permissions are rechecked for each write.
-export function enablePicker({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies}) {
-    const dialog = one('#tc-add');
+export function enablePicker({one, link, read, storageSet, pendingLocalEdits, checkCopies, slot, template, runtime}) {
+    const dialog = document.importNode(template, true);
     const {viewer, readonly, device} = one('.tc-tools').dataset;
-    if (!dialog?.showModal || readonly === 'true') return;
-    const form = one('#tc-add-form');
-    const status = one('#tc-add-status');
-    const editor = one('#tc-editor');
-    const title = one('#tc-add-title');
+    if (!dialog.showModal || readonly === 'true') throw new Error('Picker unavailable');
+    const {mount, send, flush} = runtime;
+    mount(dialog);
+    slot.replaceWith(dialog);
+    const form = one('#tc-add-form', dialog);
+    const status = one('#tc-add-status', dialog);
+    const editor = one('#tc-editor', dialog);
+    const title = one('#tc-add-title', dialog);
     const submit = one('button', form);
     const {destination, quantity, quality} = form.elements;
-    const batch = one('#tc-batch');
-    const entries = one('.tc-batch-items',batch);
+    const localName = form.elements['local-name'];
+    const batch = one('#tc-batch', dialog);
+    const entries = one('.tc-batch-items', batch);
+    const rowTemplate = one('#tc-add-row-template', dialog).content.firstElementChild;
     const key = 'ultros.workspace.active.' + (viewer || 'device');
-    const localName = el('input','');
-    localName.name='local-name';
-    localName.maxLength=100;
-    localName.placeholder='Shopping list';
-    const newLabel=el('label','New device list');
-    newLabel.append(localName);
-    destination.closest('label').after(newLabel);
-    const updateName=()=>{
-        const creating=destination.value==='new-device';
-        newLabel.hidden = localName.disabled = !creating;
-        localName.required=creating;
-    };
-    destination.addEventListener('change',updateName);
     const localPath=id=>'/list/device/'+encodeURIComponent(id);
     const check = '?viewer=' + encodeURIComponent(viewer);
     let revision = 0;
@@ -40,42 +32,32 @@ export function enablePicker({one, all, el, link, read, storageSet, pendingLocal
         if (select.selectedIndex < 0) select.selectedIndex = 0;
     }
 
+    let rows;
+    dialog.addEventListener('close',()=>{
+        if (!dialog.open) rows?.abort();
+    });
+    batch.addEventListener('change', event => {
+        if (event.target.type === 'checkbox') send(batch, 'selection', one('input:checked', batch) ? 1 : 0);
+    });
     function review(items, bulk) {
-        batch.hidden = !bulk;
-        dialog.classList.toggle('tc-bulk',bulk);
+        rows?.abort();
         entries.replaceChildren();
-        for (const control of [quantity,quality]) {
-            control.parentElement.hidden = control.disabled = bulk;
-        }
         if (!bulk) {
             quantity.value = String(items[0].quantity);
             configure(quality,items[0]);
             return [{item:items[0], count:quantity, grade:quality}];
         }
+        rows = new AbortController();
         return items.map(item=>{
-            const row = el('div','','tc-add-row');
-            const label = el('label','');
-            const included = el('input','');
-            included.type = 'checkbox';
-            included.checked = true;
-            label.append(included, el('span',item.name));
-            const count = el('input','');
-            count.type = 'number';
-            count.min = '1';
-            count.max = quantity.max;
-            count.required = true;
+            const row = document.importNode(rowTemplate, true);
+            mount(row, rows.signal);
+            one('span', row).textContent = item.name;
+            const count = one('input[type=number]', row);
             count.value = String(item.quantity);
             count.setAttribute('aria-label','Quantity of ' + item.name);
-            const grade = quality.cloneNode(true);
-            grade.removeAttribute('name');
-            grade.disabled = false;
+            const grade = one('select', row);
             configure(grade,item);
             grade.setAttribute('aria-label','Quality of ' + item.name);
-            included.addEventListener('change',()=>{
-                grade.disabled = count.disabled = !included.checked;
-                submit.disabled = !one(':checked[type=checkbox]',batch);
-            });
-            row.append(label, count, grade);
             entries.append(row);
             return {item, count, grade};
         });
@@ -87,7 +69,8 @@ export function enablePicker({one, all, el, link, read, storageSet, pendingLocal
             return;
         }
         const version = ++revision;
-        form.hidden = submit.disabled = true;
+        send(form, 'mode', '');
+        flush();
         title.textContent = heading || 'Add ' + items[0].name;
         editor.href = heading ? '/list' : items[0].href;
         editor.textContent = heading ? 'Create or manage lists →' : 'Create a list or use the full editor →';
@@ -122,11 +105,12 @@ export function enablePicker({one, all, el, link, read, storageSet, pendingLocal
                 return;
             }
             localName.value='';
-            updateName();
+            destination.dispatchEvent(new Event('change'));
             status.textContent=online.status==='rejected' ? 'Account lists unavailable. Check your sign-in.' :
                 devices.status==='rejected' ? 'Device storage unavailable. Only online lists are shown.' :
                 viewer ? 'Lists with pending edits open in the full editor.' : 'Saved in this browser. No account needed.';
-            form.hidden = submit.disabled = false;
+            send(form, 'mode', heading ? 'batch' : 'single');
+            flush();
             destination.focus();
         } catch {
             if (version === revision) status.textContent = 'Unable to load lists. Reload the page to check your account.';
@@ -150,8 +134,8 @@ export function enablePicker({one, all, el, link, read, storageSet, pendingLocal
         }));
         if (!rows.length || !form.reportValidity()) return;
         const bulk = !batch.hidden;
-        submit.disabled = pending = true;
-        form.hidden = true;
+        pending = true;
+        send(form, 'mode', '');
         status.textContent = 'Saving…';
         try {
             if(local){

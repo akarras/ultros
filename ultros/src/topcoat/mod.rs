@@ -49,6 +49,8 @@ mod home;
 pub(crate) use home::refresh as live_sales;
 mod inventory;
 pub(crate) use inventory::estimate as inventory_quote;
+mod list_picker;
+pub(crate) use list_picker::list_picker_template;
 mod lists;
 pub(crate) use lists::device::recipes::{catalog as device_recipes, stacks as device_stacks};
 pub(crate) use lists::device::{configure as configure_device_lists, items as device_items};
@@ -71,10 +73,16 @@ pub(crate) use profile::update as save_profile;
 mod report;
 mod retainers;
 pub(crate) mod rollout;
+mod saved_views;
+pub(crate) use saved_views::saved_views_template;
 mod sources;
+mod stock_picker;
+pub(crate) use stock_picker::stock_template;
 mod traces;
 mod verdicts;
 mod wallet;
+mod world_picker;
+pub(crate) use world_picker::picker_template;
 
 pub(crate) use analysis::export::download;
 pub(crate) use market::stream as live_market;
@@ -578,29 +586,7 @@ pub async fn render(
                     <a href="/settings">"All settings →"</a>
                 </dialog>
             }
-            if show_picker {
-                <dialog id="tc-add" aria-labelledby="tc-add-title">
-                    <div class="tc-title">
-                        <h2 id="tc-add-title">"Add to list"</h2>
-                        <form method="dialog"><button>"Close"</button></form>
-                    </div>
-                    <form id="tc-add-form" class="tc-controls" hidden="hidden">
-                        <label>"Shopping list"<select name="destination" required="required"></select></label>
-                        <fieldset id="tc-batch" hidden="hidden">
-                            <legend>"Items to add"</legend>
-                            <div class="tc-batch-items"></div>
-                        </fieldset>
-                        <label>"Quantity"<input name="quantity" type="number" required="required" min="1" max="999999" value="1"></label>
-                        <label>"Quality"<select name="quality">
-                            <option value="">"Any"</option><option value="nq">"NQ"</option>
-                            <option value="hq">"HQ"</option>
-                        </select></label>
-                        <button type="submit">"Add to list"</button>
-                    </form>
-                    <p role="status" id="tc-add-status"></p>
-                    <a id="tc-editor" href="/list">"Create a list or use the full editor →"</a>
-                </dialog>
-            }
+            if show_picker { <template id="tc-add-slot"></template> }
             if plugin_page {
                 <a href="/list">"Lists"</a>
             } else {
