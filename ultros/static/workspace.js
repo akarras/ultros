@@ -3,17 +3,11 @@
 const one = (selector, root = document) => root.querySelector(selector);
 const all = (selector, root = document) => [...root.querySelectorAll(selector)];
 const revision = new URL(import.meta.url).search;
-const tools = one('#ultros-workspace');
-const page = one('#tc-page');
-const find = one('#tc-find');
 const places = ()=>import('./workspace-locations.js' + revision);
-const state = () => import('./workspace-state.js' + revision);
-// Start both modules together, including on pages with no stateful table.
-const signals = () => Promise.all([import('./workspace-signals.js' + revision), state()])
-    .then(([runtime]) => runtime);
+const state = () => import('./workspace-runtime.js' + revision);
 async function dialogControl(name) {
     const [runtime,response] = await Promise.all([
-        signals(), fetch(new URL('./workspace-controls/' + name + '.html' + revision, import.meta.url), {redirect:'error'}),
+        state(), fetch(new URL('./workspace-controls/' + name + '.html' + revision, import.meta.url), {redirect:'error'}),
     ]);
     return {runtime, template:await runtime.template(response, 'tc-' + name)};
 }
@@ -35,13 +29,7 @@ function read(key) {
 function storageSet(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage is optional. */ }
 }
-// Streamed pages can activate the toolbar while the server is still
-// producing the market table or chart. Only the later DOM needs to wait.
-function afterParse(fn) {
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, {once:true});
-    else fn();
-}
-function shortcuts() {
+function shortcuts(find, signal) {
     const focus = () => { find.focus(); find.select(); };
     document.addEventListener('keydown', event => {
         if (event.isComposing || event.altKey || event.defaultPrevented || event.target.closest('dialog[open]')) return;
@@ -51,8 +39,8 @@ function shortcuts() {
             event.preventDefault();
             focus();
         }
-    });
-    one('.side-nav-item-hero')?.addEventListener('click', focus);
+    }, {signal});
+    one('.side-nav-item-hero')?.addEventListener('click', focus, {signal});
     const shell = one('.app-shell');
     const aside = one('.side-nav', shell);
     one('.side-nav-collapse', aside)?.addEventListener('click', event => {
@@ -60,10 +48,10 @@ function shortcuts() {
         event.currentTarget.setAttribute('aria-pressed', String(collapsed));
         document.cookie = 'side_nav_collapsed=' + collapsed + '; Path=/; Max-Age=31536000; SameSite=Lax' +
             (location.protocol === 'https:' ? '; Secure' : '');
-    });
-    afterParse(() => mobileMenu(shell, aside, focus));
+    }, {signal});
+    mobileMenu(shell, aside, focus, signal);
 }
-function mobileMenu(shell, aside, focus) {
+function mobileMenu(shell, aside, focus, signal) {
     // Keep Apply and Reset above the fixed bar when the form fits. On a
     // short screen keep the summary in view so the user can still close it.
     const filters = one('#tc-filter-fold');
@@ -72,11 +60,15 @@ function mobileMenu(shell, aside, focus) {
             filters.getBoundingClientRect().height < innerHeight - 80) {
             filters.scrollIntoView({block:'nearest'});
         }
-    });
-    all('.mobile-bar-slot')[1]?.addEventListener('click', focus);
+    }, {signal});
+    all('.mobile-bar-slot')[1]?.addEventListener('click', focus, {signal});
     const menu = one('.mobile-bar button');
     if (!menu) return;
     const drawer = el('dialog', '', 'tc-nav-dialog');
+    signal.addEventListener('abort', () => {
+        if (drawer.contains(aside)) shell.prepend(aside);
+        drawer.remove();
+    }, {once:true});
     drawer.id = 'tc-mobile-nav';
     drawer.setAttribute('aria-label', 'Site navigation');
     menu.setAttribute('aria-haspopup','dialog');
@@ -88,31 +80,31 @@ function mobileMenu(shell, aside, focus) {
         drawer.append(aside);
         drawer.showModal();
         menu.setAttribute('aria-expanded','true');
-    });
-    close.addEventListener('click', () => drawer.close());
+    }, {signal});
+    close.addEventListener('click', () => drawer.close(), {signal});
     drawer.addEventListener('close', () => {
         menu.setAttribute('aria-expanded','false');
         shell.insertBefore(aside, one('main', shell));
-    });
+    }, {signal});
     drawer.addEventListener('click', e => {
         if (e.target.closest('.side-nav-item-hero')) {
             drawer.close();
             focus();
         } else if (e.target === drawer && e.clientX > drawer.getBoundingClientRect().right) drawer.close();
-    });
+    }, {signal});
     matchMedia('(min-width: 1024px)').addEventListener('change', e => {
         if (e.matches && drawer.open) drawer.close();
-    });
+    }, {signal});
 }
 
-function appearance() {
+function appearance(signal) {
     const menu = one('#tc-appearance');
     if (!menu) return;
     const root = document.documentElement;
     const system = matchMedia('(prefers-color-scheme: dark)');
     const mode = one('#tc-theme-mode');
     const palette = one('#tc-theme-palette');
-    let settings;
+    const settings = one('#tc-preferences #appearance');
     const apply = () => {
         if (settings) {
             settings.elements.mode.value = mode.value;
@@ -126,7 +118,8 @@ function appearance() {
     mode.value = current === 'system' ? current : root.dataset.theme;
     palette.value = root.dataset.palette;
     menu.hidden = false;
-    system.addEventListener('change', apply);
+    apply();
+    system.addEventListener('change', apply, {signal});
     const save = () => {
         apply();
         for (const [key,value] of [['mode',mode.value],['palette',palette.value]]) {
@@ -136,52 +129,58 @@ function appearance() {
         }
         if (settings) one('#tc-theme-status').textContent = 'Appearance saved';
     };
-    menu.addEventListener('change',save);
-    afterParse(()=>{
-        settings = one('#tc-preferences #appearance');
-        if (!settings) return;
-        apply();
+    menu.addEventListener('change',save, {signal});
+    if (settings) {
         one('button[type=submit]',settings).hidden = true;
         settings.addEventListener('change',()=>{
             mode.value = settings.elements.mode.value;
             palette.value = settings.elements.palette.value;
             save();
-        });
-    });
-    document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) menu.open = false; });
+        }, {signal});
+    }
+    document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) menu.open = false; }, {signal});
     document.addEventListener('keydown', e => {
         if (menu.open && e.key === 'Escape') {
             menu.open = false;
             one('summary',menu).focus();
         }
-    });
+    }, {signal});
 }
 
-function suggestions() {
-    // Do not load state on focus. A cancelled search can beat both imports,
-    // so deliver clears and edits in order to the same Topcoat signal.
-    let ready;
-    function suggest(text) {
-        if (!text && !ready) return;
-        const edit = text ? {text, at:performance.now()} : null;
+// Keep partial searches out of page navigation and preload requests.
+// Hydrate only the inert panel on the first complete query.
+function suggestions(find, signal) {
+    let ready, timer, pending;
+    function update(text) {
+        if (!text && !pending) return;
+        clearTimeout(timer);
+        pending = text;
         ready ??= Promise.all([import('./workspace-search.js' + revision),state()])
-            .then(([{setup},runtime]) => setup(find,runtime))
-            .catch(() => { ready = null; }); // The GET form remains usable.
-        ready.then(update => update?.(edit));
+            .then(([{setup},runtime]) => !signal.aborted && setup(find,runtime,signal))
+            .catch(() => { ready = null; }); // Native GET still works.
+        const at = performance.now();
+        ready.then(panel => {
+            if (!panel || signal.aborted || pending !== text) return;
+            panel.hide();
+            if (!text) return panel.show('');
+            timer = setTimeout(() => panel.show(text), Math.max(0,160 - (performance.now() - at)));
+        });
     }
     const input = e => {
         const text = find.value.trim();
-        suggest(!e.isComposing && text.length >= 2 ? text : '');
+        update(!e.isComposing && text.length >= 2 ? text : '');
     };
-    find.addEventListener('input',input);
-    find.addEventListener('compositionend',input);
-    find.addEventListener('keydown',e => { if (e.key === 'Escape' && !e.isComposing) suggest(''); });
-    const outside = e => { if (!find.form.contains(e.target)) suggest(''); };
-    document.addEventListener('focusin',outside);
-    document.addEventListener('pointerdown',outside);
+    signal.addEventListener('abort', () => clearTimeout(timer), {once:true});
+    find.addEventListener('input',input, {signal});
+    find.addEventListener('compositionend',input, {signal});
+    find.addEventListener('keydown',e => { if (e.key === 'Escape' && !e.isComposing) update(''); }, {signal});
+    const outside = e => { if (!find.form.contains(e.target)) update(''); };
+    document.addEventListener('focusin',outside, {signal});
+    document.addEventListener('pointerdown',outside, {signal});
+    addEventListener('pagehide', () => update(''), {signal});
 }
 
-function lists() {
+function lists(signal) {
     const menu = one('.tc-dock');
     const viewer = one('.tc-tools').dataset.viewer;
     // A snapshot can survive a failed index write. Authorize only the
@@ -227,50 +226,50 @@ function lists() {
             if (form.elements.list.value !== id) return;
             if (!pendingLocalEdits()(id)) form.requestSubmit(submit);
             else notice.replaceChildren('This list has local changes. ',link('/list/'+id+'?full=1','Sync the list first.'));
-        });
-        addEventListener('pageshow',()=>{submit.disabled=false;});
+        }, {signal});
+        addEventListener('pageshow',()=>{submit.disabled=false;}, {signal});
     }
     guardProject(one('#tc-manage-list'),one('#tc-manage-list output'));
-    if (one('#tc-set')) afterParse(()=>{
+    if (one('#tc-set')) {
         guardProject(one('#tc-set-save form[method=post]'),one('#tc-set-status'));
         if (one('#tc-set-owned')) Promise.all([import('./workspace-gear.js'+revision),state()])
             .then(([{enable},runtime])=>enable({one,all,revision},runtime))
             .catch(()=>{ /* Server-rendered prices remain available. */ });
-    });
-    if (one('#tc-plan')) afterParse(()=>{
+    }
+    if (one('#tc-plan')) {
         const note=one('#tc-plan-message');
         guardProject(one('#tc-plan-save form[method=post]'),note);
         Promise.all([import('./workspace-plan.js'+revision),state()])
-            .then(([{enable},runtime])=>enable({one,all,el,revision},runtime))
+            .then(([{enable},runtime])=>enable({one,all,el,revision,lifetime:signal},runtime))
             .catch(()=>{note.textContent='Private planning is unavailable. Use the public plan or Classic view.';});
-    });
-    if(one('.tc-tools').dataset.device) afterParse(()=>{
+    }
+    if(one('.tc-tools').dataset.device) {
         const destination=one('[data-craft-request]');
         if(destination)import('./workspace-project.js'+revision)
             .then(({deviceTarget})=>deviceTarget({one,el},destination,one('.tc-tools').dataset.device))
             .catch(()=>{ /* Keep the full editor link if local storage is unavailable. */ });
-    });
+    }
     const here = location.pathname.match(/^\/list\/(?:device\/device(?:%3a|:)[\w-]+|\d+)$/i);
     if (here) storageSet('ultros.workspace.active.' + (viewer || 'device'), here[0].replace('device:','device%3A'));
     function load() {
         menu.removeEventListener('toggle', load);
         import('./workspace-lists.js' + revision).then(({enableLists}) => {
-            return enableLists({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies, revision, afterParse, tabStrip});
+            if (!signal.aborted) return enableLists({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies, revision, tabStrip, signal});
         }).catch(() => {
-            one('#tc-lists').textContent = 'Lists unavailable. Open Manage lists to retry.';
+            if (!signal.aborted) one('#tc-lists').textContent = 'Lists unavailable. Open Manage lists to retry.';
         });
     }
     if (menu.open || one('#tc-devices, #tc-shopping, #tc-project')) load();
-    else menu.addEventListener('toggle', load);
+    else menu.addEventListener('toggle', load, {signal});
     const slot = one('#tc-add-slot');
     if (slot) {
         let picker;
-        registerListActions((items,title)=>{
+        registerListActions(signal, (items,title)=>{
             picker ??= Promise.all([import('./workspace-picker.js' + revision), dialogControl('add')])
                 .then(([{enablePicker}, control])=>enablePicker({
                     one,link,read,storageSet,pendingLocalEdits,checkCopies,slot,...control
                 }));
-            picker.then(open=>open(items,title)).catch(()=>{
+            picker.then(open=>{if(!signal.aborted)open(items,title);}).catch(()=>{
                 // The original account and local editors are still available.
                 location.assign(title ? '/list' : items[0].href);
             });
@@ -280,62 +279,59 @@ function lists() {
     if (local) import(one('.tc-tools').dataset.device)
         .then(({openDevice})=>openDevice(local))
         .catch(()=>{one('[role=status]',local)?.replaceChildren('Local editor unavailable. Open the full editor below.');});
-    window.addEventListener('pageshow', e => { if (e.persisted) menu.open = false; });
-    document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) menu.open = false; });
+    window.addEventListener('pageshow', e => { if (e.persisted) menu.open = false; }, {signal});
+    document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) menu.open = false; }, {signal});
     document.addEventListener('keydown', e => {
         if (menu.open && e.key === 'Escape') {
             menu.open = false;
             one('summary', menu).focus();
         }
-    });
+    }, {signal});
 }
 
-function worldSettings() {
-    const dialog = one('#tc-worlds');
-    if (!dialog?.showModal) return;
-    const form = one('#tc-world-form');
-    const message = one('p', dialog);
-    const {home, zone} = form.elements;
-    let loading = false;
-    one('.tc-world').addEventListener('click', async event => {
+function worldSettings(signal) {
+    const slot = one('#tc-defaults');
+    if (!slot || !window.HTMLDialogElement?.prototype.showModal) return;
+    const button = one('.tc-world');
+    let dialog;
+    button.addEventListener('click', async event => {
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         event.preventDefault();
-        dialog.showModal();
-        if (loading) return;
-        if (!form.hidden) { (home.closest('.tc-place') || home).focus(); return; }
-        loading = true;
         try {
-            const {locations,regions:load} = await places();
-            const regions = await load();
-            for (const region of regions) {
-                zone.add(new Option(region.name + ' · Region',region.name));
-                for (const dc of region.datacenters) {
-                    zone.add(new Option(dc.name + ' · Data center',dc.name));
-                    const group = document.createElement('optgroup');
-                    group.label = region.name.replaceAll('-',' ') + ' · ' + dc.name;
-                    for (const w of dc.worlds) group.append(new Option(w.name,w.name));
-                    home.append(group);
-                    zone.append(group.cloneNode(true));
-                }
+            const runtime = await state();
+            if (signal.aborted) return;
+            if (!dialog) {
+                // Opening is local to this dialog. Do not transfer its open
+                // flag to a fresh, still-empty shard on the next page.
+                const panel = document.importNode(slot.content,true);
+                runtime.mount(panel,signal);
+                dialog = one('#tc-worlds',panel);
+                slot.replaceWith(panel);
+                bindDefaults(dialog,signal);
             }
-            for (const field of [home,zone]) {
-                const value = field.dataset.value;
-                if (value && ![...field.options].some(o=>o.value === value)) {
-                    field.add(new Option(value,value));
-                }
-                field.value = value;
-                field.selectedOptions[0].defaultSelected = true;
-            }
-            message.textContent = 'Your home world sets the default for analyzers. The price zone controls item and gear prices.';
-            form.hidden = false;
-            locations(form);
-            if (dialog.open) (home.closest('.tc-place') || home).focus();
-        } catch { message.textContent = 'Worlds could not be loaded. Try again or open Settings.'; }
-        finally { loading = false; }
+            dialog.showModal();
+            one('.tc-place,select',dialog)?.focus();
+        } catch { if (!signal.aborted) location.assign(button.href); }
+    }, {signal});
+}
+
+function bindDefaults(dialog,signal) {
+    const observer = new MutationObserver(async () => {
+        const form = one('#tc-world-form',dialog);
+        if (!form) return;
+        observer.disconnect();
+        const picker = await places().catch(()=>null);
+        if (signal.aborted) return;
+        picker?.locations(form,undefined,signal);
+        if (dialog.open) one('.tc-place,select',dialog)?.focus();
     });
-    dialog.addEventListener('close',()=>form.reset());
-    form.addEventListener('submit', event => {
+    observer.observe(dialog,{childList:true});
+    signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+    dialog.addEventListener('close',()=>one('#tc-world-form',dialog)?.reset(), {signal});
+    dialog.addEventListener('submit', event => {
+        if (event.target.id!=='tc-world-form') return;
         event.preventDefault();
+        const {home,zone}=event.target.elements;
         if (home.value === home.dataset.value && zone.value === zone.dataset.value) {
             dialog.close();
             return;
@@ -346,10 +342,10 @@ function worldSettings() {
                 '; Max-Age=' + (field.value ? 31536000 : 0) + (location.protocol === 'https:' ? '; Secure' : '');
         }
         location.reload();
-    });
+    }, {signal});
 }
 
-function item() {
+function item(signal) {
     const root = one('[data-item][data-scope]');
     if (root) {
         const recent = read('recently_viewed');
@@ -358,17 +354,15 @@ function item() {
         if (recent === null || Array.isArray(recent)) {
             storageSet('recently_viewed', [id,...ids.filter(value => value !== id)].slice(0,1000));
         }
-        afterParse(() => {
-            if (one('.tc-study')) {
-                import('./workspace-study.js' + revision)
-                    .then(({enableStudy}) => enableStudy())
-                    .catch(() => {}); // Server links, dates and readings still work.
-                return;
-            }
-            Promise.all([import('./workspace-item.js' + revision),import('./workspace-navigate.js' + revision)])
-                .then(([{market},{navigate}]) => market({one,all,revision,read,storageSet,tabStrip,enhanceMaps,navigate}))
+        if (one('.tc-study')) {
+            import('./workspace-study.js' + revision)
+                .then(({enableStudy}) => { if (!signal.aborted) enableStudy(signal); })
+                .catch(() => {}); // Server links, dates and readings still work.
+        } else {
+            import('./workspace-item.js' + revision)
+                .then(({market}) => { if (!signal.aborted) market({one,all,revision,read,storageSet,signal}); })
                 .catch(() => {}); // The same links and forms also work without this module.
-        });
+        }
         const aliases = { history: 'sales', sources: 'sources', related: 'sources', 'bulk-basket': 'basket', 'item-verdicts': 'verdicts' };
         function jump() {
             const section = location.hash.slice(1);
@@ -380,10 +374,10 @@ function item() {
                 location.replace(url);
             }
         }
-        window.addEventListener('hashchange', jump);
+        window.addEventListener('hashchange', jump, {signal});
         jump();
     }
-    if (one('#tc-home')) afterParse(renderRecents);
+    if (one('#tc-home')) renderRecents();
 }
 function renderRecents() {
     const recents = one('#tc-recents');
@@ -394,6 +388,7 @@ function renderRecents() {
         recents.append(link('/history','Recently viewed →'));
         for (const id of ids.slice(0,10)) {
             const a = link('/item/' + id,'');
+            a.dataset.topcoatLink = 'intent';
             const img = document.createElement('img');
             img.src = '/static/itemicon/' + id + '?size=Small';
             img.width = img.height = 32;
@@ -404,61 +399,70 @@ function renderRecents() {
     }
 }
 
-// Fetch only for routes that have a customizable table. Start the route
-// module and its shared controls together while the results stream in.
-function tables() {
+function tables(signal) {
     const analysis = one('#tc-analysis');
-    if (!analysis && !one('#tc-explorer, #tc-exchange')) {
-        if (document.readyState==='loading') afterParse(tables);
+    if (!analysis && !one('#tc-explorer, #tc-exchange')) return;
+    Promise.all([
+        import('./workspace-tables.js' + revision),
+        analysis && import('./workspace-analysis.js' + revision),
+        state(),
+    ]).then(([{setupTables}, tool, runtime]) => {
+        if (signal.aborted) return;
+        setupTables({one,all,el,link,read,storageSet,revision,state,dialogControl,signal},
+            tool && (ctx => tool.inspector(ctx, runtime)));
+    }).catch(()=>{ /* Native table links and GET forms remain usable. */ });
+}
+
+function enhance(signal = new AbortController().signal) {
+    const find = one('#tc-find');
+    if (!find) return;
+    if (one('meta#ultros-plugin-document')) {
+        shortcuts(find,signal);
+        appearance(signal);
+        enhanceCopy(document,signal);
+        if (one('#tc-plugin [data-plugin-controls]')) {
+            import('./workspace-plugin.js' + revision).then(({enable}) => enable({one, all, el}))
+                .catch(() => { one('#tc-plugin-status').textContent = 'Could not load connection controls. Reload this page to try again.'; });
+        }
         return;
     }
-    const common = import('./workspace-tables.js' + revision);
-    const helpers = {one,all,el,link,read,storageSet,revision,signals,dialogControl};
-    const setup = analysis
-        ? Promise.all([common,import('./workspace-analysis.js'+revision),state()])
-            .then(([{setupTables},{inspector},runtime]) =>
-                afterParse(()=>setupTables(helpers,ctx=>inspector(ctx,runtime))))
-        : Promise.all([common,import('./workspace-browse.js'+revision),import('./workspace-navigate.js'+revision)])
-            .then(([{setupTables},{browse},{navigate}]) =>
-                afterParse(()=>browse({...setupTables(helpers),navigate})));
-    setup.catch(()=>{ /* Native table links and GET forms remain usable. */ });
-}
-if (tools && find && one('meta#ultros-plugin-document')) {
-    // Consent documents never start account polling, sockets or guest editors.
-    shortcuts();
-    appearance();
-    enhanceCopy();
-    if (one('#tc-plugin [data-plugin-controls]')) {
-        import('./workspace-plugin.js' + revision).then(({enable}) => enable({one, all, el}))
-            .catch(() => { one('#tc-plugin-status').textContent = 'Could not load connection controls. Reload this page to try again.'; });
+    suggestions(find,signal);
+    lists(signal);
+    const page = one('#tc-page');
+    if (!page) return classicLinks();
+    const {viewer,changelog} = one('.tc-tools').dataset;
+    if (changelog) document.cookie = 'CHANGELOG_SEEN=' + encodeURIComponent(changelog) +
+        '; Path=/; SameSite=Lax; Max-Age=31536000' + (location.protocol === 'https:' ? '; Secure' : '');
+    shortcuts(find,signal);
+    appearance(signal);
+    worldSettings(signal);
+    if (one('select[data-place]',page)) {
+        places().then(({locations})=>{
+            if (!signal.aborted) locations(page,undefined,signal);
+        }).catch(()=>{ /* Native selects still work. */ });
     }
-} else if (tools && find) {
-    suggestions();
-    lists();
-    if (page) {
-        const seen = one('.tc-tools').dataset.changelog;
-        if (seen) document.cookie = 'CHANGELOG_SEEN=' + encodeURIComponent(seen) +
-            '; Path=/; SameSite=Lax; Max-Age=31536000' + (location.protocol === 'https:' ? '; Secure' : '');
-        shortcuts();
-        appearance();
-        worldSettings();
-        enhancePlaces();
-        item();
-        tables();
-        afterParse(enhanceResults);
-        const viewer=one('.tc-tools').dataset.viewer;
-        const alerts=one('#tc-alerts');
-        if (viewer || alerts || read('ultros.guest_alerts.v1')?.length || read('ultros.inbox.local.v1')?.length) {
-            import('./workspace-inbox.js'+revision).then(({notifications})=>{
-                afterParse(()=>notifications({one,all,el,link,viewer,read,revision,state}));
-            }).catch(()=>{
-                if(alerts)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
-            });
-        }
-    } else {
-        classicLinks();
+    item(signal);
+    tables(signal);
+    enhanceResults(signal);
+    const alerts=one('#tc-alerts');
+    if (viewer || alerts || read('ultros.guest_alerts.v1')?.length || read('ultros.inbox.local.v1')?.length) {
+        import('./workspace-inbox.js'+revision).then(({notifications})=>{
+            if (!signal.aborted) notifications({one,all,el,link,viewer,read,revision,state,signal});
+        }).catch(()=>{
+            if(alerts && !signal.aborted)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
+        });
     }
 }
+
+// Parse the complete streamed document before Topcoat hydrates its signals.
+// Consent, private editors and Classic never start a second document router.
+function start() {
+    if (one('#tc-runtime')) state().then(runtime => runtime.start(enhance), () => enhance());
+    else enhance();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',start,{once:true});
+else start();
+
 function tabStrip(strip) {
     const edges = () => {
         const left = strip.scrollLeft;
@@ -489,7 +493,7 @@ function tabStrip(strip) {
         strip.removeEventListener('scroll', edges);
     };
 }
-function enhanceCopy(root = document) {
+function enhanceCopy(root = document,signal) {
     if (navigator.clipboard) for (const button of all('.tc-copy',root)) {
         button.hidden = false;
         button.addEventListener('click', async () => {
@@ -511,10 +515,10 @@ function enhanceCopy(root = document) {
                 button.textContent = 'Copy';
                 if (output.textContent === message) output.textContent = '';
             }, 2600);
-        });
+        }, {signal});
     }
 }
-function enhanceMaps(root) {
+function enhanceMaps(root,signal) {
     for (const box of all('.tc-map',root)) {
         const activate = () => {
             if (!(box.open || (box.hasAttribute('popover') && box.matches(':popover-open')))) return;
@@ -522,34 +526,21 @@ function enhanceMaps(root) {
             import('./workspace-map.js' + revision).then(({enableMap}) => enableMap(box))
                 .catch(() => { /* The pin and coordinates are available without scripting. */ });
         };
-        box.addEventListener('toggle', activate);
+        box.addEventListener('toggle', activate, {signal});
         activate();
     }
 }
 
-// A streamed toolbar is usable before analytics finish. Pick up any
-// additional comparison fields once the rest of the document arrives.
-function enhancePlaces() {
-    if (!one('select[data-place]',page)) {
-        if (document.readyState === 'loading') afterParse(enhancePlaces);
-        return;
-    }
-    places().then(({locations})=>{
-        locations(page);
-        if (document.readyState === 'loading') afterParse(()=>locations(page));
-        page.addEventListener('ultros:content',event=>locations(event.target));
-    }).catch(()=>{ /* Standard form fields still work. */ });
-}
-function enhanceResults() {
-    enhanceMaps(document);
+function enhanceResults(signal) {
+    enhanceMaps(document,signal);
     const runner = one('#tc-runner');
     if (runner) import('./workspace-reference.js' + revision)
         .then(({enable}) => enable(runner)).catch(() => {
             const status = one('#tc-result-status',runner);
             if (status) status.textContent = 'The request console could not load. The cURL example still works in a terminal.';
         });
-    if (!one('#overview[data-item]') || one('.tc-study')) all('.tc-tabs').forEach(tabStrip);
-    if (one('.tc-copy-access, #tc-group[data-watch=true]')) {
+    for (const strip of all('.tc-tabs')) signal.addEventListener('abort',tabStrip(strip),{once:true});
+    if (one('.tc-copy-access, #tc-sync')) {
         import('./workspace-access.js' + revision)
             .catch(()=>{ /* The original links and refresh action still work. */ });
     }
@@ -571,15 +562,15 @@ function enhanceResults() {
             one('#tc-history-status').textContent = 'History could not load. Try refreshing the page.';
         });
     }
-    enhanceCopy();
+    enhanceCopy(document,signal);
     if (one('#tc-live-toggle[data-feed]')) {
         import('./workspace-live.js' + revision)
-            .then(({watchSales})=>watchSales({one}))
+            .then(({watchSales})=>!signal.aborted && watchSales({one,signal}))
             .catch(()=>{ /* The snapshot and refresh link stay available. */ });
     }
     if (one('#tc-retainer-report[data-subscription]:not([data-subscription=""])')) {
         import('./workspace-live.js' + revision)
-            .then(({watchRetainers})=>watchRetainers({one,enhanceCopy}))
+            .then(({watchRetainers})=>!signal.aborted && watchRetainers({one,enhanceCopy,signal}))
             .catch(()=>{ /* The report and refresh link work without live updates. */ });
     }
     const inventory=()=>import('./workspace-inventory.js'+revision);
@@ -588,7 +579,7 @@ function enhanceResults() {
         button.setAttribute('aria-haspopup','dialog');
         button.addEventListener('click',()=>inventory().then(({edit})=>edit(button)).catch(()=>{
             button.textContent='Retry opening stock';
-        }));
+        }), {signal});
     }
     const basket=one('#tc-basket-stock');
     if (basket || one('#tc-stock-scan,#tc-stock-craft')) {
@@ -602,7 +593,7 @@ function enhanceResults() {
             const task=basket
                 ? Promise.all([inventory(),import('./workspace-basket.js'+revision),state()])
                     .then(([stock,{enableBasket},runtime])=>enableBasket(basket,stock,runtime))
-                : inventory().then(({pricing})=>pricing());
+                : inventory().then(({pricing})=>!signal.aborted && pricing(signal));
             task.catch(()=>{
                 if(note)note.textContent='Could not load on-hand items. Try refreshing.';
             });
@@ -613,11 +604,12 @@ function enhanceResults() {
         if (!empty || one('#tc-stock-results')) activate();
         else {
             if(note)note.textContent='Add materials to deduct them from crafting costs.';
-            addEventListener('ultros:stock',activate);
-            addEventListener('storage',changed);
+            addEventListener('ultros:stock',activate, {signal});
+            addEventListener('storage',changed, {signal});
         }
     }
-    if (one('link[rel=preload][href*="adsbygoogle"]')) import('./workspace-ads.js' + revision);
+    if (one('link[rel=preload][href*="adsbygoogle"]')) import('./workspace-ads.js' + revision)
+        .then(({ads})=>{if (!signal.aborted) ads(signal);});
 }
 function classicLinks() {
     // Let same-page editor state and query updates stay in the router.
@@ -634,53 +626,31 @@ function classicLinks() {
     }, {once:true});
 }
 
-// Bind lightweight buttons as each table arrives. The picker and storage
-// code wait for an explicit add, including on anonymous item visits.
-function registerListActions(open) {
-    const add = one('#overview .tc-add-link');
-    if (add) {
-        const {item,name} = one('#overview').dataset;
-        add.setAttribute('aria-haspopup', 'dialog');
-        add.addEventListener('click',event=>{
-            if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+// Price shards and server-rendered tables share one handler. Read adjusted
+// quantities at the time of the click, including gear already on hand.
+function registerListActions(signal, open) {
+    const add=one('#overview .tc-add-link');
+    add?.setAttribute('aria-haspopup','dialog');
+    one('#tc-add-slot').dataset.ready='';
+    function item(cell){
+        const anchor=one('a',cell);
+        const {listItem,listQuality,listQuantity}=cell.dataset;
+        return {id:Number(listItem),quantity:Number(listQuantity||1),quality:listQuality,
+            name:(one('span',anchor)?.firstChild||anchor).textContent.trim(),
+            href:anchor.pathname+'?full=1#item-add-to-list'};
+    }
+    document.addEventListener('click',event=>{
+        const button=event.target.closest('.tc-list-pick,.tc-list-batch,.tc-add-link');
+        if(!button || event.defaultPrevented)return;
+        if(button===add){
+            if(event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
             event.preventDefault();
-            open([{id:Number(item), name, quantity:1, quality:add.dataset.listQuality, href:add.href}]);
-        });
-    }
-    // Analyzer results may arrive after the rest of the page.
-    function enhanceRows(root) {
-        const groups = new Map();
-        for (const cell of all('th[data-list-item]',root)) {
-            const anchor = one('a',cell);
-            const {listItem,listQuality} = cell.dataset;
-            const item = {
-                id:Number(listItem), get quantity(){return Number(cell.dataset.listQuantity || 1);}, quality:listQuality,
-                name:(one('span',anchor)?.firstChild || anchor).textContent.trim(),
-                href:anchor.pathname+'?full=1#item-add-to-list'
-            };
-            const button = el('button','','tc-list-pick');
-            button.type = 'button';
-            button.title = 'Add ' + item.name + ' to a list';
-            button.setAttribute('aria-label', button.title);
-            button.setAttribute('aria-haspopup','dialog');
-            button.addEventListener('click',()=>open([item]));
-            const choice = el('div','','tc-list-choice');
-            anchor.replaceWith(choice);
-            choice.append(anchor,button);
-            const table = cell.closest('[data-list-batch]');
-            if (!table) continue;
-            if (!groups.has(table)) groups.set(table,[]);
-            groups.get(table).push(item);
+            const {item:id,name}=one('#overview').dataset;
+            open([{id:Number(id),name,quantity:1,quality:add.dataset.listQuality,href:add.href}]);
+        }else if(button.matches('.tc-list-batch')){
+            open(all('th[data-list-item]',button.nextElementSibling).map(item).filter(row=>row.quantity>0),button.textContent);
+        }else if(button.closest('th[data-list-item]')){
+            open([item(button.closest('th[data-list-item]'))]);
         }
-        for (const [table, items] of groups) {
-            const label = table.dataset.listBatch;
-            const button = el('button',label,'tc-view-button tc-list-batch');
-            button.type = 'button';
-            button.setAttribute('aria-haspopup','dialog');
-            button.addEventListener('click',()=>open(items.filter(item=>item.quantity>0),label));
-            table.closest('.tc-scroll').before(button);
-        }
-    }
-    afterParse(()=>enhanceRows(document));
-    document.addEventListener('ultros:offers',event=>enhanceRows(event.target));
+    },{signal});
 }

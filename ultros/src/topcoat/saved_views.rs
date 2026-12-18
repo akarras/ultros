@@ -17,15 +17,8 @@ pub(crate) async fn saved_views_template() -> ::topcoat::Result<String> {
                 </div>
                 <p class="tc-dim">"Save the applied filters and columns on this device."</p>
                 view_fields()
-                <template id="tc-saved-row">
-                    <div class="tc-view-row">
-                        <div><a></a><small class="tc-dim"></small></div>
-                        <button type="button">"Remove"</button>
-                    </div>
-                </template>
-                <template id="tc-classic-row">
-                    <div class="tc-view-pair"><a class="tc-view-row"></a><a>"Open here"</a></div>
-                </template>
+                <template id="tc-saved-row">view_row(classic:false)</template>
+                <template id="tc-classic-row">view_row(classic:true)</template>
             </dialog>
         </template>
     };
@@ -83,4 +76,28 @@ async fn view_fields(cx: &Cx) -> ::topcoat::Result<impl View> {
             <div></div>
         </div>
     })
+}
+
+#[component]
+async fn view_row(cx: &Cx, classic: bool) -> ::topcoat::Result<impl View> {
+    let title = signal(cx, String::new);
+    let url = signal(cx, String::new);
+    let market = signal(cx, String::new);
+    let local = signal(cx, String::new);
+    let label = signal(cx, String::new);
+    Ok(HoistView::new(view! {
+        if classic{
+            <div class="tc-view-pair" @title=$(|e:Event| title.set(e.data)) @url=$(|e:Event|url.set(e.data))
+                @local=$(|e:Event|local.set(e.data)) @label=$(|e:Event|label.set(e.data))>
+                <a class="tc-view-row" :href=$(url.get())>$(title.get())" ↗"</a>
+                <a :href=$(local.get()) :aria-label=$(label.get())>"Open here"</a>
+            </div>
+        }else{
+            <div class="tc-view-row" @title=$(|e:Event|title.set(e.data)) @url=$(|e:Event|url.set(e.data))
+                @market=$(|e:Event|market.set(e.data)) @label=$(|e:Event|label.set(e.data))>
+                <div><a :href=$(url.get())>$(title.get())</a><small class="tc-dim" :hidden=$(market.get().is_empty())>$(market.get())</small></div>
+                <button type="button" :aria-label=$(label.get())>"Remove"</button>
+            </div>
+        }
+    }))
 }

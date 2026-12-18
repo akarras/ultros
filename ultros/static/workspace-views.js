@@ -113,7 +113,19 @@ export function openViews(context, {one, el, runtime, template}) {
     const beta = one('.tc-saved-views', dialog);
     const legacy = one('.tc-classic-views', dialog);
     const original = legacy.lastElementChild;
-    const clone = selector => document.importNode(one(selector, dialog).content.firstElementChild, true);
+    const saved=one('#tc-saved-row',dialog), classicRow=one('#tc-classic-row',dialog);
+    const entriesByRow=new WeakMap();
+    beta.onclick=event=>{
+        const entry=entriesByRow.get(event.target.closest('button')?.closest('.tc-view-row'));
+        if(!entry)return;
+        try {
+            const next=records(key).filter(v=>v.name!==entry.name || v.query!==entry.query);
+            localStorage.setItem(key,JSON.stringify(next));
+            draw();
+            field.focus();
+            announce(entry.name+' removed.');
+        } catch { unavailable(); }
+    };
     send(form, 'tool', tool);
     send(form, 'market', world);
     one('.tc-title button', dialog).addEventListener('click',()=>dialog.close());
@@ -143,25 +155,11 @@ export function openViews(context, {one, el, runtime, template}) {
             announce('Saved filters could not be read. Existing data was left in place.');
         }
         for (const entry of entries) {
-            const row = clone('#tc-saved-row');
-            const remove = one('button', row);
-            remove.setAttribute('aria-label','Remove ' + entry.name);
-            remove.addEventListener('click',()=>{
-                try {
-                    const next = records(key).filter(v=>v.name !== entry.name || v.query !== entry.query);
-                    localStorage.setItem(key,JSON.stringify(next));
-                    draw();
-                    field.focus();
-                    announce(entry.name + ' removed.');
-                } catch { unavailable(); }
+            const row=runtime.instantiate(saved,{
+                title:entry.name,label:'Remove '+entry.name,url:viewLink(context,entry,false),
+                market:entry.followWorld===true?'Current world':new URLSearchParams(entry.query).get('world')||''
             });
-            const title=one('a',row);
-            title.href=viewLink(context,entry,false);
-            title.textContent=entry.name;
-            const market=entry.followWorld===true?'Current world':new URLSearchParams(entry.query).get('world');
-            const subtitle=one('small',row);
-            if (market) subtitle.textContent=market;
-            else subtitle.remove();
+            entriesByRow.set(row,entry);
             beta.append(row);
         }
         let views = [];
@@ -173,16 +171,13 @@ export function openViews(context, {one, el, runtime, template}) {
         for (const entry of views) {
             const href = viewLink(context,entry,true);
             if (!href) continue;
-            const group=clone('#tc-classic-row');
-            const [a,here]=group.querySelectorAll('a');
-            a.href=href;
-            a.textContent=entry.name + (entry.world ? ' · ' + entry.world : '') + ' ↗';
             const target=new URL(href,location.origin);
             target.searchParams.delete('full');
             target.searchParams.delete('page');
-            here.href=target.pathname+target.search;
-            here.setAttribute('aria-label','Open '+entry.name+' here');
-            original.append(group);
+            original.append(runtime.instantiate(classicRow,{
+                title:entry.name+(entry.world?' · '+entry.world:''),url:href,
+                local:target.pathname+target.search,label:'Open '+entry.name+' here'
+            }));
         }
         send(legacy, 'entries', !!one('.tc-view-pair',original));
     }

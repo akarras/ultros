@@ -10,7 +10,8 @@ pub(crate) mod stream;
 mod travel;
 use ::topcoat::{
     context::Cx,
-    view::{View, ViewExt, component, view},
+    runtime::{Event, expr, signal},
+    view::{HoistView, View, ViewExt, component, view},
 };
 use travel::{Travel, travel_controls, travel_fields};
 use ultros_api_types::{
@@ -191,6 +192,42 @@ async fn progress_fields(
     })
 }
 
+#[component]
+async fn adjust_item(cx: &Cx, carry: &str) -> ::topcoat::Result<impl View> {
+    let mode = signal(cx, || "edit".to_owned());
+    let quantity = signal(cx, String::new);
+    let can_hq = signal(cx, || false);
+    Ok(view! {
+        <dialog id="tc-adjust" aria-labelledby="tc-adjust-title"
+            @edit=$(|e: Event| {
+                quantity.set(e.data);
+                mode.set("edit".to_owned());
+            })
+            @quality=$(|e: Event| can_hq.set(e.data=="true"))
+            @saving=$(|_e| mode.set("saving".to_owned()))>
+            <div class="tc-title">
+                <h2 id="tc-adjust-title">"Edit list item"</h2>
+                <form method="dialog"><button class="tc-view-button">"Close"</button></form>
+            </div>
+            <form class="tc-controls" id="tc-adjust-form" :hidden=$(mode.get()!="edit")>
+                <label>"Quantity"<input type="number" name="quantity" @input=$(|e: Event| quantity.set(e.target.value)) min="1" max="2147483647" required="required"></label>
+                <label>"Acquired"<input type="number" name="acquired" :max=$(quantity.get()) min="0" required="required"></label>
+                <label>"Quality"<select name="quality"><option value="">"Any"</option><option value="nq">"NQ"</option><option value="hq" :disabled=$(!can_hq.get()) :hidden=$(!can_hq.get())>"HQ"</option></select></label>
+                <label>"Target price (gil)"<input type="number" name="target" min="1" max="2147483647" placeholder="No target"></label>
+                <button type="submit">"Save changes"</button>
+                <button type="button" id="tc-remove-row" @click=$(|_e| mode.set("confirm".to_owned()))>"Remove item"</button>
+            </form>
+            <div id="tc-confirm-remove" :hidden=$(mode.get()!="confirm")>
+                <p>"Remove this row and its progress from the list?"</p>
+                <button type="button" class="tc-view-button" @click=$(|_e| mode.set("edit".to_owned()))>"Keep item"</button>
+                <button type="button" class="tc-view-button tc-loss">"Yes, remove"</button>
+            </div>
+            <p role="status" id="tc-adjust-status"></p>
+            <a href=(format!("?mode=build{carry}"))>"Manage crafting projects →"</a>
+        </dialog>
+    })
+}
+
 pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option<Page> {
     let id = id.parse::<i32>().ok().filter(|id| *id > 0)?;
     let db = &site.state.db;
@@ -337,8 +374,30 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
     let count = rows.len();
     let page = q.page(count, 50);
     let cx = &Cx::new();
-    let content = view! {
-        <section id="tc-shopping" data-list=(id) data-review=(q.get("review")) data-trip=(carry)>
+    let content = HoistView::new(view! {
+        let selecting = signal(cx, || false);
+        let selected = signal(cx, || "0".to_owned());
+        let blocked = signal(cx, || false);
+        let operation = signal(cx, || "done".to_owned());
+        let unavailable = expr!(if operation.get() == "hq" {
+            blocked.get()
+        } else {
+            false
+        });
+        let action = expr!(if operation.get() == "remove" {
+            "Remove items"
+        } else if operation.get() == "clear" {
+            "Reset acquired"
+        } else if operation.get() == "hq" {
+            "Require HQ"
+        } else if operation.get() == "nq" {
+            "Require NQ"
+        } else if operation.get() == "either" {
+            "Allow either quality"
+        } else {
+            "Mark acquired"
+        });
+        <section id="tc-shopping" :class=$(if selecting.get() { "tc-selecting" } else { "" }) data-list=(id) data-review=(q.get("review")) data-trip=(carry)>
             <div class="tc-title">
                 <div class="tc-shop-name">
                     <div><a href="/list">"← Lists"</a><h1>(&entry.list.name)</h1><span class="tc-dim">(name)" · "(access(&entry))" · Account list"</span></div>
@@ -424,7 +483,17 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                     <button type="button" id="tc-import-start" class="tc-view-button" hidden="hidden" aria-haspopup="dialog" aria-label="Import items">"Import"</button>
                 }
                 if count>0 && batch.is_some(){
-                    <button type="button" id="tc-select-rows" class="tc-view-button" hidden="hidden" aria-expanded="false" aria-controls="tc-multi" aria-label="Select items">"Select"</button>
+                    <button type="button" id="tc-select-rows" class="tc-view-button" hidden="hidden" aria-controls="tc-multi"
+                        @selecting=$(|_e| {
+                            selecting.toggle();
+                            selected.set("0".to_owned());
+                            blocked.set(false);
+                            operation.set("done".to_owned());
+                        })
+                        :aria-expanded=$(if selecting.get() { "true" } else { "false" })
+                        :aria-label=$(if selecting.get() { "Stop selecting" } else { "Select items" })>
+                        $(if selecting.get() { "Stop selecting" } else { "Select" })
+                    </button>
                 }
                 if (total>10 || !find.is_empty()) && review.is_none() {
                     <form class="tc-controls" id="tc-shop-find" method="get" action="#tc-shop-find" role="search" aria-label="Filter this list">
@@ -455,7 +524,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                             for found in matches {
                                 <tr>
                                     <th scope="row" data-list-item=(found) data-list-quality=(list_quality(found,None))>
-                                        <a href=(market_link(found,None))><img src=(icon(found)) alt="" loading="lazy">(item_name(found))</a>
+                                        <div class="tc-list-choice"><a href=(market_link(found,None))><img src=(icon(found)) alt="" loading="lazy">(item_name(found))</a><button (crate::topcoat::add_action(cx,found))></button></div>
                                     </th>
                                 </tr>
                             }
@@ -482,7 +551,9 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
             }
             if count>0 {
                 if let Some(p) = batch {
-                    <form class="tc-controls" id="tc-multi" method="post" action=(format!("/market-beta/list/{id}/project")) hidden="hidden">
+                    <form class="tc-controls" id="tc-multi" method="post" action=(format!("/market-beta/list/{id}/project"))
+                        :hidden=$(!selecting.get()) @selection=$(|e: Event| selected.set(e.data))
+                        @blocked=$(|e: Event| blocked.set(e.data=="true"))>
                         <input type="hidden" name="viewer" value=(user.id)>
                             travel_fields(trip:trip)
                         <input type="hidden" name="version" value=(&p.version)>
@@ -490,29 +561,30 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                         <input type="hidden" name="action" value="batch">
                         <input type="hidden" name="selected" value="">
                         if remaining_only { <input type="hidden" name="filter" value="remaining"> }
-                        <template id="tc-line-choice">
-                            <label class="tc-line-check"><input type="checkbox"></label>
-                        </template>
                         <label><input type="checkbox" id="tc-select-page">"This page"</label>
-                        <output aria-live="polite">"0 selected"</output>
-                        <select name="operation" aria-label="Action for selected items">
-                            <option value="done" data-help="Set each selected row to the requested amount. Extra purchases are kept.">"Mark acquired"</option>
-                            <option value="clear" data-help="Reset the purchased amount to zero on each selected row. This affects everyone on the list.">"Reset acquired"</option>
+                        <output aria-live="polite">$(selected.get())" selected"$(if unavailable { " · Some items cannot be HQ." } else { "" })</output>
+                        <select name="operation" aria-label="Action for selected items"
+                            @change=$(|e: Event| operation.set(e.target.value))>
+                            <option value="done">"Mark acquired"</option>
+                            <option value="clear">"Reset acquired"</option>
                             if craft.is_none(){
-                                <option value="hq">"Require HQ"</option>
+                                <option value="hq" :disabled=$(blocked.get())>"Require HQ"</option>
                                 <option value="nq">"Require NQ"</option>
                                 <option value="either">"Allow either quality"</option>
-                                <option value="remove" data-help="Remove these items, including their targets and purchase progress, for everyone on this list.">"Remove items"</option>
+                                <option value="remove">"Remove items"</option>
                             }
                         </select>
-                        <button type="button" id="tc-multi-review" disabled="disabled">"Review"</button>
+                        <button type="button" id="tc-multi-review" :disabled=$(if unavailable { true } else { selected.get()=="0" })>"Review"</button>
                         <button type="button" class="tc-view-button" id="tc-multi-cancel">"Cancel"</button>
                         <dialog id="tc-multi-confirm" aria-labelledby="tc-multi-title">
-                            <h2 id="tc-multi-title">"Review selection"</h2>
-                            <p>"Update the quality of these items. Matching entries will merge their quantities and purchases."</p><ul></ul>
+                            <h2 id="tc-multi-title">$(action)" · "$(selected.get())$(if selected.get()=="1" { " item" } else { " items" })</h2>
+                            <p>$(if operation.get()=="done" { "Set each selected row to the requested amount. Extra purchases are kept." }
+                                else if operation.get()=="clear" { "Reset the purchased amount to zero on each selected row. This affects everyone on the list." }
+                                else if operation.get()=="remove" { "Remove these items, including their targets and purchase progress, for everyone on this list." }
+                                else { "Update the quality of these items. Matching entries will merge their quantities and purchases." })</p><ul></ul>
                             <div class="tc-actions">
                                 <button type="button" id="tc-multi-back" autofocus="autofocus">"Go back"</button>
-                                <button type="submit">"Apply"</button>
+                                <button type="submit" :class=$(if operation.get()=="remove" { "tc-loss" } else { "" })>$(action)</button>
                             </div>
                         </dialog>
                     </form>
@@ -521,7 +593,13 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                     <tr><th>"Item"</th><th>"Quality"</th><th>"Acquired"</th><th>"Need"</th><th>"Buy on"</th><th>"From / unit"</th><th>"Estimate"</th></tr>
                 </thead><tbody>
                     for (item,line) in rows.into_iter().skip((page-1)*50).take(50) {
-                        <tr id=(format!("tc-line-{}",item.id)) class=(if line.remaining==0 {"tc-done"}else{""}) data-can-hq=((list_quality(item.item_id,None)!="plain").to_string())><th scope="row"><a href=(market_link(item.item_id,item.hq))><img src=(icon(item.item_id)) alt="" loading="lazy">(item_name(item.item_id))</a>
+                        <tr id=(format!("tc-line-{}",item.id)) class=(if line.remaining==0 {"tc-done"}else{""}) data-can-hq=((list_quality(item.item_id,None)!="plain").to_string())><th scope="row">
+                            if batch.is_some() {
+                                <label class="tc-line-check"><input type="checkbox" value=(item.id)>
+                                    <span class="tc-sr">"Select "<span>(item_name(item.item_id))" · "(item.hq.map(quality).unwrap_or("Any"))</span></span>
+                                </label>
+                            }
+                            <a href=(market_link(item.item_id,item.hq))><img src=(icon(item.item_id)) alt="" loading="lazy">(item_name(item.item_id))</a>
                             if let Some(target)=item.target_price {
                                 <small class="tc-target">
                                     if (1..=i64::from(i32::MAX)).contains(&target) {
@@ -630,30 +708,10 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                 </nav>
             }
             if editable && craft.is_none() && count>0 {
-                <dialog id="tc-adjust" aria-labelledby="tc-adjust-title">
-                    <div class="tc-title">
-                        <h2 id="tc-adjust-title">"Edit list item"</h2>
-                        <form method="dialog"><button class="tc-view-button">"Close"</button></form>
-                    </div>
-                    <form class="tc-controls" id="tc-adjust-form">
-                        <label>"Quantity"<input type="number" name="quantity" min="1" max="2147483647" required="required"></label>
-                        <label>"Acquired"<input type="number" name="acquired" min="0" required="required"></label>
-                        <label>"Quality"<select name="quality"><option value="">"Any"</option><option value="nq">"NQ"</option><option value="hq">"HQ"</option></select></label>
-                        <label>"Target price (gil)"<input type="number" name="target" min="1" max="2147483647" placeholder="No target"></label>
-                        <button type="submit">"Save changes"</button>
-                        <button type="button" id="tc-remove-row">"Remove item"</button>
-                    </form>
-                    <div id="tc-confirm-remove" hidden="hidden">
-                        <p>"Remove this row and its progress from the list?"</p>
-                        <button type="button" class="tc-view-button">"Keep item"</button>
-                        <button type="button" class="tc-view-button tc-loss">"Yes, remove"</button>
-                    </div>
-                    <p role="status" id="tc-adjust-status"></p>
-                    <a href=(format!("?mode=build{carry}"))>"Manage crafting projects →"</a>
-                </dialog>
+                adjust_item(carry:carry)
             }
         </section>
-    }.single().await.ok()?.render(cx);
+    }).single().await.ok()?.render(cx);
     let mut page = site.page(
         "Shopping list".into(),
         "Review shopping progress and market prices.".into(),

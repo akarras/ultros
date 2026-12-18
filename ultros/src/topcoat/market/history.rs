@@ -463,13 +463,13 @@ impl Study {
             <div class="tc-study-bar">
                 <nav aria-label="Chart type" class="tc-switch">
                     for kind in modes {
-                        <a data-study=(kind.to_string()) href=(self.link(&[("mode",&kind.to_string()),("view",if q.get("view")=="grid" && kind!=ChartMode::Density{"grid"}else{"overlay"})])) aria-current=((mode==kind).to_string())>(kind.label())</a>
+                        <a data-topcoat-link="intent" data-study=(kind.to_string()) href=(self.link(&[("mode",&kind.to_string()),("view",if q.get("view")=="grid" && kind!=ChartMode::Density{"grid"}else{"overlay"})])) aria-current=((mode==kind).to_string())>(kind.label())</a>
                     }
                 </nav>
                 <div class="tc-windows">
                     <nav aria-label="Chart interval" class="tc-switch">
                         for (key,label) in windows {
-                            <a data-study=(key.to_string()) href=(self.link(&[("range",&key.to_string()),("from",""),("to","")])) aria-current=((self.preset==Some(key)).to_string())>(label)</a>
+                            <a data-topcoat-link="intent" data-study=(key.to_string()) href=(self.link(&[("range",&key.to_string()),("from",""),("to","")])) aria-current=((self.preset==Some(key)).to_string())>(label)</a>
                         }
                     </nav>
                     <details class="tc-dates" data-custom=(custom.to_string())>
@@ -493,7 +493,7 @@ impl Study {
                 if mode!=ChartMode::Density && self.levels.len()>1 {
                     <nav class="tc-switch" aria-label="Group prices by">
                         for level in &self.levels {
-                            <a data-study=(level.to_string()) href=(self.link(&[("group",&level.to_string()),("show",""),("against","")])) aria-current=((*level==self.group).to_string())>(level.label())</a>
+                            <a data-topcoat-link="intent" data-study=(level.to_string()) href=(self.link(&[("group",&level.to_string()),("show",""),("against","")])) aria-current=((*level==self.group).to_string())>(level.label())</a>
                         }
                     </nav>
                 }
@@ -502,16 +502,16 @@ impl Study {
                 } else if mode!=ChartMode::Density && (self.levels.len()>1 || self.peer().is_some()) {
                     <nav class="tc-switch" aria-label="Chart layout">
                         for (key,label) in views {
-                            <a data-study=(key) href=(self.link(&[("view",key)])) aria-current=((key==q.get("view")).to_string())>(label)</a>
+                            <a data-topcoat-link="intent" data-study=(key) href=(self.link(&[("view",key)])) aria-current=((key==q.get("view")).to_string())>(label)</a>
                         }
                     </nav>
                 }
                 <nav class="tc-study-toggles" aria-label="Chart options">
                     for (label,active,url) in &layers{
-                        <a data-study=(label) aria-current=(active.to_string()) href=(url)>(label)</a>
+                        <a data-topcoat-link="intent" data-study=(label) aria-current=(active.to_string()) href=(url)>(label)</a>
                     }
                     if q.get("quality").is_empty() || !q.get("hq").is_empty() {
-                        <a data-study="hq" href=(self.link(&[("hq",if self.quality==HqFilter::Hq{""}else{"true"})])) aria-current=((self.quality==HqFilter::Hq).to_string())>"HQ only"</a>
+                        <a data-topcoat-link="intent" data-study="hq" href=(self.link(&[("hq",if self.quality==HqFilter::Hq{""}else{"true"})])) aria-current=((self.quality==HqFilter::Hq).to_string())>"HQ only"</a>
                     }
                 </nav>
                 </div>
@@ -599,7 +599,7 @@ impl Study {
         } else {
             html.push_str(&markup! {
                 <p class="tc-note" role="status">"History is temporarily unavailable. "
-                    <a href=(self.link(&[])) data-study="retry">"Retry"</a>" or "
+                    <a data-topcoat-link="intent" href=(self.link(&[])) data-study="retry">"Retry"</a>" or "
                     <a href=(self.compact())>"check recent sales"</a>"."
                 </p>
             });

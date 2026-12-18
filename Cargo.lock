@@ -1733,8 +1733,11 @@ checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
  "percent-encoding",
  "rand 0.8.8",
+ "sha2 0.10.9",
  "subtle",
  "time",
  "version_check",
@@ -10375,11 +10378,16 @@ checksum = "16bfbdbedee481dc7a9e89ed7c5be0a8fda008d6170fe9012c220590297eb4b9"
 dependencies = [
  "serde",
  "topcoat-asset",
+ "topcoat-asset-macro",
+ "topcoat-cookie",
  "topcoat-core",
  "topcoat-core-macro",
  "topcoat-font",
+ "topcoat-font-macro",
  "topcoat-l10n",
  "topcoat-metadata",
+ "topcoat-router",
+ "topcoat-router-macro",
  "topcoat-runtime",
  "topcoat-runtime-macro",
  "topcoat-view",
@@ -10400,6 +10408,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "topcoat-core",
+ "topcoat-router",
  "topcoat-view",
 ]
 
@@ -10424,6 +10433,21 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "topcoat-asset-grammar",
+]
+
+[[package]]
+name = "topcoat-cookie"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fa34d585203cb080afce31749310bf5d9f238491636806d875726c7faebe10c"
+dependencies = [
+ "cookie",
+ "getrandom 0.2.17",
+ "http 1.6.0",
+ "serde",
+ "serde_json",
+ "topcoat-core",
+ "topcoat-router",
 ]
 
 [[package]]
@@ -10475,8 +10499,33 @@ dependencies = [
  "serde_json",
  "topcoat-asset",
  "topcoat-core",
+ "topcoat-router",
  "topcoat-view",
  "topcoat-view-macro",
+]
+
+[[package]]
+name = "topcoat-font-grammar"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6159e8e361f19367ddb11de5e5ff9b04f92d91e0c46ef9b1a076404d83fcfe8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "topcoat-core-grammar",
+ "topcoat-font",
+]
+
+[[package]]
+name = "topcoat-font-macro"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e3d3a71216cec0a27497716d4559e34245e61328f6e04fc2a2bac3b80679b31"
+dependencies = [
+ "quote",
+ "syn 3.0.10",
+ "topcoat-font-grammar",
 ]
 
 [[package]]
@@ -10485,6 +10534,7 @@ version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d877822424504842f90d9f018dbaa61be2d52071653bc0f0921652ef925fdabd"
 dependencies = [
+ "http 1.6.0",
  "icu_locale",
  "icu_locale_core",
  "topcoat-core",
@@ -10500,6 +10550,7 @@ dependencies = [
  "topcoat-asset",
  "topcoat-core",
  "topcoat-core-macro",
+ "topcoat-router",
  "topcoat-view",
  "topcoat-view-macro",
 ]
@@ -10513,11 +10564,14 @@ dependencies = [
  "bytes",
  "form_urlencoded",
  "futures-core",
+ "futures-sink",
  "futures-util",
  "heck 0.5.0",
  "http 1.6.0",
  "http-body",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ipnet",
  "matchit 0.9.2",
  "percent-encoding",
@@ -10527,8 +10581,33 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
+ "tokio",
+ "tokio-tungstenite 0.29.0",
  "topcoat-core",
  "topcoat-view",
+]
+
+[[package]]
+name = "topcoat-router-grammar"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aa0f6bb59f921cdde73395cc526374d8a553d3285c3f4ac8086c40bedc5be3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "topcoat-core-grammar",
+]
+
+[[package]]
+name = "topcoat-router-macro"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71ddd5e527cdab30c73293f907e8f40ef16c421484bb7bad107ecd967a6b98c3"
+dependencies = [
+ "quote",
+ "syn 3.0.10",
+ "topcoat-router-grammar",
 ]
 
 [[package]]
@@ -10537,12 +10616,16 @@ version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e8f8651d36f003dd85a6a36ff5e1161b01af1cc5ae5baa38e649bda3605037a"
 dependencies = [
+ "futures-util",
+ "pin-project-lite",
  "ref-cast",
  "serde",
  "serde_json",
+ "tokio",
  "topcoat-asset",
  "topcoat-asset-macro",
  "topcoat-core",
+ "topcoat-router",
  "topcoat-view",
  "topcoat-view-macro",
 ]
@@ -11019,7 +11102,6 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "topcoat",
- "topcoat-asset",
  "tower",
  "tower-http 0.7.1",
  "tracing",

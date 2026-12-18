@@ -1,6 +1,6 @@
 // Topcoat owns the comparison, labels and constraints. This adapter reads
 // the selected option's saved values and converts civil time for FormData.
-export function setupRule(form, {runtime}) {
+export function setupRule(form, {runtime,lifetime}) {
     const {field,op,bound,upper}=form.elements;
     const submit=form.querySelector('button[type=submit]');
     const dates=op.querySelector('[value=dates]');
@@ -25,7 +25,7 @@ export function setupRule(form, {runtime}) {
             const d=new Date(input.value);
             const valid=!input.value || Number.isFinite(d.getTime()) && localStamp(d).startsWith(input.value);
             input.setCustomValidity(valid?'':'Choose a valid time in your local time zone.');
-        });
+        }, {signal:lifetime});
         form.addEventListener('formdata',event=>{
             if(!editingDates)return;
             for(const n of inputs)if(n.value && !n.disabled){
@@ -34,7 +34,7 @@ export function setupRule(form, {runtime}) {
                 if(saved?.local===n.value)event.formData.set(n.name,saved.utc);
                 else if(Number.isFinite(date.getTime()))event.formData.set(n.name,date.toISOString().slice(0,19));
             }
-        });
+        }, {signal:lifetime});
     }
     form.querySelector('.tc-within')?.addEventListener('click',event=>{
         const shortcut=event.target.closest('button');
@@ -42,7 +42,7 @@ export function setupRule(form, {runtime}) {
         bound.value=shortcut.value;
         upper.value='';
         submit.focus();
-    });
+    }, {signal:lifetime});
     function change(){
         const absolute=op.value==='dates';
         if(absolute!==editingDates){
@@ -88,7 +88,7 @@ export function setupRule(form, {runtime}) {
         change();
         if(editingDates)inputs.forEach((n,i)=>originals.set(n,{local:n.value,utc:values[i]}));
     }
-    field.addEventListener('change',()=>select());
-    op.addEventListener('change',change);
+    field.addEventListener('change',()=>select(), {signal:lifetime});
+    op.addEventListener('change',change, {signal:lifetime});
     select(true);
 }

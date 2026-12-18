@@ -111,8 +111,16 @@
 /* Only an explicit history window, a study or a trade check has a loading
    slot. Match the space for its controls and plot before analytics return so
    the listings move as little as possible. The loaded chart sizes to its content. */
-#tc-page:has(> .tc-primary[slot="summary"]) { container: tc-stream / inline-size; }
-#tc-page::part(loading) {
+#tc-page:has(> [data-history="summary"]) {
+    container: tc-stream / inline-size;
+    display: flex;
+    flex-direction: column;
+    reading-flow: flex-visual;
+}
+#tc-page > [data-history="summary"] { order: -2; }
+#tc-page > [data-history="chart"] { order: -1; }
+#tc-page:has(> [data-history="chart"]) > .tc-chart-loading { display: none; }
+#tc-page > .tc-chart-loading {
     --plot: 16.5rem;
     --depth: 0rem;
     --detail: 0rem;
@@ -121,58 +129,58 @@
     min-height: calc(var(--plot) + var(--depth) + var(--detail) + var(--trade));
     box-sizing: border-box;
 }
-#tc-page:has(#overview[data-chart="compare"])::part(loading) { --detail: 6rem; }
-#tc-page:has(#overview[data-chart="sparse"])::part(loading) { --detail: -3.5rem; }
-#tc-page:has(#overview[data-trade="true"])::part(loading) { --trade: 13rem; }
+#tc-page:has(#overview[data-chart="compare"]) > .tc-chart-loading { --detail: 6rem; }
+#tc-page:has(#overview[data-chart="sparse"]) > .tc-chart-loading { --detail: -3.5rem; }
+#tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 13rem; }
 @container tc-stream (width < 60rem) {
-    #tc-page::part(loading) { --plot: 20rem; }
+    #tc-page > .tc-chart-loading { --plot: 20rem; }
 }
 @container tc-stream (width < 54rem) {
-    #tc-page::part(loading) { --plot: 25rem; }
-    #tc-page:has(#overview[data-chart="recent"])::part(loading) { --plot: 3.25rem; }
+    #tc-page > .tc-chart-loading { --plot: 25rem; }
+    #tc-page:has(#overview[data-chart="recent"]) > .tc-chart-loading { --plot: 3.25rem; }
 }
 @media (max-width: 850px) {
     /* Depth stacks below the graph here. A tier uses 1.9rem, up to six.
        An empty book displays a fixed-height explanation. */
-    #tc-page::part(loading) { --plot: 20.5rem; --depth: 15.65rem; }
-    #tc-page:has(#overview[data-tiers="0"])::part(loading) { --depth: 12rem; }
-    #tc-page:has(#overview[data-tiers="1"],#overview[data-tiers="2"])::part(loading) { --depth: 8rem; }
-    #tc-page:has(#overview[data-tiers="3"],#overview[data-tiers="4"])::part(loading) { --depth: 11.75rem; }
-    #tc-page:has(#overview[data-chart="recent"])::part(loading) { --depth: 0rem; }
+    #tc-page > .tc-chart-loading { --plot: 20.5rem; --depth: 15.65rem; }
+    #tc-page:has(#overview[data-tiers="0"]) > .tc-chart-loading { --depth: 12rem; }
+    #tc-page:has(#overview[data-tiers="1"],#overview[data-tiers="2"]) > .tc-chart-loading { --depth: 8rem; }
+    #tc-page:has(#overview[data-tiers="3"],#overview[data-tiers="4"]) > .tc-chart-loading { --depth: 11.75rem; }
+    #tc-page:has(#overview[data-chart="recent"]) > .tc-chart-loading { --depth: 0rem; }
 }
 @media (max-width: 720px) {
-    #tc-page::part(loading) { --plot: 25rem; }
-    #tc-page:has(#overview[data-trade="true"])::part(loading) { --trade: 19rem; }
+    #tc-page > .tc-chart-loading { --plot: 25rem; }
+    #tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 19rem; }
 }
 @container tc-stream (36rem < width < 44rem) {
-    #tc-page:has(#overview[data-trade="true"])::part(loading) { --trade: 16rem; }
+    #tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 16rem; }
 }
 @container tc-stream (width < 28rem) {
-    #tc-page::part(loading) { --plot: 28.9rem; }
-    #tc-page:has(#overview[data-trade="true"])::part(loading) { --trade: 22rem; }
+    #tc-page > .tc-chart-loading { --plot: 28.9rem; }
+    #tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 22rem; }
 }
 @container tc-stream (width < 22rem) {
-    #tc-page::part(loading) { --plot: 34rem; }
-    #tc-page:has(#overview[data-chart="sparse"])::part(loading) { --detail: -8rem; }
+    #tc-page > .tc-chart-loading { --plot: 34rem; }
+    #tc-page:has(#overview[data-chart="sparse"]) > .tc-chart-loading { --detail: -8rem; }
 }
 /* Allow for the study toolbar wrapping below 32rem of usable space. */
-#tc-page:has(#overview[data-chart^="study"])::part(loading) {
+#tc-page:has(#overview[data-chart^="study"]) > .tc-chart-loading {
     --plot: clamp(44rem, 23rem + 47cqi, 54rem);
     --depth: 0rem;
 }
 @container tc-stream (width < 33.5rem) {
-    #tc-page:has(#overview[data-chart^="study"])::part(loading) { --plot: 54rem; }
+    #tc-page:has(#overview[data-chart^="study"]) > .tc-chart-loading { --plot: 54rem; }
 }
 /* Grid plots grow with the available width. Reserve part of the second
    plot when columns stack, as an empty comparison can still leave one. */
-#tc-page:has(#overview[data-chart="study-grid"])::part(loading) {
+#tc-page:has(#overview[data-chart="study-grid"]) > .tc-chart-loading {
     --detail: clamp(-3rem, 52cqi - 16rem, 10rem);
 }
 @container tc-stream (width < 31.5rem) {
-    #tc-page:has(#overview[data-chart="study-grid-compare"])::part(loading) { --detail: calc(45cqi - 4rem); }
+    #tc-page:has(#overview[data-chart="study-grid-compare"]) > .tc-chart-loading { --detail: calc(45cqi - 4rem); }
 }
 @container tc-stream (width >= 44rem) {
-    #tc-page:has(#overview[data-chart$="-compare"])::part(loading) { --detail: 5.5rem; }
+    #tc-page:has(#overview[data-chart$="-compare"]) > .tc-chart-loading { --detail: 5.5rem; }
 }
 
 /* A sidebar or ad rail can leave a desktop as narrow as a tablet. */
@@ -519,6 +527,7 @@
     #overview [data-long-name=false] h1 { font-size: 1.16rem; text-wrap: balance; }
     #overview .tc-market-bar select { font-size: var(--tc-body); padding-inline-start: .25rem; }
     #overview .tc-market-bar .tc-controls button { min-width: 2.1rem; padding-inline: .32rem; }
+    #overview .tc-market-bar:not(:has(.tc-place)) .tc-quality a { padding-inline: .45rem; }
     #overview .tc-actions a { font-size: var(--tc-label); }
     #overview .tc-scopes { font-size: var(--tc-caption); }
 }

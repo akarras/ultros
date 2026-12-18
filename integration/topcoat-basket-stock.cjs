@@ -1,4 +1,5 @@
 'use strict';
+const shard=require('./topcoat-shard.cjs');
 const assert = require('node:assert/strict');
 
 // Exercise a real listing book and storage events between two tabs. The
@@ -13,8 +14,13 @@ module.exports=async function basketStock(browser,base,world){
     const endpoint='/market-beta/inventory/basket';
     const errors=[], calls=[];
     page.on('request',request=>{
-        const url=new URL(request.url());
-        if(url.pathname===endpoint)calls.push({url,body:JSON.parse(request.postData())});
+        const args=shard.args(request,'pricing');
+        if(args){
+            const url=new URL(args[0],base);
+            assert.equal(url.pathname,endpoint);
+            assert.equal(new URL(request.url()).search,'');
+            calls.push({url,body:JSON.parse(args[1])});
+        }
     });
     page.on('pageerror',e=>errors.push(e.message));
     const visit=async path=>{
@@ -31,12 +37,14 @@ module.exports=async function basketStock(browser,base,world){
     }));
     const apply=async()=>{
         const [response]=await Promise.all([
-            page.waitForResponse(r=>new URL(r.url()).pathname===endpoint),
+            page.waitForResponse(r=>!!shard.args(r.request(),'pricing')),
             page.$eval(panel+' form',form=>form.requestSubmit())
         ]);
         assert.equal(response.status(),200);
         assert.match(response.headers()['cache-control'],/private, no-store/);
-        assert.doesNotMatch(await response.text(),/<html|<script|adsbygoogle/);
+        const html=await shard.html(response);
+        assert.match(html,/data-snapshot="ready"/);
+        assert.doesNotMatch(html,/<html|<script|adsbygoogle/);
     };
     try{
         await page.setCookie(...Object.entries({TOPCOAT:'1',theme_mode:'dark',theme_palette:'ishgard',HIDE_ADS:'true'})

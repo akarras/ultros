@@ -1,77 +1,39 @@
 // Account rule controls. Normal form submissions remain available if the
 // browser cannot install a worker or get permission to deliver Web Push.
-// The preview mirrors baseline_is_usable and the inclusive integer check in
-// is_below_median. Never substitute NQ history for missing HQ sales.
-export function medianPreview(variants,hq,percent,minSales){
-    const row=variants.find(v=>v.hq===hq);
-    if(!row || row.confidence_band==='unusable' || !(row.cleaned_sample_size_30d>=minSales)
-        || !Number.isSafeInteger(row.p50_30d) || row.p50_30d<=0)return;
-    return {median:row.p50_30d,cap:Math.floor(row.p50_30d*(100-percent)/100)};
-}
+// Market changes rerun the shard. Percent and quality stay local even
+// while the market is loading, so edits never request another baseline.
+export const priceCap=(median,percent)=>Math.floor(median*(100-percent)/100);
 
-function showMedians(output,el,{signal,effect}){
-    const form=output.form, f=form.elements, min=Number(output.dataset.minSales);
-    const item=f.namedItem('item').value;
-    const readPercent=()=>f.percent.validity.valid?f.percent.valueAsNumber:null;
-    const market=signal(f.market.value);
-    const percent=signal(readPercent());
-    const hqOnly=signal(!!f.hq?.checked);
-    const report=signal(null);
-    const gil=n=>el('span',n.toLocaleString('en'),'tc-gil');
-    let request;
-    async function load(scope,signal){
-        try{
-            const res=await fetch('/api/v1/item_stats/'+encodeURIComponent(scope)+'/'+item,{signal});
-            if(!res.ok)throw new Error();
-            const data=await res.json();
-            if(signal.aborted)return;
-            if(data.item_id!==Number(item)||!Array.isArray(data.variants))throw new Error();
-            report.set({variants:data.variants});
-        }catch{
-            if(!signal.aborted)report.set({error:'Median preview unavailable. You can still save the alert.'});
+function showMedians(output,{send,mount},signal){
+    const form=output.form, f=form.elements;
+    const fragment=document.importNode(document.getElementById('tc-median-panel').content,true);
+    mount(fragment,signal);
+    const panel=fragment.firstElementChild;
+    const invalid=document.createElement('span');
+    invalid.textContent='Enter a whole percentage from '+f.percent.min+' to '+f.percent.max+'.';
+    function sync(){
+        invalid.hidden=f.percent.validity.valid;
+        panel.hidden=!invalid.hidden;
+        for(const row of panel.querySelectorAll('[data-hq]')){
+            row.hidden=row.dataset.hq==='true'?!f.hq:!!f.hq?.checked;
+            const median=row.querySelector('[data-median]')?.dataset.median;
+            if(!median||!invalid.hidden)continue;
+            const cap=priceCap(Number(median),f.percent.valueAsNumber);
+            const [label,amount]=row.querySelector('[data-cap]').children;
+            label.textContent=cap?' · Alert up to ':' · No positive price qualifies';
+            amount.textContent=cap?cap.toLocaleString('en'):'';
         }
     }
-    // Only a market change needs a new quote. Edits made while it is
-    // pending are read when the response arrives, including a form reset.
-    effect(()=>{
-        request?.abort();
-        request=new AbortController();
-        report.set(null);
-        void load(market(),request.signal);
-    });
-    effect(()=>{
-        const data=report();
-        if(!data || data.error){
-            output.textContent=data?.error||'Checking 30-day sales…';
-            return;
-        }
-        const discount=percent();
-        if(discount===null){
-            output.textContent='Enter a whole percentage from '+f.percent.min+' to '+f.percent.max+'.';
-            return;
-        }
-        output.replaceChildren();
-        for(const hq of (hqOnly()?[true]:f.hq?[false,true]:[false])){
-            const row=el('span',hq?'HQ · ':'NQ · ');
-            const preview=medianPreview(data.variants,hq,discount,min);
-            if(!preview)row.append('Waiting for reliable sales');
-            else{
-                row.append('Median ',gil(preview.median));
-                if(preview.cap)row.append(' · Alert up to ',gil(preview.cap));
-                else row.append(' · No positive price qualifies');
-            }
-            output.append(row);
-        }
-    });
-    const sync=()=>{
-        market.set(f.market.value);
-        percent.set(readPercent());
-        hqOnly.set(!!f.hq?.checked);
-    };
-    f.percent.addEventListener('input',sync);
-    f.hq?.addEventListener('change',sync);
-    f.market.addEventListener('change',sync);
-    form.addEventListener('reset',()=>queueMicrotask(sync));
+    const observer=new MutationObserver(sync);
+    observer.observe(panel,{childList:true});
+    signal?.addEventListener('abort',()=>observer.disconnect(),{once:true});
+    const load=()=>{send(panel,'market',f.market.value);sync();};
+    f.percent.addEventListener('input',sync,{signal});
+    f.hq?.addEventListener('change',sync,{signal});
+    f.market.addEventListener('change',load,{signal});
+    form.addEventListener('reset',()=>queueMicrotask(load),{signal});
+    output.replaceChildren(fragment,invalid);
+    load();
 }
 
 function filterRules(filter,{one,all},{signal,effect}){
@@ -92,11 +54,11 @@ function filterRules(filter,{one,all},{signal,effect}){
 }
 
 export function enable(ctx){
-    const {one,all,viewer,el,state}=ctx;
+    const {one,all,viewer,signal,state}=ctx;
     const preview=one('#tc-alert-median');
     const filter=one('.tc-rule-filter');
     if(preview||filter)state().then(runtime=>{
-        if(preview)showMedians(preview,el,runtime);
+        if(preview)showMedians(preview,runtime,signal);
         if(filter)filterRules(filter,ctx,runtime);
     }).catch(()=>{ /* The saved rules and native form are already visible. */ });
     function bind(form){

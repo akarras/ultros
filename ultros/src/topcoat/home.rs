@@ -10,11 +10,6 @@ use ::topcoat::{
     context::Cx,
     view::{View, ViewExt, component, view},
 };
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use tokio::time::{Duration, timeout};
 use ultros_api_types::{
     market_heat::{HeatBand, MarketHeatResponse},
@@ -128,7 +123,7 @@ async fn trades(cx: &Cx, world: &str, ticks: Ticker) -> ::topcoat::Result<impl V
                 <ol>
                     for (item,hq,sale) in ticks {
                         <li>
-                            <a href=(format!("/item/{world}/{item}?quality={}&view=sales",if hq{"hq"}else{"nq"}))>
+                            <a (crate::topcoat::intent(cx, format!("/item/{world}/{item}?quality={}&view=sales",if hq{"hq"}else{"nq"})))>
                                 <img src=(icon(item)) alt="" width="30" height="30">
                                 <span>(item_name(item))<small>" · "(quality(hq))</small></span>
                             </a>
@@ -144,40 +139,20 @@ async fn trades(cx: &Cx, world: &str, ticks: Ticker) -> ::topcoat::Result<impl V
     })
 }
 
-/// Only the public rows are replaced on a live sale. This handler never
-/// renders account data, runs the dashboard queries, or fetches a game pack.
-pub(crate) async fn refresh(
-    State(state): State<WebState>,
-    Path(market): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if !Rollout::configured().selected(&headers) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let Some(scope) = state.world_helper.lookup_world_by_name(&market) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+pub(super) async fn recent(state: &WebState, market: &str) -> Option<String> {
+    let scope = state.world_helper.lookup_world_by_name(market)?;
     let name = scope.get_name();
-    let Ok(Some(rows)) = timeout(BUDGET, ticker(&state, name)).await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
+    let rows = timeout(BUDGET, ticker(state, name)).await.ok()??;
     let cx = &Cx::new();
-    let Ok(view) = view! {trades(world:name,ticks:rows)}.single().await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    (
-        [
-            (header::CACHE_CONTROL, "private, no-store"),
-            (header::VARY, "Cookie"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        view.render(cx),
+    Some(
+        view! {trades(world:name,ticks:rows)}
+            .single()
+            .await
+            .ok()?
+            .render(cx),
     )
-        .into_response()
 }
 
-/// Zero marks a bucket with no trade. Keep its horizontal space without
-/// including it in the price range or drawing a false drop to zero.
 pub(super) fn sparkline(values: &[u32]) -> String {
     let mut prices = values.iter().copied().filter(|p| *p > 0);
     let Some(first) = prices.next() else {
@@ -255,7 +230,7 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
                         "items" | "list" => format!("/{key}"),
                         _ => trading_world.map_or_else(||format!("/{key}"),|w|format!("/{key}/{w}")),
                     };
-                    <a href=(target)>
+                    <a href=(target) data-topcoat-link=(if key=="list" {None} else {Some("intent")})>
                         <img alt="" width="36" height="36" src=(if art==1{"/static/images/gil.webp".into()}else{icon(art)})>
                         <strong>(title)<span aria-hidden="true">"\u{a0}→"</span></strong><span>(caption)</span>
                     </a>
@@ -394,7 +369,7 @@ async fn activity(
             }
             <nav id="tc-activity-tabs" class="tc-tabs tc-dashboard" aria-label="Market activity">
                 for (key,title) in [("movers","Movers"),("flips","Opportunities"),("sales","Live sales")] {
-                    <a aria-current=((panel==key).to_string()) href=(format!("{}#tc-activity-tabs",q.url(&[("panel",if key=="movers"{""}else{key})])))>(title)</a>
+                    <a aria-current=((panel==key).to_string()) (crate::topcoat::intent(cx, format!("{}#tc-activity-tabs",q.url(&[("panel",if key=="movers"{""}else{key})]))))>(title)</a>
                 }
             </nav>
             if panel=="sales" {
@@ -405,7 +380,7 @@ async fn activity(
                             <span id="tc-live-status">"Snapshot"</span>
                             <button id="tc-live-toggle" data-feed=(subscription) data-world=(name) hidden="hidden" type="button">"Pause"</button>
                         }
-                        <a href=(format!("{}#tc-activity-tabs",q.url(&[])))>"Refresh"</a>
+                        <a (crate::topcoat::intent(cx, format!("{}#tc-activity-tabs",q.url(&[]))))>"Refresh"</a>
                     </div>
                 </div>
                 <p class="tc-dim">"Latest sale per item and quality · unit prices · UTC"</p>
@@ -419,7 +394,7 @@ async fn activity(
             } else if panel=="flips" {
                 <div class="tc-title">
                     <h2>"Top opportunities · "(name)</h2>
-                    <a href=(format!("/flip-finder/{name}?profit=10000&vel=0.2&sales=2&sold=Week&max-roi=5000&rank=profit"))>"Open Flip Finder →"</a>
+                    <a (crate::topcoat::intent(cx, format!("/flip-finder/{name}?profit=10000&vel=0.2&sales=2&sold=Week&max-roi=5000&rank=profit")))>"Open Flip Finder →"</a>
                 </div>
                 <p class="tc-dim">"Estimated profit after 5% tax · 10,000 gil minimum · sold in the past week"</p>
                 if let Ok(Some(deals))=opportunities {
@@ -438,9 +413,9 @@ async fn activity(
                                     let buy=world_name_by_id(&state.world_helper,deal.world_id);
                                     let url=format!("/item/{name}/{}?quality={}&compare-buy-from={buy}#tc-trade",deal.item_id,if deal.hq{"hq"}else{"nq"});
                                     <tr>
-                                        <th scope="row"><a href=(url)><img src=(icon(deal.item_id)) alt="">
+                                        <th scope="row"><a (crate::topcoat::intent(cx, url))><img src=(icon(deal.item_id)) alt="">
                                             (item_name(deal.item_id))" "(quality(deal.hq))</a></th>
-                                        <td data-column="Buy on"><a href=(format!("/item/{buy}/{}",deal.item_id))>(buy)</a></td>
+                                        <td data-column="Buy on"><a (crate::topcoat::intent(cx, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a></td>
                                         <td class="tc-gil" data-column="Buy">(gil(deal.buy_price))</td>
                                         <td class="tc-gil" data-column="List at">(gil(deal.est_sale_price))</td>
                                         <td data-column="Sales / day">(deal.velocity_per_day.map(|v|format!("{v:.1}")).unwrap_or_else(||"—".into()))</td>
@@ -458,18 +433,18 @@ async fn activity(
                         </div>
                     }
                 }else{
-                    <p class="tc-note">"Opportunities are unavailable right now. "<a href=(q.url(&[]))>"Try again"</a></p>
+                    <p class="tc-note">"Opportunities are unavailable right now. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Try again"</a></p>
                 }
             }else{
                 <div class="tc-title"><h2>"24h movers" if !name.is_empty(){" · "(name)}</h2>
                     <nav class="tc-tabs" aria-label="Rank movers">
                         for (key,label) in [("volume","Units"),("gil","Gil"),("rising","Rising"),("falling","Falling")] {
-                            <a href=(format!("{}#tc-activity-tabs",q.url(&[("direction",key)]))) aria-current=((key==direction).to_string())>(label)</a>
+                            <a (crate::topcoat::intent(cx, format!("{}#tc-activity-tabs",q.url(&[("direction",key)])))) aria-current=((key==direction).to_string())>(label)</a>
                         }
                     </nav>
                 </div>
                 if movers.as_ref().ok().and_then(|m|m.as_ref()).is_none() && !name.is_empty() {
-                    <p class="tc-note">"Movers are temporarily unavailable. "<a href=(q.url(&[]))>"Try again"</a></p>
+                    <p class="tc-note">"Movers are temporarily unavailable. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Try again"</a></p>
                 }else if let Some(list)=movers.ok().flatten().filter(|m|!m.items.is_empty()) {
                     let (price_label,price_basis)=if single {
                         ("Sale avg.","Average gil per unit in the latest hour with sales. Change compares the first and last active hours.")
@@ -483,10 +458,10 @@ async fn activity(
                                 let url=format!("/item/{name}/{}?quality={}",row.item_id,if row.hq{"hq"}else{"nq"});
                                 let points=sparkline(&row.sparkline);
                                 let color=change_color(row.pct_change_24h);
-                                <tr><th scope="row"><a href=(&url)><img loading="lazy" alt="" src=(icon(row.item_id))>(item_name(row.item_id)) " " (quality(row.hq))</a></th>
+                                <tr><th scope="row"><a (crate::topcoat::intent(cx, &url))><img loading="lazy" alt="" src=(icon(row.item_id))>(item_name(row.item_id)) " " (quality(row.hq))</a></th>
                                 <td data-column=(price_label) class="tc-gil">(gil(row.price_now))</td>
                                 <td data-column="Trend">if !points.is_empty() {
-                                    <a href=(format!("{url}#market-history")) class=(color)
+                                    <a (crate::topcoat::intent(cx, format!("{url}#market-history"))) class=(color)
                                         aria-label=(format!("Open price history for {} {} on {name}",item_name(row.item_id),quality(row.hq)))>
                                         <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true"><polyline points=(points) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
                                     </a>
@@ -501,7 +476,7 @@ async fn activity(
                     <h2>"Browse crafting materials"</h2>
                     <div class="tc-links">
                         for id in [2,3,4,5,6,7,5056,5057]{
-                            <a class="tc-material" href=(if name.is_empty(){format!("/item/{id}")}else{format!("/item/{name}/{id}")})><img src=(icon(id)) width="26" height="26" alt="">(item_name(id))</a>
+                            <a class="tc-material" (crate::topcoat::intent(cx, if name.is_empty(){format!("/item/{id}")}else{format!("/item/{name}/{id}")}))><img src=(icon(id)) width="26" height="26" alt="">(item_name(id))</a>
                         }
                     </div>
                 }

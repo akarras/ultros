@@ -1,4 +1,5 @@
 'use strict';
+const shard=require('./topcoat-shard.cjs');
 const assert=require('node:assert/strict');
 
 // Read the seller fixture only. Never create or confirm synthetic offers
@@ -51,10 +52,10 @@ module.exports=async function detail(browser,base,seller){
         await open(true);
         await pause();
         assert.equal(await page.$eval('#tc-live-status',el=>el.textContent),'Paused');
-        const [refresh]=await Promise.all([page.waitForResponse(r=>r.url().endsWith(report)),pause()]);
+        const [refresh]=await Promise.all([page.waitForResponse(r=>shard.args(r.request(),'retainers/report')?.[0]===report),pause()]);
         assert.equal(refresh.status(),200);
         assert.match(refresh.headers()['cache-control'],/no-store/);
-        const html=await refresh.text();
+        const html=await shard.html(refresh);
         assert.doesNotMatch(html,/<script|<html|adsbygoogle/);
         assert.match(html,new RegExp('data-seller="'+id+'"'));
         if(data.private && data.total<=40)assert.match(html,/data-listing-source="in-game"/);
@@ -80,9 +81,9 @@ module.exports=async function detail(browser,base,seller){
         await open(false);
         assert.equal(await page.$eval('.tc-tools',el=>el.dataset.viewer),'');
         await pause();
-        const [publicReport]=await Promise.all([page.waitForResponse(r=>r.url().endsWith(report)),pause()]);
+        const [publicReport]=await Promise.all([page.waitForResponse(r=>shard.args(r.request(),'retainers/report')?.[0]===report),pause()]);
         assert.equal(publicReport.status(),200);
-        assert.doesNotMatch(await publicReport.text(),/data-listing-source="in-game"/);
+        assert.doesNotMatch(await shard.html(publicReport),/data-listing-source="in-game"/);
         assert.deepEqual(errors,[]);
         console.log('Individual shop live refresh, owner, account change and guest passed ('+data.private+' pending offers)');
     }finally{await context.close();}

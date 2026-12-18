@@ -184,33 +184,7 @@
 .tc-dock-body h2 { font-weight: 700; padding: .35rem .6rem; }
 .tc-dock-body p { margin: .5rem .6rem; color: var(--tc-dim); }
 #tc-page { padding-bottom: 1.2rem; }
-/* Keep the old results readable. A slow response marks just the action
-   being applied, with no veil, animation of the text or layout change. */
-#tc-page[data-updating] [aria-busy="true"] { cursor: progress; }
-#tc-page[data-updating] :is(a[aria-busy="true"],form[aria-busy="true"] button[type=submit],form[aria-busy="true"] button:not([type])) {
-    outline: 2px dotted var(--tc-link);
-    outline-offset: 2px;
-}
-#tc-page[data-updating]::before {
-    content: "";
-    position: fixed;
-    z-index: 52;
-    pointer-events: none;
-    inset: 0 0 auto;
-    height: 3px;
-    background: var(--tc-link);
-}
-@media (prefers-reduced-motion: no-preference) {
-    #tc-page[data-updating]::before { animation: tc-update 1.8s ease-in-out infinite alternate; }
-}
-@keyframes tc-update {
-    from { transform: translateX(-38%) scaleX(.24); }
-    to { transform: translateX(38%) scaleX(.24); }
-}
-@media (forced-colors: active) {
-    #tc-page[data-updating]::before { border-top: 3px solid Highlight; }
-}
-#tc-page::part(loading) {
+.tc-chart-loading {
     display: grid;
     place-items: center;
     margin-block: .75rem;
@@ -821,6 +795,7 @@
 .tc-add-row span { overflow-wrap: anywhere; }
 .tc-add-row :is(input,select):disabled { opacity: .6; }
 #tc-add-form [type="checkbox"] { flex: none; width: 1.1rem; min-height: 0; height: 1.1rem; accent-color: var(--tc-accent); }
+body:not(:has(#tc-add-slot[data-ready])) :is(.tc-list-pick,.tc-list-batch) { display:none; }
 .tc-list-choice { display: flex; align-items: center; justify-content: space-between; gap: .3rem; }
 .tc-list-choice a { min-width: 0; }
 .tc-list-pick {

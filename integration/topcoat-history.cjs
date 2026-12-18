@@ -4,10 +4,7 @@ const assert = require('node:assert/strict');
 // every interactive reading must come from the server's accessible list.
 module.exports = async function compareHistory(tab, world, scripting) {
     const other = world === 'Cactuar' ? 'Gilgamesh' : 'Cactuar';
-    const navigate = selector => Promise.all([
-        tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-        tab.click(selector)
-    ]);
+    const navigate = selector => require('./topcoat-follow.cjs')(tab,selector,scripting);
     const query = () => new URL(tab.url()).searchParams;
     const period = query().get('period') || '30';
     const quality = query().get('quality');

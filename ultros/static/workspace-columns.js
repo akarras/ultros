@@ -56,18 +56,18 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
         else row.before(sibling);
         update(one('label', row).textContent + ' · ' + (next+1) + ' of ' + active.length);
         row.scrollIntoView({block:'nearest'});
-    });
+    }, {signal:lifetime});
     list.addEventListener('change', event => {
         if (event.target.name === 'metrics') update();
-    });
+    }, {signal:lifetime});
     one('#tc-size-toggle', form).addEventListener('click', () => {
-        widthEditor(form, list, {one, all, el, runtime});
+        widthEditor(form, list, {one, all, el, runtime, lifetime});
     }, {once:true});
     form.dataset.enhanced = 'true';
 }
 
 // Widths are sparse in the URL. Allocate inputs for selected columns only.
-function widthEditor(form, list, {one, all, el, runtime}) {
+function widthEditor(form, list, {one, all, el, runtime, lifetime}) {
     const packed = form.elements.namedItem('col-widths');
     const values = packed.value.split('.');
     const widths = new Map();
@@ -85,7 +85,7 @@ function widthEditor(form, list, {one, all, el, runtime}) {
             } catch {
                 one('#tc-size-hint',form).textContent='Table controls unavailable. Enter minimum widths below.';
             } finally { adjust.disabled=false; }
-        });
+        }, {signal:lifetime});
     }
     function write() {
         packed.value = [...widths].flat().join('.');
@@ -101,7 +101,7 @@ function widthEditor(form, list, {one, all, el, runtime}) {
             if (field.value && field.validity.valid) widths.set(key, String(field.valueAsNumber));
             else widths.delete(key);
             write();
-        });
+        }, {signal:lifetime});
         field.addEventListener('invalid', () => {
             // Let the signals reveal the invalid field before returning focus.
             if (!form.classList.contains('tc-sizing')) one('#tc-size-toggle', form).click();
@@ -111,7 +111,7 @@ function widthEditor(form, list, {one, all, el, runtime}) {
                 find.dispatchEvent(new Event('input'));
             }
             runtime.flush();
-        });
+        }, {signal:lifetime});
         row.append(field);
     }
     const first = one('.tc-size-first', form);
@@ -133,9 +133,9 @@ function widthEditor(form, list, {one, all, el, runtime}) {
         for (const field of all('.tc-size-field',form)) field.value = '';
         widths.clear();
         write();
-    });
+    }, {signal:lifetime});
     list.addEventListener('change', e => {
         if (e.target.name === 'metrics') sync();
-    });
+    }, {signal:lifetime});
     sync();
 }

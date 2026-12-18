@@ -1,3 +1,4 @@
+const shard=require('./topcoat-shard.cjs');
 const assert = require('node:assert/strict');
 
 // Exercise real subscriptions and reads against local markets. Replay
@@ -28,11 +29,11 @@ module.exports = async function liveItem(tab,visit,world) {
     });
     const updates=[];
     const collect=request=>{
-        const mode=request.headers()['x-ultros-market'];
+        const mode=shard.args(request,'market-book')?.[1];
         if (mode) updates.push(mode);
     };
     tab.on('request',collect);
-    const next=mode=>tab.waitForResponse(r=>r.request().headers()['x-ultros-market']===mode,{timeout:12000});
+    const next=mode=>tab.waitForResponse(r=>shard.args(r.request(),'market-book')?.[1]===mode,{timeout:12000});
     try {
         await visit(path);
         const button = '#tc-live-toggle';
@@ -49,7 +50,7 @@ module.exports = async function liveItem(tab,visit,world) {
         const initial=await first;
         assert.equal(initial.status(),200);
         assert.match(initial.headers()['cache-control'],/private.*no-store/);
-        const recent=await initial.text();
+        const recent=await shard.html(initial);
         assert.match(recent,/id="tc-market-series"/);
         assert.doesNotMatch(recent,/<html|<script|adsbygoogle|__ULTROS_BOOTSTRAP__|id="ultros-workspace"|<h1/);
         await tab.waitForFunction(()=>document.querySelector('#tc-live-status').textContent.startsWith('Live · '));
@@ -68,7 +69,7 @@ module.exports = async function liveItem(tab,visit,world) {
             }
         });
         const book=await bookRefresh;
-        const html=await book.text();
+        const html=await shard.html(book);
         assert.match(html,/id="tc-market-depth"/);
         assert.match(html,/id="listings"/);
         assert.doesNotMatch(html,/id="tc-market-series"|id="market-history"|<html|<script/);
@@ -76,21 +77,19 @@ module.exports = async function liveItem(tab,visit,world) {
         assert.deepEqual(updates,['recent','book']);
         assert.ok(await tab.evaluate(()=>originalChart.isConnected && originalHeading.isConnected &&
                 originalForm.isConnected && originalShell.isConnected));
-        await tab.waitForSelector('#tc-page[data-navigate=item]');
+        await tab.waitForSelector('#tc-runtime');
         const switchView = async selector => {
-            const [response] = await Promise.all([
-                tab.waitForNavigation({waitUntil:'domcontentloaded'}), tab.click(selector)
-            ]);
-            assert.equal(response,null,selector);
+            const count=await tab.evaluate(()=>marketSockets.length);
+            await require('./topcoat-follow.cjs')(tab,selector);
             await tab.waitForSelector('#tc-live-status.tc-online');
+            await tab.waitForFunction(i=>marketSockets[i-1].readyState===WebSocket.CLOSED,{},count);
+            assert.equal(await tab.evaluate(()=>marketSockets.length),count+1);
+            assert.equal(await tab.evaluate(()=>marketSockets.filter(s=>s.readyState===WebSocket.OPEN).length),1);
         };
         await switchView('.tc-quality [data-filter-quality=hq]');
-        assert.equal(await tab.evaluate(()=>marketSockets.length),1,'Same market keeps its subscription');
+        assert.deepEqual(await tab.evaluate(()=>marketSockets.at(-1).sent.map(x=>x.AddSubscribe)),subs);
         await switchView('#history .tc-compare-worlds');
-        await tab.waitForFunction(()=>marketSockets[0].readyState===WebSocket.CLOSED);
-        assert.ok(await tab.evaluate(()=>marketSockets.length===2 &&
-            JSON.stringify(marketSockets[1].sent[0])!==JSON.stringify(marketSockets[0].sent[0])));
-        assert.equal(await tab.evaluate(()=>marketSockets.filter(s=>s.readyState===WebSocket.OPEN).length),1);
+        assert.notDeepEqual(await tab.evaluate(()=>marketSockets.at(-1).sent[0].AddSubscribe.filter),subs[0].filter);
         await visit(path+'?period=30&view=worlds&need=2');
         await tab.waitForSelector('#tc-live-status.tc-online');
         await tab.focus('input[name=need][type=number]');

@@ -86,19 +86,34 @@ export async function enableLists(helpers) {
             }
         }
     }
+    const runtime = viewer
+        ? await import('./workspace-runtime.js'+helpers.revision).catch(()=>null) : null;
     let queued;
     if (viewer && (one('#tc-shopping') || devices)) {
         try {
             const drafts=await import('./workspace-progress.js'+helpers.revision);
-            if(listId) queued=drafts.enableProgress(helpers,viewer,listId);
+            if(listId) queued=drafts.enableProgress(helpers,viewer,listId,runtime);
             else drafts.progressDirectory(helpers,viewer);
         } catch { /* Network-only edits still work if the optional module is unavailable. */ }
     }
+    // A collaborative refresh replaces the entire authorized snapshot,
+    // including signal declarations. Dispose the old bindings before reuse.
+    let bindings;
     function attachEditors() {
         if (!viewer) return;
+        bindings?.abort();
+        const shopping=one('#tc-shopping');
+        let mounted=false;
+        if (runtime && shopping) {
+            bindings=new AbortController();
+            try {
+                runtime.mount(shopping.parentElement,bindings.signal);
+                mounted=true;
+            } catch { bindings.abort(); }
+        }
         queued?.attachCopy();
         for(const form of all('form.tc-progress,form.tc-doc-progress')) enableCountShortcut(helpers,form);
-        if (listId && one('#tc-adjust')) enableRowEditing(helpers,viewer,listId);
+        if (mounted && one('#tc-adjust')) enableRowEditing(helpers,viewer,listId,runtime);
         const importer=one('#tc-import-start');
         if(importer && listId && window.HTMLDialogElement){
             importer.hidden=false;
@@ -124,14 +139,12 @@ export async function enableLists(helpers) {
         }
         const select=one('#tc-select-rows');
         const batch=one('#tc-multi');
-        if (select && batch && one('dialog',batch)?.showModal) {
+        if (mounted && select && batch && one('dialog',batch)?.showModal) {
             select.hidden=false;
             const start=async()=>{
                 select.disabled=true;
                 try{
-                    const [{selectRows},runtime] = await Promise.all([
-                        import('./workspace-batch.js'+helpers.revision), import('./workspace-state.js'+helpers.revision),
-                    ]);
+                    const {selectRows} = await import('./workspace-batch.js'+helpers.revision);
                     selectRows(helpers,select,batch,runtime);
                     select.removeEventListener('click',start);
                 }catch{
@@ -203,70 +216,71 @@ export async function enableLists(helpers) {
         queued?.render();
     }
     attachEditors();
-    if (viewer && listId && one('#tc-list-room')) helpers.afterParse(async ()=>{
+    if (viewer && listId && one('#tc-list-room')) {
         let trip;
         if (queued && one('#tc-trip-data')) {
             try {
                 const {enableTrips}=await import('./workspace-trip.js'+helpers.revision);
-                trip=enableTrips(helpers,viewer,listId,queued);
+                trip=enableTrips({...helpers,runtime},viewer,listId,queued);
             } catch { /* The server comparison and full trip editor remain usable. */ }
         }
         import('./workspace-collaboration.js'+helpers.revision)
             .then(({followList})=>followList(helpers,viewer,listId,attachEditors,trip))
             .catch(()=>{ /* The original snapshot and account forms stay usable. */ });
-    });
-    let revision = 0;
+    }
+    let drawer;
+    helpers.signal.addEventListener('abort',()=>{drawer?.abort();bindings?.abort();},{once:true});
+    container.addEventListener('click',event=>{
+        const a=event.target.closest('a');
+        if (a) storageSet(key,a.pathname);
+    },{signal:helpers.signal});
     const update = async () => {
-        const version = ++revision;
+        drawer?.abort();
         container.replaceChildren();
         if (!menu.open) return;
+        drawer = new AbortController();
+        const {signal} = drawer;
         const active = read(key);
-        const links = [];
-        const device = deviceLists().then(records => {
-            for (const record of records) {
-                links.push(['/list/device/' + encodeURIComponent(record.id), record.name, 'Device']);
-            }
-        });
-        const account = async () => {
-            if (!viewer) return;
-            const response = await fetch('/api/v1/list?viewer=' + encodeURIComponent(viewer), { cache: 'no-store' });
-            if (!response.ok) throw new Error('Lists unavailable');
-            for (const row of await response.json()) {
-                links.push(['/list/' + row.list.id, row.list.name, row.permission === 'Owner' ? 'Account' : 'Shared']);
-            }
-        };
-        const state = await Promise.allSettled([device, account()]);
-        if (version !== revision || !menu.open) return;
-        links.sort(([a],[b]) => Number(b === active) - Number(a === active));
-        for (const [path,title,scope] of links) {
-            const a = link(path, title);
-            a.append(el('small', path === active ? 'Active · ' + scope : scope));
-            a.addEventListener('click', () => storageSet(key, path));
-            container.append(a);
+        const local = el('div');
+        container.append(local);
+        const empty = el('p','Create a list to track purchases on this device or across worlds.');
+        function count() {
+            const total=all('a',container).length;
+            one('#tc-count').textContent=total||'';
+            empty.hidden=!!total || !!one('[role=status]',container);
         }
-        if (state.some(result => result.status === 'rejected')) {
-            container.append(el('p','Some lists could not be loaded. Open Manage lists to retry.'));
-        } else if (!links.length) {
-            container.append(el('p','Create a list to track purchases on this device or across worlds.'));
-        }
-        one('#tc-count').textContent = links.length || '';
-        if (viewer && /^\/list\/\d+$/.test(active) && links.some(([url]) => url === active)) {
+        if (viewer) {
+            const account=el('div');
+            const id=/^\/list\/(\d+)$/.exec(active)?.[1];
+            if (id) container.prepend(account);
+            else container.append(account);
             try {
-                const response = await fetch('/api/v1' + active + '?viewer=' + encodeURIComponent(viewer), {cache:'no-store'});
-                if (!response.ok) return;
-                const [, rows] = await response.json();
-                if (version !== revision || !menu.open) return;
-                let acquired = 0, required = 0;
-                for (const row of rows) {
-                    const qty = Math.max(1, row.quantity ?? 1);
-                    required += qty;
-                    acquired += Math.min(qty, Math.max(0, row.acquired ?? 0));
-                }
-                container.firstElementChild?.after(el('p', acquired.toLocaleString() + ' / ' + required.toLocaleString() + ' units acquired online'));
-            } catch { /* Names and editor links still work offline. */ }
+                account.append(one('#tc-account-panel').content.cloneNode(true));
+                runtime.mount(account,signal);
+                const observer=new MutationObserver(count);
+                observer.observe(account,{childList:true,subtree:true});
+                signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
+                runtime.send(account.firstElementChild,'opened',id||'0');
+            } catch { account.replaceChildren(el('p','Account lists unavailable. Open Manage lists to retry.')); }
         }
+        try {
+            const records=await deviceLists();
+            if (signal.aborted) return;
+            for (const record of records) {
+                const path='/list/device/'+encodeURIComponent(record.id);
+                const a=link(path,record.name);
+                a.append(el('small',path===active?'Active · Device':'Device'));
+                if (path===active) local.prepend(a);
+                else local.append(a);
+            }
+            container.append(empty);
+        } catch {
+            if (signal.aborted) return;
+            local.append(el('p','Device lists unavailable. Open Manage lists to retry.'));
+        }
+        count();
     };
-    menu.addEventListener('toggle', update);
+    menu.addEventListener('toggle', update, {signal:helpers.signal});
     if (menu.open) update();
 }
 
@@ -299,7 +313,7 @@ function enableCountShortcut({one,el},form) {
 }
 
 // The row and account rendered in this tab must still match on submit.
-function enableRowEditing({one,all,link,pendingLocalEdits},viewer,listId) {
+function enableRowEditing({one,all,link,pendingLocalEdits},viewer,listId,{send,flush}) {
     const dialog = one('#tc-adjust');
     if (!dialog.showModal) return;
     const form = one('#tc-adjust-form');
@@ -315,31 +329,21 @@ function enableRowEditing({one,all,link,pendingLocalEdits},viewer,listId) {
             if (pending) { dialog.showModal(); return; }
             row = edit.dataset;
             one('#tc-adjust-title').textContent = edit.getAttribute('aria-label');
-            quantity.value = acquired.max = row.need;
+            send(dialog,'edit',row.need);
+            send(dialog,'quality',!['plain','nq-only'].includes(row.quality));
+            flush();
+            quantity.value = row.need;
             acquired.value = row.have;
             target.value = row.target;
-            const hq = one('option[value=hq]',quality);
-            hq.disabled = hq.hidden = ['plain','nq-only'].includes(row.quality);
             quality.value = row.quality === 'plain' ? '' : row.quality.split('-')[0];
             status.textContent = '';
-            form.hidden = false;
-            confirm.hidden = true;
             dialog.showModal();
             quantity.focus();
         });
     }
-    quantity.addEventListener('input',()=>{ acquired.max = quantity.value; });
     const ask = one('#tc-remove-row');
-    ask.addEventListener('click',()=>{
-        form.hidden = true;
-        confirm.hidden = false;
-        keep.focus();
-    });
-    keep.addEventListener('click',()=>{
-        form.hidden = false;
-        confirm.hidden = true;
-        ask.focus();
-    });
+    ask.addEventListener('click',()=>{ flush(); keep.focus(); });
+    keep.addEventListener('click',()=>{ flush(); ask.focus(); });
     async function save(deleting) {
         if (pending || !row || (!deleting && !form.reportValidity())) return;
         if (pendingLocalEdits()(listId)) {
@@ -357,7 +361,8 @@ function enableRowEditing({one,all,link,pendingLocalEdits},viewer,listId) {
                 target_price:target.value ? target.valueAsNumber : null
             })
         };
-        form.hidden = confirm.hidden = pending = true;
+        pending = true;
+        send(dialog,'saving','');
         status.textContent = deleting ? 'Removing…' : 'Saving…';
         try {
             const response = await fetch('/api/v1/list/item/'+path+'?'+query,options);

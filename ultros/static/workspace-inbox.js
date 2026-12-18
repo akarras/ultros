@@ -5,7 +5,7 @@ const historyKey='ultros.inbox.local.v1';
 
 // Keep explicit deep links useful without scripting. When someone changes
 // the form, carry the draft into sign-in or another alert for the same item.
-function itemDraft({one,all}){
+function itemDraft({one,all,signal}){
     const form=one('#tc-new-rule[data-item=true]');
     if(!form)return;
     const f=form.elements;
@@ -32,8 +32,8 @@ function itemDraft({one,all}){
             login.href=url;
         }
     }
-    form.addEventListener('input',sync);
-    form.addEventListener('change',sync);
+    form.addEventListener('input',sync, {signal});
+    form.addEventListener('change',sync, {signal});
     sync();
 }
 
@@ -42,7 +42,7 @@ export function notifications(ctx) {
     const page=one('#tc-alerts');
     const account=!!viewer;
     let socket,timer,stopped=false,suspended=false,delay=1000,serverUnread=Number(page?.dataset.unread)||0;
-    let request,sequence=0,subscription,checkCount;
+    let sequence=0,subscription,checkCount;
     const badges=all('[data-badge]');
     const nav=one('.side-nav-item[href="/alerts"]');
     if(nav){
@@ -126,12 +126,11 @@ export function notifications(ctx) {
     async function refresh(){
         if(!account||stopped||suspended)return;
         const current=++sequence;
-        request?.abort();
-        request=new AbortController();
         try{
-            const res=await fetch('/market-beta/alerts/'+viewer+'/badge',{cache:'no-store',signal:request.signal});
-            if(current!==sequence)return;
-            if([401,403,409].includes(res.status)){
+            const {notificationCount}=await ctx.state();
+            const [count,active]=await notificationCount(viewer);
+            if(current!==sequence||stopped||suspended)return;
+            if(count==='changed'){
                 stopped=true;
                 disconnect();
                 serverUnread=0;
@@ -139,10 +138,8 @@ export function notifications(ctx) {
                 if(page)one('#tc-alert-message').textContent='Account changed. Refresh before continuing.';
                 return;
             }
-            if(!res.ok)throw new Error();
-            const {unread,active}=await res.json();
-            if(current!==sequence||stopped)return;
-            serverUnread=unread;
+            if(count==='retry')throw new Error();
+            serverUnread=Number(count);
             counts();
             if(active&&!socket){
                 subscribe({SubscribeNotifications:{subscription_id:1,expected_user_id:viewer}},accountEvent);
@@ -169,7 +166,6 @@ export function notifications(ctx) {
         suspended=true;
         ++sequence;
         clearTimeout(checkCount);
-        request?.abort();
         disconnect();
     }
     function wake(){
@@ -177,12 +173,14 @@ export function notifications(ctx) {
         suspended=false;
         resume();
     }
-    addEventListener('pagehide',suspend);
-    addEventListener('pageshow',wake);
-    document.addEventListener('freeze',suspend);
-    document.addEventListener('resume',wake);
-    addEventListener('online',resume);
-    addEventListener('offline',disconnect);
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume();});
-    addEventListener('storage',e=>{if(e.key===historyKey||!e.key)counts();});
+    const {signal} = ctx;
+    signal?.addEventListener('abort',suspend,{once:true});
+    addEventListener('pagehide',suspend, {signal});
+    addEventListener('pageshow',wake, {signal});
+    document.addEventListener('freeze',suspend, {signal});
+    document.addEventListener('resume',wake, {signal});
+    addEventListener('online',resume, {signal});
+    addEventListener('offline',disconnect, {signal});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume();}, {signal});
+    addEventListener('storage',e=>{if(e.key===historyKey||!e.key)counts();}, {signal});
 }

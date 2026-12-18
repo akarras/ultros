@@ -177,7 +177,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
             if output_hq { "hq" } else { "nq" }
         )
     };
-    let content = markup! {
+    let content = markup! {cx;
         <section id="tc-estimate">
             <div class="tc-title">
                 <div class="tc-identity"><img alt="" src=(icon(result)) width="44" height="44"><div><small>(recipe_label(recipe))</small><h1>(title)</h1></div></div>
@@ -233,7 +233,8 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
                 <h2>"Ingredients · "(rows.len())</h2>
                 <a href=(format!("/item/{name}/{result}"))>"Output market →"</a>
             </div>
-            <div class="tc-scroll"><table data-list-batch="Add ingredients" id="tc-estimate-table" role="table">
+            <button type="button" class="tc-view-button tc-list-batch" aria-haspopup="dialog">"Add ingredients"</button>
+            <div class="tc-scroll"><table data-list-batch="true" id="tc-estimate-table" role="table">
                 <thead role="rowgroup"><tr role="row">
                     for label in ["Ingredient","Needed","Market / unit","NPC / unit","Estimate"]{<th role="columnheader" scope="col">(label)</th>}
                 </tr></thead>
@@ -241,7 +242,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
                 for (item,qty,hq,quote,cost) in rows{
                     <tr role="row">
                         <th role="rowheader" scope="row" data-list-item=(item) data-list-quantity=(qty) data-list-quality=(list_quality(item,hq))>
-                            <a href=(format!("/item/{name}/{item}{}",if hq==Some(true){"?quality=hq"}else{""}))><img src=(icon(item)) alt="">(item_name(item))</a>
+                            <div class="tc-list-choice"><a href=(format!("/item/{name}/{item}{}",if hq==Some(true){"?quality=hq"}else{""}))><img src=(icon(item)) alt="">(item_name(item))</a><button (crate::topcoat::add_action(cx,item))></button></div>
                         </th>
                         <td role="cell" data-label="Needed">(gil(qty))</td>
                         <td role="cell" data-label="Market / unit">
@@ -332,7 +333,7 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                         <thead><tr><th>"Item"</th><th>"Vendor gil"</th><th>"Access"</th></tr></thead>
                         <tbody>
                         for row in items{
-                            <tr><th data-list-item=(row.item) data-list-quality=(list_quality(row.item,None))><a href=(format!("/item/{}",row.item))><img src=(icon(row.item)) alt="" loading="lazy">(item_name(row.item))</a></th>
+                            <tr><th data-list-item=(row.item) data-list-quality=(list_quality(row.item,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{}",row.item)))><img src=(icon(row.item)) alt="" loading="lazy">(item_name(row.item))</a><button (crate::topcoat::add_action(cx,row.item))></button></div></th>
                             <td class=(if data.items.contains_key(&xiv_gen::ItemId(row.item)){"tc-gil"}else{""})>(data.items.get(&xiv_gen::ItemId(row.item)).map(|item|gil(item.price_mid)).unwrap_or("—".into()))</td>
                             <td>(sources::access(row.availability))</td></tr>
                         }
@@ -345,8 +346,8 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                     <summary>(if shop.name.is_empty(){"Exchange"}else{shop.name.as_str()})" · "(shop.entries().count())" offers"</summary>
                     <div class="tc-scroll"><table><thead><tr><th>"Receive"</th><th>"Cost"</th></tr></thead><tbody>
                         for trade in shop.entries(){
-                            <tr><th>for (item,amount) in trade.receive {<a href=(format!("/item/{}",item.0))>(amount)" × "(item_name(item.0))</a>}</th>
-                            <td>for (item,amount) in trade.cost {<div><a href=(format!("/item/{}",item.0))>(amount)" × "(item_name(item.0))</a></div>}</td></tr>
+                            <tr><th>for (item,amount) in trade.receive {<a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))>(amount)" × "(item_name(item.0))</a>}</th>
+                            <td>for (item,amount) in trade.cost {<div><a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))>(amount)" × "(item_name(item.0))</a></div>}</td></tr>
                         }
                     </tbody></table></div>
                 </details>
@@ -356,7 +357,7 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                     <summary>(group.reward.map(|item|item_name(item.0)).unwrap_or(&group.shop_name))" · "(group.items.len())" turn-ins"</summary>
                     <div class="tc-links">
                         for (item,amount) in group.items{
-                            <a href=(format!("/item/{}",item.0))>(item_name(item.0)) if amount>0 {" · "(amount)}</a>
+                            <a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))>(item_name(item.0)) if amount>0 {" · "(amount)}</a>
                         }
                     </div>
                 </details>

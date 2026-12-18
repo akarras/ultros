@@ -1,130 +1,94 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-// Keep instrumentation in the browser. A successful GET alone cannot tell
-// whether the old document, focus, filters or chart survived the update.
-module.exports = async function navigation(tab,visit,world) {
-    const item = '/item/'+world+'/5057';
-    const sales = '#history a[href*="view=sales"]';
-    const quality = '.tc-quality a[data-filter-quality=hq]';
-    const listings = '#history a[href*="view=listings"]';
-    const chart = '#tc-chart-fold';
-    const ready = '#tc-page[data-navigate=item]';
-    const next = () => tab.waitForResponse(r=>r.request().headers()['x-ultros-navigate']==='1');
-    async function follow(selector, keyboard=false) {
-        if (keyboard) await tab.focus(selector);
-        const [doc,response] = await Promise.all([
-            tab.waitForNavigation({waitUntil:'domcontentloaded'}),next(),
-            keyboard ? tab.keyboard.press('Enter') : tab.click(selector)
-        ]);
-        assert.equal(doc,null,selector);
-        assert.equal(response.status(),200,selector);
-        assert.match(response.headers()['cache-control'],/private.*no-store/);
-        assert.match(response.headers()['content-type'],/^application\/json/);
-        assert.equal(response.headers()['set-cookie'],undefined);
-        const payload = await response.json();
-        assert.doesNotMatch(payload.primary+payload.secondary+payload.deferred,/<html|<script|adsbygoogle|__ULTROS_BOOTSTRAP__|id="ultros-workspace"/);
-        return payload;
-    }
-    await visit(item);
-    await tab.waitForSelector(ready);
-    const before = await tab.evaluateHandle(()=>({
-        heading:document.querySelector('#overview h1'),
-        shell:document.querySelector('.app-shell'),
-        add:document.querySelector('.tc-add-link'),
-        plot:document.querySelector('#tc-market-series'),
-        menu:document.querySelector('.side-nav'),
-        query:document.querySelector('#tc-find')
-    }));
-    await tab.$eval(chart,fold=>{ fold.open=true; });
-    await tab.$eval(sales,link=>link.scrollIntoView({block:'center',behavior:'instant'}));
-    const y = await tab.$eval(sales,link=>link.getBoundingClientRect().top);
-    const salesData = await follow(sales,true);
-    assert.match(salesData.deferred,/data-reuse="true"/);
-    assert.doesNotMatch(salesData.deferred,/class="tc-plot"/);
-    assert.ok(await before.evaluate(nodes=>Object.values(nodes).every(node=>node.isConnected)));
-    assert.ok(await tab.$eval(chart,fold=>fold.open));
-    assert.ok(await tab.$eval(sales,(a,y)=>document.activeElement===a &&
-        a.getAttribute('aria-current')==='true' && Math.abs(a.getBoundingClientRect().top-y)<2,y));
-    assert.equal(await tab.$eval('.tc-tools .tc-mode',a=>new URL(a.href).searchParams.get('view')),'sales');
-    const high = await follow(quality);
-    assert.doesNotMatch(high.deferred,/data-reuse="true"/);
-    assert.ok(await before.evaluate(({add,heading,plot})=>!plot.isConnected && heading.isConnected &&
-        add.isConnected && add.dataset.listQuality==='hq'));
-    assert.equal(await tab.$eval('.tc-actions a[href^="/alerts"]',a=>new URL(a.href).searchParams.get('hq')),'1');
-    assert.ok(await tab.$eval(quality,a=>document.activeElement===a));
-    await before.dispose();
-    const selected = '.tc-quality [aria-current=true]';
-    const traverse = async (forward,quality)=>{
-        const old=await tab.$(selected);
-        const response = await (forward ? tab.goForward() : tab.goBack());
-        assert.equal(response,null);
-        await tab.waitForFunction((old,sel,value)=>!old.isConnected &&
-            document.querySelector(sel)?.dataset.filterQuality===value,{},old,selected,quality);
-        await old.dispose();
-    };
-    await traverse(false,'');
-    await traverse(true,'hq');
-
-    const address=tab.url();
-    await tab.$eval('#listings a[href="#overview"]',a=>a.click());
-    await tab.waitForFunction(()=>location.hash==='#overview');
-    await tab.goBack();
-    assert.equal(tab.url(),address);
-    assert.equal(await tab.$eval(selected,a=>a.dataset.filterQuality),'hq');
-
-    // Hold an already-complete response. The initiating control can be
-    // canceled, and a late completion cannot overwrite a newer filter.
-    const hold = async () => {
-        await tab.evaluate(()=>{
-            const send=window.fetch;
-            window.fetch=async(...args)=>{
-                if(!new Headers(args[1]?.headers).has('X-Ultros-Navigate'))return send(...args);
-                window.fetch=send;
-                const response=await send(...args);
-                await new Promise(release=>window.finishUpdate=release);
-                return response;
-            };
-        });
-        await tab.click(listings);
-        await tab.waitForFunction(()=>window.finishUpdate && document.querySelector('#history [aria-busy=true]'));
-        assert.equal(tab.url(),address);
-        assert.ok(await tab.$eval(sales,a=>a.getAttribute('aria-current')==='true' && a.getClientRects().length));
-    };
-    const release = () => tab.evaluate(async()=>{
-        window.finishUpdate();
-        delete window.finishUpdate;
-        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
-    });
-    await hold();
-    await tab.keyboard.press('Escape');
-    await release();
-    assert.equal(tab.url(),address);
-    assert.equal(await tab.$('#tc-page[data-updating]'),null);
-    await hold();
-    await follow('.tc-quality a[data-filter-quality=nq]');
-    await release();
-    assert.equal(await tab.$eval(selected,a=>a.dataset.filterQuality),'nq');
-    assert.equal(await tab.$eval(sales,a=>a.getAttribute('aria-current')),'true');
-
-    // Changing accounts in a second tab needs a fresh toolbar and picker.
-    const conflict = await tab.evaluate(async()=>{
-        const response = await fetch(location.href,{headers:{'X-Ultros-Navigate':'1','X-Ultros-Viewer':'different'}});
-        return [response.status,await response.text()];
-    });
-    assert.deepEqual(conflict,[409,'']);
-    await tab.evaluate(()=>{
-        const send = window.fetch;
-        window.fetch = (url,options)=>{
-            if (options?.headers?.['X-Ultros-Navigate']) options.headers['X-Ultros-Viewer']='changed';
-            return send(url,options);
+// A document load and a Topcoat render should produce the same page. Check
+// the actual wire protocol as well as the rendered result and the URL.
+module.exports = async function navigation(tab, visit, world) {
+    const destination = '/help/flip-finder';
+    const guide = '.tc-guide-grid a[href="'+destination+'"][data-topcoat-link=intent]';
+    const runtime = request => request.headers()['x-topcoat-runtime'] === 'true';
+    const requests = [];
+    const record = request => { if (runtime(request)) requests.push(request); };
+    tab.on('request',record);
+    try {
+        await visit('/help');
+        await tab.waitForSelector('#tc-appearance:not([hidden])');
+        const openDefaults = async () => {
+            await tab.click('.tc-world');
+            await tab.waitForSelector('#tc-worlds[open] #tc-world-form .tc-place',{visible:true,timeout:6000});
+            await tab.keyboard.press('Escape');
+            await tab.waitForSelector('#tc-worlds',{hidden:true});
         };
-    });
-    const [documentResponse] = await Promise.all([
-        tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(listings)
-    ]);
-    assert.equal(documentResponse.status(),200);
-    assert.equal(documentResponse.headers()['x-ultros-renderer'],'server');
-    assert.equal(new URL(tab.url()).searchParams.get('view'),'listings');
-    assert.equal(new URL(tab.url()).searchParams.get('quality'),'nq');
+        await openDefaults();
+        await tab.type('#tc-find','steel');
+        await tab.waitForSelector('#tc-suggestions a',{visible:true});
+        const initial = await tab.title();
+        const shell = await tab.$('#ultros-workspace');
+        const pending = tab.waitForResponse(r => runtime(r.request()) && new URL(r.url()).pathname === destination);
+        await tab.focus(guide);
+        const preload = await pending;
+        assert.equal(preload.request().method(),'POST');
+        assert.ok(!preload.request().postData().includes('steel'),'Partial searches stay out of page preloads');
+        assert.equal(preload.status(),200);
+        assert.match(preload.headers()['content-type'],/^application\/x-ndjson/);
+        assert.match(preload.headers()['cache-control'],/private.*max-age=/);
+        assert.equal(preload.headers()['set-cookie'],undefined);
+        const frames = (await preload.text()).trim().split('\n').map(line=>JSON.parse(line));
+        assert.equal(frames[0].t,'snapshot');
+        assert.match(frames[0].html,/tc-guide/);
+        assert.doesNotMatch(frames[0].html,/__ULTROS_BOOTSTRAP__|__RESOLVED_RESOURCES|__PENDING_RESOURCES/);
+        assert.equal(new URL(tab.url()).pathname,'/help','Focus must not navigate');
+        const [response] = await Promise.all([tab.waitForNavigation(), tab.keyboard.press('Enter')]);
+        assert.equal(response,null);
+        await tab.waitForSelector('.tc-guide');
+        assert.equal(requests.filter(r=>new URL(r.url()).pathname===destination).length,1,
+            'Navigation must reuse the completed Topcoat preload');
+        assert.notEqual(await tab.title(),initial);
+        await openDefaults();
+        assert.equal(new URL(tab.url()).pathname,destination);
+        assert.equal(new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href)).pathname,destination);
+        assert.equal(await tab.goBack(),null);
+        await tab.waitForSelector(guide);
+        assert.equal(await tab.title(),initial);
+        assert.equal(await tab.goForward(),null);
+        await tab.waitForSelector('.tc-guide');
+        assert.ok(await shell.evaluate(n=>n.isConnected));
+        await shell.dispose();
+        assert.equal(await tab.$('a[href="/settings"][data-topcoat-link],a.tc-mode[data-topcoat-link]'),null);
+
+        const item = '/item/'+world+'/5057';
+        await visit(item);
+        for (const selector of ['#history a[href*="view=sales"]', '.tc-quality a[data-filter-quality=hq]']) {
+            const [doc] = await Promise.all([tab.waitForNavigation(), tab.click(selector)]);
+            assert.equal(doc,null,selector);
+            await tab.waitForSelector(selector+'[aria-current=true]');
+        }
+        assert.equal(await tab.$eval('.tc-add-link',a=>a.dataset.listQuality),'hq');
+        assert.equal(await tab.$eval('.tc-actions a[href^="/alerts"]',a=>new URL(a.href).searchParams.get('hq')),'1');
+        assert.equal(await tab.$eval('.tc-tools .tc-mode',a=>new URL(a.href).searchParams.get('view')),'sales');
+        assert.equal(await tab.goBack(),null);
+        await tab.waitForSelector('.tc-quality a[data-filter-quality=""][aria-current=true]');
+        assert.ok(await tab.$('#history a[href*="view=sales"][aria-current=true]'));
+
+        // Keep the deliberate Classic load (including its WASM preloads)
+        // separate from the beta tab's no-client-download assertion.
+        const other = await tab.browserContext().newPage();
+        try {
+            await other.goto(tab.url(),{waitUntil:'domcontentloaded'});
+            await other.waitForSelector('#tc-appearance:not([hidden])');
+            await tab.setCookie({url:tab.url(),name:'TOPCOAT',value:'0',path:'/'});
+            const [fallback] = await Promise.all([
+                other.waitForNavigation({waitUntil:'domcontentloaded'}),
+                other.click('#history a[href*="view=listings"]')
+            ]);
+            assert.equal(fallback.status(),200);
+            assert.equal(new URL(other.url()).searchParams.get('view'),'listings');
+            assert.equal(await other.$('#tc-page'),null);
+        } finally {
+            await other.close();
+        }
+    } finally {
+        tab.off('request',record);
+        await tab.setCookie({url:tab.url(),name:'TOPCOAT',value:'1',path:'/'});
+    }
 };

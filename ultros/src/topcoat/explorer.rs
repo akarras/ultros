@@ -388,12 +388,12 @@ pub(super) async fn browse(
     let content = view! {
             <div class="tc-title">
                 <div><small>
-                    if category.is_some() {<a href=(&all_items)>"← All categories"</a>}
+                    if category.is_some() {<a (crate::topcoat::intent(cx, &all_items))>"← All categories"</a>}
                     else {"Item explorer"}
                     " · "(market)
                 </small><h1>(heading)</h1></div>
                 <div class="tc-links">if count_known {<strong>(gil(count as u64))(if count==1{" result"}else{" results"})</strong>}
-                    <a class="tc-view-button" href=(research_link) aria-label=(if research{"Hide market tools"}else{"Show market data tools"})>(if research{"Data tools ×"}else{"Market data"})</a>
+                    <a class="tc-view-button" (crate::topcoat::intent(cx, research_link)) aria-label=(if research{"Hide market tools"}else{"Show market data tools"})>(if research{"Data tools ×"}else{"Market data"})</a>
                     table_tools()
                 </div>
             </div>
@@ -446,7 +446,7 @@ pub(super) async fn browse(
                         </label>
                     }
                     <button type="submit">"Apply"</button>
-                    <a href=(reset)>"Reset"</a>
+                    <a (crate::topcoat::intent(cx, reset))>"Reset"</a>
                     <a href=(q.url(&[("full","1"),("metrics","")]))>"Classic grid →"</a>
                 </div>
             </form>
@@ -454,25 +454,25 @@ pub(super) async fn browse(
             if filter_count>0 {
                 <nav class="tc-links tc-rule-chips" aria-label="Applied filters">
                     for (caption,target) in chips.iter().chain(&catalog_chips) {
-                        <a href=(if filter_count==1{&clear}else{target}) class="tc-view-button" aria-label=(format!("Remove {caption}"))>(caption)" ×"</a>
+                        <a (crate::topcoat::intent(cx, if filter_count==1{&clear}else{target})) class="tc-view-button" aria-label=(format!("Remove {caption}"))>(caption)" ×"</a>
                     }
-                    if filter_count>1 {<a href=(&clear)>"Clear filters"</a>}
+                    if filter_count>1 {<a (crate::topcoat::intent(cx, &clear))>"Clear filters"</a>}
                 </nav>
             }
             if min_ilvl>max_ilvl {
                 <p class="tc-note" role="alert">"Minimum item level is higher than maximum. "
-                    <a href=(q.url(&[("min-ilvl",q.get("max-ilvl")),("max-ilvl",q.get("min-ilvl")),("page","1")]))>"Swap levels"</a>
+                    <a (crate::topcoat::intent(cx, q.url(&[("min-ilvl",q.get("max-ilvl")),("max-ilvl",q.get("min-ilvl")),("page","1")])))>"Swap levels"</a>
                 </p>
             }
             if research {
-                <details id="tc-research" open=(filters.problem.is_some() || !customized && chips.is_empty())>
+                <details id="tc-research" open="open">
                     <summary>"Market tools"<span class="tc-dim">(days)"d · "(market)</span></summary>
                     <div class="tc-title">
                         <h2 id="tc-research-title">"Market data"</h2>
                         <div class="tc-links">
-                            <a href=(q.url(&[("metrics","price,hq,market-quality,market-sale-median,market-sales-per-day,market-alive,market-last-sold"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")]))>"Sales & stock"</a>
-                            <a href=(q.url(&[("metrics","market-listing,market-quality,market-sale-median-1,market-sale-median-7,market-sale-median-30,market-sale-median-90"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")]))>"Compare windows"</a>
-                            <a href=(q.url(&[("metrics","market-listing,market-quality,market-trend-world,market-trend-7,market-drift-7,market-floor-30"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")]))>"Price trends"</a>
+                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","price,hq,market-quality,market-sale-median,market-sales-per-day,market-alive,market-last-sold"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>"Sales & stock"</a>
+                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","market-listing,market-quality,market-sale-median-1,market-sale-median-7,market-sale-median-30,market-sale-median-90"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>"Compare windows"</a>
+                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","market-listing,market-quality,market-trend-world,market-trend-7,market-drift-7,market-floor-30"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>"Price trends"</a>
                             <button class="tc-view-button tc-pick" type="button" popovertarget="tc-columns">"All columns"</button>
                         </div>
                     </div>
@@ -510,7 +510,7 @@ pub(super) async fn browse(
                 <details class="tc-jobs" name="tc-catalog"><summary>"Job gear"</summary>
                     <div class="tc-links">
                         for job in ["PLD","WAR","DRK","GNB","WHM","SCH","AST","SGE","MNK","DRG","NIN","SAM","RPR","VPR","BRD","MCH","DNC","BLM","SMN","RDM","PCT","BLU","CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL","MIN","BTN","FSH"] {
-                            <a href=(format!("/items/jobset/{job}?world={market}"))>(job)</a>
+                            <a (crate::topcoat::intent(cx, format!("/items/jobset/{job}?world={market}")))>(job)</a>
                         }
                     </div>
                 </details>

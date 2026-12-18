@@ -19,33 +19,19 @@ for (const btn of document.querySelectorAll('.tc-copy-access')) {
 }
 
 // Do not reload over a name typed while reconciliation is running.
-const root=document.querySelector('#tc-group[data-watch=true]');
-if(root){
-    const notice=root.querySelector('.tc-notice');
+const notice=document.querySelector('#tc-sync');
+if(notice){
     const url=new URL(location.href);
     url.searchParams.delete('status');
     history.replaceState(null,'',url);
-    const latest=Date.parse(root.dataset.sync)||0;
-    let attempts=0;
-    async function refresh(){
-        if(document.hidden)return;
-        try{
-            const response=await fetch('/api/v1/group/'+root.dataset.group,{cache:'no-store'});
-            if(response.status===401||response.status===403)return;
-            if(response.ok){
-                const {roles}=await response.json();
-                if(roles.some(role=>Date.parse(role.last_synced_at)>latest)){
-                    notice.textContent='Discord sync complete. ';
-                    const a=document.createElement('a');
-                    a.href=url;
-                    a.textContent='Refresh roles';
-                    notice.append(a);
-                    return;
-                }
-            }
-        }catch{ /* A temporary outage can recover on the next check. */ }
-        if(++attempts<10) setTimeout(refresh,3000);
-        else notice.textContent='No new sync time yet. Refresh this page later to check.';
-    }
-    setTimeout(refresh,3000);
+    import('./workspace-runtime.js'+new URL(import.meta.url).search).then(({mount})=>{
+        mount(notice.parentElement);
+        let attempts=0;
+        const timer=setInterval(()=>{
+            if (notice.dataset.done === 'true' || !notice.isConnected) return clearInterval(timer);
+            if (document.hidden) return;
+            notice.dispatchEvent(new Event(++attempts <= 10 ? 'poll' : 'expire'));
+            if (attempts > 10) clearInterval(timer);
+        },3000);
+    }).catch(()=>{ /* The original status and manual refresh still work. */ });
 }

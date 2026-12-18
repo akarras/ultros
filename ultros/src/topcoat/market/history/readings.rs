@@ -193,14 +193,14 @@ impl Study {
         Some(markup! {
             <div id="tc-readings">
                 <div class="tc-value-nav">
-                    <a data-study="values" href=(if open{self.link(&[])}else{link(1)}) aria-expanded=(open.to_string())>
+                    <a data-topcoat-link="intent" data-study="values" href=(if open{self.link(&[])}else{link(1)}) aria-expanded=(open.to_string())>
                         (if open{"Hide readings".to_string()}else{format!("View all {} readings",gil(count as i64))})
                     </a>
                     if open{
                         <nav aria-label="Chart readings">
-                            if page>1{<a data-study="newer" href=(link(page-1))>"← Newer"</a>}
+                            if page>1{<a data-topcoat-link="intent" data-study="newer" href=(link(page-1))>"← Newer"</a>}
                             <span>"Page "(page)" of "(total)</span>
-                            if page<total{<a data-study="older" href=(link(page+1))>"Older →"</a>}
+                            if page<total{<a data-topcoat-link="intent" data-study="older" href=(link(page+1))>"Older →"</a>}
                         </nav>
                     }
                 </div>
@@ -228,13 +228,13 @@ impl Study {
                         for key in &panel.keys{
                             if panel.keys.len()>1{
                                 <span class="tc-series-control" data-tone=(&key.color)>
-                                    <a data-study="market" href=(&key.toggle)
+                                    <a data-topcoat-link="intent" data-study="market" href=(&key.toggle)
                                         aria-current=((key.active && !key.suppressed).to_string())
                                         title=(if cap==Some(1){"Plot this market"}else if key.active && !key.suppressed{"Hide this market"}else{"Show this market"})>
                                         <i aria-hidden="true"></i>(&key.name)
                                     </a>
                                     if cap!=Some(1){
-                                        <a data-study="isolate" href=(&key.isolate) aria-label=(format!("Only show {}",key.name))>"Only"</a>
+                                        <a data-topcoat-link="intent" data-study="isolate" href=(&key.isolate) aria-label=(format!("Only show {}",key.name))>"Only"</a>
                                     }
                                 </span>
                             }else{
@@ -242,7 +242,7 @@ impl Study {
                             }
                         }
                         if !self.query.get("show").is_empty(){
-                            <a data-study="reset-markets" href=(self.link(&[("show","")]))>"Reset markets"</a>
+                            <a data-topcoat-link="intent" data-study="reset-markets" href=(self.link(&[("show","")]))>"Reset markets"</a>
                         }
                     </nav>
                 }
@@ -281,7 +281,7 @@ impl Study {
             html.push_str(&notices);
             html.push_str(&markup!{
                 <p class="tc-note" role="status">"No observations for this selection. "
-                    <a data-study="reset" href=(self.link(&[("range","all"),("from",""),("to",""),("show",""),("hq","false")]))>"Show all markets, dates and qualities"</a>
+                    <a data-topcoat-link="intent" data-study="reset" href=(self.link(&[("range","all"),("from",""),("to",""),("show",""),("hq","false")]))>"Show all markets, dates and qualities"</a>
                 </p>
             });
             return Some(html);
@@ -352,7 +352,7 @@ impl Study {
                     <span>"Drag across the plot or set a start and end."</span>
                     <button type="button" data-edge="from">"Set start"</button>
                     <button type="button" data-edge="to">"Set end"</button>
-                    <a data-study="zoom" hidden="hidden">"Zoom in"</a>
+                    <a data-topcoat-link="intent" data-study="zoom" hidden="hidden">"Zoom in"</a>
                 </div>
             });
         }

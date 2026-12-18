@@ -39,7 +39,8 @@ module.exports = async function trips({ page, create, load, checked, market, own
   const total = () => page.$eval(panel + " > .tc-title .tc-gil", n => n.textContent);
   const quotes = [];
   const watch = req => {
-    if (req.url().includes("/market-beta/list/" + list.id + "/trip")) quotes.push(JSON.parse(req.postData()));
+    const args = require("./topcoat-shard.cjs").args(req, "list/itinerary");
+    if (args && args[0].startsWith("/list/" + list.id + "?")) quotes.push(JSON.parse(args[1]).skip);
   };
   page.on("request", watch);
   await page.setViewport({ width: 1280, height: 900 });
@@ -234,16 +235,18 @@ module.exports = async function trips({ page, create, load, checked, market, own
     await member.waitForSelector(buy+":enabled");
     const version = await member.$eval("#tc-list-watch",n=>n.dataset.version);
     const request = (viewer,stamp,ids=[]) => member.evaluate(async (id,viewer,stamp,ids) => {
-      const result = await fetch("/market-beta/list/"+id+"/trip?mode=routes&travel=dc",{
-        method:"POST",headers:{"Content-Type":"application/json","X-Ultros-Viewer":String(viewer),
-          "X-Ultros-List-Version":stamp},body:JSON.stringify(ids)
+      const result = await fetch("/market-beta/list/itinerary",{
+        method:"POST",headers:{"Content-Type":"application/json","X-Topcoat-Identity":"A".repeat(22), Accept:"application/x-ndjson"},
+        body:JSON.stringify({args:["/list/"+id+"?mode=routes&travel=dc",JSON.stringify({viewer:String(viewer),version:stamp,skip:ids})],signals:{}})
       });
-      return result.status;
+      if (!result.ok) throw Error("Itinerary request failed");
+      const {html}=await result.json();
+      return html.match(/data-snapshot="([^"]+)"/)?.[1];
     },shared.id,viewer,stamp,ids);
-    assert.equal(await request(memberId,version),200);
-    assert.equal(await request(owner,version),403);
-    assert.equal(await request(memberId,"old"),409);
-    assert.equal(await request(memberId,version,["9223372036854775808"]),400);
+    assert.equal(await request(memberId,version),"ready");
+    assert.equal(await request(owner,version),"denied");
+    assert.equal(await request(memberId,"old"),"changed");
+    assert.equal(await request(memberId,version,["9223372036854775808"]),"invalid");
     await member.focus(".tc-trip-order input");
     await grant("Read");
     await member.waitForSelector("#tc-list-watch[data-editable=false]");
@@ -255,7 +258,7 @@ module.exports = async function trips({ page, create, load, checked, market, own
     await member.waitForSelector("#tc-active-trip[hidden]");
     assert.equal(await member.$eval(panel+" .tc-trip-lines",n=>n.childElementCount),0);
     assert.equal(await member.evaluate(name=>document.body.textContent.includes(name),shared.name),false);
-    assert.equal(await request(memberId,version),403);
+    assert.equal(await request(memberId,version),"denied");
     assert.deepEqual(errors,[]);
     console.log("[PASS] Private quote checks, role downgrade, edit restoration and live trip revocation");
   } finally {
@@ -335,6 +338,10 @@ module.exports = async function trips({ page, create, load, checked, market, own
   page.off("request",observe);
   assert(writes.filter(([url])=>url==="/market-beta/device-stacks").length>=5, "observed the local solver’s market requests");
   for(const [url,raw] of writes){
+    if(url==="/market-beta/notification-count"){
+      assert.deepEqual(JSON.parse(raw),[String(owner)],"only the viewer ID may reach the inbox procedure");
+      continue;
+    }
     assert.equal(url,"/market-beta/device-stacks");
     assert.deepEqual(JSON.parse(raw),{market:market.region.name,ids:[5056]});
   }

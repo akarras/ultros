@@ -307,50 +307,6 @@ pub(crate) async fn update(
     ([(header::CACHE_CONTROL, "private, no-store")], response).into_response()
 }
 
-/// Guest adoption binds only to this account's built-in inbox, even if the
-/// account or selected destinations changed after the page was opened.
-pub(crate) async fn adopt(
-    State(state): State<WebState>,
-    user: AuthDiscordUser,
-    Path(viewer): Path<u64>,
-    headers: HeaderMap,
-    Json(mut rule): Json<CreateAlertRequest>,
-) -> Response {
-    if let Err(status) = verify(&headers, viewer, &user) {
-        return status.into_response();
-    }
-    let AlertTrigger::BelowThreshold { item_id, .. } = rule.trigger else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    if !xiv_gen_db::data()
-        .items
-        .contains_key(&xiv_gen::ItemId(item_id))
-    {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let Ok(target) = state
-        .db
-        .get_or_create_inapp_endpoint(user.id as i64, "This site")
-        .await
-    else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    rule.delivery = None;
-    rule.endpoint_ids = vec![target];
-    match rules_api::create_alert(
-        State(state.db),
-        State(state.event_senders),
-        State(state.world_helper),
-        user,
-        Json(rule),
-    )
-    .await
-    {
-        Ok(Json(alert)) => Json(serde_json::json!({"alert_id":alert.id})).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
 pub(crate) async fn subscribe(
     State(state): State<WebState>,
     user: AuthDiscordUser,
@@ -363,28 +319,6 @@ pub(crate) async fn subscribe(
     }
     push::create_push_subscription(State(state.db), user, Json(req))
         .await
-        .into_response()
-}
-
-pub(crate) async fn badge(
-    State(state): State<WebState>,
-    user: AuthDiscordUser,
-    Path(viewer): Path<u64>,
-    headers: HeaderMap,
-) -> Response {
-    if !Rollout::configured().selected(&headers) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if viewer != user.id {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let Ok((unread, active)) = state.db.notification_badge(viewer as i64).await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    (
-        [(header::CACHE_CONTROL, "private, no-store")],
-        Json(serde_json::json!({"unread":unread,"active":active})),
-    )
         .into_response()
 }
 

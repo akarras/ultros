@@ -1343,8 +1343,8 @@ pub(super) async fn render(
             if tool=="flip-finder" {
                 <div class="tc-flip-modes">
                     <nav aria-label="Trade scan" class="tc-tabs">
-                        <a href=(if all_trades {flips::quick_link(q)}else{q.url(&[])}) aria-current=((!all_trades).to_string())>"Quick picks"</a>
-                        <a href=(&all_link) aria-current=(all_trades.to_string())>"All trades"</a>
+                        <a (crate::topcoat::intent(cx, if all_trades {flips::quick_link(q)}else{q.url(&[])})) aria-current=((!all_trades).to_string())>"Quick picks"</a>
+                        <a (crate::topcoat::intent(cx, &all_link)) aria-current=(all_trades.to_string())>"All trades"</a>
                     </nav>
                     <span>(if drop_bucket {"All trades measures time since sale and removes the Last sold column filter."}else if all_trades {"Switching to Quick picks keeps only basic filters."}else{"Choose a buying world in All trades."})</span>
                 </div>
@@ -1358,7 +1358,7 @@ pub(super) async fn render(
                 if use_stock{<input type="hidden" name="on-hand" value="1">}
                 if !q.get("gf").is_empty(){<input type="hidden" name="gf" value=(q.get("gf"))>}
                 if !q.get("metrics").is_empty() {<input type="hidden" name="metrics" value=(q.get("metrics"))>}
-                <label>(if matches!(tool,"flip-finder"|"recipe-analyzer"|"vendor-resale"|"venture-analyzer"){"Sell on"}else{"World"})<select name="world" data-place="true" required="required">
+                <label>(if matches!(tool,"flip-finder"|"recipe-analyzer"|"vendor-resale"|"venture-analyzer"){"Sell on"}else{"World"})<select name="world" data-place="true" autocomplete="off" required="required">
                     world_options(site:site,selected:name)
                 </select></label>
                 <label class="tc-item-filter">"Item"<input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder="Item name" autocomplete="off"></label>
@@ -1436,7 +1436,7 @@ pub(super) async fn render(
                         <option value="asc" selected=(q.get("dir")=="asc")>"Low first"</option>
                     </select></label>
                 }
-                <button type="submit">"Apply"</button><a href=(&reset) title="Reset all filters, pricing and columns for this market">"Reset"</a>
+                <button type="submit">"Apply"</button><a (crate::topcoat::intent(cx, &reset)) title="Reset all filters, pricing and columns for this market">"Reset"</a>
                 <button type="button" class="tc-starting-views" popovertarget="tc-presets" aria-haspopup="dialog">"Presets"</button>
                 <div class="tc-analysis-options">
                     <details id="tc-limits">
@@ -1555,7 +1555,7 @@ pub(super) async fn render(
                 <p class="tc-dim">"Replace the current filters and columns on "(name)". Saved views stay unchanged."</p>
                 <nav aria-label="Analyzer presets">
                     for preset in presets{
-                        <a href=(format!("/{tool}/{name}{}",preset.query))>
+                        <a (crate::topcoat::intent(cx, format!("/{tool}/{name}{}",preset.query)))>
                             (&preset.label)<small>(&preset.description)</small>
                         </a>
                     }
@@ -1564,7 +1564,7 @@ pub(super) async fn render(
             if !limits.is_empty(){
                 <div class="tc-applied-limits" role="group" aria-label="Applied filters">
                     for (key,label) in limits {
-                        <a data-limit=(key) href=(q.url(&[(key,""),("page","1"),("item","")])) aria-label=(format!("Remove filter {label}"))>(label)<span aria-hidden="true">"×"</span></a>
+                        <a data-limit=(key) (crate::topcoat::intent(cx, q.url(&[(key,""),("page","1"),("item","")]))) aria-label=(format!("Remove filter {label}"))>(label)<span aria-hidden="true">"×"</span></a>
                     }
                 </div>
             }
@@ -1572,15 +1572,15 @@ pub(super) async fn render(
                 <summary>(if research{"Filter by column · Market data"}else{"Filter by column"})</summary>
                 rule_form(q:q,rules:&applied.raw,original:&site.query,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
                 if let Some(why)=problem{<p class="tc-note" role="alert">(why)</p>}
-                if !research { <a href=(format!("{}#tc-column-filters",q.url(&[("research","1")])))>"Add sales and listings filters"</a> }
+                if !research { <a (crate::topcoat::intent(cx, format!("{}#tc-column-filters",q.url(&[("research","1")]))))>"Add sales and listings filters"</a> }
                 <p class="tc-dim">"Filters apply to all results and exports, including hidden columns. Leave a range end blank for no limit. Use 1.5k for 1,500."</p>
             </details>
             if !chips.is_empty(){
                 <div class="tc-links tc-rule-chips" role="group" aria-label="Applied column filters">
                     for (label,href) in chips{
-                        <a class="tc-view-button" href=(href) aria-label=(format!("Remove filter {label}"))>(label)" ×"</a>
+                        <a class="tc-view-button" (crate::topcoat::intent(cx, href)) aria-label=(format!("Remove filter {label}"))>(label)" ×"</a>
                     }
-                    if applied_count>1{<a href=(q.url(&[("gf",""),("page","")]))>"Clear column filters"</a>}
+                    if applied_count>1{<a (crate::topcoat::intent(cx, q.url(&[("gf",""),("page","")])))>"Clear column filters"</a>}
                 </div>
             }
             if stock_tool {
@@ -1778,7 +1778,7 @@ async fn results(
                     <h2>(gil(t.total as u64))(if t.total==1 {" match"} else {" matches"})</h2>
                     if t.total > 0 {
                         <div class="tc-exports">
-                            <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) href=(market::toggle(q,&t.columns)) aria-label=(if research {"Remove market data, ranking and filters"} else {"Add market data"}) title=(if research {"Remove market columns, ranking and filters"} else {"Add median sale price, price check and a 7-day trend"})>
+                            <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) (crate::topcoat::intent(cx, market::toggle(q,&t.columns))) aria-label=(if research {"Remove market data, ranking and filters"} else {"Add market data"}) title=(if research {"Remove market columns, ranking and filters"} else {"Add median sale price, price check and a 7-day trend"})>
                                 (if research {"Market data ×"}else{"+ Market data"})
                             </a>
                             table_tools()
@@ -1807,7 +1807,7 @@ async fn results(
                         if t.columns.iter().any(|c|c.is_chart()){ " Charts only cover this page and are omitted from the full CSV." }
                         </p>
                     </details>
-                    if t.total==0 { <a href=(market::toggle(q,&t.columns))>"Remove market data"</a> }
+                    if t.total==0 { <a (crate::topcoat::intent(cx, market::toggle(q,&t.columns)))>"Remove market data"</a> }
                 }
                 if let Some(id)=target {
                     if let Some(index)=position {
@@ -1817,7 +1817,7 @@ async fn results(
                     } else {
                         <p class="tc-reveal" role="status">
                             "No matching result for "(item_name(id))" on "(name)" with this view. "
-                            <a href=(format!("/item/{name}/{id}"))>"Check the item"</a>
+                            <a (crate::topcoat::intent(cx, format!("/item/{name}/{id}")))>"Check the item"</a>
                         </p>
                     }
                 }
@@ -1827,13 +1827,13 @@ async fn results(
                     <p class="tc-estimates" role="status">
                         <strong>"Partial estimates included."</strong>
                         " Missing prices can inflate profit. "
-                        <a href=(format!("{}#tc-results",q.url(&[("partial",""),("page","")])))>"Hide partial estimates"</a>
+                        <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial",""),("page","")]))))>"Hide partial estimates"</a>
                     </p>
                 } else if t.hidden_estimates > 0 {
                     <p class="tc-estimates">
                         (gil(t.hidden_estimates as u64))
                         (if t.hidden_estimates==1 {" recipe has missing material prices. "} else {" recipes have missing material prices. "})
-                        <a href=(format!("{}#tc-results",q.url(&[("partial","1"),("page","")])))>"Include partial estimates"</a>
+                        <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial","1"),("page","")]))))>"Include partial estimates"</a>
                     </p>
                 }
                 if t.total > 0 {
@@ -1842,17 +1842,17 @@ async fn results(
                     )
                 }
                 if t.total>0 && t.rows.is_empty() {
-                    <p class="tc-note">"This page is past the last result. "<a href=(q.url(&[("page","1")]))>"Go to the first page"</a></p>
+                    <p class="tc-note">"This page is past the last result. "<a (crate::topcoat::intent(cx, q.url(&[("page","1")])))>"Go to the first page"</a></p>
                 } else if t.total==0 && t.hidden_estimates>0 {
                     <p class="tc-note">"No matches have complete costs. Try a wider buying area."</p>
                 } else if t.total==0 && tool=="flip-finder" && !flips::full(q) && q.get("gf").is_empty() {
-                    <p class="tc-note">"No quick picks match these filters. "<a href=(flips::all_link(q))>"Search all trades"</a></p>
+                    <p class="tc-note">"No quick picks match these filters. "<a (crate::topcoat::intent(cx, flips::all_link(q)))>"Search all trades"</a></p>
                 } else if t.total==0 && !q.get("q").is_empty() {
-                    <p class="tc-note">"No matches for “"(q.get("q"))"” with these filters. "<a href=(q.url(&[("q",""),("page","1")]))>"Clear item search"</a></p>
+                    <p class="tc-note">"No matches for “"(q.get("q"))"” with these filters. "<a (crate::topcoat::intent(cx, q.url(&[("q",""),("page","1")])))>"Clear item search"</a></p>
                 } else if t.rows.is_empty() && tool=="trends" && t.total==0 {
                     <p class="tc-note">"No priced sales in this window. Choose a different period or world."</p>
                 } else if t.total==0 && tool=="scrip-sources" && q.get("scrip").ends_with("Gatherers") && !q.get("job").is_empty() {
-                    <p class="tc-note">"Gathered items have no crafting job. "<a href=(q.url(&[("job",""),("page","")]))>"Clear job filter"</a></p>
+                    <p class="tc-note">"Gathered items have no crafting job. "<a (crate::topcoat::intent(cx, q.url(&[("job",""),("page","")])))>"Clear job filter"</a></p>
                 } else if t.total==0 && tool=="scrip-sources" {
                     <p class="tc-note">"No qualifying turn-ins. Check the currency or widen the market for missing ingredient prices."</p>
                 } else if t.rows.is_empty() {<p class="tc-note">"No matches on this page. Check the selected world and widen the filters."</p>}
@@ -1860,11 +1860,11 @@ async fn results(
                     <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label="Analyzer results"><table id="tc-trades" role="table"><thead role="rowgroup"><tr role="row">
                     if rank=="item" {
                         <th role="columnheader" data-rank-label="Item" data-width-key="item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
-                            <a href=(q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))>"Item"</a>
+                            <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])))>"Item"</a>
                         </th>
                     } else {
                         <th role="columnheader" data-rank-label="Item" data-width-key="item" style=(width("item"))>
-                            <a class="tc-rank" href=(q.url(&[("rank","item"),("dir","asc"),("page","")]))>"Item"</a>
+                            <a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank","item"),("dir","asc"),("page","")])))>"Item"</a>
                         </th>
                     }
                         for col in &t.columns {
@@ -1872,24 +1872,24 @@ async fn results(
                                 <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><span title="Charts cover this page only">(col.label)</span></th>
                             } else if rank == col.key {
                                 <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) aria-sort=(if asc {"ascending"}else{"descending"}) data-rank-label=(col.label)>
-                                    <a href=(q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])) title="Reverse ranking">(col.label)</a>
+                                    <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))) title="Reverse ranking">(col.label)</a>
                                 </th>
                             } else {
-                                <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" href=(q.url(&[("rank",col.key),("dir",""),("page","")])) title=(format!("Rank all matches by {}",col.label))>(col.label)</a></th>
+                                <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank",col.key),("dir",""),("page","")]))) title=(format!("Rank all matches by {}",col.label))>(col.label)</a></th>
                             }
                         }
                         <th role="columnheader">"Details"</th>
                     </tr></thead><tbody role="rowgroup">
                     for (index,row) in t.rows.iter().enumerate() {
                         <tr role="row" data-note=(&row.detail)>
-                            <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><a href=(row.market_path(name))><img alt="" loading="lazy" src=(icon(row.item))><span>(row.item_label().into_owned())<small>(&row.meta)
+                            <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, row.market_path(name)))><img alt="" loading="lazy" src=(icon(row.item))><span>(row.item_label().into_owned())<small>(&row.meta)
                                 if let Some(source)=&row.listing_world {" · "(source)}
                                 if !row.warning.is_empty() {<strong class="tc-caution" title=(&row.detail)>(&row.warning)</strong>}
                             </small>
                             if let Some(absolute)=position.filter(|pos|pos % SIZE==index) {
                                 <small id="tc-search-match">"Search result · Rank "(gil((absolute+1) as u64))</small>
                             }
-                            </span></a></th>
+                            </span></a><button (crate::topcoat::add_action(cx,row.item))></button></div></th>
                             for (column,v) in t.columns.iter().zip(&row.values) {
                                 if traces::is_chart(column.key) {
                                     chart_cell(key:column.key,label:column.label,trace:t.subjects[index].and_then(|s|history.at(s,column.key)))

@@ -153,7 +153,8 @@ pub(crate) async fn workspace_control(
     headers: HeaderMap,
 ) -> axum::response::Response {
     use crate::topcoat::{
-        list_picker_template, picker_template, saved_views_template, stock_template,
+        import_template, list_picker_template, picker_template, saved_views_template,
+        stock_template,
     };
     use tokio::sync::OnceCell;
     async fn cached(
@@ -164,11 +165,13 @@ pub(crate) async fn workspace_control(
             .await
     }
     static WORLDS: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
+    static IMPORT: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
     static ADD: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
     static STOCK: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
     static VIEWS: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
     let template = match name.as_str() {
         "worlds.html" => cached(&WORLDS, picker_template()).await,
+        "import.html" => cached(&IMPORT, import_template()).await,
         "add.html" => cached(&ADD, list_picker_template()).await,
         "stock.html" => cached(&STOCK, stock_template()).await,
         "views.html" => cached(&VIEWS, saved_views_template()).await,

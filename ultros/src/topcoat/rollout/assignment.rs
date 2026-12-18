@@ -1,7 +1,7 @@
 //! Assignment is a rendering preference only. Use the existing shared cookie
 //! key to authenticate an independent random nonce per study and tool. Never
 //! derive a bucket from a player, session, IP address, language or device.
-use super::super::{Query, eligible_language, live_list, live_market, navigation as updates};
+use super::super::{Query, eligible_language, live_list, live_market};
 use super::policy::{self, Mode, Rule};
 use crate::web::country_code_decoder::Region;
 use axum::http::{HeaderMap, HeaderValue, Uri, header};
@@ -87,9 +87,7 @@ impl Landing<'_> {
 }
 
 pub(super) fn fragment(path: &str, headers: &HeaderMap) -> bool {
-    live_market::requested(path, headers)
-        || live_list::requested(path, headers)
-        || updates::requested(path, headers)
+    live_market::requested(path, headers) || live_list::requested(path, headers)
 }
 
 /// Auxiliary requests can reuse a treatment but never enroll or change arms.
@@ -103,16 +101,14 @@ pub(super) fn auxiliary(path: &str, tool: &str) -> bool {
     }
     match suffix {
         "list/versions" | "device-items" | "device-recipes" | "device-stacks" => true,
-        // The unread counter is shared by all signed-in workspaces.
-        s if s.starts_with("alerts/") && s.ends_with("/badge") => true,
+        "notification-count" | "market-defaults" | "suggestions" | "account-lists" => true,
+        "pricing" => matches!(tool, "item" | "recipe-analyzer" | "fc-crafting-analyzer"),
+        "market-book" => tool == "item",
         s if s.starts_with("list/") => tool == "lists",
-        s if s.starts_with("sales/") => tool == "home",
+        "sales" => tool == "home",
         s if s.starts_with("retainers/") && s.ends_with("/report") => tool == "retainers",
-        "inventory/craft" | "inventory/basket" => tool == "item",
-        "inventory/recipe-analyzer" | "inventory/recipe-analyzer.csv" => tool == "recipe-analyzer",
-        "inventory/fc-crafting-analyzer" | "inventory/fc-crafting-analyzer.csv" => {
-            tool == "fc-crafting-analyzer"
-        }
+        "inventory/recipe-analyzer.csv" => tool == "recipe-analyzer",
+        "inventory/fc-crafting-analyzer.csv" => tool == "fc-crafting-analyzer",
         _ => false,
     }
 }

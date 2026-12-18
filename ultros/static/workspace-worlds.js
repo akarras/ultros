@@ -51,13 +51,6 @@ function element(tag,cls,text) {
     if (text) el.textContent = text;
     return el;
 }
-function button(cls,text,run) {
-    const el = element('button',cls,text);
-    el.type = 'button';
-    el.addEventListener('click',run);
-    return el;
-}
-
 export function choose({select,trigger,title,areas,runtime,template,search}) {
     if (document.getElementById('tc-place-dialog')) return;
     const options = Array.from(select.options).filter(o=>!o.matches(':disabled,[hidden]') && !o.closest('optgroup[hidden]'));
@@ -108,13 +101,12 @@ export function choose({select,trigger,title,areas,runtime,template,search}) {
     const status = get('.wp-status');
     const list = get('.wp-list');
     const tools = get('.wp-tools');
-    if (clear) tools.append(button('reset',clear.label,()=>commit('')));
-    if (home && home!==current) {
-        const use = button('home','Home · '+home.label,()=>commit(home.value));
-        tools.append(use);
-    }
     const life = new AbortController();
     runtime.mount(dialog,life.signal);
+    if(clear)runtime.send(tools,'resetlabel',clear.label);
+    if(home && home!==current)runtime.send(tools,'homeworld',home.label);
+    get('.wp-reset').onclick=()=>commit('');
+    get('.wp-home').onclick=()=>commit(home.value);
     for (const tab of tabs.children) {
         tab.value = String(last);
         tab.addEventListener('click',()=>queueMicrotask(()=>focusLevel(activeLevel())));
@@ -146,11 +138,29 @@ export function choose({select,trigger,title,areas,runtime,template,search}) {
             select.dispatchEvent(new Event('ultros:place-reset'));
         }
     }
-    function mark(btn,p) {
-        if (current===p) btn.setAttribute('aria-current','true');
-        if (home===p && p!==current) btn.append(element('span','badge','Home'));
-        return btn;
+    // Reuse each choice across searches and drill-downs. Keep normalization
+    // and ranking local so typing still works with the network disconnected.
+    const targets=new WeakMap();
+    function option(p,search=false){
+        const key=search?'result':'option';
+        if(!p[key]){
+            const branch=!search && p.children.length;
+            const type=search?'#wp-result':branch?'#wp-region':'#wp-leaf';
+            const values={label:p.label};
+            if(!branch)values.status=p===current?'current':p===home?'home':'';
+            if(search)values.parent=[...p.parents.map(parent=>parent.label),...(p.level===2?[]:[levels[p.level]])].join(' › ');
+            p[key]=runtime.instantiate(get(type),values);
+            targets.set(p[key],p);
+        }
+        return p[key];
     }
+    function activate(event){
+        const p=targets.get(event.target.closest('button'));
+        if(!p)return;
+        if(event.currentTarget===columns)pick(p);
+        else commit(p.value);
+    }
+    for(const group of [columns,list,entire])group.onclick=activate;
     function pick(p) {
         if (!p.children.length) return commit(p.value);
         if (p.level===0) {
@@ -179,45 +189,32 @@ export function choose({select,trigger,title,areas,runtime,template,search}) {
         entire.replaceChildren();
         const groups = [regions,region.children,dc?.children];
         const active = [region,dc,current];
-        for (let level=0;level<=last;level++) {
-            const items = groups[level] || [];
-            const grid = columns.children[level].querySelector('.wp-grid');
-            grid.replaceChildren();
-            if (level<last) {
-                const tab = tabs.children[level];
-                tab.hidden = !active[level];
-                if (active[level]) tab.querySelector('strong').textContent = active[level].label;
-            }
-            for (const p of items) {
-                const btn = button('item',p.label,()=>pick(p));
-                if (p.children.length) {
-                    btn.setAttribute('aria-pressed',String(p===active[level]));
-                } else mark(btn,p);
-                grid.append(btn);
-            }
-            if (!items.length) grid.append(element('p','none','No available '+levels[level].toLowerCase()+'s here.'));
+        runtime.send(tabs,'region',region.label);
+        runtime.send(tabs,'center',dc?.label||'');
+        for(let level=0;level<=last;level++){
+            const grid=columns.children[level].querySelector('.wp-grid');
+            const items=groups[level]||[];
+            grid.replaceChildren(...items.map(p=>{
+                const btn=option(p);
+                if(p.children.length)runtime.send(btn,'selected',p===active[level]);
+                return btn;
+            }));
+            if(!items.length)grid.append(element('p','none','No available '+levels[level].toLowerCase()+'s here.'));
         }
-        for (const p of [region,dc]) {
-            if (p?.value && p.children.length) {
-                const btn = button('scope','All of '+p.label,()=>commit(p.value));
-                mark(btn,p);
-                entire.append(btn);
-            }
+        for(const p of [region,dc]){
+            if(!p?.value || !p.children.length)continue;
+            const btn=document.importNode(get('#wp-scope').content.firstElementChild,true);
+            btn.textContent='All of '+p.label;
+            if(current===p)btn.setAttribute('aria-current','true');
+            targets.set(btn,p);
+            entire.append(btn);
         }
     }
     function showResults() {
         if (!find.value.trim()) return;
         const found = matches(choices,find.value);
         runtime.send(status,'matches',found.length);
-        list.replaceChildren();
-        for (const p of found) {
-            const btn = button('item','',()=>commit(p.value));
-            const label = element('span');
-            label.append(element('strong',null,p.label),element('small',null,
-                [...p.parents.map(parent=>parent.label),...(p.level===2 ? [] : [levels[p.level]])].join(' › ')));
-            btn.append(label);
-            list.append(mark(btn,p));
-        }
+        list.replaceChildren(...found.map(p=>option(p,true)));
         list.scrollTop = 0;
         if (document.activeElement===find) find.scrollIntoView({block:'nearest'});
     }

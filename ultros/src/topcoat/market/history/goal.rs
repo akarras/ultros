@@ -93,7 +93,7 @@ impl Study {
                 </form>
                 if let Some(price)=self.goal {
                     <div class="tc-goal-actions">
-                        <a data-study="clear-goal" href=(self.link(&[("goal","")]))>"Clear"</a>
+                        <a data-topcoat-link="intent" data-study="clear-goal" href=(self.link(&[("goal","")]))>"Clear"</a>
                         <a class="tc-alert-goal" href=(format!("/alerts?tab=new&kind=price&item={}&market={}&price={price}{}",self.item,self.scope,if self.quality==HqFilter::Hq{"&hq=1"}else{""}))>(if self.quality==HqFilter::Nq{"Any-quality alert ↗"} else {"Create alert ↗"})</a>
                     </div>
                     <div class="tc-goal-info" role="status" aria-atomic="true">

@@ -81,8 +81,14 @@ fn SideNavItem(
         })
     };
 
+    let prefetch = with_context::<crate::workspace::Frame, _>(|frame| {
+        frame.browse_sections.contains(&section)
+    })
+    .unwrap_or(false)
+    .then_some("intent");
     view! {
-        <a href=move || href.get() class=class aria-current=current>
+        <a href=move || href.get() class=class aria-current=current
+            data-topcoat-link=prefetch>
             <Icon aria_hidden=true icon=icon />
             <span class="side-nav-label">{children()}</span>
             {badge_view}

@@ -14,9 +14,11 @@ export function regions() {
 }
 
 function styles() {
+    if (!document.querySelector('link[data-worlds]')) sheet = null;
     return sheet ??= new Promise((resolve,reject)=>{
         const link = document.createElement('link');
         link.rel = 'stylesheet';
+        link.dataset.worlds = '';
         link.href = new URL('./workspace-worlds.css'+rev,import.meta.url);
         link.onload = resolve;
         link.onerror = ()=>{ sheet = null; link.remove(); reject(); };
@@ -24,18 +26,19 @@ function styles() {
     });
 }
 
-function loadPicker() {
+async function loadPicker() {
+    if (picker) await styles();
     return picker ??= Promise.all([
-        import('./workspace-worlds.js'+rev), import('./workspace-signals.js'+rev),
+        import('./workspace-worlds.js'+rev), import('./workspace-runtime.js'+rev),
         fetch(new URL('./workspace-controls/worlds.html'+rev,import.meta.url),{redirect:'error'}),
-        styles(), import('./workspace-state.js'+rev),
+        styles(),
     ]).then(async ([{choose},runtime,response])=>{
         const template = await runtime.template(response, 'tc-place-dialog');
         return {choose,runtime,template};
     }).catch(error=>{ picker = null; throw error; });
 }
 
-function prepare(select,load) {
+function prepare(select,load,signal) {
     if (select.closest('.tc-place') || select.multiple || select.disabled || select.inert) return;
     const label = select.labels?.[0];
     const title = select.getAttribute('aria-label') || label?.firstChild?.textContent?.trim() || 'Market';
@@ -55,7 +58,15 @@ function prepare(select,load) {
         trigger.removeAttribute('aria-invalid');
     };
     sync();
-    select.addEventListener('change',sync);
+    select.addEventListener('change',sync, {signal});
+    // Back can restore the entire live picker, including a submitted choice
+    // from a different market. Match the results in the restored document.
+    if (select.autocomplete === 'off') window.addEventListener('pageshow',event=>{
+        if (!event.persisted) return;
+        const applied = select.querySelector('option[selected]');
+        if (applied) select.value = applied.value;
+        sync();
+    }, {signal});
     const reset = ()=>queueMicrotask(sync);
     const form = select.form;
     // Avoid one listener per redraw on forms that stay mounted.
@@ -63,16 +74,16 @@ function prepare(select,load) {
         form.dataset.places = 'true';
         form.addEventListener('reset',()=>{
             for (const field of form.querySelectorAll('.tc-place select')) field.dispatchEvent(new Event('ultros:place-reset'));
-        });
+        }, {signal});
     }
-    select.addEventListener('ultros:place-reset',reset);
+    select.addEventListener('ultros:place-reset',reset, {signal});
 
     const clickLabel = event=>{
         if (trigger.contains(event.target) || event.target.closest('a,button')) return;
         event.preventDefault();
         open();
     };
-    label?.addEventListener('click',clickLabel);
+    label?.addEventListener('click',clickLabel, {signal});
     const useNative = ()=>{
         label?.removeEventListener('click',clickLabel);
         trigger.replaceWith(select);
@@ -88,7 +99,6 @@ function prepare(select,load) {
     const open = async (key='')=>{
         if (select.disabled || !trigger.isConnected) return;
         if (pending) { pending.search+=key; return; }
-        trigger.dispatchEvent(new Event('ultros:pick',{bubbles:true}));
         trigger.focus({preventScroll:true});
         trigger.setAttribute('aria-busy','true');
         // Do not strand an otherwise usable form on a stalled connection.
@@ -110,8 +120,8 @@ function prepare(select,load) {
             if (pending===request && trigger.isConnected) useNative();
         } finally { if (pending===request) cancel(); }
     };
-    trigger.addEventListener('blur',cancel);
-    trigger.addEventListener('click',event=>{ event.preventDefault(); open(); });
+    trigger.addEventListener('blur',cancel, {signal});
+    trigger.addEventListener('click',event=>{ event.preventDefault(); open(); }, {signal});
     trigger.addEventListener('keydown',event=>{
         if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.isComposing) return;
         if (event.key==='Escape' && pending) {
@@ -124,7 +134,7 @@ function prepare(select,load) {
             event.preventDefault();
             open(event.key);
         }
-    });
+    }, {signal});
     select.addEventListener('invalid',event=>{
         if (!select.inert) return;
         event.preventDefault();
@@ -133,10 +143,10 @@ function prepare(select,load) {
             trigger.scrollIntoView({block:'nearest'});
             open();
         }
-    });
+    }, {signal});
 }
 
-export function locations(root,load=regions) {
+export function locations(root,load=regions,signal) {
     if (!window.HTMLDialogElement?.prototype.showModal || !('inert' in HTMLElement.prototype)) return;
-    for (const field of root.querySelectorAll('select[data-place]')) prepare(field,load);
+    for (const field of root.querySelectorAll('select[data-place]')) prepare(field,load,signal);
 }

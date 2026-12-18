@@ -1,7 +1,34 @@
+// Topcoat restores the window. A dense table has its own scrollport, so
+// remember the last row opened from it for that browser history entry.
+let lastRow;
+function rememberRow(grid, signal) {
+    const key = window.navigation?.currentEntry?.key;
+    const scroller = grid.closest('.tc-scroll');
+    if (!key || !scroller) return;
+    if (lastRow?.key === key) {
+        const link = Array.from(grid.querySelectorAll('a')).find(a => a.href === lastRow.href);
+        if (link) {
+            scroller.scrollTo(lastRow.x, lastRow.y);
+            link.focus({preventScroll:true});
+        }
+        lastRow = undefined;
+    }
+    grid.addEventListener('click',event=>{
+        const link = event.target.closest('a[data-topcoat-link]');
+        if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            lastRow = {key, href:link.href, x:scroller.scrollLeft, y:scroller.scrollTop};
+        }
+    }, {signal});
+}
+
 // Shared by Analyzer, Explorer and Exchange. A replacement may keep the
 // filters and swap just the prices, so each panel owns its own lifetime.
-export function setupTables({one,all,el,link,revision,read,storageSet,signals,dialogControl}, inspect) {
+export function setupTables({one,all,el,link,revision,read,storageSet,state,dialogControl,signal:pageSignal}, inspect) {
     const panels = new Map();
+    pageSignal.addEventListener('abort', () => {
+        for (const controller of panels.values()) controller.abort();
+        panels.clear();
+    }, {once:true});
     let views;
     function savedViews() {
         const tool = location.pathname.split('/')[1];
@@ -32,7 +59,7 @@ export function setupTables({one,all,el,link,revision,read,storageSet,signals,di
                 views = null;
                 button.textContent = 'Retry saved views';
             } finally { button.removeAttribute('aria-busy'); }
-        });
+        }, {signal:pageSignal});
         target.append(button);
     }
     // Keep effects and in-flight imports tied to the current snapshot, including
@@ -47,10 +74,12 @@ export function setupTables({one,all,el,link,revision,read,storageSet,signals,di
         const controller = attach(form);
         if (!controller) return;
         const {signal} = controller;
-        Promise.all([signals(), adapter()])
+        Promise.all([state(), adapter()])
             .then(([runtime, setup]) => {
                 if (signal.aborted || !form.isConnected) return;
-                runtime.mount(form.closest('.tc-column-panel') || form, signal);
+                // Topcoat already hydrated the document. Only private quotes
+                // inserted later need a local scope for their new controls.
+                if (form.closest('#tc-stock-results')) runtime.mount(form.closest('.tc-column-panel') || form, signal);
                 setup(form, {one, all, el, runtime, lifetime:signal});
             })
             .catch(() => {
@@ -72,8 +101,9 @@ export function setupTables({one,all,el,link,revision,read,storageSet,signals,di
             density.dataset.ready = 'true';
             const key = 'ultros.topcoat.dense.v1';
             if (!density.checked && read(key) === true) density.checked = true;
-            density.addEventListener('change', () => storageSet(key,density.checked));
+            density.addEventListener('change', () => storageSet(key,density.checked), {signal:pageSignal});
             const grid = one('#tc-trades, #tc-explorer table.tc-compact, #tc-exchange table.tc-compact');
+            if (grid) rememberRow(grid, pageSignal);
             // Native focus scrolling accepts a sliver at the right edge and
             // cannot see the pinned left column. Use the scroller's padding to
             // reveal the whole target. Never move a link under a pointer press.
@@ -82,11 +112,15 @@ export function setupTables({one,all,el,link,revision,read,storageSet,signals,di
                     target.closest('td,th')?.cellIndex > 0 && grid.offsetWidth > grid.parentElement.clientWidth) {
                     target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
                 }
-            });
+            }, {signal:pageSignal});
         }
         const rule=one('#tc-add-rule');
         if (rule && !rule.dataset.ready) {
             rule.dataset.ready = 'true';
+            // Topcoat may reuse these inputs on the next sort or Back. Clear
+            // the outgoing draft before morphing, never on the incoming page
+            // where someone may already be typing while the adapter loads.
+            pageSignal.addEventListener('abort',()=>rule.reset(),{once:true});
             const enhance = () => mountPanel(rule, async () =>
                 (await import('./workspace-filters.js' + revision)).setupRule);
             const drawer = rule.closest('details');
@@ -98,8 +132,8 @@ export function setupTables({one,all,el,link,revision,read,storageSet,signals,di
                     rule.removeEventListener('focusin',show);
                     enhance();
                 };
-                drawer.addEventListener('toggle',show);
-                rule.addEventListener('focusin',show);
+                drawer.addEventListener('toggle',show, {signal:pageSignal});
+                rule.addEventListener('focusin',show, {signal:pageSignal});
             } else enhance();
         }
         const columns = one('#tc-columns');
@@ -107,15 +141,14 @@ export function setupTables({one,all,el,link,revision,read,storageSet,signals,di
             const show = () => mountPanel(columns, async () =>
                 (await import('./workspace-columns.js' + revision)).setupColumns);
             if (columns.matches(':popover-open')) show();
-            else columns.addEventListener('beforetoggle', show, {once:true});
+            else columns.addEventListener('beforetoggle', show, {once:true,signal:pageSignal});
         }
         if (inspect && one('#tc-results')) {
-            inspect({one,all,el,link,enhanceRanking,revision,savedViews,attach});
+            inspect({one,all,el,link,attach});
         }
     }
     savedViews();
     enhanceRanking();
     // A private stock quote can arrive before or after the table adapter.
-    one('#tc-stock-results')?.addEventListener('ultros:offers', enhanceRanking);
-    return {one, enhanceRanking, savedViews};
+    one('#tc-stock-results')?.addEventListener('ultros:offers', enhanceRanking, {signal:pageSignal});
 }

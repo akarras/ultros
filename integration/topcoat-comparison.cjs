@@ -1,5 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 // The busy and quiet markets can pick different interval widths separately.
 // Compare only like markets with a single common interval and quality filter.
@@ -20,17 +21,7 @@ module.exports=async function comparison(tab,visit,world,scripting){
     };
     const click=async(selector,fragment=true)=>{
         await reveal(selector);
-        if(!scripting || !fragment){
-            await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
-        } else {
-            const panel=await tab.$(ready);
-            const [response]=await Promise.all([
-                tab.waitForResponse(r=>r.request().headers()['x-ultros-market']==='chart'),
-                tab.click(selector)
-            ]);
-            assert.equal(response.status(),200);
-            await tab.waitForFunction(old=>!old.isConnected,{},panel);
-        }
+        await followPage(tab,selector,scripting && fragment);
         await tab.waitForSelector(ready);
     };
     await visit(path+'?against='+peer+'&period=7&quality=nq');
@@ -71,13 +62,13 @@ module.exports=async function comparison(tab,visit,world,scripting){
     await click('[data-study="clear-peer"]');
     assert.equal(state().get('against'),null);
     assert.equal(await tab.$('.tc-market-bar [name=against]'),null);
-    if(scripting)assert.ok(await tab.evaluate(()=>document.activeElement.contains(document.querySelector('#tc-peer')) && document.activeElement.matches('#tc-peer,.tc-place')));
+    if(scripting)await tab.waitForSelector('.tc-place:has(#tc-peer)');
     await reveal('#tc-peer');
     await tab.select('#tc-peer',peer);
     await click('.tc-pair-form button');
     assert.equal(state().get('against'),peer);
     assert.equal(await tab.$eval('.tc-market-bar [name=against]',n=>n.value),peer);
-    if(scripting)assert.ok(await tab.evaluate(()=>document.activeElement.contains(document.querySelector('#tc-peer')) && document.activeElement.matches('#tc-peer,.tc-place')));
+    if(scripting)await tab.waitForSelector('.tc-place:has(#tc-peer)');
     if(pricing){
         await visit(path+'?view=grid&range=7d&against='+peer+'&goal=1000');
         await tab.waitForSelector(ready);

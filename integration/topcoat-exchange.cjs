@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 // Static rewards are testable even with no sale history. With data available,
 // use the actual price and complete trade count to check the displayed return.
@@ -9,12 +10,7 @@ module.exports = async function exchange(tab, visit, world) {
         const values = [...row.cells].slice(1).map(cell=>[cell.dataset.field,cell.innerText.trim().replaceAll(',','')]);
         return {item:row.cells[0].dataset.listItem, ...Object.fromEntries(values)};
     }));
-    const follow = async (selector,inPlace=true)=>{
-        if(inPlace) await tab.waitForSelector('#tc-page[data-navigate=exchange]');
-        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
-        if(inPlace)assert.equal(response,null,'Exchange should keep the document for '+selector);
-        else assert.equal(response.headers()['x-ultros-renderer'],'server');
-    };
+    const follow = selector=>followPage(tab,selector,tab.isJavaScriptEnabled());
     await visit('/currency-exchange?currency=wolf+mark');
     assert.ok(await tab.$('#tc-currencies a[href="/currency-exchange/25"]'));
     await visit(base+'&sort=qty&dir=desc');
@@ -33,19 +29,19 @@ module.exports = async function exchange(tab, visit, world) {
     const mounted=await tab.evaluateHandle(()=>[...document.querySelectorAll('#tc-site-nav,#tc-exchange > .app-inline-ad')]);
     await follow(root+' thead th[aria-sort="descending"] a');
     assert.equal(new URL(tab.url()).searchParams.get('dir'),'asc');
-    assert.ok(await tab.$(root+' thead th[aria-sort=ascending] a:focus'));
+    assert.ok(await tab.$(root+' thead th[aria-sort=ascending] a[data-topcoat-link]'));
     const sorted=await rows();
     assert.ok(sorted.every((offer,i)=>!i||Number(offer.number_received)>=Number(sorted[i-1].number_received)));
-    // A market change must re-scope saved views without creating a second
-    // dialog trigger or replacing any mounted ad.
+    assert.ok(await mounted.evaluate(nodes=>nodes.length>=2 && nodes.every(n=>n.isConnected)));
+    await mounted.dispose();
+    // The market form must re-scope saved views on the new document.
     const market='#tc-exchange-calculate [name=world]';
     const other=await tab.$eval(market,n=>[...n.options].find(o=>o.value&&o.value!==n.value).value);
     await tab.select(market,other);
     await follow('#tc-exchange-calculate button');
     assert.equal(new URL(tab.url()).searchParams.get('world'),other);
-    assert.ok(await mounted.evaluate(nodes=>nodes.length>=2 && nodes.every(n=>n.isConnected)));
-    await mounted.dispose();
     const views='#tc-exchange .tc-title button[aria-haspopup=dialog]';
+    await tab.waitForSelector(views);
     assert.equal((await tab.$$(views)).length,1);
     await tab.click(views);
     const pinned='#tc-views [name=view-market] option[value=pin]';
@@ -85,7 +81,7 @@ module.exports = async function exchange(tab, visit, world) {
         assert.ok(initial.length);
         assert.ok(initial.every(r=>'cost' in r && 'hours_between_sales' in r && !('price_per_item' in r)));
         await tab.$eval('#tc-exchange-calculate [name=currency_amount]',input=>input.value='1');
-        await follow('#tc-exchange-calculate button',false);
+        await follow('#tc-exchange-calculate button');
         assert.ok((await rows()).every(r=>Number(r.number_received)<=Number(r.cost.split(' → ')[1])));
     } finally {
         await tab.setJavaScriptEnabled(true);

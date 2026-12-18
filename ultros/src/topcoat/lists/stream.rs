@@ -5,7 +5,7 @@ use super::*;
 use crate::web::oauth::AuthDiscordUser;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -80,31 +80,26 @@ fn exclusions(raw: &[String]) -> Option<BTreeSet<i64>> {
 /// Review another itinerary without changing the current one. All shopping
 /// needs, prices and travel restrictions still come from the authorized list.
 /// Only this tab's purchased and unavailable listing ids travel in the POST.
-pub(crate) async fn review_trip(
-    State(state): State<WebState>,
-    user: AuthDiscordUser,
-    Path(id): Path<i32>,
-    uri: Uri,
-    headers: HeaderMap,
-    Json(raw): Json<Vec<String>>,
-) -> Response {
-    if !Rollout::configured().selected(&headers) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if preferences::save::from_site(&headers).is_none() || !matches_viewer(user.id, &headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+pub(in crate::topcoat) async fn review_trip(
+    state: &WebState,
+    user: u64,
+    id: i32,
+    uri: &Uri,
+    headers: &HeaderMap,
+    stamp: &str,
+    raw: Vec<String>,
+) -> Result<String, StatusCode> {
     let Some(skip) = exclusions(&raw) else {
-        return StatusCode::BAD_REQUEST.into_response();
+        return Err(StatusCode::BAD_REQUEST);
     };
     let worlds = &state.world_helper;
-    let home = cookie(&headers, "HOME_WORLD").and_then(|name| {
+    let home = cookie(headers, "HOME_WORLD").and_then(|name| {
         worlds
             .lookup_world_by_name(&name)?
             .as_world()
             .map(|w| w.name.as_str())
     });
-    let q = Query::parse(&uri);
+    let q = Query::parse(uri);
     let Some(trip) = Travel::read(
         worlds,
         home,
@@ -112,20 +107,20 @@ pub(crate) async fn review_trip(
         q.get("excluded-worlds"),
         q.get("excluded-datacenters"),
     ) else {
-        return StatusCode::BAD_REQUEST.into_response();
+        return Err(StatusCode::BAD_REQUEST);
     };
     let Ok((authorized, stored)) = state
         .db
-        .get_authorized_list_for_editor(id, user.id as i64)
+        .get_authorized_list_for_editor(id, user as i64)
         .await
     else {
-        return StatusCode::FORBIDDEN.into_response();
+        return Err(StatusCode::FORBIDDEN);
     };
     let Ok((entry, items)) = crate::web::list_view(authorized) else {
-        return StatusCode::CONFLICT.into_response();
+        return Err(StatusCode::CONFLICT);
     };
     let Some(scope) = worlds.lookup_selector(entry.list.wdr_filter) else {
-        return StatusCode::CONFLICT.into_response();
+        return Err(StatusCode::CONFLICT);
     };
     let ids = trip.worlds(scope);
     let editable = entry.permission >= ListPermission::Write
@@ -138,32 +133,21 @@ pub(crate) async fn review_trip(
         "routes",
         &trip.live_markets(entry.list.wdr_filter, &ids),
     ) else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
     };
     let room = room.with_trip(&trip.suffix, home);
-    if !room.matches(&headers) {
-        return StatusCode::CONFLICT.into_response();
+    if room.version != stamp {
+        return Err(StatusCode::CONFLICT);
     }
-    let Some(html) = routes::quote(&state, id, items, trip, ids, skip).await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    (
-        [
-            (header::CACHE_CONTROL, "private, no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        html,
-    )
-        .into_response()
+    routes::quote(state, id, items, trip, ids, skip)
+        .await
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
-pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
-    let result = match frame
-        .and_then(|frame| frame.page)
-        .filter(|page| page.section_id == Some(ROOM))
-    {
-        None => StatusCode::CONFLICT.into_response(),
-        Some(page) if page.content.is_empty() => StatusCode::NO_CONTENT.into_response(),
+pub(in crate::topcoat) async fn content(page: Option<Page>) -> Option<String> {
+    match page.filter(|page| page.section_id == Some(ROOM)) {
+        None => None,
+        Some(page) if page.content.is_empty() => Some(String::new()),
         Some(page) => {
             let mut html = format!("<div class=\"tc-primary\">{}</div>", page.content);
             if let Some(body) = page.deferred {
@@ -171,8 +155,16 @@ pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
                 html.push_str(&body.await);
                 html.push_str("</div>");
             }
-            html.into_response()
+            Some(html)
         }
+    }
+}
+
+pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
+    let result = match content(frame.and_then(|frame| frame.page)).await {
+        None => StatusCode::CONFLICT.into_response(),
+        Some(html) if html.is_empty() => StatusCode::NO_CONTENT.into_response(),
+        Some(html) => html.into_response(),
     };
     (
         [

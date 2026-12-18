@@ -1,4 +1,5 @@
 use super::*;
+use crate::topcoat::updates::median_panel;
 use ultros_api_types::list::ListWithPermission;
 
 const KINDS: [(&str, &str); 7] = [
@@ -423,6 +424,7 @@ pub(super) async fn create_rule(
                     })</p>
                     if kind=="median"{
                         <output id="tc-alert-median" aria-label="Current prices in gil per unit" data-min-sales=(BELOW_MEDIAN_MIN_SAMPLES)>"Needs a reliable sales history for each quality."</output>
+                        <template id="tc-median-panel">median_panel(item:chosen.unwrap_or_default())</template>
                     }
                     if !guest{destinations(targets:targets,selected:None)}
                     <div class="tc-controls tc-alert-actions">

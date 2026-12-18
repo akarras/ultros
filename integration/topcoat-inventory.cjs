@@ -28,7 +28,7 @@ module.exports=async function inventory(browser,base,world,artifacts){
     const cost=()=>page.$eval('#tc-craft-quote dd',d=>Number(d.innerText.replace(/[^0-9]/g,'')));
     page.on('pageerror',e=>errors.push(e.message));
     page.on('request',r=>requests.push({url:new URL(r.url()),body:r.postData()}));
-    const scans=()=>requests.filter(r=>r.url.pathname.startsWith('/market-beta/inventory/'));
+    const scans=()=>requests.filter(r=>r.url.pathname==='/market-beta/pricing');
     page.setDefaultTimeout(30000);
     try{
         await page.setCookie(...Object.entries({TOPCOAT:'1',theme_mode:'dark',theme_palette:'ishgard',HIDE_ADS:'true',HOME_WORLD:world})
@@ -76,7 +76,10 @@ module.exports=async function inventory(browser,base,world,artifacts){
         assert.ok(!craftUrl.includes('5111'),'The recipe link must never expose inventory');
         const after=await cost();
         assert.ok(after<before,'Using two of three Iron Ore should reduce crafting cost');
-        assert.deepEqual(JSON.parse(scans()[0].body),{5111:2});
+        const [address,stock]=JSON.parse(scans()[0].body).args;
+        assert.match(address,/^\/market-beta\/inventory\/craft\?/);
+        assert.deepEqual(JSON.parse(stock),{5111:2});
+        assert.ok(!address.includes('5111'));
         assert.ok(!scans()[0].url.search.includes('5111'));
         assert.deepEqual(await stored(),{5111:2});
         await snap('verdict');

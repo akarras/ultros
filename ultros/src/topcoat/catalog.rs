@@ -72,9 +72,9 @@ pub(super) async fn gear(
     };
     let title = format!("{abbr} gear sets");
     let heading = title.as_str();
-    let content = markup! {
+    let content = markup! {cx;
         <section>
-            <div class="tc-title"><div><a href=(format!("/items?world={name}"))>"← Item explorer"</a><h1>(heading)</h1></div>
+            <div class="tc-title"><div><a (crate::topcoat::intent(cx, format!("/items?world={name}")))>"← Item explorer"</a><h1>(heading)</h1></div>
             <form method="get" class="tc-controls">
                 <label>"Market"<select name="market" data-place="true"><option value=(name)>(name)</option>
                     for region in &site.state.world_helper.world_data().regions {
@@ -87,11 +87,11 @@ pub(super) async fn gear(
                     }
                 </select></label><button>"Update"</button>
             </form></div>
-            if prices.is_none() {<p class="tc-note">"Prices are unavailable. " <a href=(q.url(&[]))>"Retry prices"</a></p>}
+            if prices.is_none() {<p class="tc-note">"Prices are unavailable. " <a (crate::topcoat::intent(cx, q.url(&[])))>"Retry prices"</a></p>}
             <p class="tc-dim">"Select a set to compare equipment, ingredients and home prices. Partial totals show the number of pieces priced."</p>
         </section>
     };
-    let secondary = markup! {
+    let secondary = markup! {cx;
         <section>
                 <div class="tc-scroll"><table>
                     <thead><tr><th>"Set"</th><th>"Item level"</th><th>"Equip level"</th><th>"Pieces"</th><th>"Best price"</th><th>"HQ only"</th></tr></thead>
@@ -107,9 +107,9 @@ pub(super) async fn gear(
                     </tbody>
                 </table></div>
                 <nav class="tc-pager" aria-label="Gear pages">
-                    if page_no>1{<a href=(q.url(&[("page",&(page_no-1).to_string())]))>"← Previous"</a>}
+                    if page_no>1{<a (crate::topcoat::intent(cx, q.url(&[("page",&(page_no-1).to_string())])))>"← Previous"</a>}
                     <span>"Page "(page_no)" of "(count.div_ceil(25))</span>
-                    if page_no*25<count{<a href=(q.url(&[("page",&(page_no+1).to_string())]))>"Next →"</a>}
+                    if page_no*25<count{<a (crate::topcoat::intent(cx, q.url(&[("page",&(page_no+1).to_string())])))>"Next →"</a>}
                 </nav>
         </section>
     };

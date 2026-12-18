@@ -12,7 +12,7 @@ use axum::{
     Form, Json,
     extract::{Path, State},
     http::StatusCode,
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use std::{collections::BTreeSet, sync::OnceLock};
 use ultros_api_types::{
@@ -427,36 +427,18 @@ async fn calculate(state: &WebState, plan: Plan, private: PrivatePlan) -> Option
     results::render(&plan, &materials, &calculation, state, &high_quality).await
 }
 
-pub(crate) async fn update(
-    State(state): State<WebState>,
-    Path(id): Path<i32>,
-    headers: HeaderMap,
-    uri: Uri,
-    Json(input): Json<PrivatePlan>,
-) -> Response {
-    if !Rollout::configured().selected(&headers) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if preferences::save::from_site(&headers).is_none() {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+pub(super) async fn quote(
+    state: &WebState,
+    id: i32,
+    headers: &HeaderMap,
+    uri: &Uri,
+    input: PrivatePlan,
+) -> Option<String> {
     if input.purchases.len() > 512 || !inventory::valid(&input.stock) {
-        return StatusCode::BAD_REQUEST.into_response();
+        return None;
     }
-    let Some(plan) = Plan::new(&state, Query::parse(&uri), id, None, &headers) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let Some(html) = calculate(&state, plan, input).await else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    (
-        [
-            (header::CACHE_CONTROL, "private, no-store"),
-            (header::VARY, "Cookie"),
-        ],
-        Html(html),
-    )
-        .into_response()
+    let plan = Plan::new(state, Query::parse(uri), id, None, headers)?;
+    calculate(state, plan, input).await
 }
 
 /// Changes to a public plan are ordinary forms. Private counts are never

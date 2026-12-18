@@ -108,6 +108,8 @@ pub(crate) fn market_beta() -> Option<MarketBeta> {
 
 #[derive(Clone)]
 pub struct Frame {
+    /// Sidebar sections served by Topcoat. Empty on conventional documents.
+    pub browse_sections: &'static [&'static str],
     pub toolbar: Arc<str>,
     pub page: Option<Page>,
     /// A static document keeps its existing localized content and route
@@ -157,6 +159,20 @@ impl Frame {
     }
 }
 
+// Topcoat falls back to a document load if a new executable script is
+// required. Keep account transitions on that path, even between two public
+// URLs. The fragment is local to the browser and never sent to the CDN.
+pub(crate) fn script_url() -> String {
+    let viewer = use_context::<crate::BootstrapUser>()
+        .and_then(|bootstrap| bootstrap.0)
+        .map(|user| user.id);
+    let readonly = use_context::<crate::ListsReadonly>().is_some_and(|flag| flag.0);
+    format!(
+        "/static/workspace.js?v={}#{viewer:?}-{readonly}",
+        env!("GIT_HASH")
+    )
+}
+
 pub(crate) fn server_only() -> bool {
     use_context::<Frame>().is_some_and(|frame| frame.server_only())
 }
@@ -169,6 +185,7 @@ pub(crate) fn frame() -> Option<Frame> {
         document()
             .get_element_by_id("ultros-workspace")
             .map(|_| Frame {
+                browse_sections: &[],
                 toolbar: Arc::default(),
                 page: None,
                 static_document: false,
@@ -216,13 +233,12 @@ pub(crate) fn server_page(page: Page) -> impl IntoView {
     let hide_with_rail = !matches!(placement, Placement::Home);
     // The item book is already available. Let it stream ahead of optional
     // analytics without moving the chart below the fold or waiting for JS.
-    // Native slots keep visual and focus order aligned. Older browsers show
-    // the chart after the book, with all content still in the light DOM.
+    // Keep the placeholder and result in light DOM. Declarative shadow roots
+    // are only created on initial HTML parsing, not on Topcoat navigation.
     let history = matches!(placement, Placement::ItemHistory);
-    let early_script = deferred.is_some();
     let streamed = deferred.map(move |part| Suspend::new(async move {
         let html = part.await;
-        view! { <div class="tc-deferred" slot=history.then_some("chart") inner_html=html></div> }
+        view! { <div class="tc-deferred" data-history=history.then_some("chart") inner_html=html></div> }
     }));
     let (before_ad, after_ad) = if matches!(placement, Placement::Item) {
         (streamed, None)
@@ -230,11 +246,8 @@ pub(crate) fn server_page(page: Page) -> impl IntoView {
         (None, streamed)
     };
     let body = view! {
-        {history.then(||leptos::html::template().attr("shadowrootmode","open").inner_html(r#"<slot name="summary"></slot><slot name="chart"><div part="loading" role="status">Loading price history…</div></slot><slot></slot>"#))}
-        <div class="tc-primary" slot=history.then_some("summary") inner_html=content></div>
-        {early_script.then(||view!{
-            <script type="module" async src=format!("/static/workspace.js?v={}", env!("GIT_HASH"))></script>
-        })}
+        <div class="tc-primary" data-history=history.then_some("summary") inner_html=content></div>
+        {history.then(||view!{ <div class="tc-chart-loading" role="status">"Loading price history…"</div> })}
         {before_ad}
         {middle.map(|(ad_slot,placement)|view!{
             <div class:app-inline-ad=hide_with_rail>
@@ -307,7 +320,7 @@ mod tests {
             });
             let mut start = String::new();
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while !start.contains(early) || !start.contains("/static/workspace.js") {
+                while !start.contains(early) {
                     start.push_str(
                         &stream
                             .next()
@@ -319,7 +332,7 @@ mod tests {
             .await
             .expect("waiting for the deferred section held back the controls");
             if matches!(placement, Placement::ItemHistory) {
-                assert!(start.contains("shadowrootmode=\"open\""));
+                assert!(start.contains("tc-chart-loading"));
             }
             if matches!(placement, Placement::None) {
                 assert!(start.contains("<section id=\"tc-explorer\""));

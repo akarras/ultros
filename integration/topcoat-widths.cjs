@@ -18,12 +18,10 @@ module.exports = async function columnWidths(tab, visit, world) {
         await tab.waitForSelector('#tc-size-item', {visible:true});
     };
     const commit = async () => {
-        const inPlace = await tab.$('#tc-page[data-navigate]');
         const [response] = await Promise.all([
             tab.waitForNavigation({waitUntil:'domcontentloaded'}), tab.click(apply)
         ]);
-        if (inPlace) assert.equal(response,null,'Column changes should keep the document');
-        else assert.equal(response.headers()['x-ultros-renderer'], 'server');
+        assert.equal(response.headers()['x-ultros-renderer'], 'server');
         await tab.waitForSelector('#tc-table-page thead');
     };
     const setWidth = async (key, value) => {

@@ -1,12 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 // A Topcoat signal is local to the rendered form. Sorting replaces its
 // scope, while same-document Back can bring the exact same signal IDs back.
 module.exports = async function signals(tab, visit, world) {
     const path = '/scrip-sources/' + world + '?scrip=PurpleGatherers&rank=amount';
-    const resources = (name = 'signals') => tab.evaluate(name =>
+    const resources = (name = 'runtime') => tab.evaluate(name =>
         performance.getEntriesByType('resource').filter(r => r.name.includes('/static/workspace-'+name+'.js')).length, name);
     const form = '#tc-add-rule';
     const ready = () => tab.waitForFunction(() =>
@@ -33,9 +34,8 @@ module.exports = async function signals(tab, visit, world) {
     });
     try { await visit(path); }
     finally { await tab.removeScriptToEvaluateOnNewDocument(early.identifier); }
-    await tab.waitForSelector('#tc-page[data-navigate=analysis]');
-    assert.equal(await resources('state'), 1, 'The inspector only needs the small scheduler');
-    assert.equal(await resources(), 0, 'Closed filter and column panels should not request the binding runtime');
+    await tab.waitForSelector('#tc-runtime');
+    assert.equal(await resources(), 1, 'One runtime owns navigation and the page signals');
     await tab.waitForSelector('.tc-unapplied', {visible:true});
     await tab.click('.tc-unapplied button:last-child');
     await tab.waitForSelector('.tc-unapplied', {hidden:true});
@@ -50,27 +50,28 @@ module.exports = async function signals(tab, visit, world) {
     await ready();
     assert.deepEqual(await current(), ['amount', 'lt', '425', true, true, false, true]);
     const stale = await tab.$(form);
-    const oldResults = await tab.$('#tc-results');
-    const [response] = await Promise.all([
-        tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-        tab.click('#tc-trades thead [aria-sort] a'),
-    ]);
-    assert.equal(response, null, 'Sorting should reuse the document');
+    const oldTrigger = await tab.$('#tc-results .tc-inspect-open');
+    await followPage(tab,'#tc-trades thead [aria-sort] a');
     await open();
+    // Topcoat may retain nodes with the same IDs. Removed listeners must
+    // stay inert and reused controls must have a single working binding.
     assert.ok(await stale.evaluate(async f => {
-        const {op, upper} = f.elements;
-        op.value = 'range';
+        if (f.isConnected) return f === document.querySelector('#tc-add-rule');
+        const {op,upper}=f.elements;
+        const disabled=upper.disabled;
+        op.value='range';
         op.dispatchEvent(new Event('change'));
         await Promise.resolve();
-        return !f.isConnected && upper.disabled;
-    }), 'Removed form bindings should stop responding');
+        return upper.disabled===disabled;
+    }));
     await stale.dispose();
-    assert.ok(await oldResults.evaluate(async old => {
-        old.querySelector('.tc-inspect-open').click();
+    assert.ok(await oldTrigger.evaluate(async button=>{
+        if (button.isConnected) return true;
+        button.click();
         await Promise.resolve();
-        return !old.isConnected && old.querySelector('#tc-inspect').hidden && !old.querySelector('tr.tc-selected');
-    }), 'Detached inspector effects should be disposed');
-    await oldResults.dispose();
+        return document.querySelector('#tc-inspect').hidden;
+    }));
+    await oldTrigger.dispose();
 
     const change = (name, value) => tab.select(form + ' [name=' + name + ']', value);
     const checkReplacement = async () => {
@@ -82,10 +83,9 @@ module.exports = async function signals(tab, visit, world) {
         assert.deepEqual(await current(), ['amount', 'range', '', false, false, false, false]);
     };
     await checkReplacement();
-    const previous = await tab.$(form);
     assert.equal(await tab.goBack(), null);
-    await tab.waitForFunction(f => !f.isConnected, {}, previous);
-    await previous.dispose();
+    await tab.waitForFunction(path=>location.pathname+location.search===path &&
+        !new URL(document.querySelector('.tc-tools .tc-mode').href).searchParams.has('dir'),{},path);
     await open();
     await checkReplacement();
 
@@ -99,13 +99,8 @@ module.exports = async function signals(tab, visit, world) {
         await tab.waitForSelector('#tc-columns:popover-open', {hidden:true});
     }
     assert.equal(await resources(), 1, 'Do not reimport the runtime on every interaction');
-    assert.equal(await resources('state'), 1);
-    assert.ok(await tab.evaluate(async () => {
-        const load = name => import(performance.getEntriesByType('resource')
-            .find(r=>r.name.includes('/static/workspace-'+name+'.js')).name);
-        const [state,bindings] = await Promise.all([load('state'),load('signals')]);
-        return ['signal','effect','flush'].every(key => state[key] === bindings[key]);
-    }), 'Browser state and Rust bindings should share one queue');
+    assert.equal(await resources('state'), 0);
+    assert.equal(await resources('signals'), 0);
     // A field hidden by both search and width mode must become focusable
     // synchronously during the browser's invalid event.
     await visit('/items?world=' + world + '&metrics=hq,price');
@@ -127,9 +122,9 @@ module.exports = async function signals(tab, visit, world) {
     ]), ['tc-size-hq','true','']);
 
     await visit('/item/' + world + '/5057');
-    await tab.waitForSelector('#tc-page[data-navigate=item]');
-    assert.equal(await resources(), 0, 'An ordinary item visit should not load panel bindings');
-    assert.equal(await resources('state'), 0, 'An ordinary item visit should not load the scheduler');
+    await tab.waitForSelector('#tc-runtime');
+    assert.equal(await resources(), 1, 'Item links use the same Topcoat runtime');
+    assert.equal(await resources('state'), 0, 'No separate scheduler');
     assert.equal(await resources('tables'), 0, 'Ordinary item visits should not load grid controls');
 
     // Topcoat 0.12 compiles expressions. A policy rejecting dynamic code
@@ -148,13 +143,20 @@ module.exports = async function signals(tab, visit, world) {
     assert.ok(await tab.$eval(native, select => new FormData(select.form).get(select.name) === select.value));
     assert.equal(await tab.$('#tc-place-dialog'), null);
 
-    await visit(path);
-    await blockExpressions();
+    // Install the policy before the document runtime starts.
+    const csp = await tab.evaluateOnNewDocument(() => {
+        document.addEventListener('readystatechange', () => {
+            if (document.readyState !== 'interactive') return;
+            const policy = document.createElement('meta');
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = "script-src 'self' 'unsafe-inline'";
+            document.head.appendChild(policy);
+        });
+    });
+    try { await visit(path); }
+    finally { await tab.removeScriptToEvaluateOnNewDocument(csp.identifier); }
     await tab.click('button[popovertarget=tc-columns]');
     await tab.$eval(form, f => { f.closest('details').open = true; });
-    await tab.waitForFunction(() => ['signals','filters','columns'].every(name =>
-        performance.getEntriesByType('resource').some(r => r.name.includes('/workspace-' + name + '.js'))));
-    await tab.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     assert.ok(await tab.$eval('#tc-columns', f => !f.dataset.enhanced &&
         new FormData(f).getAll('metrics').length > 0 && !f.querySelector('button[type=submit]').disabled));
     assert.ok(await tab.$eval(form, f => [f.elements.op, f.elements.bound, f.elements.upper]

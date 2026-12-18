@@ -4701,24 +4701,12 @@ pub(crate) async fn start_web(
     let app = api
         .route("/healthz", get(web_healthz))
         .route(
-            "/market-beta/sales/{market}",
-            get(crate::topcoat::live_sales),
-        )
-        .route(
             "/market-beta/preferences",
             axum::routing::post(crate::topcoat::save_preferences),
         )
         .route(
             "/market-beta/alerts",
             axum::routing::post(crate::topcoat::edit_alerts),
-        )
-        .route(
-            "/market-beta/alerts/{viewer}/badge",
-            get(crate::topcoat::alert_badge),
-        )
-        .route(
-            "/market-beta/alerts/{viewer}/adopt",
-            axum::routing::post(crate::topcoat::adopt_alert),
         )
         .route(
             "/market-beta/alerts/{viewer}/push",
@@ -4747,11 +4735,6 @@ pub(crate) async fn start_web(
                 .layer(axum::extract::DefaultBodyLimit::max(1024)),
         )
         .route(
-            "/market-beta/list/{id}/trip",
-            axum::routing::post(crate::topcoat::live_list::review_trip)
-                .layer(axum::extract::DefaultBodyLimit::max(600_000)),
-        )
-        .route(
             "/market-beta/list/{id}/manage",
             axum::routing::post(crate::topcoat::manage_list)
                 .layer(axum::extract::DefaultBodyLimit::max(2048)),
@@ -4760,11 +4743,6 @@ pub(crate) async fn start_web(
             "/market-beta/list/{id}/project",
             axum::routing::post(crate::topcoat::edit_project)
                 .layer(axum::extract::DefaultBodyLimit::max(8192)),
-        )
-        .route(
-            "/market-beta/recipe/{id}/quote",
-            axum::routing::post(crate::topcoat::plan_update)
-                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
         )
         .route(
             "/market-beta/recipe/{id}/adjust",

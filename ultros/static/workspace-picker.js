@@ -6,7 +6,8 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
     if (!dialog.showModal || readonly === 'true') throw new Error('Picker unavailable');
     const {mount, send, flush} = runtime;
     mount(dialog);
-    slot.replaceWith(dialog);
+    // The slot also marks every server-rendered add button as ready.
+    slot.after(dialog);
     const form = one('#tc-add-form', dialog);
     const status = one('#tc-add-status', dialog);
     const editor = one('#tc-editor', dialog);

@@ -45,7 +45,8 @@ module.exports=async function gear(browser,base,world,artifacts){
         await tab.waitForSelector('#tc-set-materials tr[data-covered]');
         assert.equal(await tab.$eval('#tc-set-materials tr[data-covered] th',el=>el.dataset.listItem),first.id);
         assert.equal(await tab.$eval('#tc-set-materials th[data-list-item="'+second.id+'"]',el=>Number(el.dataset.listQuantity)),second.n-1);
-        assert.ok(!requests.some(p=>p.startsWith('/market-beta/inventory/')));
+        assert.ok(!requests.some(p=>p==='/market-beta/pricing'||p.startsWith('/market-beta/inventory/')),
+            'gear deductions stay on the device');
         await tab.click('#tc-set-materials .tc-list-batch');
         await tab.waitForSelector('.tc-add-row input[type=number]',{visible:true});
         const added=await tab.$$eval('.tc-add-row',rows=>rows.map(row=>[row.querySelector('label span').textContent,row.querySelector('[type=number]').valueAsNumber]));

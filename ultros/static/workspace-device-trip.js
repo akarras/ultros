@@ -48,89 +48,54 @@ function solve(data,signal){
 
 // Use the same compact stack table and per-listing identifiers as the
 // account comparison. Names from device storage are always text nodes.
-function cards(quote,orders,worlds,el,nameOf){
-    const result=el('section','','tc-project');
-    result.id='tc-route-results';
-    if(!quote.plans.length){
-        result.append(el('p',quote.units?'No matching stacks. Check the market and travel limits.':
+function cards(quote,orders,worlds,el,nameOf,runtime){
+    const result=one('#tc-device-results').content.firstElementChild.cloneNode(true);
+    const best=quote.plans[0];
+    if(!best){
+        result.replaceChildren(el('p',quote.units?'No matching stacks. Check the market and travel limits.':
             'Nothing left to buy. All shopping counts are complete.','tc-note'));
         return result;
     }
-    const totals=el('dl','','tc-stats');
-    const best=quote.plans[0];
-    for(const [label,n,money] of [['Units needed',quote.units],['Unit estimate',quote.estimate,true],
-        [best.missing?'Available stacks':'Whole stacks',best.cost,true],['Extra units',best.extra]]){
-        const cell=el('div');
-        cell.append(el('dt',label),el('dd',format(n),money?'tc-gil':''));
-        if(label==='Unit estimate' && quote.missing)cell.append(el('dd',format(quote.missing)+' short','tc-delta'));
-        totals.append(cell);
+    const totals=all('dd:not(.tc-delta)',result);
+    [quote.units,quote.estimate,best.cost,best.extra].forEach((n,i)=>totals[i].textContent=format(n));
+    if(best.missing)totals[2].previousElementSibling.textContent='Available stacks';
+    if(quote.missing){
+        const delta=one('.tc-delta',result);
+        delta.hidden=false;
+        delta.textContent=format(quote.missing)+' short';
     }
-    result.append(totals);
+    const stack=one('#tc-device-stack').content.firstElementChild;
     for(const plan of quote.plans){
-        const card=el('details','','tc-route');
-        card.open=plan===best;
-        const summary=el('summary');
-        const label=el('span','','tc-trip-label');
         const title=plan.stops.map(([id])=>worlds.get(id)).join(' → ');
-        label.append(el('strong',title));
-        if(plan.approximate)label.append(el('span','Large order · approximate'));
-        const counts=el('span','','tc-route-totals');
-        counts.append(el('strong',format(plan.cost),'tc-gil'),
-            el('span',plan.stops.length+(plan.stops.length===1?' stop':' stops')),
-            el('span',format(plan.extra)+' extra'),
-            el('span',plan.missing?format(plan.missing)+' short':'Complete',plan.missing?'tc-loss':'tc-gain'));
-        summary.append(label,counts);
-        const controls=el('div','','tc-lock-controls');
-        const lock=el('button','Lock trip','tc-button');
-        lock.type='button';
-        lock.dataset.lockTrip='';
-        lock.setAttribute('aria-label','Lock trip via '+title);
-        controls.append(lock,el('span','Record purchases on this device','tc-dim'));
-        card.append(summary,controls);
+        const card=runtime.instantiate(one('#tc-device-route'),{
+            worlds:title,approximate:plan.approximate,cost:format(plan.cost),stops:plan.stops.length,
+            extra:format(plan.extra),missing:plan.missing?format(plan.missing):''
+        });
+        card.open=plan===best;
+        one('[data-lock-trip]',card).setAttribute('aria-label','Lock trip via '+title);
         for(const [world,stacks] of plan.stops){
             const name=worlds.get(world);
-            const heading=el('div','','tc-title');
-            heading.append(el('h3',name),el('strong',format(stacks.reduce((sum,[,,price,count])=>
-                sum+BigInt(price)*BigInt(count),0n)),'tc-gil'));
-            const scroll=el('div','','tc-scroll');
-            const table=el('table','','tc-compact tc-stack-orders');
-            table.dataset.world=name;
-            const head=table.createTHead().insertRow();
-            const columns=['Item','Quality','Stacks × units','Per unit','Total'];
-            for(const text of columns){
-                const th=el('th',text);
-                th.scope='col';
-                head.append(th);
-            }
-            const body=table.createTBody();
+            const stop=one('#tc-device-stop').content.cloneNode(true);
+            one('h3',stop).textContent=name;
+            one('strong',stop).textContent=format(stacks.reduce((sum,[,,price,count])=>
+                sum+BigInt(price)*BigInt(count),0n));
+            one('table',stop).dataset.world=name;
+            const body=one('tbody',stop);
             for(const [row,key,price,quantity,hq] of stacks){
-                const tr=body.insertRow();
+                const tr=stack.cloneNode(true),order=orders.get(row);
                 Object.assign(tr.dataset,{row,stacks:key,price,quantity});
-                const order=orders.get(row);
-                const th=el('th');
-                th.scope='row';
-                const item=el('a',nameOf(order),'tc-identity');
+                const item=one('a',tr);
                 item.href='/item/'+encodeURIComponent(name)+'/'+order.item_id+'?quality='+(hq?'hq':'nq');
-                const img=el('img');
-                img.src='/static/itemicon/'+order.item_id+'?size=Small';
-                img.loading='lazy';
-                img.alt='';
-                item.prepend(img);
-                th.append(item);
-                tr.append(th);
-                function cell(text){
-                    const td=tr.insertCell();
-                    td.dataset.column=columns[td.cellIndex];
-                    td.textContent=text;
-                    return td;
-                }
-                cell(hq?'HQ':'NQ');
-                cell('1 × '+format(quantity));
-                cell('').append(el('span',format(price),'tc-gil'));
-                cell('').append(el('span',format(BigInt(price)*BigInt(quantity)),'tc-gil'));
+                one('img',item).src='/static/itemicon/'+order.item_id+'?size=Small';
+                item.append(nameOf(order));
+                const [quality,count,unit,total]=all('td',tr);
+                quality.textContent=hq?'HQ':'NQ';
+                count.textContent='1 × '+format(quantity);
+                unit.firstElementChild.textContent=format(price);
+                total.firstElementChild.textContent=format(BigInt(price)*BigInt(quantity));
+                body.append(tr);
             }
-            scroll.append(table);
-            card.append(heading,scroll);
+            card.append(stop);
         }
         if(plan.short.length){
             const lost=el('ul');
@@ -147,8 +112,7 @@ export async function deviceTrips({room,trigger,scope,geography,home,el,nameOf,b
     style.rel='stylesheet';
     style.href='/static/workspace-project.css'+revision;
     document.head.append(style);
-    const {mountTrip}=await import('./workspace-trip.js'+revision);
-    const link=(href,text)=>Object.assign(el('a',text),{href});
+    const [{mountTrip},runtime]=await Promise.all([import('./workspace-trip.js'+revision),import('./workspace-runtime.js'+revision)]);
     const centers={}, worlds=new Map();
     let homeId=null;
     for(const r of geography)for(const dc of r.datacenters)for(const w of dc.worlds){
@@ -156,30 +120,13 @@ export async function deviceTrips({room,trigger,scope,geography,home,el,nameOf,b
         centers[w.id]=dc.id;
         if(w.name===home)homeId=w.id;
     }
-    const heading=el('h2','Compare trips');
-    heading.tabIndex=-1;
-    const options=el('form');
-    const toolbar=el('div','','tc-controls');
-    const label=el('label','Travel');
-    const limit=el('select');
-    limit.add(new Option('Whole market','scope'));
-    if(homeId){
-        limit.add(new Option('Home data center','dc'));
-        limit.add(new Option('Home world','world'));
-    }
-    label.append(limit);
-    const price=el('button','Refresh prices');
-    const dismiss=el('button','Close');
-    dismiss.type='button';
-    const exclusions=el('details','','tc-device-limits');
-    const destinations=el('div','','tc-trip-stops');
-    exclusions.append(el('summary','Skip worlds or data centers'),destinations);
-    toolbar.append(label,price,dismiss);
-    options.append(toolbar,exclusions);
-    const notice=el('p','','tc-dim');
-    notice.setAttribute('role','status');
+    const options=runtime.instantiate(one('#tc-device-controls'));
+    const heading=one('h2',options),limit=one('select',options),destinations=one('.tc-trip-stops',options);
+    if(!homeId)limit.length=1;
+    const notice=text=>runtime.send(options,'message',text);
+    const loading=busy=>runtime.send(options,'loading',busy);
     const results=el('div');
-    room.append(heading,options,notice,results);
+    room.append(options,results);
     let revisionId=1,current,market,request;
     function refreshModel(){
         const data=state();
@@ -216,7 +163,7 @@ export async function deviceTrips({room,trigger,scope,geography,home,el,nameOf,b
         const input={items,centers,limit:limit.value,home:homeId,excluded,skipped};
         const data=await solve({bundle,market,input},signal);
         if(version!==current.version || signal.aborted)return null;
-        return cards(data,current.rows,worlds,el,nameOf);
+        return cards(data,current.rows,worlds,el,nameOf,runtime);
     }
     function hide(){
         invalidate();
@@ -224,7 +171,7 @@ export async function deviceTrips({room,trigger,scope,geography,home,el,nameOf,b
         trigger.textContent='Compare trips';
         if(!blocked())trigger.focus();
     }
-    const session=mountTrip({one,all,el,link,revision},{
+    const session=mountTrip({one,all,el,revision,runtime},{
         room,local:true,end:hide,read:()=>current,blocked,editable:()=>!blocked(),
         header(locked){
             if(locked){
@@ -244,8 +191,8 @@ export async function deviceTrips({room,trigger,scope,geography,home,el,nameOf,b
         request?.abort();
         request=null;
         results.replaceChildren();
-        price.disabled=false;
-        if(!room.hidden)notice.textContent='Refresh prices to compare the current list and travel limits.';
+        loading(false);
+        if(!room.hidden)notice('Refresh prices to compare the current list and travel limits.');
     }
     async function compare(){
         if(session.active){one('#tc-active-trip h2').focus();return;}
@@ -254,31 +201,31 @@ export async function deviceTrips({room,trigger,scope,geography,home,el,nameOf,b
         heading.focus();
         const open=[...current.rows.values()].filter(r=>r.quantity>r.acquired);
         if(open.length>256 || state().planError){
-            notice.textContent=open.length>256?'Compare up to 256 unfinished rows at a time.':
-                'Review the list’s crafting plan before comparing trips.';
+            notice(open.length>256?'Compare up to 256 unfinished rows at a time.':
+                'Review the list’s crafting plan before comparing trips.');
             return;
         }
         if(!open.length){
-            notice.textContent='Nothing left to buy. All shopping counts are complete.';
+            notice('Nothing left to buy. All shopping counts are complete.');
             return;
         }
         const job=request=new AbortController();
         const timeout=setTimeout(()=>job.abort(),20000);
-        price.disabled=true;
-        notice.textContent='Checking '+market+' stacks on this device…';
+        loading(true);
+        notice('Checking '+market+' stacks on this device…');
         try{
             const result=await quote([],current.version,job.signal);
             if(!result || request!==job)return;
             results.replaceChildren(result);
-            notice.textContent=market+' · Before tax and travel. Your list and purchases stay in this browser.';
+            notice(market+' · Before tax and travel. Your list and purchases stay in this browser.');
         }catch{
-            if(request===job && !room.hidden)notice.textContent='Couldn’t compare trips. Check your connection or choose a smaller market.';
+            if(request===job && !room.hidden)notice('Couldn’t compare trips. Check your connection or choose a smaller market.');
         }finally{
             clearTimeout(timeout);
-            if(request===job){price.disabled=false;request=null;}
+            if(request===job){loading(false);request=null;}
         }
     }
-    dismiss.onclick=hide;
+    one('button[type=button]',options).onclick=hide;
     options.onchange=invalidate;
     options.onsubmit=event=>{event.preventDefault();void compare();};
     return {
