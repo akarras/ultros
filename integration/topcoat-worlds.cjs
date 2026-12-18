@@ -117,7 +117,7 @@ module.exports = async function worlds(tab,visit,world) {
             tab.waitForNavigation({waitUntil:'domcontentloaded'}),
             tab.tap('#tc-filter-fold > form button[type=submit]')
         ]);
-        assert.equal(doc.headers()['x-ultros-renderer'],'server');
+        assert.equal(doc,null,'Applying market filters should keep the document');
         await visible(analyzer);
         assert.equal(await value(analyzer),next);
         assert.equal(await tab.$eval('#tc-analysis h1 span',n=>n.textContent),next);
@@ -181,7 +181,7 @@ module.exports = async function worlds(tab,visit,world) {
         await tab.click(picker+' [aria-label="Clear search"]');
         const center=await tab.$eval(picker+' [data-level="1"] [aria-pressed=true]',n=>n.textContent);
         const [doc]=await Promise.all([tab.waitForNavigation(),tab.click(picker+' .wp-scope:last-child')]);
-        assert.equal(doc.headers()['x-ultros-renderer'],'server');
+        assert.equal(doc,null,'Changing item market should keep the document');
         await visible(market);
         assert.equal(await value(market),center);
         assert.equal(await tab.$$eval(market+' optgroup',g=>g.length),groups);

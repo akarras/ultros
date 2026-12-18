@@ -400,7 +400,7 @@ pub(super) async fn browse(
             column_picker(query: q, world: market, options: options, widths: &form_widths)
             <details id="tc-filter-fold">
                 <summary>"Filters & sort"<span class="tc-dim">(sort_label)(if dir=="asc"{" ↑"}else{" ↓"})</span></summary>
-            <form method="get" class="tc-controls tc-filters">
+            <form method="get" data-tc-browse="true" class="tc-controls tc-filters">
                 if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                 if customized { <input type="hidden" name="metrics" value=(&metrics)> }
                 if !form_widths.is_empty(){<input type="hidden" name="col-widths" value=(&form_widths)>}
@@ -485,7 +485,7 @@ pub(super) async fn browse(
             if market_fields && !research {
                 <p class="tc-dim tc-market-scope">"History · "(days)(if days==1{" day"}else{" days"})" on "(market)" · Cheapest quality, NQ on ties or without a listing. Columns with a period keep their own window."</p>
             }
-            <form id="tc-category-form" method="get" action="/items">
+            <form id="tc-category-form" method="get" data-tc-browse="true" action="/items">
                 <input type="hidden" name="world" value=(market)>
                 <input type="hidden" name="page" value="1">
                 for (key,value) in &q.0 {

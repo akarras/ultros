@@ -151,7 +151,7 @@ pub(super) async fn render(
                             for (i,(source,name,label,point)) in rows.iter().enumerate(){
                                 <tr>
                                     <th scope="row">
-                                        <a href=(format!("/npc/{}",source.npc.key_id.0))>
+                                        <a data-topcoat-link="intent" href=(format!("/npc/{}",source.npc.key_id.0))>
                                             (name)
                                         </a>
                                         if let Some(shop)=data.gil_shops.get(&source.shop).filter(|s| !s.name.is_empty()){
@@ -175,7 +175,7 @@ pub(super) async fn render(
                         if let Some((place,coords))=*point {
                             <div class="tc-map tc-map-panel" popover="auto" id=(format!("tc-vendor-map-{i}")) role="dialog" aria-labelledby=(format!("tc-vendor-name-{i}"))>
                                 <div class="tc-map-heading">
-                                    <h3 id=(format!("tc-vendor-name-{i}"))><a href=(format!("/npc/{}",source.npc.key_id.0))>(name)" →"</a></h3>
+                                    <h3 id=(format!("tc-vendor-name-{i}"))><a data-topcoat-link="intent" href=(format!("/npc/{}",source.npc.key_id.0))>(name)" →"</a></h3>
                                     <button type="button" class="tc-view-button" popovertarget=(format!("tc-vendor-map-{i}")) popovertargetaction="hide" autofocus="autofocus">"Close"</button>
                                     <p>(label)</p>
                                 </div>
@@ -185,9 +185,9 @@ pub(super) async fn render(
                     }
                     if vendor_count>PER_PAGE{
                         <nav class="tc-pager" aria-label="Vendor pages">
-                            if vendor_page>1 {<a href=(link("vendor-page",vendor_page-1,"tc-vendors"))>"← Previous"</a>}
+                            if vendor_page>1 {<a data-topcoat-link="intent" href=(link("vendor-page",vendor_page-1,"tc-vendors"))>"← Previous"</a>}
                             <span>"Page "(vendor_page)" of "(vendor_count.div_ceil(PER_PAGE))</span>
-                            if vendor_page*PER_PAGE<vendor_count{<a href=(link("vendor-page",vendor_page+1,"tc-vendors"))>"Next →"</a>}
+                            if vendor_page*PER_PAGE<vendor_count{<a data-topcoat-link="intent" href=(link("vendor-page",vendor_page+1,"tc-vendors"))>"Next →"</a>}
                         </nav>
                     }
                 }
@@ -201,7 +201,7 @@ pub(super) async fn render(
                         <a href=(format!("/recipe/{}?market={market}",recipe.key_id.0))>"Plan recipe #"(recipe.key_id.0)" · makes "(recipe.amount_result)" →"</a>
                         <div class="tc-links">
                             for (ingredient,n) in recipe.ingredient.iter().zip(recipe.amount_ingredient).filter(|(i,n)|**i>0 && *n>0){
-                                <a href=(format!("/item/{market}/{ingredient}"))><img src=(icon(*ingredient)) width="24" height="24" loading="lazy" alt="">(n)" × "(item_name(*ingredient))</a>
+                                <a data-topcoat-link="intent" href=(format!("/item/{market}/{ingredient}"))><img src=(icon(*ingredient)) width="24" height="24" loading="lazy" alt="">(n)" × "(item_name(*ingredient))</a>
                             }
                         </div>
                     </article>
@@ -216,9 +216,9 @@ pub(super) async fn render(
                 </div>
                 if uses.len()>PER_PAGE{
                     <nav class="tc-pager" aria-label="Recipe pages">
-                        if uses_page>1{<a href=(link("uses-page",uses_page-1,"tc-uses"))>"← Previous"</a>}
+                        if uses_page>1{<a data-topcoat-link="intent" href=(link("uses-page",uses_page-1,"tc-uses"))>"← Previous"</a>}
                         <span>"Page "(uses_page)" of "(uses.len().div_ceil(PER_PAGE))</span>
-                        if uses_page*PER_PAGE<uses.len(){<a href=(link("uses-page",uses_page+1,"tc-uses"))>"Next →"</a>}
+                        if uses_page*PER_PAGE<uses.len(){<a data-topcoat-link="intent" href=(link("uses-page",uses_page+1,"tc-uses"))>"Next →"</a>}
                     </nav>
                 }
             </section>
@@ -226,14 +226,14 @@ pub(super) async fn render(
                 <h2>"Related items · "(related.len())</h2>
                 <div class="tc-source-grid">
                     for item in related.iter().skip((related_page-1)*PER_PAGE).take(PER_PAGE){
-                        <a href=(format!("/item/{market}/{}",item.0))><img src=(icon(item.0)) width="28" height="28" loading="lazy" alt="">(item_name(item.0))</a>
+                        <a data-topcoat-link="intent" href=(format!("/item/{market}/{}",item.0))><img src=(icon(item.0)) width="28" height="28" loading="lazy" alt="">(item_name(item.0))</a>
                     }
                 </div>
                 if related.len()>PER_PAGE {
                     <nav class="tc-pager" aria-label="Related item pages">
-                        if related_page>1{<a href=(link("related-page",related_page-1,"related"))>"← Previous"</a>}
+                        if related_page>1{<a data-topcoat-link="intent" href=(link("related-page",related_page-1,"related"))>"← Previous"</a>}
                         <span>"Page "(related_page)" of "(related.len().div_ceil(PER_PAGE))</span>
-                        if related_page*PER_PAGE<related.len(){<a href=(link("related-page",related_page+1,"related"))>"Next →"</a>}
+                        if related_page*PER_PAGE<related.len(){<a data-topcoat-link="intent" href=(link("related-page",related_page+1,"related"))>"Next →"</a>}
                     </nav>
                 }
             </section>

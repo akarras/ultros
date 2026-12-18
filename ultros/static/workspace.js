@@ -30,6 +30,13 @@ function storageSet(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage is optional. */ }
 }
 function shortcuts(find, signal) {
+    // These two links live in the shared Classic shell. Only opt them in
+    // on pages where Topcoat owns navigation.
+    if (one('#tc-runtime')) {
+        for (const a of all('.side-nav-brand-link[href="/"], .mobile-bar a[href="/items"]')) {
+            a.dataset.topcoatLink = 'intent';
+        }
+    }
     const focus = () => { find.focus(); find.select(); };
     document.addEventListener('keydown', event => {
         if (event.isComposing || event.altKey || event.defaultPrevented || event.target.closest('dialog[open]')) return;
@@ -592,7 +599,9 @@ function enhanceResults(signal) {
             removeEventListener('storage',changed);
             const task=basket
                 ? Promise.all([inventory(),import('./workspace-basket.js'+revision),state()])
-                    .then(([stock,{enableBasket},runtime])=>enableBasket(basket,stock,runtime))
+                    .then(([stock,{enableBasket},runtime])=>{
+                        if (!signal.aborted) enableBasket(basket,stock,runtime,signal);
+                    })
                 : inventory().then(({pricing})=>!signal.aborted && pricing(signal));
             task.catch(()=>{
                 if(note)note.textContent='Could not load on-hand items. Try refreshing.';

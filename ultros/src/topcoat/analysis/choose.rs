@@ -112,7 +112,7 @@ pub(super) async fn market(
             <section id="tc-market-choice" aria-label="Choose a market">
                 <div class="tc-choose-title">
                     <p>(purpose(tool))</p>
-                    <form action=(format!("/{tool}")) method="get" class="tc-controls tc-choose-world">
+                    <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls tc-choose-world">
                         for (key,value) in &fields {<input type="hidden" name=(key) value=(value)>}
                         <select name="world" data-place="true" required="required" aria-label="All worlds">
                             <option value="">"Find a world"</option>
@@ -121,7 +121,7 @@ pub(super) async fn market(
                         <button type="submit">"Analyze"</button>
                     </form>
                 </div>
-                <form action=(format!("/{tool}")) id="tc-choose-area" method="get">
+                <form action=(format!("/{tool}")) id="tc-choose-area" method="get" data-tc-browse="true">
                     for (key,value) in &fields {<input type="hidden" name=(key) value=(value)>}
                 </form>
                 <fieldset class="tc-area-grid">

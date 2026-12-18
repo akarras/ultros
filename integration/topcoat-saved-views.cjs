@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 module.exports = async function classicView(tab, visit, world) {
     const savedKey = 'ultros.grid.vendor-sell-grid.views';
@@ -17,10 +18,8 @@ module.exports = async function classicView(tab, visit, world) {
         assert.equal(new URL(advanced).searchParams.get('full'),'1');
         assert.equal(destination.searchParams.get('v'),'1');
         assert.equal(await tab.$('#tc-views here'),null);
-        const [response] = await Promise.all([
-            tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(pair+' a:last-child')
-        ]);
-        assert.equal(response.headers()['x-ultros-renderer'],'server');
+        await followPage(tab,pair+' a[data-topcoat-link=never]:last-child');
+        assert.equal(await tab.$('#tc-views'),null);
         assert.equal(await tab.evaluate(key=>localStorage.getItem(key),savedKey),saved);
         const form = '#tc-filter-fold form';
         assert.equal(await tab.$eval(form+' [name=metrics]', n=>n.value),'profit,roi,listing,price');
@@ -78,11 +77,8 @@ module.exports = async function classicView(tab, visit, world) {
         assert.equal(new URL(pin).searchParams.get('world'),world);
         assert.equal(new URL(follow).searchParams.get('world'),other);
         assert.equal(new URL(follow).searchParams.get('source'),'Cactuar');
-        const [result]=await Promise.all([
-            tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-            tab.click('#tc-views .tc-view-row:nth-child(2) a'),
-        ]);
-        assert.equal(result.headers()['x-ultros-renderer'],'server');
+        await followPage(tab,'#tc-views .tc-view-row:nth-child(2) a[data-topcoat-link=never]');
+        assert.equal(await tab.$('#tc-views'),null);
         assert.equal(await tab.$eval('#tc-analysis select[name=world]',n=>n.value),other);
         assert.equal(await tab.$eval('#tc-analysis [name=source]',n=>n.value),'Cactuar');
         assert.equal(await tab.evaluate(key=>localStorage.getItem(key),key),raw);

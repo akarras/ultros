@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 // Exercise projection and hidden predicates against complete local rankings.
 // Native forms and links should produce identical URLs with scripting off.
@@ -11,9 +12,7 @@ module.exports = async function grid(tab, visit, world) {
         const labels=await tab.$$eval('#tc-trades td[data-field=currency]',cells=>cells.map(c=>c.textContent));
         assert.ok(labels.length>0 && labels.every(label=>label==='Purple gatherers'),value);
     }
-    const submit = selector => Promise.all([
-        tab.waitForNavigation({waitUntil:'domcontentloaded'}), tab.click(selector),
-    ]);
+    const submit = selector => followPage(tab,selector,tab.isJavaScriptEnabled());
     const rows = () => tab.$$eval('#tc-trades tbody tr', list => list.map(tr => ({
         id: tr.querySelector('th').dataset.listItem,
         fields: [...tr.querySelectorAll('td[data-column]')].map(td => td.textContent.trim().replaceAll(',', '')),

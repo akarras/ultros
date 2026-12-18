@@ -79,7 +79,7 @@ impl Study {
         let input_id = "tc-goal-price";
         Some(markup! {
             <div class="tc-goal">
-                <form method="get" action="#market-history" class="tc-goal-form">
+                <form method="get" data-tc-browse="true" action="#market-history" class="tc-goal-form">
                     for (key,value) in &self.query.0 {
                         if !matches!(key.as_str(),"goal"|"values") && !value.is_empty() {
                             <input type="hidden" name=(key) value=(value)>

@@ -131,8 +131,15 @@ async fn render_leptos(
         {
             return axum::http::StatusCode::BAD_REQUEST.into_response();
         }
-        if !selected || crate::topcoat::restore_view(&parts.uri, &parts.headers, None).is_some() {
+        if !selected {
             return crate::topcoat::routes::reload();
+        }
+        // The saved view only changes the query on this Browse path.
+        // A 307 keeps the runtime POST and Topcoat commits the final URL.
+        if let Some(target) =
+            crate::topcoat::restore_view(&parts.uri, &parts.headers, parts.extensions.get())
+        {
+            return crate::web::analyzer_view_redirect(&target);
         }
     }
     if updating_list

@@ -23,7 +23,7 @@ pub(super) async fn render(
                 <div><small>(market)" · "(match q.get("quality"){"hq"=>"HQ only","nq"=>"NQ only",_=>"Any quality"})</small>
                     <h2 class="tc-basket-title"><img src=(icon(item_id)) width="28" height="28" alt="">(item_name(item_id))" · Bulk purchase"</h2>
                 </div>
-                <form method="get" action=(format!("{path}#bulk-basket")) class="tc-controls tc-basket-form">
+                <form method="get" data-tc-browse="true" action=(format!("{path}#bulk-basket")) class="tc-controls tc-basket-form">
                     <input type="hidden" name="view" value="basket">
                     <input type="hidden" name="quality" value=(q.get("quality"))>
                     <input type="hidden" name="period" value=(q.get("period"))>
@@ -212,7 +212,7 @@ async fn plan(
             if choices.len()>1 {
                 <nav class="tc-links tc-basket-plans" aria-label="Purchase options">
                     for (key,label,plan) in choices {
-                        <a href=(format!("{}#bulk-basket",q.url(&[("pick",key),("page","")]))) aria-current=((key==selected).to_string())>
+                        <a data-topcoat-link="never" href=(format!("{}#bulk-basket",q.url(&[("pick",key),("page","")]))) aria-current=((key==selected).to_string())>
                             <strong>(label)</strong>
                             <span class="tc-gil">(if plan.approximate(){"≈ "}else{""})(gil(plan.cost()))</span>
                             if !plan.complete() { <small>(gil(plan.missing()))" short"</small> }
@@ -244,9 +244,9 @@ async fn plan(
             </div>
             if basket.listings>PER_PAGE {
                 <nav class="tc-pager" aria-label="Stack pages">
-                    if page>1{<a href=(format!("{}#tc-basket",q.url(&[("page",&(page-1).to_string())])))>"← Previous"</a>}
+                    if page>1{<a data-topcoat-link="never" href=(format!("{}#tc-basket",q.url(&[("page",&(page-1).to_string())])))>"← Previous"</a>}
                     <span>"Page "(page)" of "(basket.listings.div_ceil(PER_PAGE))</span>
-                    if page*PER_PAGE<basket.listings{<a href=(format!("{}#tc-basket",q.url(&[("page",&(page+1).to_string())])))>"Next →"</a>}
+                    if page*PER_PAGE<basket.listings{<a data-topcoat-link="never" href=(format!("{}#tc-basket",q.url(&[("page",&(page+1).to_string())])))>"Next →"</a>}
                 </nav>
             }
         </section>

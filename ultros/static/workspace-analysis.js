@@ -112,7 +112,7 @@ function watchFilters({one, attach}, {signal, effect}) {
 }
 
 export function inspector(helpers, runtime) {
-    const {one, all, el, link, attach} = helpers;
+    const {one, all, el, attach} = helpers;
     const {signal, effect, flush} = runtime;
     watchFilters(helpers, runtime);
     const panel = one('#tc-inspect');
@@ -206,7 +206,7 @@ export function inspector(helpers, runtime) {
         const action = one('td:last-child a', row);
         const title = el('strong', name(row));
         if (context(row)) title.append(el('small', context(row)));
-        summary.replaceChildren(one('th img', row).cloneNode(), title, link(action.href,action.textContent));
+        summary.replaceChildren(one('th img', row).cloneNode(), title, action.cloneNode(true));
     }, lifetime);
     effect(() => {
         const pinned = anchor();

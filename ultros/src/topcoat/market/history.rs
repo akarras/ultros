@@ -456,7 +456,7 @@ impl Study {
                     <span>(&self.scope) if let Some(peer)=self.peer(){" + "(peer)} " · "(quality)</span>
                 </div>
                 <div>
-                    <a href=(self.compact())>"Quick comparison"</a>
+                    <a data-topcoat-link="intent" href=(self.compact())>"Quick comparison"</a>
                     <a href=(self.classic())>"Classic view ↗"</a>
                 </div>
             </header>
@@ -474,7 +474,7 @@ impl Study {
                     </nav>
                     <details class="tc-dates" data-custom=(custom.to_string())>
                         <summary>"Dates"</summary>
-                        <form method="get" action="#market-history">
+                        <form method="get" data-tc-browse="true" action="#market-history">
                             for (k,v) in &q.0 {
                                 if !matches!(k.as_str(),"range"|"from"|"to"|"values") && !v.is_empty() {
                                     <input type="hidden" name=(k) value=(v)>
@@ -600,7 +600,7 @@ impl Study {
             html.push_str(&markup! {
                 <p class="tc-note" role="status">"History is temporarily unavailable. "
                     <a data-topcoat-link="intent" href=(self.link(&[])) data-study="retry">"Retry"</a>" or "
-                    <a href=(self.compact())>"check recent sales"</a>"."
+                    <a data-topcoat-link="intent" href=(self.compact())>"check recent sales"</a>"."
                 </p>
             });
         }

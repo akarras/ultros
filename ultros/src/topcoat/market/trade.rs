@@ -127,14 +127,14 @@ impl Check<'_> {
                         if let Some(hq)=grade {" · "(quality(hq))}
                     </h2>
                     <div class="tc-links">
-                        <a href=(format!("{history}#market-history"))>"Compare prices"</a>
-                        <a href=(reverse)>"Reverse"</a>
-                        <a href=(dismiss) aria-label="Dismiss flip check">"Dismiss"</a>
+                        <a data-topcoat-link="never" href=(format!("{history}#market-history"))>"Compare prices"</a>
+                        <a data-topcoat-link="never" href=(reverse)>"Reverse"</a>
+                        <a data-topcoat-link="never" href=(dismiss) aria-label="Dismiss flip check">"Dismiss"</a>
                     </div>
                 </div>
                 if let Some(listing)=offer {
                     <dl class="tc-stats">
-                        <div><dt><a href=(format!("/item/{world}/{id}?quality={filter}#listings"))>"Buy on "(world)" ↗"</a></dt><dd class="tc-gil">(gil(listing.price_per_unit))</dd></div>
+                        <div><dt><a data-topcoat-link="never" href=(format!("/item/{world}/{id}?quality={filter}#listings"))>"Buy on "(world)" ↗"</a></dt><dd class="tc-gil">(gil(listing.price_per_unit))</dd></div>
                         <div><dt>"Stack cost · "(gil(listing.quantity))" units"</dt><dd class="tc-gil">(gil(i64::from(listing.quantity)*i64::from(listing.price_per_unit)))</dd></div>
                         if let Some(v)=trade {
                             <div><dt>"Est. sale on "(sell_world)</dt><dd class="tc-gil">(gil(v.estimated_sale_price))</dd></div>

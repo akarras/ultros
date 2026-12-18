@@ -50,7 +50,8 @@ module.exports=async function chooseMarket(browser,base,world,artifacts){
         const [response]=await Promise.all([
             tab.waitForNavigation({waitUntil:'domcontentloaded',timeout:90000}),tab.keyboard.press('Enter')
         ]);
-        assert.equal(response.headers()['x-ultros-renderer'],'server');
+        assert.equal(response,null,'Choosing a world should keep the document');
+        await tab.waitForSelector('#tc-analysis [name=world] option[selected]');
         const selected=new URL(tab.url()).searchParams;
         assert.equal(selected.get('world'),world);
         assert.equal(selected.get('q'),'Iron');

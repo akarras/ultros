@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 // Selecting a price statistic must not replace the raw listing in the
 // same row. Confirm both the chosen value and dependent amounts.
@@ -12,10 +13,7 @@ module.exports = async function priceSignals(tab, visit, world) {
     const model = '#tc-model';
     const field = name=>model+' [name="'+name+'"]';
     const value = name=>tab.$eval(field(name), n=>n.value);
-    const submit = async () => Promise.all([
-        tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-        tab.click(model+' button')
-    ]);
+    const submit = () => followPage(tab,model+' button');
     await visit('/vendor-resale/'+world+'?v=1&next-sale=7d&roi=100&profit=1000&sort=profit&show-suspicious=false');
     const applied = await tab.$eval('#tc-filter-fold [name=gf]',input=>JSON.parse(input.value));
     assert.deepEqual(applied.sale_time,{op:'lt',value:'604800'});
@@ -55,6 +53,12 @@ module.exports = async function priceSignals(tab, visit, world) {
         assert.equal(new URL(tab.url()).searchParams.get('suspicious'),hide ? '0' : null);
         await checkWarnings(hide);
     }
+    // A select named "method" shadows the form's method property.
+    await visit('/leve-analyzer/'+world+'?method=market');
+    if(!await tab.$eval(model,n=>n.open))await tab.click(model+' summary');
+    await tab.select(field('method'),'craft');
+    await submit();
+    assert.equal(new URL(tab.url()).searchParams.get('method'),'craft');
     if (process.env.TEST_PRICING !== '1') return;
     // A multi-world estimate must open the board for the quoted offer.
     for (const [tool,query] of [

@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const follow = require('./topcoat-follow.cjs');
 
 // A document load and a Topcoat render should produce the same page. Check
 // the actual wire protocol as well as the rendered result and the URL.
@@ -53,8 +54,70 @@ module.exports = async function navigation(tab, visit, world) {
         assert.equal(await tab.goForward(),null);
         await tab.waitForSelector('.tc-guide');
         assert.ok(await shell.evaluate(n=>n.isConnected));
-        await shell.dispose();
         assert.equal(await tab.$('a[href="/settings"][data-topcoat-link],a.tc-mode[data-topcoat-link]'),null);
+        await follow(tab,'.side-nav-brand-link');
+        await tab.waitForSelector('#tc-home');
+        assert.equal(await tab.$eval('#tc-find',n=>n.value),'');
+
+        // Hold the search so even a fast local server exercises feedback.
+        // The current page stays usable until the results are ready.
+        await tab.evaluate(()=>{
+            const fetchPage = window.fetch;
+            window.fetch = async (url,options) => {
+                if (new URL(url,location.href).searchParams.get('search')==='Iron Ingot' &&
+                    new Headers(options?.headers).has('X-Topcoat-Runtime')) {
+                    window.fetch = fetchPage;
+                    await new Promise(resolve=>window.resumeSearch=resolve);
+                }
+                return fetchPage(url,options);
+            };
+        });
+        await tab.type('#tc-find','Iron Ingot');
+        await tab.keyboard.press('Enter');
+        await tab.waitForSelector('#main-content[aria-busy=true] #tc-home');
+        assert.equal(new URL(tab.url()).pathname,'/');
+        await tab.evaluate(()=>window.resumeSearch());
+        await tab.waitForSelector('#main-content:not([aria-busy]) #tc-search-results');
+        assert.equal(new URL(tab.url()).search,'?search=Iron+Ingot');
+        await follow(tab,'#tc-search-results nav a[href*="q=Iron"]');
+        const field = '.tc-filters [name=q]';
+        await tab.$eval(field,n=>n.value='Steel');
+        await follow(tab,'.tc-filters button[type=submit]');
+        assert.equal(new URL(tab.url()).searchParams.get('q'),'Steel');
+        assert.equal(await tab.goBack(),null);
+        await tab.waitForFunction(s=>document.querySelector(s)?.value==='Iron Ingot',{},field);
+        assert.equal(await tab.goForward(),null);
+        await tab.waitForFunction(s=>document.querySelector(s)?.value==='Steel',{},field);
+        assert.ok(await shell.evaluate(n=>n.isConnected));
+        await shell.dispose();
+
+        const viewport = tab.viewport();
+        try {
+            await tab.setViewport({width:390,height:844});
+            await follow(tab,'.mobile-bar a[href="/items"]');
+            assert.equal(new URL(tab.url()).search,'');
+            assert.equal(await tab.$eval(field,n=>n.value),'');
+        } finally {
+            await tab.setViewport(viewport);
+        }
+
+        // A failed runtime request should fall back to the original GET,
+        // preserving special characters and the entire submitted query.
+        await tab.evaluate(()=>{
+            const fetchPage = window.fetch;
+            window.fetch = (url,options) => new Headers(options?.headers).has('X-Topcoat-Runtime')
+                ? Promise.reject(new TypeError('Offline')) : fetchPage(url,options);
+        });
+        const [reload] = await Promise.all([
+            tab.waitForNavigation({waitUntil:'domcontentloaded'}),
+            tab.$eval('#tc-find',input=>{
+                input.value='Iron & Steel';
+                input.form.requestSubmit();
+            })
+        ]);
+        assert.equal(reload.request().method(),'GET');
+        assert.equal(reload.status(),200);
+        assert.equal(new URL(tab.url()).search,'?search=Iron+%26+Steel');
 
         const item = '/item/'+world+'/5057';
         await visit(item);

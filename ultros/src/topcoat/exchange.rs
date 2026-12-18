@@ -90,9 +90,9 @@ pub(super) async fn landing(site: &Site<'_>) -> Option<Page> {
                 <div><small>"Resale tools"</small><h1>"Currency exchange"</h1></div>
                 <div class="tc-links"></div>
             </div>
-            <form class="tc-controls" method="get">
+            <form class="tc-controls" method="get" data-tc-browse="true">
                 <label>"Currency or type"<input type="search" name="currency" value=(q.get("currency")) placeholder="Wolf Mark, Scrip…"></label><button>"Filter"</button>
-                if !term.is_empty(){<a href="/currency-exchange">"Clear"</a>}
+                if !term.is_empty(){<a (crate::topcoat::intent(cx, "/currency-exchange"))>"Clear"</a>}
                 <span class="tc-dim">(filtered.len())(if filtered.len()==1{" currency"}else{" currencies"})</span>
             </form>
             if filtered.is_empty(){<p class="tc-note">"No matching currencies."</p>}
@@ -322,14 +322,14 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
         <div class="tc-title">
             <div class="tc-exchange-heading">
                 <img alt="" width="44" height="44" src=(icon(item_id.0))>
-                <div><a href="/currency-exchange">"← All currencies"</a><h1>(heading)</h1></div>
+                <div><a (crate::topcoat::intent(cx, "/currency-exchange"))>"← All currencies"</a><h1>(heading)</h1></div>
             </div>
             <div class="tc-links">
                 table_tools()
             </div>
         </div>
         column_picker(query:q,world:world,options:options,widths:&form_widths)
-        <form class="tc-controls" id="tc-exchange-calculate" method="get">
+        <form class="tc-controls" id="tc-exchange-calculate" method="get" data-tc-browse="true">
             for (key,value) in &q.0 {
                 if !matches!(key.as_str(),"page"|"world"|"show"|"currency_amount"|"full"){
                     <input type="hidden" name=(key) value=(value)>

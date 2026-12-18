@@ -64,7 +64,7 @@ async fn view_fields(cx: &Cx) -> ::topcoat::Result<impl View> {
             </p>
             <div class="tc-controls">
                 <button type="button">$(if saved { "Replace default" } else { "Set as default" })</button>
-                <a :hidden=$(!saved)>"Open default"</a>
+                <a data-topcoat-link="never" :hidden=$(!saved)>"Open default"</a>
                 <button type="button" :hidden=$(!saved)>"Clear default"</button>
             </div>
         </div>
@@ -90,12 +90,12 @@ async fn view_row(cx: &Cx, classic: bool) -> ::topcoat::Result<impl View> {
             <div class="tc-view-pair" @title=$(|e:Event| title.set(e.data)) @url=$(|e:Event|url.set(e.data))
                 @local=$(|e:Event|local.set(e.data)) @label=$(|e:Event|label.set(e.data))>
                 <a class="tc-view-row" :href=$(url.get())>$(title.get())" ↗"</a>
-                <a :href=$(local.get()) :aria-label=$(label.get())>"Open here"</a>
+                <a data-topcoat-link="never" :href=$(local.get()) :aria-label=$(label.get())>"Open here"</a>
             </div>
         }else{
             <div class="tc-view-row" @title=$(|e:Event|title.set(e.data)) @url=$(|e:Event|url.set(e.data))
                 @market=$(|e:Event|market.set(e.data)) @label=$(|e:Event|label.set(e.data))>
-                <div><a :href=$(url.get())>$(title.get())</a><small class="tc-dim" :hidden=$(market.get().is_empty())>$(market.get())</small></div>
+                <div><a data-topcoat-link="never" :href=$(url.get())>$(title.get())</a><small class="tc-dim" :hidden=$(market.get().is_empty())>$(market.get())</small></div>
                 <button type="button" :aria-label=$(label.get())>"Remove"</button>
             </div>
         }

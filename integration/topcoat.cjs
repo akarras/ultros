@@ -6,6 +6,7 @@ const {mkdirSync} = require('node:fs');
 const {join} = require('node:path');
 const puppeteer = require('puppeteer');
 const hasClassicStartup = require('./topcoat-startup.cjs');
+const followPage = require('./topcoat-follow.cjs');
 const compareHistory = require('./topcoat-history.cjs');
 const exercisePicker = require('./topcoat-picker.cjs');
 const exerciseListEdit = require('./topcoat-list-edit.cjs');
@@ -284,7 +285,7 @@ async function test() {
         await tab.type('#tc-views input','My <items>');
         await tab.keyboard.press('Enter');
         assert.match(await tab.$eval('#tc-views [role=status]',n=>n.textContent),/already in use/);
-        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(saved)]);
+        await followPage(tab,saved);
         assert.equal(new URL(tab.url()).searchParams.get('q'),'Iron Ingot');
         assert.equal(await tab.$eval('#tc-explorer select[name=world]',el=>el.value),world);
         await tab.click('#tc-explorer .tc-view-button[aria-haspopup=dialog]');
@@ -305,7 +306,7 @@ async function test() {
         assert.equal(await tab.evaluate(()=>document.activeElement.name),'category');
         await tab.click('.tc-filters input[name=listed]');
         await tab.type('.tc-filters input[name=max-price]', '1');
-        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('.tc-filters button')]);
+        await followPage(tab,'.tc-filters button');
         assert.ok(await tab.$eval('.tc-filters input[name=listed]',node=>node.checked));
         assert.equal(await tab.$eval('.tc-filters input[name=max-price]',node=>node.value),'1');
         assert.ok(await tab.evaluate(()=>{
@@ -370,10 +371,7 @@ async function test() {
         await tab.select('#tc-analysis select[name=rank]','cost');
         await tab.select('#tc-analysis select[name=prices]','listings');
         await tab.select('#tc-analysis select[name=crystals]','1');
-        await Promise.all([
-            tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-            tab.click('#tc-analysis .tc-controls button'),
-        ]);
+        await followPage(tab,'#tc-analysis .tc-controls button');
         for (const [key,value] of Object.entries({rank:'cost',prices:'listings',crystals:'1',job:'BSM'})) {
             assert.equal(new URL(tab.url()).searchParams.get(key),value);
             assert.equal(await tab.$eval('#tc-analysis select[name='+key+']',s=>s.value),value);
@@ -595,7 +593,7 @@ async function test() {
             if (width === 1440) {
                 const uses = '#tc-uses .tc-source-grid a';
                 const first = await tab.$eval(uses,el=>el.href);
-                await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('#tc-uses .tc-pager a')]);
+                await followPage(tab,'#tc-uses .tc-pager a');
                 assert.equal(new URL(tab.url()).searchParams.get('uses-page'),'2');
                 assert.notEqual(await tab.$eval(uses,el=>el.href),first);
             }
@@ -609,7 +607,7 @@ async function test() {
                 assert.ok(await tab.$eval('#listings .tc-scroll',el=>el.scrollWidth <= el.clientWidth+1));
             }
             await tab.type('.tc-stack-search input[name=need]', '10');
-            await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('.tc-stack-search button')]);
+            await followPage(tab,'.tc-stack-search button');
             assert.equal(await tab.$eval('.tc-stack-search input[name=need]',el=>el.value),'10');
             assert.ok(await tab.$$eval('#listings td .tc-price',nodes=>{
                 const costs=nodes.map(el=>Number(el.textContent.replaceAll(',','')));
