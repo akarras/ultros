@@ -143,7 +143,7 @@ fn preferred(tool: &str, uri: &Uri, headers: &HeaderMap, rollout: Rollout) -> Op
         };
         return valid.then(|| format!("{}?{}", uri.path(), params.finish()));
     }
-    legacy::translate(tool, &mut stored)?;
+    legacy::translate(tool, &mut stored, None)?;
     let specs = columns::specs(&columns::menu(tool, &stored));
     let view = fields::Filters::read(&stored, &specs, &[])?;
     if view.problem.is_some() || !supports(tool, &view.query) {

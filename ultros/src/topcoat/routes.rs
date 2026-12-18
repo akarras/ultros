@@ -359,17 +359,9 @@ async fn vendor(cx: &Cx) -> Result<Content> {
 
 async fn analyzer(cx: &Cx, selected: Option<&str>) -> Result<Response> {
     let s = site(cx);
-    Content(
-        analysis::render(
-            &s,
-            context::<&'static str>(cx),
-            selected.or(s.home),
-            &s.zone,
-        )
-        .await,
-    )
-    .async_into_response(cx)
-    .await
+    Content(analysis::render(&s, context::<&'static str>(cx), selected, &s.zone).await)
+        .async_into_response(cx)
+        .await
 }
 
 #[route(GET "/history")]

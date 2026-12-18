@@ -531,10 +531,12 @@ fn supports(tool: &str, q: &Query) -> bool {
                     .parse::<f32>()
                     .is_ok_and(|n| n.is_finite() && n >= 0.0)
         })
+        // Quick picks asks the public service, which counts buffered sales
+        // in a byte. All trades counts them itself, as the classic analyzer does.
         && (q.get("sales").is_empty()
             || q.get("sales")
                 .parse::<u32>()
-                .is_ok_and(|n| tool != "flip-finder" || n <= 255))
+                .is_ok_and(|n| tool != "flip-finder" || flips::full(q) || n <= 255))
         && (q.get("profit").is_empty() || q.get("profit").parse::<i32>().is_ok())
         && (q.get("roi").is_empty() || q.get("roi").parse::<i32>().is_ok_and(|n| n >= 0))
         && (q.get("scrip").is_empty() || scrip_label(q.get("scrip")).is_some())
@@ -1233,12 +1235,13 @@ fn recipe_summary(q: &Query) -> String {
 pub(super) async fn render(
     site: &Site<'_>,
     tool: &str,
-    world: Option<&str>,
+    path_world: Option<&str>,
     zone: &str,
 ) -> Option<Page> {
     let &(tool, title) = TOOLS.iter().find(|(key, _)| *key == tool)?;
     let mut query = site.query.clone();
-    legacy::translate(tool, &mut query)?;
+    legacy::translate(tool, &mut query, path_world)?;
+    let world = path_world.or(site.home);
     let levels = recipes::preferences(tool, &mut query, site.headers);
     let schema = columns::menu(tool, &query);
     let specs = columns::specs(&schema);
@@ -1446,7 +1449,7 @@ pub(super) async fn render(
                                 <label>"Max cost"<input type="number" name="max-cost" min="0" max="4294967295" value=(q.get("max-cost")) placeholder="Gil"></label>
                             }
                             if buy_filter || tool=="flip-finder" {
-                                <label>"Min sales"<input type="number" name="sales" min="0" max=(if tool=="flip-finder" {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder="Any"></label>
+                                <label>"Min sales"<input type="number" name="sales" min="0" max=(if tool=="flip-finder" && !all_trades {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder="Any"></label>
                             }
                             if buy_filter || quote_filter || all_trades {<label>"Min ROI %"<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder="Any"></label>}
                             if velocity {
@@ -2184,6 +2187,10 @@ mod tests {
         ] {
             assert!(!accepts("flip-finder", invalid), "{invalid}");
         }
+        // All trades counts sales itself and accepts any interval, as Classic does.
+        assert!(accepts("flip-finder", "scan=all&sales=256"));
+        assert!(accepts("flip-finder", "scan=all&next=120d"));
+        assert!(!accepts("flip-finder", "scan=all&next=0d"));
         assert!(!accepts("vendor-resale", "max-roi=500"));
         assert!(accepts("recipe-analyzer", "hq=1&rank=profit_per_day"));
         assert!(!accepts("recipe-analyzer", "hq=true"));

@@ -89,6 +89,66 @@ fn comparison_cost(key: &str) -> Option<PriceSignal> {
     }
 }
 
+/// Cost comparisons in the order they claim the sub-craft cap. A filter
+/// needs a value on every row, so its comparisons come before ones that
+/// are only displayed, where a blank cell and a hint are enough.
+fn claim_order<'a>(
+    rules: impl Iterator<Item = &'a str>,
+    columns: impl Iterator<Item = &'a str>,
+) -> Vec<PriceSignal> {
+    let mut order = Vec::new();
+    for signal in rules.chain(columns).filter_map(comparison_cost) {
+        if !order.contains(&signal) {
+            order.push(signal);
+        }
+    }
+    order
+}
+
+/// Filters on a cost comparison the sub-craft cap left out.
+fn capped_rules<'a>(
+    rules: impl Iterator<Item = &'a str>,
+    capped: &std::collections::BTreeSet<PriceSignal>,
+) -> Vec<&'a str> {
+    rules
+        .filter(|key| comparison_cost(key).is_some_and(|s| capped.contains(&s)))
+        .collect()
+}
+
+fn skipped_filters_note(skipped: &[&str]) -> Option<String> {
+    let labels = skipped
+        .iter()
+        .map(|key| {
+            columns::RECIPES
+                .iter()
+                .find(|f| f.column.key == *key)
+                .map_or(*key, |f| f.column.label)
+        })
+        .collect::<Vec<_>>();
+    let (subject, object) = match labels.as_slice() {
+        [] => return None,
+        [one] => (format!("The {one} filter is"), "it"),
+        many => (format!("The {} filters are", many.join(", ")), "them"),
+    };
+    Some(format!(
+        "With subcrafts, only two extra cost estimates can run. {subject} not applied. Hide another cost estimate or turn off subcrafts to use {object}."
+    ))
+}
+
+fn history_unavailable_note(fell_back: bool, evidence_paused: bool) -> String {
+    let mut note = String::from("Sale history is unavailable right now.");
+    if fell_back {
+        note.push_str(" Prices use current listings.");
+    }
+    if evidence_paused {
+        note.push_str(" Sold and last-sold filters are paused.");
+    }
+    if !fell_back && !evidence_paused {
+        note.push_str(" Some sale columns are blank.");
+    }
+    note
+}
+
 // Carry over only the planner's own inputs. A private quote may ask the
 // planner to use this browser's inventory, never include counts in the URL.
 pub(super) fn plan_options(q: &Query, world: &str, with_stock: bool) -> String {
@@ -143,7 +203,6 @@ pub(super) async fn calculate(
         Some(buy_scope),
     )
     .with_sell_scope(sell_scope);
-    let grid = columns::grid(columns::RECIPES, q, "recipe-analyzer", |r| r.item_id)?;
     let mut cols = columns::select(columns::RECIPES, q)?;
     // Hidden predicates and the active sort need the same price sources.
     for column in columns::RECIPES {
@@ -155,7 +214,10 @@ pub(super) async fn calculate(
     }
     let has = |key| cols.iter().any(|f| f.key == key);
     let wants = SignalWants {
-        visible_cost: cols.iter().filter_map(|f| comparison_cost(f.key)).collect(),
+        visible_cost: claim_order(
+            q.rules.keys().map(String::as_str),
+            cols.iter().map(|f| f.key),
+        ),
         sort_cost: comparison_cost(q.get("rank")),
         hop: has("travel"),
         worlds: has("trip_worlds") || has("trip_stops"),
@@ -168,16 +230,6 @@ pub(super) async fn calculate(
     let filter_outliers = q.get("outliers") == "1";
     let mut demand = recipe_feeds::Demand::new(buy_scope, sale);
     let needs = needed_signals(&formula, &wants, q.get("subcrafts") == "1");
-    // On the recursive path the classic grid bounds price comparisons.
-    // Never turn a capped comparison into a silent missing-value filter.
-    if q.rules
-        .keys()
-        .filter_map(|key| comparison_cost(key))
-        .any(|s| needs.capped.contains(&s))
-    {
-        return None;
-    }
-    let capped = wants.visible_cost.iter().any(|s| needs.capped.contains(s));
     if has("cost_gil") || needs.cost.iter().any(|s| s.sale_stat().is_some()) {
         demand.require(buy_scope, days);
     }
@@ -196,19 +248,62 @@ pub(super) async fn calculate(
         demand.require(BuyScope::World, days);
     }
     let sources = demand.fetch(state, q, world).await?;
+    // Like the classic grid, a sale price whose history failed to load
+    // falls back to the listing. Sold and last-sold filters then have no
+    // evidence to read and pass every row, so the notice names them.
+    let history_unavailable = sources.history_unavailable();
+    let revenue_loaded = sources.stats(sale, days).is_some();
+    let priced = formula.effective(sources.stats(buy_scope, days).is_some(), revenue_loaded);
+    // On the recursive path the classic grid bounds price comparisons.
+    // `quotes` applies the cap to the formula it prices with, so read it
+    // from the same one. Filtered comparisons claim the slots first
+    // (`claim_order`), so a filter only misses out when the ranking and
+    // travel columns already use them. Never turn a capped comparison into
+    // a silent missing-value filter: skip that rule and say so.
+    let priced_needs = needed_signals(&priced, &wants, q.get("subcrafts") == "1");
+    let skipped = capped_rules(q.rules.keys().map(String::as_str), &priced_needs.capped);
+    let grid = if skipped.is_empty() {
+        columns::grid(columns::RECIPES, q, "recipe-analyzer", |r| r.item_id)?
+    } else {
+        let mut applied = q.clone();
+        applied
+            .rules
+            .retain(|key, _| !skipped.contains(&key.as_str()));
+        columns::grid(columns::RECIPES, &applied, "recipe-analyzer", |r| r.item_id)?
+    };
+    let skipped_note = skipped_filters_note(&skipped);
+    let capped = wants
+        .visible_cost
+        .iter()
+        .any(|s| priced_needs.capped.contains(s));
     let recent = if filter_outliers || sources.stats(BuyScope::World, 7).is_none() {
         let response = state
             .market_client
             .recent_sales(world, None, &Default::default())
             .await
-            .ok()?;
-        decode_market_json::<RecentSales>(response)
-            .await
-            .ok()?
-            .sales
+            .ok();
+        match response {
+            Some(response) => decode_market_json::<RecentSales>(response)
+                .await
+                .ok()
+                .map(|r| r.sales),
+            None => None,
+        }
     } else {
-        Vec::new()
+        Some(Vec::new())
     };
+    let recent_unavailable = recent.is_none();
+    // A download cannot carry the notice that explains a degraded ranking.
+    if q.export && (history_unavailable || recent_unavailable || !skipped.is_empty()) {
+        return None;
+    }
+    let recent = recent.unwrap_or_default();
+    let history_note = history_unavailable.then(|| {
+        history_unavailable_note(
+            priced != formula,
+            !revenue_loaded && (sold_only || last_sold_seconds.is_some()),
+        )
+    });
     let locations =
         if q.snapshot.is_none() && (wants.worlds || has("listing_world") || has("listing_dc")) {
             report::locations(state)
@@ -253,7 +348,7 @@ pub(super) async fn calculate(
             revenue_stats: sources.stats(sale, days),
             context_stats: context,
             recent: &recent,
-            formula,
+            formula: priced,
             levels: &pricing.levels,
             job: normalize_crafter_job(q.get("job")).map(|(code, _)| code),
             use_subcrafts: q.get("subcrafts") == "1",
@@ -405,10 +500,17 @@ pub(super) async fn calculate(
         )?;
         table.hidden_estimates = hidden_estimates;
         let mut notes = Vec::new();
-        if context.is_none() {
+        if let Some(note) = &history_note {
+            notes.push(note.as_str());
+        }
+        if recent_unavailable {
+            notes.push("Recent sales are unavailable right now. Sales rates show as zero.");
+        } else if context.is_none() {
             notes.push("Seven-day history is unavailable. Sales rates use recent sales.");
         }
-        if capped {
+        if let Some(note) = &skipped_note {
+            notes.push(note.as_str());
+        } else if capped {
             notes.push("With subcrafts, only two extra cost estimates can run. Hide another estimate to see missing costs.");
         }
         if sale != BuyScope::World {
@@ -452,5 +554,53 @@ mod tests {
             "?world=Cactuar&buy-scope=region&require-hq=false&shards-exclude=true&subcrafts=false&include-vendors=false"
         );
         assert!(results_note("scrip-sources", &q).contains("home region"));
+    }
+
+    #[test]
+    fn filtered_cost_comparisons_claim_the_subcraft_cap_before_displayed_ones() {
+        let order = claim_order(
+            ["avg_cost", "profit"].into_iter(),
+            ["profit", "list_cost", "min_cost", "avg_cost"].into_iter(),
+        );
+        assert_eq!(
+            order,
+            [
+                PriceSignal::SaleAvg,
+                PriceSignal::ListingMin,
+                PriceSignal::SaleMin
+            ]
+        );
+        // The selected cost (median) plus two extras fit. The displayed-only
+        // lowest sale is capped and the filtered mean sale is not.
+        let formula = ProfitFormula::recipe_from_query(
+            Some("sale-median".parse().unwrap()),
+            None,
+            Some(BuyScope::Datacenter),
+        );
+        let wants = SignalWants {
+            visible_cost: order,
+            ..Default::default()
+        };
+        let needs = needed_signals(&formula, &wants, true);
+        assert!(needs.cost.contains(&PriceSignal::SaleAvg));
+        assert!(needs.capped.contains(&PriceSignal::SaleMin));
+        assert!(capped_rules(["avg_cost", "profit"].into_iter(), &needs.capped).is_empty());
+        assert_eq!(
+            capped_rules(["min_cost", "avg_cost"].into_iter(), &needs.capped),
+            ["min_cost"]
+        );
+    }
+
+    #[test]
+    fn degraded_recipe_notes_name_what_changed() {
+        assert_eq!(skipped_filters_note(&[]), None);
+        let one = skipped_filters_note(&["min_cost"]).unwrap();
+        assert!(one.contains("filter is not applied"), "{one}");
+        assert!(one.ends_with("to use it."), "{one}");
+        let two = skipped_filters_note(&["min_cost", "avg_cost"]).unwrap();
+        assert!(two.contains("filters are not applied"), "{two}");
+        assert!(history_unavailable_note(true, false).contains("current listings"));
+        assert!(history_unavailable_note(false, true).contains("last-sold filters are paused"));
+        assert!(history_unavailable_note(false, false).contains("blank"));
     }
 }

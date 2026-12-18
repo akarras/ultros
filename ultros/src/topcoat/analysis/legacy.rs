@@ -283,8 +283,19 @@ fn ranked(tool: &str, key: &str) -> Option<&'static str> {
 
 /// Normalize once on the GET path. The form, pager, stock calculation and
 /// download then all post the same canonical keys. On any ambiguity, the
-/// caller falls back with the original URI unchanged.
-pub(super) fn translate(tool: &str, q: &mut Query) -> Option<()> {
+/// caller falls back with the original URI unchanged. `path_world` is the
+/// world in the address path, if any, never the visitor's home world.
+pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> Option<()> {
+    // Classic Flip Finder keeps the selling world in the path and filters
+    // where to buy with ?world=. Topcoat's own forms post the selling world
+    // to /flip-finder without a path world, so a different ?world= beside
+    // one can only be the classic buy filter.
+    let buy_world = tool == "flip-finder"
+        && !flips::full(q)
+        && path_world.is_some_and(|path| {
+            let world = q.get("world");
+            !world.is_empty() && !world.eq_ignore_ascii_case(path)
+        });
     let layout = ["cols", "show-cols", "hide-cols", "col-order", "l", "layout"]
         .iter()
         .any(|&k| q.0.contains_key(k))
@@ -314,6 +325,7 @@ pub(super) fn translate(tool: &str, q: &mut Query) -> Option<()> {
         .iter()
         .any(|&k| q.0.contains_key(k));
     let classic = classic
+        || buy_world
         || tool == "flip-finder"
             && !flips::full(q)
             && [
@@ -344,6 +356,12 @@ pub(super) fn translate(tool: &str, q: &mut Query) -> Option<()> {
         flag(q, "filter-outliers", "outliers", false)?;
         flag(q, "tax", "tax", false)?;
         flag(q, "show-suspicious", "suspicious", false)?;
+        // The classic analyzer reads ?world= before ?datacenter=.
+        if q.get("world").is_empty() {
+            q.0.remove("world");
+        } else {
+            q.0.remove("datacenter");
+        }
         for (from, to) in [
             ("world", "source"),
             ("datacenter", "source"),
@@ -584,7 +602,7 @@ pub(super) fn starting_views(tool: &str) -> &'static [StartingView] {
                         .into_iter()
                         .filter_map(|(label, query)| {
                             let mut q = Query::parse(&format!("/{tool}{query}").parse().ok()?);
-                            translate(tool, &mut q)?;
+                            translate(tool, &mut q, None)?;
                             let specs = columns::specs(&columns::menu(tool, &q));
                             let filters = fields::Filters::read(&q, &specs, &[])?;
                             if filters.problem.is_some() || !supports(tool, &filters.query) {
@@ -628,7 +646,7 @@ mod tests {
     use super::*;
     fn read(tool: &str, input: &str) -> Option<Query> {
         let mut q = Query::parse(&format!("/?{input}").parse().unwrap());
-        translate(tool, &mut q)?;
+        translate(tool, &mut q, None)?;
         supports(tool, &q).then_some(q)
     }
     #[test]
@@ -669,7 +687,8 @@ mod tests {
             for (label, query) in presets {
                 let mut q = Query::parse(&format!("/{tool}/Gilgamesh{query}").parse().unwrap());
                 assert_eq!(q.get("v"), "1");
-                translate(tool, &mut q).unwrap_or_else(|| panic!("{tool} {label} {query}"));
+                translate(tool, &mut q, Some("Gilgamesh"))
+                    .unwrap_or_else(|| panic!("{tool} {label} {query}"));
                 let columns = columns::menu(tool, &q);
                 let fields = columns::specs(&columns);
                 let applied = fields::Filters::read(&q, &fields, &[])
@@ -854,6 +873,40 @@ mod tests {
         assert!(fields.contains(&"pct_change"));
         assert!(!fields.contains(&"trend"));
         assert_eq!(classic_column("trends", "trend"), Some("trend"));
+    }
+
+    #[test]
+    fn a_classic_buy_world_beside_the_path_world_is_not_the_selling_world() {
+        let path = |input: &str, world: Option<&str>| {
+            let mut q = Query::parse(&format!("/?{input}").parse().unwrap());
+            translate("flip-finder", &mut q, world).map(|()| q)
+        };
+        // Classic: sell on Gilgamesh (path), buy on Jenova (query).
+        let q = path("world=Jenova", Some("Gilgamesh")).unwrap();
+        assert_eq!(q.get("world"), "");
+        assert_eq!(q.get("source"), "Jenova");
+        assert_eq!(q.get("scan"), "all");
+        assert!(supports("flip-finder", &q));
+        // Topcoat's own form posts the selling world without a path world.
+        let q = path("world=Jenova", None).unwrap();
+        assert_eq!(q.get("world"), "Jenova");
+        assert_eq!(q.get("source"), "");
+        // The same world in both places is still just the selling world.
+        let q = path("world=gilgamesh", Some("Gilgamesh")).unwrap();
+        assert_eq!(q.get("world"), "gilgamesh");
+        assert_eq!(q.get("scan"), "");
+        // All trades already names the buying world in ?source=.
+        let q = path("scan=all&world=Jenova", Some("Gilgamesh")).unwrap();
+        assert_eq!(q.get("world"), "Jenova");
+    }
+
+    #[test]
+    fn a_classic_world_filter_wins_over_its_datacenter_filter() {
+        let q = read("flip-finder", "v=1&world=Jenova&datacenter=Aether").unwrap();
+        assert_eq!(q.get("source"), "Jenova");
+        assert_eq!(q.get("datacenter"), "");
+        let q = read("flip-finder", "v=1&world=&datacenter=Aether").unwrap();
+        assert_eq!(q.get("source"), "Aether");
     }
 
     #[test]

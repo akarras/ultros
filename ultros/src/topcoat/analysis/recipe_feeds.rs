@@ -42,8 +42,9 @@ impl Demand {
             BuyScope::Datacenter => dc,
             BuyScope::Region => region,
         };
-        // Seven-day context can fall back to the recent feed. A window
-        // required for actual pricing or a user constraint cannot.
+        // Seven-day context can fall back to the recent feed. Any other
+        // window that fails is reported to the caller, which downgrades
+        // sale prices to listings the same way the classic grid does.
         let context = (BuyScope::World, 7);
         let required = !self.history.insert(context);
         let prices = stream::iter(self.books)
@@ -74,25 +75,37 @@ impl Demand {
         let (prices, stats) = futures::join!(prices, stats);
         let books = prices.into_iter().collect::<Option<HashMap<_, _>>>()?;
         let mut history = HashMap::new();
+        let mut unavailable = false;
         for (window, index) in stats {
             if let Some(index) = index {
                 history.insert(window, index);
             } else if window != context || required {
-                return None;
+                unavailable = true;
             }
         }
-        Some(Feeds { books, history })
+        Some(Feeds {
+            books,
+            history,
+            unavailable,
+        })
     }
 }
 
 pub(super) struct Feeds {
     pub books: HashMap<BuyScope, CheapestListingsMap>,
     history: HashMap<(BuyScope, u16), Arc<StatsIndex>>,
+    /// A requested sale history window failed. Only the optional seven-day
+    /// context is exempt: it has its own recent-sales fallback and note.
+    unavailable: bool,
 }
 
 impl Feeds {
     pub fn stats(&self, scope: BuyScope, days: u16) -> Option<&StatsIndex> {
         self.history.get(&(scope, days)).map(Arc::as_ref)
+    }
+
+    pub fn history_unavailable(&self) -> bool {
+        self.unavailable
     }
 }
 

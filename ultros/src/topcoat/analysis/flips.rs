@@ -67,10 +67,11 @@ pub(super) fn supports(q: &Query) -> bool {
             .all(|k| matches!(q.get(k), "" | "false" | "true"))
         && q.get("source").len() <= 64
         && matches!(q.get("confidence"), "" | "low" | "medium" | "high")
+        // Any positive interval, like the classic analyzer. A long one only
+        // keeps more slow sellers.
         && (q.get("next").is_empty()
             || q.get("next").len() <= 48
-                && ultros_app::sale_interval(q.get("next"))
-                    .is_some_and(|v| v > 0. && v <= 90. * 86400.))
+                && ultros_app::sale_interval(q.get("next")).is_some_and(|v| v.is_finite() && v > 0.))
         && (q.get("min-buy").is_empty() || q.get("min-buy").parse::<u32>().is_ok())
         && (q.get("min-volume").is_empty() || q.get("min-volume").parse::<u32>().is_ok())
         && (q.get("ppd").is_empty() || q.get("ppd").parse::<i32>().is_ok())
@@ -186,11 +187,17 @@ pub(super) async fn calculate(
         board(state, region),
         async {
             // At most three additional boards, requested only with explicit opt-in.
+            // A partner that fails is named in the notice. The home boards
+            // still rank, as the classic analyzer does.
             let mut boards = Vec::with_capacity(partners.len());
+            let mut missing = Vec::new();
             for name in &partners {
-                boards.push(board(state, name).await?);
+                match board(state, name).await {
+                    Some(board) => boards.push(board),
+                    None => missing.push(*name),
+                }
             }
-            Some(boards)
+            (boards, missing)
         },
         async {
             let response = state
@@ -210,15 +217,30 @@ pub(super) async fn calculate(
             }
         }
     );
-    let (home, buy, other, sales, seven) = (home?, buy?, other?, sales?, seven?);
+    let (home, buy, sales) = (home?, buy?, sales?);
+    let (other, missing_partners) = other;
+    // The listing boards and recent sales are the trades themselves. The
+    // quality scan and history only refine them, so the classic analyzer
+    // keeps ranking without them. Do the same and say what is missing.
     let quality = quality
-        .map_err(|err| tracing::warn!(%err,"Flip Finder quality scan unavailable"))
-        .ok()?;
+        .map_err(|err| tracing::warn!(%err, "Flip Finder quality scan unavailable"))
+        .ok();
     let prices = if selected && days != 7 {
-        prices?
+        prices
     } else {
         seven.clone()
     };
+    let notes = Degraded {
+        partners: missing_partners,
+        quality: quality.is_none(),
+        seven: seven.is_none(),
+        window: selected && prices.is_none(),
+    };
+    // A download cannot carry the notice that explains a degraded ranking.
+    if q.export && notes.any() {
+        return None;
+    }
+    let quality = quality.unwrap_or_default();
     let q = q.clone();
     let world = world.to_owned();
     let rank_trades = move || {
@@ -274,6 +296,7 @@ pub(super) async fn calculate(
             vendor_price_map(),
         );
         let mut rows = Vec::with_capacity(all.0.len());
+        let mut lacking_data = 0usize;
         for line in all.0 {
             let summary = &line.sale_summary;
             let item = summary.item_id;
@@ -306,10 +329,13 @@ pub(super) async fn calculate(
                 || score.is_some_and(|s| s.suspicion > 0.7);
             let rank = confidence_rank(band, derived_confidence(summary));
             let drift = price_drift_pct(&line.prices);
-            let rate = line.daily_sales(Some(&seven));
+            let rate = line.daily_sales(seven.as_deref());
+            // As in the classic analyzer, only a known 30-day volume below
+            // the minimum drops a row. Without one the row stays and is
+            // counted, like a confidence floor judged on recent sales.
             if (!filters.show_suspicious && flagged)
                 || rank < min_confidence
-                || min_volume.is_some_and(|n| score.is_none_or(|s| s.sample_size < n))
+                || below_volume(min_volume, score.map(|s| s.sample_size))
                 || min_drift.is_some_and(|n| drift.is_none_or(|v| v < n))
                 || filters
                     .min_velocity
@@ -319,8 +345,8 @@ pub(super) async fn calculate(
             }
             let data = line.calculate(
                 filters.model.revenue,
-                Some(&prices),
-                Some(&seven),
+                prices.as_deref(),
+                seven.as_deref(),
                 !filters.skip_tax,
             );
             if min.is_some_and(|n| data.profit < n)
@@ -329,6 +355,10 @@ pub(super) async fn calculate(
                 || max_roi.is_some_and(|n| data.return_on_investment as f32 > n)
             {
                 continue;
+            }
+            let unscored = matches!(band, None | Some(ConfidenceBand::Unknown));
+            if unscored && (min_volume.is_some() || min_confidence > 0) {
+                lacking_data += 1;
             }
             rows.push(Deal {
                 data,
@@ -350,7 +380,7 @@ pub(super) async fn calculate(
         let grid = columns::grid(columns::DEALS, &q, "flip-finder", Deal::item)?;
         let (offset, limit) = window.bounds(Some(SIZE));
         let (page, total) = grid.page(rows, offset, limit, |a, b| a.order().cmp(&b.order()));
-        render_rows(page, total, &q, columns::DEALS, |r, values| {
+        let mut table = render_rows(page, total, &q, columns::DEALS, |r, values| {
             let item = r.item();
             let hq = r.hq();
             let source = &r.source.0;
@@ -393,9 +423,74 @@ pub(super) async fn calculate(
                     "Verify trade",
                 )),
             }
-        })
+        })?;
+        table.notice = notes.message(lacking_data);
+        Some(table)
     };
     tokio::task::spawn_blocking(rank_trades).await.ok()?
+}
+
+/// Only a known 30-day volume under the minimum drops a trade.
+fn below_volume(min: Option<u32>, volume: Option<u32>) -> bool {
+    min.zip(volume).is_some_and(|(min, volume)| volume < min)
+}
+
+/// Inputs the classic analyzer can rank without. Each one changes what
+/// the table can show, so the notice names it rather than failing the scan.
+struct Degraded {
+    partners: Vec<&'static str>,
+    quality: bool,
+    seven: bool,
+    window: bool,
+}
+
+impl Degraded {
+    fn any(&self) -> bool {
+        !self.partners.is_empty() || self.quality || self.seven || self.window
+    }
+
+    fn message(&self, lacking_data: usize) -> Option<String> {
+        let mut notes = Vec::new();
+        if !self.partners.is_empty() {
+            notes.push(format!(
+                "Listings from {} are unavailable right now. Trades there are missing.",
+                self.partners.join(", ")
+            ));
+        }
+        if self.quality {
+            notes.push(
+                "Market quality data is unavailable right now. Confidence uses recent sales and flagged prices are not detected."
+                    .to_owned(),
+            );
+        }
+        if self.seven {
+            notes
+                .push("Seven-day history is unavailable. Sales rates use recent sales.".to_owned());
+        }
+        if self.window {
+            notes.push(
+                "Sale history for this window is unavailable. Sale prices use listing estimates."
+                    .to_owned(),
+            );
+        }
+        if lacking_data > 0 {
+            notes.push(format!(
+                "{} {} 30-day data for the volume or confidence minimum. {} kept, with confidence from recent sales.",
+                gil(lacking_data as u64),
+                if lacking_data == 1 {
+                    "trade lacks"
+                } else {
+                    "trades lack"
+                },
+                if lacking_data == 1 {
+                    "It is"
+                } else {
+                    "They are"
+                },
+            ));
+        }
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
 }
 // Only the common controls have the same meaning on the capped feed.
 // A bare URL could restore a saved All trades view and trap the player there.
@@ -559,4 +654,49 @@ pub(super) async fn controls(
             <p>"Buy on filters where the cheapest offer was found. Only purchases can use connected regions. Sale estimates stay on your selected world."</p>
         </details>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_volume_passes_the_minimum_like_classic() {
+        assert!(!below_volume(None, Some(1)));
+        assert!(!below_volume(Some(10), None));
+        assert!(!below_volume(Some(10), Some(10)));
+        assert!(below_volume(Some(10), Some(9)));
+    }
+
+    #[test]
+    fn degraded_inputs_are_named_instead_of_failing_the_scan() {
+        let none = Degraded {
+            partners: Vec::new(),
+            quality: false,
+            seven: false,
+            window: false,
+        };
+        assert!(!none.any());
+        assert_eq!(none.message(0), None);
+        let one = none.message(1).unwrap();
+        assert!(one.starts_with("1 trade lacks"), "{one}");
+        assert!(one.contains("It is kept"), "{one}");
+        let all = Degraded {
+            partners: vec!["Japan", "Oceania"],
+            quality: true,
+            seven: true,
+            window: true,
+        };
+        assert!(all.any());
+        let text = all.message(2).unwrap();
+        for part in [
+            "Listings from Japan, Oceania are unavailable",
+            "flagged prices are not detected",
+            "Sales rates use recent sales",
+            "Sale prices use listing estimates",
+            "2 trades lack",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
 }
