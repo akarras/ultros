@@ -577,7 +577,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             </div>
             item_stats(entry:entry)
             <div class="tc-title tc-market-bar">
-                <form method="get" class="tc-controls" action=(origin_path)>
+                <form method="get" data-tc-browse="true" class="tc-controls" action=(origin_path)>
                     <label><span class="tc-sr">"Market"</span><select name="market" data-place="true" autocomplete="off" title="Choose a world, data center or region">
                         <option value=(name)>(name.replace('-', " "))</option>
                             for region in &worlds.world_data().regions {
@@ -623,7 +623,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         <div class="tc-omit">
                             <details>
                                 <summary>(if hidden==0 {"Filter worlds".into()}else{format!("Hiding {hidden} of {} listing worlds",options.len())})</summary>
-                                <form method="get" action="#overview">
+                                <form method="get" data-tc-browse="true" action="#overview">
                                     for (key,value) in &q.0 {
                                         if !matches!(key.as_str(),"exclude-worlds"|"page"|"pick"|"full") && !value.is_empty() {
                                             <input type="hidden" name=(key) value=(value)>
@@ -719,7 +719,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                 <div class="tc-title"><h2>"Listings · "(name)</h2><a href="#market-history">"Back to chart ↑"</a></div>
             }
             if view=="worlds" {
-                <form method="get" action=(format!("{origin_path}#listings")) class="tc-controls tc-stack-search">
+                <form method="get" data-tc-browse="true" action=(format!("{origin_path}#listings")) class="tc-controls tc-stack-search">
                     if origin!=name {<a class="tc-return-market" (crate::topcoat::intent(cx, sections.back(q)))>"← Back to "(origin)</a>}
                     <input type="hidden" name="view" value="worlds">
                     <input type="hidden" name="market" value=(name)>
@@ -817,8 +817,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             <nav class="tc-links" aria-label="More item tools">
                     <a id="sources" (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>"Recipes & vendors"</a>
                     <a id="related" (crate::topcoat::intent(cx, format!("{}#related",q.url(&[("view","sources"),("page","")]))))>"Related items"</a>
-                <a href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>"Sell & craft →"</a>
-                <a href=(format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])))>"Plan a bulk purchase →"</a>
+                <a data-topcoat-link="never" href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>"Sell & craft →"</a>
+                <a data-topcoat-link="never" href=(format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])))>"Plan a bulk purchase →"</a>
             </nav>
             }
         </section>
@@ -1067,7 +1067,7 @@ async fn charts(
                         }
                     </nav>
                 </div>
-                <form class="tc-compare" action="#market-history" method="get">
+                <form class="tc-compare" action="#market-history" method="get" data-tc-browse="true">
                     for (key,value) in &q.0 {
                         if !matches!(key.as_str(),"against"|"period"|"full") && !value.is_empty() {
                             <input type="hidden" name=(key) value=(value)>
@@ -1137,7 +1137,7 @@ async fn charts(
                         <ol>for reading in &readings {<li>(reading)</li>}</ol>
                     </details>
                 } else {<p class="tc-note">(if period.is_empty(){"At least two sales are needed to show price movement."}else{"Insufficient history for this window. Try Recent for individual sales."})</p>}
-                <a class="tc-chart-more" href=(history::expand(q))>"Explore candles, price ranges and density →"</a>
+                <a class="tc-chart-more" data-topcoat-link="never" href=(history::expand(q))>"Explore candles, price ranges and density →"</a>
                 </div>
             </section>
             }

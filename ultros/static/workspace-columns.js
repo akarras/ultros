@@ -62,7 +62,7 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
     }, {signal:lifetime});
     one('#tc-size-toggle', form).addEventListener('click', () => {
         widthEditor(form, list, {one, all, el, runtime, lifetime});
-    }, {once:true});
+    }, {once:true,signal:lifetime});
     form.dataset.enhanced = 'true';
 }
 

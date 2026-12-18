@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Keep browsing without a page reload",
+  "blurb": "In Topcoat, search for items, switch markets and apply filters without reloading the page. Use Back to return to your previous results.",
+  "link": "/items",
+  "labs": true
+}

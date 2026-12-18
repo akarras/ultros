@@ -139,7 +139,7 @@ impl Study {
         let peer = self.peer();
         Some(markup! {
             <div class="tc-pair">
-                <form class="tc-pair-form" method="get" action="#market-history">
+                <form class="tc-pair-form" method="get" data-tc-browse="true" action="#market-history">
                     for (k,v) in &self.query.0 {
                         if !matches!(k.as_str(),"against"|"values"|"show"|"group") && !v.is_empty() {
                             <input type="hidden" name=(k) value=(v)>
@@ -174,7 +174,7 @@ impl Study {
                     }
                 } else if !selected.is_empty(){
                     <span>"Showing "(&self.scope)" only. "
-                        <a href=(self.compact())>"Compare with "(selected)" on the quick chart"</a>
+                        <a data-topcoat-link="intent" href=(self.compact())>"Compare with "(selected)" on the quick chart"</a>
                     </span>
                 }
             </div>

@@ -100,7 +100,8 @@ async fn column_form(
     });
     let searchable = options.len() > 12;
     Ok(view! {
-        <form id="tc-columns" method="get" popover="auto" aria-labelledby="tc-columns-title"
+        <form id="tc-columns" method="get" data-tc-browse="true" popover="auto" aria-labelledby="tc-columns-title"
+            @reset=$(|_e| sizing.set(false))
             :class=$(if sizing.get() { "tc-sizing" } else { "" })>
             for (key,value) in &query.0 {
                 if keep(key, value) {
@@ -147,7 +148,7 @@ async fn column_form(
                 }
             </div>
             <div class="tc-controls">
-                <a href=(defaults)>"Defaults"</a>
+                <a (crate::topcoat::intent(cx, defaults))>"Defaults"</a>
                 <span role="status" id="tc-col-status"
                     @selection=$(|e: Event| selected.set(e.data))
                     @announce=$(|e: Event| message.set(e.data))>
@@ -182,13 +183,13 @@ pub(super) async fn table_pager(
         if pages>1 || number>1 {
             <nav class="tc-pager tc-grid-pager" aria-label=(label)>
                 if number>pages {
-                    <a href=(link(1))>"Return to the first page"</a>
+                    <a (crate::topcoat::intent(cx, link(1)))>"Return to the first page"</a>
                 } else {
                     if number>1 {
                         <a rel="prev" aria-label="Previous page" (crate::topcoat::intent(cx, link(number-1)))>"←"<span>" Previous"</span></a>
                     }
                     if pages>2 {
-                        <form method="get" action="#tc-table-page">
+                        <form method="get" data-tc-browse="true" action="#tc-table-page">
                             for (key,value) in &query.0 {
                                 if key!="page" { <input type="hidden" name=(key) value=(value)> }
                             }

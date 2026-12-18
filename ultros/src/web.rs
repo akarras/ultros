@@ -200,17 +200,21 @@ async fn restore_analyzer_view(
             req.extensions().get::<Controller>(),
         )
     {
-        let mut response = Redirect::temporary(&target).into_response();
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("private, no-store"),
-        );
-        response
-            .headers_mut()
-            .insert(header::VARY, axum::http::HeaderValue::from_static("Cookie"));
-        return response;
+        return analyzer_view_redirect(&target);
     }
     next.run(req).await
+}
+
+pub(crate) fn analyzer_view_redirect(target: &str) -> axum::response::Response {
+    let mut response = Redirect::temporary(target).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+        .headers_mut()
+        .insert(header::VARY, axum::http::HeaderValue::from_static("Cookie"));
+    response
 }
 
 /// The transaction name error events are reported under.

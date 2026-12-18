@@ -97,12 +97,21 @@ module.exports=async function basketStock(browser,base,world){
         assert.equal(await page.$$eval('.tc-basket-plans a',as=>as.some(a=>a.innerText.includes('Faerie'))),false);
         const otherPlan=await page.$('.tc-basket-plans a[aria-current=false]');
         if(otherPlan){
+            const shared=page.url();
             const old=await page.$('#tc-basket');
             await otherPlan.evaluate(a=>a.click());
             await page.waitForFunction(el=>!el.isConnected,{},old);
             await needed(6);
             assert.deepEqual(calls[3].body,{'5057':5});
             assert.equal(calls[3].url.searchParams.get('need'),'11');
+            assert.equal(page.url(),shared);
+            // With stock removed, the same link opens a shareable plan
+            // in place without sending a private pricing request.
+            await page.click(panel+' [data-restore]');
+            await needed(11);
+            await require('./topcoat-follow.cjs')(page,'.tc-basket-plans a[aria-current=false][data-topcoat-link=never]');
+            assert.ok(new URL(page.url()).searchParams.get('pick'));
+            assert.equal(calls.length,4);
         }
         assert.deepEqual(errors,[]);
         console.log('Basket stock, partial use, restoration, shared URLs, coverage and world exclusions passed');

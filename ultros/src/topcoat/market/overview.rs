@@ -140,7 +140,7 @@ pub(super) async fn item_prices(
                         if let Some(offer)=floor {
                             <dd class="tc-gil">
                                 <a class="tc-mark-price" data-ultros-result=(if filter.is_none_or(|f|f==high){"price"}else{""})
-                                    href=(history::compare_listing(q,high,offer.price))
+                                    data-topcoat-link="never" href=(history::compare_listing(q,high,offer.price))
                                     title="Compare this unit price with sale history"
                                     aria-label=(format!("Chart {} gil against {} sales",gil(offer.price),quality(high)))>(gil(offer.price))</a>
                             </dd>
@@ -155,7 +155,7 @@ pub(super) async fn item_prices(
             <div class="tc-stack-min">
                 <dt>"Lowest stack"</dt>
                 if let Some(offer)=offers.stack {
-                    <dd class="tc-gil"><a href=(format!("{}#listings",q.url(&[("view","listings"),("order","total"),("page","")])))
+                    <dd class="tc-gil"><a data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","listings"),("order","total"),("page","")])))
                         aria-label=(format!("See lowest stack totals, from {} gil before tax",gil(offer.total())))>(gil(offer.total()))</a></dd>
                     <dd class="tc-price-detail">(site.world(offer.world))" · "(gil(offer.quantity))" "(quality(offer.high))</dd>
                 } else {
@@ -199,7 +199,7 @@ pub(super) async fn item_prices(
                                 </tbody>
                             </table>
                             <p>"Unusual prices can be filtered out. With too few sales for a reliable average, the estimate uses the median."</p>
-                            <a class="tc-view-button" href=(format!("{}#listings",q.url(&[("view","sales"),("page","")])))>"See recent sales →"</a>
+                            <a class="tc-view-button" data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","sales"),("page","")])))>"See recent sales →"</a>
                         </section>
                     } else {
                         "No recent sales"
@@ -214,7 +214,7 @@ pub(super) async fn item_prices(
             if let Some(npc)=vendor {
                 <div class="tc-vendor-offer" data-saves=(savings.is_some().to_string())>
                     <dt>"Vendor · NQ"</dt>
-                    <dd class="tc-gil"><a href=(&source) aria-label=(format!("Find vendors selling NQ for {} gil per unit",gil(npc)))>(gil(npc))</a></dd>
+                    <dd class="tc-gil"><a (crate::topcoat::intent(cx, &source)) aria-label=(format!("Find vendors selling NQ for {} gil per unit",gil(npc)))>(gil(npc))</a></dd>
                     <dd class="tc-price-detail">
                         if let Some(diff)=savings {"Save "(gil(diff))" each"}else{"Find vendors →"}
                     </dd>
@@ -315,7 +315,7 @@ pub(super) async fn item_sections(
                 <summary data-selected=(selected.is_some().to_string())>(selected.unwrap_or("More"))</summary>
                 <div>
                     for (key,label) in tools {
-                        <a data-topcoat-link=(matches!(key,"depth"|"sources"|"related").then_some("intent")) href=(if key=="charts" { if active=="charts" {"#market-history".to_owned()} else {history::expand(q)} } else {sections.href(q,key)})
+                        <a data-topcoat-link=(if matches!(key,"depth"|"sources"|"related"){"intent"}else{"never"}) href=(if key=="charts" { if active=="charts" {"#market-history".to_owned()} else {history::expand(q)} } else {sections.href(q,key)})
                             aria-current=((key==active).to_string())>
                             (label)
                             if key=="depth" {<span class="tc-tab-count" data-market-count="depth">(gil(counts.tiers as u64))</span>}

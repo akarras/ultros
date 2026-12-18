@@ -65,7 +65,7 @@ export function viewCookie(tool,query,secure) {
     return text.length<=3500?text:null;
 }
 
-function landingView(context,holder,send,announce,current) {
+function landingView(context,holder,{send,invalidatePrefetches},announce,current) {
     const {tool,world,lang}=context;
     const [use,clear]=holder.querySelectorAll('button');
     const catalog=tool==='items'||tool==='currency-exchange';
@@ -83,6 +83,7 @@ function landingView(context,holder,send,announce,current) {
         try{
             document.cookie=cookie;
             if(query===null ? read()!==undefined : read()!==cookie.split(';')[0])throw Error();
+            invalidatePrefetches();
             if(query===null)use.focus();
             refresh();
             announce(query===null?'Beta default cleared.':'Default updated on this device.');
@@ -93,7 +94,7 @@ function landingView(context,holder,send,announce,current) {
     try{refresh();}catch{ /* Keep defaults hidden if cookie access is blocked. */ }
 }
 
-export function openViews(context, {one, el, runtime, template}) {
+export function openViews(context, {one, el, runtime, template, pageSignal}) {
     const {tool, path, world, parent} = context;
     const grid = tool === 'items' ? 'item-explorer' : tool;
     const classic = tool === 'flip-finder' ? 'ultros.flipfinder' : 'ultros.grid.' + grid + '-grid';
@@ -140,7 +141,7 @@ export function openViews(context, {one, el, runtime, template}) {
         return filters;
     }
     if ((parent.id==='tc-analysis' && world) || parent.id==='tc-explorer' || parent.id==='tc-exchange') {
-        landingView(context,one('.tc-default-view', dialog),send,announce,current);
+        landingView(context,one('.tc-default-view', dialog),runtime,announce,current);
     }
     const unavailable = () => { announce('Could not save views. Check your browser storage settings.'); };
     function draw() {
@@ -217,6 +218,7 @@ export function openViews(context, {one, el, runtime, template}) {
     };
     window.addEventListener('storage',refresh,{signal:life.signal});
     const dispose = ()=>{life.abort();dialog.remove();};
+    pageSignal.addEventListener('abort',dispose,{once:true,signal:life.signal});
     dialog.addEventListener('close',dispose,{once:true});
     try {
         parent.append(dialog);

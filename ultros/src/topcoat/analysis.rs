@@ -1351,7 +1351,7 @@ pub(super) async fn render(
             }
             <details id="tc-filter-fold">
                 <summary>"Filters & sort"<span class="tc-dim">(filter_summary(tool,q))</span></summary>
-            <form action=(format!("/{tool}")) method="get" class="tc-controls">
+            <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls">
                 if !q.get("col-widths").is_empty(){<input type="hidden" name="col-widths" value=(q.get("col-widths"))>}
                 if research {<input type="hidden" name="research" value="1">}
                 if !recipe && !all_trades && !signals::supports(tool) && tool!="trends" && !q.get("window").is_empty() {<input type="hidden" name="window" value=(q.get("window"))>}
@@ -1910,7 +1910,10 @@ async fn results(
                                 </td>
                                 }
                             }
-                            <td role="cell"><a href=(row.action.as_ref().map(|a|a.0.clone()).unwrap_or_else(||row.market_path(name)))>(row.action.as_ref().map(|a|a.1).unwrap_or("Market"))" ↗"</a></td>
+                            <td role="cell">
+                                let (href, label) = row.action.clone().unwrap_or_else(|| (row.market_path(name), "Market"));
+                                <a data-topcoat-link=(href.starts_with("/item/").then_some("intent")) href=(href)>(label)" ↗"</a>
+                            </td>
                         </tr>
                     }
                     </tbody></table></div>

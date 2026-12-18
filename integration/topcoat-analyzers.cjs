@@ -142,7 +142,7 @@ async function exerciseLayout(tab, visit, world) {
     await tab.waitForSelector('#tc-views input');
     await tab.type('#tc-views input','Gathering layouts');
     await tab.click('#tc-views button[type=submit]');
-    await go('#tc-views .tc-view-row a',false);
+    await go('#tc-views .tc-view-row a');
     assert.deepEqual(await headings(),layout);
     assert.equal(new URL(tab.url()).searchParams.get('dir'),'asc');
     assert.equal(new URL(tab.url()).searchParams.has('page'),false);

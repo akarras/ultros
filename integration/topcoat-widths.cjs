@@ -18,10 +18,8 @@ module.exports = async function columnWidths(tab, visit, world) {
         await tab.waitForSelector('#tc-size-item', {visible:true});
     };
     const commit = async () => {
-        const [response] = await Promise.all([
-            tab.waitForNavigation({waitUntil:'domcontentloaded'}), tab.click(apply)
-        ]);
-        assert.equal(response.headers()['x-ultros-renderer'], 'server');
+        await require('./topcoat-follow.cjs')(tab,apply,tab.isJavaScriptEnabled());
+        assert.equal(await tab.$('#tc-columns:popover-open'), null);
         await tab.waitForSelector('#tc-table-page thead');
     };
     const setWidth = async (key, value) => {

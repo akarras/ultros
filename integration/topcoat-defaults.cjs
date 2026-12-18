@@ -39,6 +39,15 @@ module.exports=async function analyzerDefaults(browser,base,world,artifacts){
         assert.equal(saved.sameSite,'Lax');
         assert.equal((await tab.cookies(url('/item/'+world+'/5057'))).find(c=>c.name===key),undefined);
         if(artifacts)await tab.screenshot({path:join(artifacts,'analyzer-default.png')});
+        // A bare URL must follow the saved-view redirect as a runtime POST.
+        // Verify the final URL and the original shell, even on a return visit.
+        const shell=await tab.$('#ultros-workspace');
+        await tab.click('.tc-default-view a');
+        await tab.waitForFunction(()=>new URL(location.href).searchParams.get('page')==='1' &&
+            !document.querySelector('#tc-views'));
+        assert.equal(await value(),'4200');
+        assert.ok(await shell.evaluate(el=>el.isConnected));
+        await shell.dispose();
         const other=world==='Cactuar'?'Gilgamesh':'Cactuar';
         const result=await visit(tool+'/'+other);
         assert.equal(result.request().redirectChain().length,1);

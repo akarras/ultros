@@ -26,6 +26,25 @@
     --tc-red: #a82643;
     --tc-panel: color-mix(in srgb, white 65%, var(--tc-page));
 }
+#main-content[aria-busy=true]:has(#tc-page)::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 100;
+    height: 3px;
+    background: var(--tc-accent);
+    pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+    #main-content[aria-busy=true]:has(#tc-page)::before {
+        transform-origin: left;
+        animation: tc-navigate 3s ease-out forwards;
+    }
+    @keyframes tc-navigate {
+        from { transform: scaleX(.12); }
+        to { transform: scaleX(.92); }
+    }
+}
 .app-shell:has(#ultros-workspace) .side-nav {
     background: var(--tc-panel);
     border-right: 1px solid var(--tc-line);

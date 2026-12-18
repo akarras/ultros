@@ -101,7 +101,7 @@ async fn npc_locations(cx: &Cx, npc: ENpcResidentId) -> ::topcoat::Result<impl V
         .unwrap_or_default();
     Ok(view! {
         <div class="tc-reward-npc">
-            <a href=(format!("/npc/{}#tc-locations",npc.0))>(name)" →"</a>
+            <a data-topcoat-link="intent" href=(format!("/npc/{}#tc-locations",npc.0))>(name)" →"</a>
             for place in places{
                 if let Some(coords)=pin(data,place) {
                     <details class="tc-map">
@@ -153,12 +153,12 @@ pub(super) async fn reward_sections(
                             </div>
                             for &(cost,n) in &trade.cost{
                                 <div class="tc-cost-item">
-                                    <a href=(format!("/item/{market}/{}",cost.0))>
+                                    <a data-topcoat-link="intent" href=(format!("/item/{market}/{}",cost.0))>
                                         <img alt="" src=(icon(cost.0)) width="24" height="24" loading="lazy">
                                         (gil(n))" × "(item_name(cost.0))
                                     </a>
                                     if exchange::is_currency(cost.0){
-                                        <a href=(format!("/currency-exchange/{}{target}",cost.0))>"Compare →"</a>
+                                        <a data-topcoat-link="intent" href=(format!("/currency-exchange/{}{target}",cost.0))>"Compare →"</a>
                                     }
                                 </div>
                             }
@@ -173,9 +173,9 @@ pub(super) async fn reward_sections(
                 </div>
                 if shops.len()>PER_PAGE{
                     <nav class="tc-pager" aria-label="Exchange sources">
-                        if trades>1{<a href=(link("exchange-page",trades-1,"exchange-sources"))>"← Previous"</a>}
+                        if trades>1{<a data-topcoat-link="intent" href=(link("exchange-page",trades-1,"exchange-sources"))>"← Previous"</a>}
                         <span>"Page "(trades)" of "(shops.len().div_ceil(PER_PAGE))</span>
-                        if trades*PER_PAGE<shops.len(){<a href=(link("exchange-page",trades+1,"exchange-sources"))>"Next →"</a>}
+                        if trades*PER_PAGE<shops.len(){<a data-topcoat-link="intent" href=(link("exchange-page",trades+1,"exchange-sources"))>"Next →"</a>}
                     </nav>
                 }
             </section>
@@ -205,9 +205,9 @@ pub(super) async fn reward_sections(
                 </div>
                 if quests.len()>PER_PAGE{
                     <nav class="tc-pager" aria-label="Levequest rewards">
-                        if rewards>1{<a href=(link("leve-page",rewards-1,"leve-sources"))>"← Previous"</a>}
+                        if rewards>1{<a data-topcoat-link="intent" href=(link("leve-page",rewards-1,"leve-sources"))>"← Previous"</a>}
                         <span>"Page "(rewards)" of "(quests.len().div_ceil(PER_PAGE))</span>
-                        if rewards*PER_PAGE<quests.len(){<a href=(link("leve-page",rewards+1,"leve-sources"))>"Next →"</a>}
+                        if rewards*PER_PAGE<quests.len(){<a data-topcoat-link="intent" href=(link("leve-page",rewards+1,"leve-sources"))>"Next →"</a>}
                     </nav>
                 }
             </section>

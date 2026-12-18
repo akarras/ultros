@@ -544,7 +544,7 @@ impl<'a> Site<'a> {
                     <template id=(id)>update_panel(kind:kind)</template>
                 }
                 if server && parts[0]=="list" && parts.len()>1 {shopping_templates(account:parts[1]!="device")}
-                <form action="/items" method="get" role="search" class="tc-search">
+                <form action="/items" method="get" data-tc-browse="true" role="search" class="tc-search">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
                     <input id="tc-find" type="search" name="search" placeholder="Find items, recipes and tools" aria-label="Search Ultros" autocomplete="off" maxlength="160" value=(search)>
                     <button type="submit" aria-label="Run search">"Search"</button>

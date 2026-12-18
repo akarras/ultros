@@ -19,13 +19,13 @@ module.exports=async function comparison(tab,visit,world,scripting){
         }
         await center(selector);
     };
-    const click=async(selector,fragment=true)=>{
+    const click=async selector=>{
         await reveal(selector);
-        await followPage(tab,selector,scripting && fragment);
+        await followPage(tab,selector,scripting);
         await tab.waitForSelector(ready);
     };
     await visit(path+'?against='+peer+'&period=7&quality=nq');
-    await click('.tc-chart-more',false);
+    await click('.tc-chart-more');
     assert.equal(await tab.$eval('#tc-peer',n=>n.value),peer);
     assert.equal(state().get('range'),'7d');
     assert.match(await tab.$eval('.tc-study-head span',n=>n.textContent),/NQ/);
@@ -76,7 +76,7 @@ module.exports=async function comparison(tab,visit,world,scripting){
         assert.deepEqual(views.sort(),[peer,world].sort());
         assert.match(await gap(),/Shared weighted average/);
         await visit(path+'?period=7');
-        await click('.tc-mark-price[aria-label*="NQ"]',false);
+        await click('.tc-mark-price[aria-label*="NQ"]');
         assert.match(await tab.$eval('.tc-study-head span',n=>n.textContent),/NQ/);
         assert.equal(state().get('quality'),'nq');
         assert.ok(+state().get('goal')>0);

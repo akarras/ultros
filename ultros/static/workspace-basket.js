@@ -1,6 +1,7 @@
 // Shareable links always describe the complete shopping target. Only this
 // open document knows how many units the player chose to use from stock.
-export function enableBasket(panel,{read},{signal,effect,flush,snapshot}) {
+export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetime) {
+    const options = {signal:lifetime};
     const {item,zone} = panel.dataset;
     const target = Number(panel.dataset.goal);
     const original = document.getElementById('tc-basket-results');
@@ -22,19 +23,23 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot}) {
     effect(()=>{
         panel.hidden = !saved() || !sameOrder();
         panel.querySelector('strong').textContent = quantity(saved())+' on hand';
-    });
+    },lifetime);
     effect(()=>{
         const amount = entered();
         apply.textContent = amount===null ? 'Apply stock' : amount===target ?
             'Cover with stock' : 'Find '+quantity(target-amount)+' more';
         apply.disabled = !!request() || used()===amount;
         restore.hidden = !used();
-    });
+    },lifetime);
     effect(()=>{
         if (request()) panel.setAttribute('aria-busy','true');
         else panel.removeAttribute('aria-busy');
         note.textContent = request() ? 'Checking current stacks…' : message();
-    });
+    },lifetime);
+    lifetime.addEventListener('abort',()=>{
+        request()?.abort();
+        request.set(null);
+    },{once:true});
 
     function reset(reason='') {
         request()?.abort();
@@ -128,22 +133,24 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot}) {
         if(!panel.hidden && count.validity.valid && amount>0 && amount<=Math.min(saved(),target)) {
             void recalculate(amount);
         }
-    });
-    count.addEventListener('input',()=>{reset();readAmount();});
-    restore.addEventListener('click',()=>{reset('Showing the full order.');flush();apply.focus();});
-    order.addEventListener('input',refresh);
-    document.addEventListener('click',event=>{
+    },options);
+    count.addEventListener('input',()=>{reset();readAmount();},options);
+    restore.addEventListener('click',()=>{reset('Showing the full order.');flush();apply.focus();},options);
+    order.addEventListener('input',refresh,options);
+    // Handle deductions before the document router sees the full-order
+    // link. The results themselves are replaced after every calculation.
+    original.parentElement.addEventListener('click',event=>{
         if (!used() || event.defaultPrevented || event.button!==0 ||
             event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         const link=event.target.closest('#tc-basket .tc-basket-plans a, #tc-basket .tc-pager a');
         if (!link || !visible.contains(link)) return;
         event.preventDefault();
         void recalculate(used(),link);
-    });
-    addEventListener('ultros:stock',refresh);
+    },options);
+    addEventListener('ultros:stock',refresh,options);
     addEventListener('storage',event=>{
         if(!event.key || event.key==='ultros.craft.on_hand.v1') refresh();
-    });
-    addEventListener('pageshow',refresh);
+    },options);
+    addEventListener('pageshow',refresh,options);
     refresh();
 }

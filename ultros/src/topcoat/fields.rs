@@ -307,7 +307,7 @@ pub(super) async fn rule_form(
     // Keep the hoisted declarations inside the form. This fragment is also
     // rendered independently during in-place filter, sort and history changes.
     Ok(HoistView::new(view! {
-        <form method="get" id="tc-add-rule" class="tc-controls">
+        <form method="get" data-tc-browse="true" id="tc-add-rule" class="tc-controls">
             for (key,value) in &q.0{
                 if !matches!(key.as_str(),"page"|"full") && (key!="window"||days.is_none()){
                     <input type="hidden" name=(key) value=(value)>

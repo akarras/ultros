@@ -52,9 +52,9 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             try {
                 views ??= Promise.all([import('./workspace-views.js' + revision), dialogControl('views')]);
                 const [{openViews}, control] = await views;
-                if (!button.isConnected) return;
+                if (pageSignal.aborted || !button.isConnected) return;
                 button.textContent = 'Saved views';
-                openViews(context, {one,el,...control});
+                openViews(context, {one,el,...control,pageSignal});
             } catch {
                 views = null;
                 button.textContent = 'Retry saved views';
@@ -117,10 +117,6 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
         const rule=one('#tc-add-rule');
         if (rule && !rule.dataset.ready) {
             rule.dataset.ready = 'true';
-            // Topcoat may reuse these inputs on the next sort or Back. Clear
-            // the outgoing draft before morphing, never on the incoming page
-            // where someone may already be typing while the adapter loads.
-            pageSignal.addEventListener('abort',()=>rule.reset(),{once:true});
             const enhance = () => mountPanel(rule, async () =>
                 (await import('./workspace-filters.js' + revision)).setupRule);
             const drawer = rule.closest('details');

@@ -9,14 +9,10 @@ module.exports=async function chartHistory(tab,visit,market,scripting){
     const route=()=>new URL(tab.url()).searchParams;
     const ready=chart+(scripting?'[data-active]':'');
     const key=value=>chart+' [data-study="'+value+'"]';
-    const nav=selector=>Promise.all([
-        tab.waitForNavigation({waitUntil:'domcontentloaded',timeout:60000}),
-        tab.click(selector)
-    ]);
     await visit(path+'?period=7');
     assert.equal(await tab.$('link[href*="workspace-study.css"]'),null);
     assert.equal(await tab.$(chart),null);
-    await nav('.tc-chart-more');
+    await followPage(tab,'.tc-chart-more',scripting);
     await tab.waitForSelector(ready);
     assert.equal(route().get('range'),'7d');
     assert.ok(await tab.$(key('price')+'[aria-current=true]'));
