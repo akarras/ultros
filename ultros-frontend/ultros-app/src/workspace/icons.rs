@@ -70,6 +70,54 @@ pub fn sheet() -> &'static str {
     &SPRITE
 }
 
+/// Render a shell sprite `<svg>` directly without allocating a Leptos view.
+pub fn svg(name: &str, width: Option<&str>, height: Option<&str>, class: Option<&str>) -> String {
+    let Some((_, icon, href)) = SYMBOLS.iter().find(|(id, _, _)| *id == name) else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(192);
+    out.push_str("<svg");
+    if let Some(style) = icon.style {
+        let _ = write!(out, r#" style="{style}""#);
+    }
+    if let Some(class) = class {
+        let _ = write!(out, r#" class="{class}""#);
+    }
+    if let Some(x) = icon.x {
+        let _ = write!(out, r#" x="{x}""#);
+    }
+    if let Some(y) = icon.y {
+        let _ = write!(out, r#" y="{y}""#);
+    }
+    let _ = write!(
+        out,
+        r#" width="{}" height="{}""#,
+        width.unwrap_or("1em"),
+        height.unwrap_or("1em")
+    );
+    if let Some(view_box) = icon.view_box {
+        let _ = write!(out, r#" viewBox="{view_box}""#);
+    }
+    if let Some(cap) = icon.stroke_linecap {
+        let _ = write!(out, r#" stroke-linecap="{cap}""#);
+    }
+    if let Some(join) = icon.stroke_linejoin {
+        let _ = write!(out, r#" stroke-linejoin="{join}""#);
+    }
+    if let Some(sw) = icon.stroke_width {
+        let _ = write!(out, r#" stroke-width="{sw}""#);
+    }
+    if let Some(stroke) = icon.stroke {
+        let _ = write!(out, r#" stroke="{stroke}""#);
+    }
+    let fill = icon.fill.unwrap_or("currentColor");
+    let _ = write!(
+        out,
+        r#" fill="{fill}" role="graphics-symbol" aria-hidden="true"><use href="{href}"></use></svg>"#
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

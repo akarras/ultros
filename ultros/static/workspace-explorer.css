@@ -62,6 +62,25 @@
     margin-top: .55rem;
 }
 #tc-explorer .tc-catalog-links .tc-links { gap: .35rem; margin: .45rem 0; }
+#tc-explorer .tc-job-roles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+    gap: .55rem .9rem;
+    padding: .55rem .7rem;
+    margin-block: .4rem;
+    border: 1px solid var(--tc-line);
+    border-radius: var(--tc-radius);
+    background: var(--tc-panel);
+}
+#tc-explorer .tc-job-group { display: grid; gap: .25rem; align-content: start; }
+#tc-explorer .tc-job-role {
+    font-size: var(--tc-caption);
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--tc-dim);
+}
+#tc-explorer .tc-job-group .tc-links { margin: 0; gap: .28rem; }
 #tc-explorer .tc-catalog-links :is(summary,button,a) {
     margin: 0;
     padding: .38rem .6rem;

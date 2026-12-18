@@ -52,19 +52,22 @@ pub(super) fn clear(query: &Query, market: &str) -> String {
     clean.url(&[("world", market), ("page", "1")])
 }
 
-pub(super) fn schema() -> Vec<Spec> {
-    std::iter::once(("item", "Item"))
-        .chain(COLUMNS)
-        .chain(metrics::columns())
-        .filter_map(|(key, label)| {
-            Some(Spec {
-                key,
-                label,
-                kind: metrics::kind(key)?,
-                unit: metrics::unit(key),
+pub(super) fn schema() -> &'static [Spec] {
+    static SCHEMA: LazyLock<Vec<Spec>> = LazyLock::new(|| {
+        std::iter::once(("item", "Item"))
+            .chain(COLUMNS)
+            .chain(metrics::columns())
+            .filter_map(|(key, label)| {
+                Some(Spec {
+                    key,
+                    label,
+                    kind: metrics::kind(key)?,
+                    unit: metrics::unit(key),
+                })
             })
-        })
-        .collect()
+            .collect()
+    });
+    &SCHEMA
 }
 pub(super) fn read(q: &Query, specs: &[Spec]) -> Option<Filters> {
     Filters::read(
@@ -113,12 +116,12 @@ mod tests {
     #[test]
     fn typed_forms_round_trip_into_classic_grid_rules_and_remove_cleanly() {
         let q=Query::parse(&"/items?world=Gilgamesh&max-price=50&field=market-listing&op=range&bound=1.5k&upper=2k".parse().unwrap());
-        let filter = read(&q, &schema()).unwrap();
+        let filter = read(&q, schema()).unwrap();
         assert_eq!(filter.raw["market-listing"].value, "1500,2000");
         assert!(filter.query.get("max-price").is_empty());
-        assert_eq!(filter.chips(&schema())[0].1, "?world=Gilgamesh");
+        assert_eq!(filter.chips(schema())[0].1, "?world=Gilgamesh");
         let saved = Query::parse(&format!("/items{}", filter.query.url(&[])).parse().unwrap());
-        assert_eq!(read(&saved, &schema()).unwrap().raw, filter.raw);
+        assert_eq!(read(&saved, schema()).unwrap().raw, filter.raw);
     }
     #[test]
     fn invalid_bounds_keep_other_filters_and_show_feedback() {
@@ -127,7 +130,7 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        let filter = read(&q, &schema()).unwrap();
+        let filter = read(&q, schema()).unwrap();
         assert!(filter.problem.is_some());
         assert_eq!(filter.query.get("max-price"), "50");
     }

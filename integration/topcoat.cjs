@@ -465,9 +465,9 @@ async function test() {
                 const n=label=>Number(row.querySelector('[data-column="'+label+'"]').textContent.replaceAll(',',''));
                 return n('Stack total')===n('Unit price')*n('Units');
             })));
-            const otherWorld = await tab.$('.tc-basket-plans a[aria-current=false]');
-            if (otherWorld) {
-                await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),otherWorld.click()]);
+            const otherWorld = '.tc-basket-plans a[aria-current=false]';
+            if (await tab.$(otherWorld)) {
+                await followPage(tab, otherWorld);
                 assert.ok(new URL(tab.url()).searchParams.get('pick'));
                 assert.equal(await tab.$eval('.tc-basket-form [name=need]',input=>input.value),'35');
             }

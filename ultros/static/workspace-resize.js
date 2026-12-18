@@ -86,9 +86,15 @@ export function resize(form, wrap, {one,all,el}) {
     form.hidePopover();
     wrap.before(bar);
     wrap.classList.add('tc-resizing');
-    for(const c of columns){
+    // Batch layout reads before mutating headers to avoid O(N) forced reflows.
+    const measured = columns.map(c => ({
+        c,
+        isStatic: getComputedStyle(c.header).position === 'static',
+        width: c.header.getBoundingClientRect().width,
+    }));
+    for(const {c, isStatic, width} of measured){
         const {grip,header}=c;
-        if(getComputedStyle(header).position==='static')header.classList.add('tc-grip-relative');
+        if(isStatic)header.classList.add('tc-grip-relative');
         grip.setAttribute('role','slider');
         grip.setAttribute('aria-label','Minimum width for '+c.label);
         grip.setAttribute('aria-describedby',hint.id);
@@ -97,7 +103,12 @@ export function resize(form, wrap, {one,all,el}) {
         grip.tabIndex=0;
         grip.title='Drag to resize '+c.label+' · Double-click for automatic width';
         header.append(grip);
-        preview(c,c.value);
+        const now = Number(c.value) || px(width);
+        const size = c.value ? c.value + 'px' : '';
+        header.style.minWidth = size;
+        if (c.key === 'item') wrap.style.setProperty('--tc-item-min', size);
+        grip.setAttribute('aria-valuenow', String(now));
+        grip.setAttribute('aria-valuetext', !c.value ? 'Automatic' : now + ' pixels minimum');
         grip.onfocus=()=>{
             live.textContent=name(c);
             if(grip.matches(':focus-visible'))grip.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -140,6 +151,7 @@ export function resize(form, wrap, {one,all,el}) {
             release();
         };
     }
+    if (columns.length) live.textContent = name(columns[0]);
     cancel.onclick=()=>finish();
     apply.onclick=()=>finish(true);
     form.addEventListener('beforetoggle',e=>{if(e.newState==='open')finish(false,false);},opts);

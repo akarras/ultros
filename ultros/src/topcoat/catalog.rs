@@ -98,7 +98,7 @@ pub(super) async fn gear(
                     <tbody>
                     for group in visible {
                         <tr><th><a href=(format!("/items/jobset/{abbr}/set/{}?market={name}",group.ilvl))>
-                            if let Some(first)=group.items.first(){<img alt="" loading="lazy" src=(icon(first.id.0))>}
+                            if let Some(first)=group.items.first(){<img alt="" width="36" height="36" loading="lazy" src=(icon(first.id.0))>}
                             (&group.stem)</a></th>
                             <td>(group.ilvl)</td><td>(group.level_equip.map(gil).unwrap_or("—".into()))</td><td>(group.items.len())</td>
                             for hq in [false,true] {let value = total(&group.items.iter().map(|i|i.id.0).collect::<Vec<_>>(),hq); <td class=(if value!="—"{"tc-gil"}else{""})>(value)</td>}

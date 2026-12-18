@@ -1338,6 +1338,7 @@ pub(super) async fn render(
         <section id="tc-analysis">
             <div class="tc-title"><div><small>"MARKET ANALYZER"</small><h1>(title)<i>" · "</i><span>(name)</span></h1></div>
                 <a href=(advanced) aria-label="Advanced table · Classic" title="Open this view in Classic">"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗"</a>
+                <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">"Saved views"</button>
             </div>
             analysis_tabs(tool:tool,world:Some(name),q:q)
             if tool=="flip-finder" {
@@ -1734,7 +1735,14 @@ async fn results(
     );
     // The market service marks warming or unverified snapshots no-store.
     // Don't publish unfiltered trades or present an outage as zero matches.
-    let dataset = calculate(state, q, tool, name, window, pricing).await;
+    let (dataset, heat_html) =
+        tokio::join!(calculate(state, q, tool, name, window, pricing), async {
+            if tool == "trends" {
+                super::home::heat_band_html(api, name).await
+            } else {
+                String::new()
+            }
+        });
     let position = dataset.as_ref().and_then(|t| t.revealed);
     let number = position.map_or(requested, |index| index / SIZE + 1);
     let prices_in = signals::market_name(state, name, signals::market_scope(q, tool))?;
@@ -1773,6 +1781,7 @@ async fn results(
     let cx = &Cx::new();
     let html = view! {
         <section id="tc-results" data-tool=(tool) data-page=(number)>
+            if !heat_html.is_empty() { (::topcoat::view::Unescaped::new_unchecked(heat_html)) }
             if let Some(t)=dataset {
                 <div class="tc-title">
                     <h2>(gil(t.total as u64))(if t.total==1 {" match"} else {" matches"})</h2>
@@ -1882,14 +1891,14 @@ async fn results(
                     </tr></thead><tbody role="rowgroup">
                     for (index,row) in t.rows.iter().enumerate() {
                         <tr role="row" data-note=(&row.detail)>
-                            <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, row.market_path(name)))><img alt="" loading="lazy" src=(icon(row.item))><span>(row.item_label().into_owned())<small>(&row.meta)
+                            <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, row.market_path(name)))><img alt="" width="28" height="28" loading="lazy" src=(icon(row.item))><span>(row.item_label().into_owned())<small>(&row.meta)
                                 if let Some(source)=&row.listing_world {" · "(source)}
                                 if !row.warning.is_empty() {<strong class="tc-caution" title=(&row.detail)>(&row.warning)</strong>}
                             </small>
                             if let Some(absolute)=position.filter(|pos|pos % SIZE==index) {
                                 <small id="tc-search-match">"Search result · Rank "(gil((absolute+1) as u64))</small>
                             }
-                            </span></a><button (crate::topcoat::add_action(cx,row.item))></button></div></th>
+                            </span></a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,row.item))></button><button (crate::topcoat::add_action(cx,row.item))></button></span></div></th>
                             for (column,v) in t.columns.iter().zip(&row.values) {
                                 if traces::is_chart(column.key) {
                                     chart_cell(key:column.key,label:column.label,trace:t.subjects[index].and_then(|s|history.at(s,column.key)))
@@ -1912,7 +1921,12 @@ async fn results(
                             }
                             <td role="cell">
                                 let (href, label) = row.action.clone().unwrap_or_else(|| (row.market_path(name), "Market"));
-                                <a data-topcoat-link=(href.starts_with("/item/").then_some("intent")) href=(href)>(label)" ↗"</a>
+                                let full_label = format!("{label} ↗");
+                                let (verb, rest) = full_label.split_once(' ').unwrap_or((full_label.as_str(), ""));
+                                <div class="tc-result-actions">
+                                    <button class="tc-inspect-open" type="button" hidden="hidden" title="View calculation and compare results" aria-expanded="false" aria-controls="tc-inspect" aria-label=(format!("Inspect {}", row.item_label()))><span>"Inspect"</span></button>
+                                    <a data-topcoat-link=(href.starts_with("/item/").then_some("intent")) href=(href)>(verb)if !rest.is_empty(){<span>" "(rest)</span>}</a>
+                                </div>
                             </td>
                         </tr>
                     }

@@ -5,7 +5,7 @@ use crate::web::country_code_decoder::Region;
 use crate::web::{error::ApiError, oauth::AuthDiscordUser};
 use ::topcoat::{
     Result,
-    context::{Cx, context},
+    context::{Cx, context, try_context},
     router::{Body, BodyLimit, Router},
     runtime::{Event, procedure, shard, signal},
     view::{HoistView, View, component, view},
@@ -100,6 +100,102 @@ pub(crate) async fn dispatch(
     response
 }
 
+#[derive(serde::Serialize)]
+struct CardOffer {
+    price: i32,
+    world: String,
+}
+
+#[derive(serde::Serialize)]
+struct ItemCardPreview {
+    id: i32,
+    name: String,
+    category: &'static str,
+    ilvl: i32,
+    equip_level: i32,
+    can_be_hq: bool,
+    vendor: Option<u32>,
+    craftable: bool,
+    description: String,
+    nq: Option<CardOffer>,
+    hq: Option<CardOffer>,
+}
+
+/// Fast pure-in-memory hover preview payload for desktop item tooltips.
+pub(crate) async fn item_card_preview(
+    State(state): State<WebState>,
+    axum::extract::Path((world, id)): axum::extract::Path<(String, i32)>,
+) -> Response {
+    let data = xiv_gen_db::data();
+    let Some(entry) = data.items.get(&xiv_gen::ItemId(id)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if entry.name.trim().is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let scope = state.world_helper.lookup_world_by_name(&world);
+    let scope_name = scope
+        .as_ref()
+        .map(|s| s.get_name())
+        .unwrap_or("North-America");
+    let prices = crate::web::agent::prices_for_items(&state, scope_name, vec![id])
+        .await
+        .ok();
+    let offer = |hq: bool| -> Option<CardOffer> {
+        let map = prices.as_ref()?;
+        let listing = map
+            .map
+            .get(&ultros_api_types::cheapest_listings::CheapestListingMapKey { item_id: id, hq })?;
+        (listing.price > 0).then(|| CardOffer {
+            price: listing.price,
+            world: crate::web::agent::world_name_by_id(&state.world_helper, listing.world_id),
+        })
+    };
+    let vendor = crate::web::agent::vendor_price_map()
+        .get(&id)
+        .and_then(|&v| u32::try_from(v).ok())
+        .filter(|&v| v > 0);
+    let craftable = crate::web::agent::recipes_by_output().contains_key(&xiv_gen::ItemId(id));
+    let raw_desc = entry
+        .description
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let description = if raw_desc.chars().count() > 160 {
+        let mut cut: String = raw_desc.chars().take(157).collect();
+        if let Some(space) = cut.rfind(' ') {
+            cut.truncate(space);
+        }
+        cut.push('…');
+        cut
+    } else {
+        raw_desc
+    };
+    let payload = ItemCardPreview {
+        id,
+        name: entry.name.clone(),
+        category: crate::web::agent::item_category_name(entry).unwrap_or("Item"),
+        ilvl: entry.level_item,
+        equip_level: entry.level_equip,
+        can_be_hq: entry.can_be_hq,
+        vendor,
+        craftable,
+        description,
+        nq: offer(false),
+        hq: entry.can_be_hq.then(|| offer(true)).flatten(),
+    };
+    let mut res = axum::Json(payload).into_response();
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        "public, max-age=30, stale-while-revalidate=60"
+            .parse()
+            .unwrap(),
+    );
+    res
+}
+
 #[component]
 pub(super) async fn search_panel(cx: &Cx) -> Result<impl View> {
     let query = signal(cx, String::new);
@@ -114,11 +210,180 @@ fn local_result(url: &str) -> bool {
     url.starts_with('/') && !url.starts_with("//") && !url.contains(['\\', '\n', '\r', '\t'])
 }
 
+const STATIC_TOOLS: &[(&str, &str, &str, &str)] = &[
+    (
+        "Flip Finder",
+        "/flip-finder",
+        "Analyzer",
+        "flip cross world arbitrage deal",
+    ),
+    (
+        "Recipe Analyzer",
+        "/recipe-analyzer",
+        "Analyzer",
+        "recipe craft profit margin",
+    ),
+    (
+        "Vendor Resale",
+        "/vendor-resale",
+        "Analyzer",
+        "npc vendor buy resale",
+    ),
+    (
+        "Vendor Sell",
+        "/vendor-sell",
+        "Analyzer",
+        "npc vendor sell discard",
+    ),
+    (
+        "FC Crafting",
+        "/fc-crafting-analyzer",
+        "Analyzer",
+        "free company workshop submarine airship",
+    ),
+    (
+        "Leve Analyzer",
+        "/leve-analyzer",
+        "Analyzer",
+        "levequest turn in",
+    ),
+    (
+        "Market Trends",
+        "/trends",
+        "Analyzer",
+        "market trends volume movers",
+    ),
+    (
+        "Scrip Sources",
+        "/scrip-sources",
+        "Analyzer",
+        "scrip collectable orange purple",
+    ),
+    (
+        "Venture Analyzer",
+        "/venture-analyzer",
+        "Analyzer",
+        "retainer venture exploration",
+    ),
+    (
+        "Currency Exchange",
+        "/currency-exchange",
+        "Tool",
+        "tomestone seal bicolor gemstone currency",
+    ),
+    (
+        "Item Explorer",
+        "/items",
+        "Tool",
+        "browse items filter search catalog",
+    ),
+    (
+        "Shopping Lists",
+        "/list",
+        "Account",
+        "shopping list cart planner",
+    ),
+    (
+        "Retainers",
+        "/retainers",
+        "Account",
+        "retainer listings undercuts",
+    ),
+    (
+        "Price Alerts",
+        "/alerts",
+        "Account",
+        "alert notification inbox",
+    ),
+    (
+        "Viewing History",
+        "/history",
+        "Tool",
+        "recent history viewed",
+    ),
+    (
+        "Settings",
+        "/settings",
+        "Account",
+        "settings world theme palette crafter levels",
+    ),
+    (
+        "API Docs",
+        "/api-docs",
+        "Reference",
+        "openapi api endpoint websocket",
+    ),
+    (
+        "Help & Guides",
+        "/help",
+        "Guide",
+        "help guide documentation faq",
+    ),
+];
+
+fn tool_matches(term: &str) -> Vec<ultros_api_types::search::SearchResult> {
+    let needle = term.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for &(title, url, kind, keywords) in STATIC_TOOLS {
+        if title.to_ascii_lowercase().contains(&needle) || keywords.contains(&needle) {
+            out.push(ultros_api_types::search::SearchResult {
+                title: title.to_owned(),
+                url: url.to_owned(),
+                result_type: "tool".to_owned(),
+                icon_id: None,
+                category: Some(kind.to_owned()),
+                score: 0.0,
+            });
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if out.len() < 3 {
+        for topic in ultros_app::HELP_TOPICS {
+            if topic.title.to_ascii_lowercase().contains(&needle) {
+                out.push(ultros_api_types::search::SearchResult {
+                    title: topic.title.to_owned(),
+                    url: format!("/help/{}", topic.slug),
+                    result_type: "guide".to_owned(),
+                    icon_id: None,
+                    category: Some("Guide".to_owned()),
+                    score: 0.0,
+                });
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[shard("/market-beta/suggestions")]
 async fn suggestions(cx: &Cx, query: String) -> Result<impl View> {
     let term = query.trim();
     let hits = if (2..=160).contains(&term.chars().count()) {
-        context::<WebState>(cx).search_service.search(term)
+        let mut results = context::<WebState>(cx).search_service.search(term);
+        let tools = tool_matches(term);
+        if !tools.is_empty() {
+            // Put direct tool/guide matches ahead when query strongly matches a tool name,
+            // or blend up to 2 tools alongside item matches so 8 total slots stay rich.
+            let exact_tool = tools.iter().any(|t| {
+                t.title
+                    .to_ascii_lowercase()
+                    .starts_with(&term.to_ascii_lowercase())
+            });
+            if exact_tool {
+                let mut merged = tools;
+                merged.extend(results);
+                results = merged;
+            } else {
+                let keep = results.len().min(6);
+                results.truncate(keep);
+                results.extend(tools);
+            }
+        }
+        results
     } else {
         Vec::new()
     };
@@ -131,12 +396,33 @@ async fn suggestion_options(
     query: String,
     hits: Vec<ultros_api_types::search::SearchResult>,
 ) -> Result<impl View> {
+    let signed_in = try_context::<Option<u64>>(cx).is_some_and(|v| v.is_some());
+    let term = query.trim().to_owned();
+    let visible: Vec<_> = hits
+        .into_iter()
+        .filter(|hit| local_result(&hit.url))
+        .take(8)
+        .collect();
+    let empty = visible.is_empty() && term.chars().count() >= 2;
     Ok(view! {
-        for (i, hit) in hits.into_iter().filter(|hit|local_result(&hit.url)).take(8).enumerate() {
+        for (i, hit) in visible.into_iter().enumerate() {
+            let link_mode = super::discovery::result_intent(&hit.result_type)
+                .or_else(|| matches!(hit.result_type.as_str(), "tool" | "guide").then_some("intent"))
+                .filter(|_| !matches!(hit.url.as_str(), "/list" | "/retainers" | "/alerts" | "/settings"))
+                .map(|mode| if signed_in { "never" } else { mode });
             <a id=(format!("tc-hit-{i}")) role="option" tabindex="-1" aria-selected="false"
-                data-query=(query.trim()) href=(&hit.url) data-topcoat-link=(super::discovery::result_intent(&hit.result_type))>
-                <span>(hit.title)</span><small>(hit.category.unwrap_or(hit.result_type))</small>
+                data-query=(&term) href=(&hit.url) data-topcoat-link=(link_mode)>
+                <span class="tc-hit-main">
+                    if let Some(icon_id) = hit.icon_id.filter(|id| *id > 0) {
+                        <img width="24" height="24" alt="" src=(super::icon(icon_id))>
+                    }
+                    <span>(hit.title)</span>
+                </span>
+                <small>(hit.category.unwrap_or(hit.result_type))</small>
             </a>
+        }
+        if empty {
+            <p class="tc-suggest-empty" data-query=(&term) role="status">"No quick matches for “"(&term)"”. Press Enter to search all items."</p>
         }
     })
 }

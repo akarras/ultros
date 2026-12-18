@@ -213,11 +213,23 @@ pub(super) async fn render(
     let options = cookie(site.headers, ultros_app::craft_options::COOKIE_NAME)
         .and_then(|v| v.parse::<ultros_app::craft_options::CraftOptions>().ok())
         .unwrap_or_default();
+    let exclude_shards = match site.query.get("exclude-shards") {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => options.exclude_shards,
+    };
+    let toggle_shards_href = format!(
+        "{}#item-verdicts",
+        site.query.url(&[
+            ("view", "verdicts"),
+            ("exclude-shards", if exclude_shards { "0" } else { "1" }),
+        ])
+    );
     let has_recipes = recipes_by_output().contains_key(&ItemId(id));
     let craft = if has_recipes {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            craft_quote(site.state, &zone, id, hq, options.exclude_shards, None),
+            craft_quote(site.state, &zone, id, hq, exclude_shards, None),
         )
         .await
         .ok()
@@ -279,11 +291,18 @@ pub(super) async fn render(
                     }
                 </section>
                 <section id="tc-craft">
-                    <h3>"Craft or buy · "(&zone)</h3>
+                    <div class="tc-title">
+                        <h3>"Craft or buy · "(&zone)</h3>
+                        if has_recipes {
+                            <a class="tc-view-button" data-topcoat-link="never" href=(&toggle_shards_href)>
+                                (if exclude_shards { "Include shards" } else { "Exclude shards" })
+                            </a>
+                        }
+                    </div>
                     if let Some(quote)=craft {
-                        craft_card(quote:quote,zone:&zone,exclude_shards:options.exclude_shards,included:false)
+                        craft_card(quote:quote,zone:&zone,exclude_shards:exclude_shards,included:false)
                         <div id="tc-stock-craft" class="tc-stock-controls tc-controls"
-                            data-endpoint=(format!("/market-beta/inventory/craft?world={zone}&item={id}&hq={}&crystals={}",u8::from(hq),u8::from(!options.exclude_shards)))>
+                            data-endpoint=(format!("/market-beta/inventory/craft?world={zone}&item={id}&hq={}&crystals={}",u8::from(hq),u8::from(!exclude_shards)))>
                             <button type="button" data-stock-open="true" hidden="hidden">"On hand"</button>
                             <button type="button" data-stock-start="true" hidden="hidden">"Apply on-hand items"</button>
                             <span id="tc-stock-note" role="status" class="tc-dim"></span>

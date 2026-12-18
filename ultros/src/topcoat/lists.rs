@@ -279,7 +279,8 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
     if let Some(unchanged) = room.unchanged(site) {
         return Some(unchanged);
     }
-    let remaining_only = q.get("remaining") == "1";
+    let remaining_only =
+        q.get("remaining") == "1" || matches!(q.get("hide-acquired"), "1" | "true");
     let project = if let Some(snapshot) = stored {
         Some(project::Project::read(snapshot, id, user.id, trip.clone()).await?)
     } else if !matches!(mode, "shop" | "routes") {
@@ -340,7 +341,33 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
         .sum::<i64>();
     let missing = cart.unpriced_units;
     let mut rows = items.into_iter().zip(cart.lines).collect::<Vec<_>>();
-    rows.sort_by_key(|(item, line)| (line.remaining == 0, item_name(item.item_id), item.hq));
+    match q.get("sort") {
+        "price" | "total" => rows.sort_by_key(|(item, line)| {
+            (
+                line.remaining == 0,
+                std::cmp::Reverse(line.total),
+                item_name(item.item_id),
+            )
+        }),
+        "need" | "remaining" => rows.sort_by_key(|(item, line)| {
+            (
+                line.remaining == 0,
+                std::cmp::Reverse(line.remaining),
+                item_name(item.item_id),
+            )
+        }),
+        "world" => rows.sort_by_key(|(item, line)| {
+            let world = line
+                .allocations
+                .first()
+                .map(|a| site.world(a.world_id))
+                .unwrap_or_default();
+            (line.remaining == 0, world, item_name(item.item_id))
+        }),
+        _ => {
+            rows.sort_by_key(|(item, line)| (line.remaining == 0, item_name(item.item_id), item.hq))
+        }
+    }
     let matches = if !editable || term.is_empty() {
         Vec::new()
     } else {
@@ -524,7 +551,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                             for found in matches {
                                 <tr>
                                     <th scope="row" data-list-item=(found) data-list-quality=(list_quality(found,None))>
-                                        <div class="tc-list-choice"><a href=(market_link(found,None))><img src=(icon(found)) alt="" loading="lazy">(item_name(found))</a><button (crate::topcoat::add_action(cx,found))></button></div>
+                                        <div class="tc-list-choice"><a href=(market_link(found,None))><img src=(icon(found)) width="28" height="28" alt="" loading="lazy">(item_name(found))</a><button (crate::topcoat::add_action(cx,found))></button></div>
                                     </th>
                                 </tr>
                             }
@@ -599,7 +626,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                                     <span class="tc-sr">"Select "<span>(item_name(item.item_id))" · "(item.hq.map(quality).unwrap_or("Any"))</span></span>
                                 </label>
                             }
-                            <a href=(market_link(item.item_id,item.hq))><img src=(icon(item.item_id)) alt="" loading="lazy">(item_name(item.item_id))</a>
+                            <div class="tc-list-choice"><a href=(market_link(item.item_id,item.hq))><img src=(icon(item.item_id)) width="28" height="28" alt="" loading="lazy">(item_name(item.item_id))</a><button (crate::topcoat::copy_action(cx,item.item_id))></button></div>
                             if let Some(target)=item.target_price {
                                 <small class="tc-target">
                                     if (1..=i64::from(i32::MAX)).contains(&target) {
@@ -650,7 +677,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                             }
                             </div>
                         </th>
-                        <td data-column="Quality">(item.hq.map(quality).unwrap_or("Any"))</td><td data-column="Acquired">
+                        <td data-column="Quality">if let Some(hq)=item.hq {<span class="tc-grade" data-hq=(if hq{"true"}else{"false"})>(quality(hq))</span>} else {"Any"}</td><td data-column="Acquired">
                             if let Some(p)=craft.filter(|_|editable){
                                 <form class="tc-controls tc-doc-progress" method="post" action=(format!("/market-beta/list/{id}/project"))
                                     data-row=(item.id) data-quality=(item.hq.map(quality).unwrap_or("")) data-item=(item.item_id)>

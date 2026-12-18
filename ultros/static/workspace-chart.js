@@ -58,9 +58,16 @@ export function exploreChart(one, all, root = document, signal) {
         plot.setAttribute('aria-valuenow',String(index + 1));
         plot.setAttribute('aria-valuetext',label);
     };
-    const inspect = event => {
-        const bounds = plot.getBoundingClientRect();
-        const x = (event.clientX - bounds.left) * plot.viewBox.baseVal.width / bounds.width;
+    let cachedBounds = null;
+    let raf = 0;
+    let lastClientX = 0;
+    const clearBounds = () => { cachedBounds = null; };
+    window.addEventListener('resize', clearBounds, {signal, passive:true});
+    window.addEventListener('scroll', clearBounds, {signal, passive:true});
+    const inspectX = clientX => {
+        const bounds = cachedBounds || (cachedBounds = plot.getBoundingClientRect());
+        if (!bounds.width) return;
+        const x = (clientX - bounds.left) * plot.viewBox.baseVal.width / bounds.width;
         // Sales and history buckets are sorted by time. Find the nearest
         // observation without scanning the whole series on each pointer move.
         let lo = 0, hi = positions.length - 1;
@@ -72,8 +79,19 @@ export function exploreChart(one, all, root = document, signal) {
         const next = lo > 0 && x - positions[lo-1] <= positions[lo] - x ? lo-1 : lo;
         if (next !== index) select(next);
     };
-    plot.addEventListener('pointermove', inspect, {signal});
-    plot.addEventListener('pointerdown', inspect, {signal});
+    plot.addEventListener('pointerenter', () => { cachedBounds = plot.getBoundingClientRect(); }, {signal});
+    plot.addEventListener('pointerdown', event => {
+        cachedBounds = plot.getBoundingClientRect();
+        inspectX(event.clientX);
+    }, {signal});
+    plot.addEventListener('pointermove', event => {
+        lastClientX = event.clientX;
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+            raf = 0;
+            inspectX(lastClientX);
+        });
+    }, {signal});
     plot.addEventListener('keydown', event => {
         const keys = {ArrowLeft:index-1, ArrowRight:index+1, ArrowDown:index-1, ArrowUp:index+1,
             Home:0, End:positions.length-1, PageUp:index+10, PageDown:index-10};

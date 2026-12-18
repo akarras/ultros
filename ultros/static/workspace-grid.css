@@ -47,7 +47,7 @@
     .tc-estimates a { min-height: 44px; }
 }
 #tc-trades thead [aria-sort] { color: var(--tc-link); background: var(--tc-tint); }
-#tc-trades thead [aria-sort]::after, .tc-rank::after {
+#tc-trades thead [aria-sort]::after {
     content: "";
     display: inline-block;
     width: .47rem;
@@ -58,16 +58,30 @@
     transform: rotate(45deg);
 }
 #tc-trades thead [aria-sort=ascending]::after { transform: rotate(225deg); margin-bottom: -.06rem; }
-.tc-rank::after { opacity: .45; }
-.tc-rank:hover::after { opacity: 1; }
+.tc-rank::after {
+    content: "";
+    display: inline-block;
+    vertical-align: -.12em;
+    width: .72rem;
+    height: .85rem;
+    margin-inline-start: .28rem;
+    background-color: currentColor;
+    opacity: .38;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6l3-3 3 3M3 10l3 3 3-3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.tc-rank:hover::after { opacity: .95; }
 @media(min-width:721px) {
     #tc-trades tr > th:first-child {
         position: sticky;
         left: 0;
         z-index: 1;
         border-inline-end: 1px solid var(--tc-line);
+        box-shadow: 4px 0 8px -4px rgb(0 0 0 / 22%);
     }
     #tc-trades tbody tr:not(:hover,.tc-selected) > th { background: var(--tc-page); }
+    #tc-trades tbody tr:nth-child(even):not(:hover,.tc-selected) > th {
+        background: color-mix(in srgb, var(--tc-panel) 56%, var(--tc-page));
+    }
     #tc-trades tbody th span { white-space: normal; min-width: 10rem; max-width: 18rem; }
     #tc-trades .tc-text { white-space: normal; max-width: 14rem; }
 }
@@ -204,6 +218,7 @@
 #tc-explorer .tc-scroll th[scope=row] { white-space: normal; min-width: 12rem; }
 .tc-exports { order: 2; display: flex; flex-wrap: wrap; gap: .35rem; }
 .tc-exports .tc-view-button { display: inline-flex; align-items: center; line-height: 1.25; min-height: 2.25rem; }
+.tc-exports .tc-export-all, .tc-exports .tc-csv > summary { min-width: 5.75rem; justify-content: center; }
 #tc-analysis > .tc-title > a { margin-inline-start: auto; }
 #tc-analysis .tc-title h1 i { font-style: normal; }
 .tc-pick::before {
@@ -219,20 +234,20 @@
 }
 #tc-columns {
     margin: auto;
-    padding: 0 .9rem;
-    width: min(23rem, 94vw);
+    padding: 0 1rem;
+    width: min(24rem, 94vw);
     max-height: min(42rem, 84dvh);
     color: var(--tc-ink);
-    background: var(--tc-panel);
+    background: var(--tc-elevated);
     border: 1px solid var(--tc-line);
-    border-radius: var(--tc-radius);
-    box-shadow: 0 1rem 4rem #0005;
+    border-radius: var(--tc-radius-lg);
+    box-shadow: 0 1.25rem 4rem rgb(0 0 0 / 45%);
     overscroll-behavior: contain;
 }
 .tc-column-panel { display: contents; }
 #tc-columns:not([data-enhanced]) :is(#tc-size-toggle,#tc-col-find,[data-move]) { display:none; }
 #tc-columns:popover-open { display: flex; flex-direction: column; overflow: hidden; }
-#tc-columns::backdrop { background: #04061170; }
+#tc-columns::backdrop { background: var(--tc-backdrop); backdrop-filter: blur(3px); }
 #tc-columns h3 { font-size: 1.05rem; font-weight: 600; }
 #tc-columns #tc-size-toggle { margin-left: auto; }
 #tc-size-toggle[aria-pressed=true] { color: var(--tc-link); border-color: currentColor; background: var(--tc-tint); }
@@ -290,11 +305,13 @@
     height: 2rem;
     min-width: 0;
     min-height: 2rem;
-    padding: .25rem .35rem;
-    border-radius: .32rem;
+    padding: .25rem .4rem;
+    border: 1px solid var(--tc-line);
+    border-radius: .35rem;
     font: inherit;
     font-variant-numeric: tabular-nums;
     text-align: end;
+    appearance: textfield;
     background-color: var(--tc-page);
     margin-block: .15rem;
 }
@@ -347,7 +364,7 @@
     align-items: center;
     padding: .65rem 0;
     margin: 0;
-    background: var(--tc-panel);
+    background: var(--tc-elevated);
     justify-content: space-between;
 }
 #tc-columns .tc-title { top: 0; border-bottom: 1px solid var(--tc-line); }
@@ -504,6 +521,9 @@
     }
     #tc-page #tc-analysis #tc-column-filters:not([open]) + #tc-stock-scan {
         display: inline-flex; align-items: center; margin: .22rem 0; vertical-align: middle;
+    }
+    #tc-page #tc-analysis #tc-column-filters:not([open]) + #tc-stock-scan .tc-dim {
+        flex: 0 1 auto;
     }
     #tc-results > .tc-title { margin-block: .3rem; }
     #tc-results > .tc-scroll { margin-top: .45rem; }

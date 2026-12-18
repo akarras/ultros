@@ -4788,6 +4788,10 @@ pub(crate) async fn start_web(
             "/market-beta/{tool}/export.csv",
             get(crate::topcoat::download),
         )
+        .route(
+            "/market-beta/item-card/{world}/{id}",
+            get(crate::topcoat::item_card_preview),
+        )
         .route("/alerts/websocket", get(connect_websocket))
         .route(
             "/item/refresh/{worldid}/{itemid}",

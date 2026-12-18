@@ -318,9 +318,19 @@ impl Study {
             <div class="tc-probe" data-points=(points) data-series=(labels)
                 data-unit=(panel.interval) data-mode=(self.mode.to_string()) data-indexed=(self.indexed().to_string())>
                 <div><time>(format_time(sample.0,"%b %d, %Y · %H:%M UTC"))</time>
+                    if n > 0 { <small class="tc-reading-index" hidden="hidden" aria-hidden="true">(gil((cursor + 1) as u64))" / "(gil((n + 1) as u64))</small> }
                     <span>(&summary)</span>
                 </div>
-                <input type="range" hidden="hidden" min="0" max=(n) value=(cursor) step="1" aria-label="Inspect historical readings">
+                if n > 0 {
+                    <div class="tc-read-steps" hidden="hidden">
+                        <button type="button" class="tc-view-button" title="Previous reading" aria-label="Previous reading" aria-disabled=(if cursor == 0 { "true" } else { "false" })>"←"</button>
+                        <input type="range" min="0" max=(n) value=(cursor) step="1" aria-label="Inspect historical readings">
+                        <button type="button" class="tc-view-button" title="Next reading" aria-label="Next reading" aria-disabled=(if cursor == n { "true" } else { "false" })>"→"</button>
+                        <output class="tc-sr"></output>
+                    </div>
+                } else {
+                    <input type="range" hidden="hidden" min="0" max=(n) value=(cursor) step="1" aria-label="Inspect historical readings">
+                }
             </div>
         });
         if self.grid {

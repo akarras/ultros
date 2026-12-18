@@ -43,9 +43,11 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             worlds:select ? Array.from(select.options,option=>option.value) : [],
             lang:new URLSearchParams(location.search).get('lang')
         };
-        const button = el('button','Saved views','tc-view-button');
+        const existing = one('.tc-saved-views', title);
+        const button = existing || el('button','Saved views','tc-view-button tc-saved-views');
         button.type = 'button';
         button.setAttribute('aria-haspopup','dialog');
+        button.hidden = false;
         button.addEventListener('click',async()=>{
             if (button.getAttribute('aria-busy') === 'true') return;
             button.setAttribute('aria-busy','true');
@@ -60,7 +62,7 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 button.textContent = 'Retry saved views';
             } finally { button.removeAttribute('aria-busy'); }
         }, {signal:pageSignal});
-        target.append(button);
+        if (!existing) target.append(button);
     }
     // Keep effects and in-flight imports tied to the current snapshot, including
     // when Back brings back a form with the same ID and signal declarations.

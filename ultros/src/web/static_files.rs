@@ -105,16 +105,38 @@ fn workspace_asset(path: &str) -> Option<&'static Arc<EncodedBody>> {
     ASSETS.get(path)
 }
 
+#[derive(Deserialize, Default)]
+pub(crate) struct AssetVersion {
+    v: Option<String>,
+}
+
+fn cache_policy(version: Option<&str>) -> &'static str {
+    if version == Some(env!("GIT_HASH")) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=86400"
+    }
+}
+
 async fn asset_response(
     asset: &Arc<EncodedBody>,
     headers: &HeaderMap,
     mime: &'static str,
 ) -> axum::response::Response {
+    asset_response_cached(asset, headers, mime, "public, max-age=86400").await
+}
+
+async fn asset_response_cached(
+    asset: &Arc<EncodedBody>,
+    headers: &HeaderMap,
+    mime: &'static str,
+    cache: &'static str,
+) -> axum::response::Response {
     asset
         .into_response_with_cache_control(
             headers,
             HeaderValue::from_static(mime),
-            || HeaderValue::from_static("public, max-age=86400"),
+            || HeaderValue::from_static(cache),
             &[],
         )
         .await
@@ -122,6 +144,7 @@ async fn asset_response(
 
 pub(crate) async fn static_path(
     Path(path): Path<String>,
+    #[cfg(not(debug_assertions))] Query(query): Query<AssetVersion>,
     #[cfg(not(debug_assertions))] headers: HeaderMap,
 ) -> axum::response::Response {
     let path = path.trim_start_matches('/');
@@ -133,16 +156,26 @@ pub(crate) async fn static_path(
         } else {
             "text/javascript"
         };
-        return asset_response(asset, &headers, mime).await;
+        return asset_response_cached(asset, &headers, mime, cache_policy(query.v.as_deref()))
+            .await;
     }
     get_file(path).await.into_response()
 }
 
 /// Only compile-time icondata symbols. Never embed page, viewer or market data.
-pub(crate) async fn workspace_icons(headers: HeaderMap) -> axum::response::Response {
+pub(crate) async fn workspace_icons(
+    Query(query): Query<AssetVersion>,
+    headers: HeaderMap,
+) -> axum::response::Response {
     static ICONS: LazyLock<Arc<EncodedBody>> =
         LazyLock::new(|| EncodedBody::asset(ultros_app::workspace::icons::sheet().as_bytes()));
-    asset_response(&ICONS, &headers, "image/svg+xml").await
+    asset_response_cached(
+        &ICONS,
+        &headers,
+        "image/svg+xml",
+        cache_policy(query.v.as_deref()),
+    )
+    .await
 }
 
 /// Static Topcoat markup has no request context. Build and compress it once,
@@ -283,7 +316,7 @@ pub(crate) async fn get_item_icon(
         Ok(Response::builder()
             .header(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("max-age=86400"),
+                HeaderValue::from_static("public, max-age=604800"),
             )
             .header(header::CONTENT_TYPE, mime_type.as_ref())
             .body(body::Body::new(http_body_util::Full::from(bytes)))?)
@@ -344,15 +377,30 @@ mod tests {
             header::ACCEPT_ENCODING,
             HeaderValue::from_static("identity"),
         );
-        let svg = workspace_icons(headers.clone()).await;
+        let svg = workspace_icons(Query(AssetVersion::default()), headers.clone()).await;
         assert_eq!(svg.headers()[header::CONTENT_TYPE], "image/svg+xml");
         assert!(!svg.headers().contains_key(header::CONTENT_ENCODING));
+        assert_eq!(
+            svg.headers()[header::CACHE_CONTROL],
+            "public, max-age=86400"
+        );
         assert_eq!(
             to_bytes(svg.into_body(), usize::MAX).await.unwrap(),
             ultros_app::workspace::icons::sheet()
         );
+        let versioned = workspace_icons(
+            Query(AssetVersion {
+                v: Some(env!("GIT_HASH").to_owned()),
+            }),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(
+            versioned.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("*;q=0"));
-        let unavailable = workspace_icons(headers).await;
+        let unavailable = workspace_icons(Query(AssetVersion::default()), headers).await;
         assert_eq!(unavailable.status(), StatusCode::NOT_ACCEPTABLE);
         assert_eq!(unavailable.headers()[header::CACHE_CONTROL], "no-store");
     }

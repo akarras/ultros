@@ -20,6 +20,20 @@
 }
 [data-theme=light] #market-history.tc-study { --tc-up: #006666; --tc-down: #b94828; }
 .tc-study [hidden] { display:none }
+@layer base {
+    @media (scripting: enabled) {
+        .tc-study .tc-read-steps[hidden],
+        .tc-study .tc-slice[hidden] {
+            display: flex !important;
+            visibility: hidden;
+            pointer-events: none;
+        }
+        .tc-study .tc-reading-index[hidden] {
+            display: inline !important;
+            visibility: hidden;
+        }
+    }
+}
 .tc-study :is(a, summary, button, input) { -webkit-tap-highlight-color: transparent; }
 .tc-study[aria-busy]::before {
     position: absolute; content: ""; inset: 0 .6rem auto; height: 3px;
@@ -110,7 +124,7 @@
     background:var(--tc-panel); box-shadow:0 .8rem 2rem #0004;
 }
 .tc-dates label { display:grid; gap:.2rem; min-width:0; }
-.tc-dates input { padding:.4rem; font-variant-numeric:tabular-nums; min-width:0; width:100%; background:var(--tc-page); color:var(--tc-ink); }
+.tc-dates input { padding:.42rem .5rem; border:1px solid var(--tc-line); border-radius:.4rem; font-variant-numeric:tabular-nums; min-width:0; width:100%; background:var(--tc-page); color:var(--tc-ink); }
 .tc-study .tc-study-caption { border-top:1px solid var(--tc-line); padding-top:.6rem; font-size:var(--tc-caption); }
 .tc-study-caption p { margin:0; }
 .tc-study-message { margin-block:.4rem; color:var(--tc-gold); }
@@ -135,7 +149,8 @@
 .tc-trend-key,.tc-fall,.tc-cuts { color:var(--tc-red); }
 .tc-ramp i {
     vertical-align:middle; display:inline-block; width:6rem; margin-inline:.5rem;
-    height:.56rem; border-radius:.15rem; background:linear-gradient(90deg,#1e1b4b,#4338ca,#6366f1,#c7d2fe);
+    height:.56rem; border-radius:.2rem;
+    background:linear-gradient(90deg, color-mix(in srgb, var(--tc-accent) 16%, var(--tc-page)), color-mix(in srgb, var(--tc-accent) 52%, var(--tc-page)), var(--tc-accent), color-mix(in srgb, var(--tc-ink) 78%, var(--tc-accent)));
 }
 .tc-probe {
     border-block:1px solid var(--tc-line); padding:.36rem .65rem;

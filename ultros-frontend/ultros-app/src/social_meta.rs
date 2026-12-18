@@ -184,6 +184,42 @@ pub(crate) fn SocialMetadata() -> impl IntoView {
     }
 }
 
+/// Pre-computed evergreen social metadata for server-only English documents
+/// rendered without a Leptos reactive graph.
+#[cfg(feature = "ssr")]
+pub struct SocialHead {
+    pub image_url: String,
+    pub image_alt: String,
+    pub page_url: String,
+    pub locale: &'static str,
+    pub alternates: [&'static str; 6],
+}
+
+#[cfg(feature = "ssr")]
+pub fn social_head_en(path: &str) -> SocialHead {
+    let npc = match SocialCardKind::from_route(path) {
+        SocialCardKind::Npc(id) => xiv_gen_db::data_for(xiv_gen::Language::En)
+            .e_npc_residents
+            .get(&xiv_gen::ENpcResidentId(id)),
+        _ => None,
+    };
+    let (image_url, page_url, content) = card_for(Locale::en, path, npc);
+    SocialHead {
+        image_url,
+        image_alt: format!("Ultros. {}. {}", content.title, content.subtitle),
+        page_url,
+        locale: og_locale(Locale::en),
+        alternates: [
+            og_locale(Locale::ja),
+            og_locale(Locale::de),
+            og_locale(Locale::fr),
+            og_locale(Locale::ko),
+            og_locale(Locale::cn),
+            og_locale(Locale::tc),
+        ],
+    }
+}
+
 /// Image URL, page URL and preview copy for the route at `path`.
 fn card_for(
     locale: Locale,

@@ -145,7 +145,7 @@ pub(crate) async fn dispatch(
     }
     let rerun = req.method() == Method::POST;
     let mut response = ROUTER
-        .handle_with(req.map(Body::new), (doc,))
+        .handle_with(req.map(Body::new), (doc, query))
         .await
         .map(axum::body::Body::new);
     if rerun {
@@ -165,10 +165,11 @@ pub(crate) async fn dispatch(
 }
 
 fn site(cx: &Cx) -> Site<'_> {
-    Site::new(
+    Site::with_query(
         context::<Document>(cx),
         request::uri(cx),
         request::headers(cx),
+        context::<Query>(cx).clone(),
     )
 }
 
@@ -210,15 +211,32 @@ impl AsyncIntoResponse for Content {
         if rerun && frame.as_ref().is_none_or(|f| f.browse_sections.is_empty()) {
             return Ok(reload().map(Body::new));
         }
+        if rerun && frame.as_ref().is_some_and(|f| f.page.is_some()) {
+            let frame = frame.unwrap();
+            // Render the complete Topcoat shell directly into one buffer for
+            // Topcoat runtime navigation, skipping Body streaming and UTF-8 re-decode.
+            let html = Unescaped::new_unchecked(
+                shell::complete(doc, request::uri(cx).path(), request::headers(cx), frame).await,
+            );
+            let mut response = view! { (html) }.single().await?.into_response(cx)?;
+            let cache = if doc.user.is_some() {
+                "private, no-store"
+            } else {
+                "private, max-age=10"
+            };
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, cache.parse().unwrap());
+            return Ok(response);
+        }
         let req = Request::from_parts(request::parts(cx).clone(), axum::body::Body::empty());
         let response = respond(doc, req, frame).await;
         if !rerun || !response.status().is_success() {
             return Ok(response.map(Body::new));
         }
 
-        // Direct loads stream the shared shell. For navigation, give Topcoat
-        // the completed, already-escaped SSR document as a single view. Only
-        // Topcoat encodes frames, morphs the document and manages history.
+        // Direct loads stream the shared shell. For static-document reruns,
+        // give Topcoat the completed SSR document as a single view.
         let bytes = axum::body::to_bytes(response.into_body(), 8 << 20).await?;
         let html = Unescaped::new_unchecked(String::from_utf8(bytes.into())?);
         let mut response = view! { (html) }.single().await?.into_response(cx)?;
@@ -280,11 +298,15 @@ async fn category_items(cx: &Cx) -> Result<Content> {
 #[route(GET "/items/jobset/{jobset}", with(Browse))]
 async fn gear(cx: &Cx) -> Result<Content> {
     let s = site(cx);
-    Ok(Content(if s.query.supports(&["market", "world", "page"]) {
-        catalog::gear(&s, s.user, jobset(cx), None, &s.zone).await
-    } else {
-        None
-    }))
+    Ok(Content(
+        if s.query
+            .supports(&["market", "world", "page", "show-non-market"])
+        {
+            catalog::gear(&s, s.user, jobset(cx), None, &s.zone).await
+        } else {
+            None
+        },
+    ))
 }
 
 #[route(GET "/items/jobset/{jobset}/set/{ilvl}")]
@@ -372,7 +394,7 @@ async fn analyzer(cx: &Cx, selected: Option<&str>) -> Result<Response> {
     .await
 }
 
-#[route(GET "/history")]
+#[route(GET "/history", with(Browse))]
 async fn history(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(if s.query.supports(&["page"]) {
@@ -402,7 +424,7 @@ async fn settings(cx: &Cx) -> Result<Content> {
     }))
 }
 
-#[route(GET "/api-docs")]
+#[route(GET "/api-docs", with(Browse))]
 async fn api_docs(cx: &Cx) -> Result<Content> {
     Ok(Content(reference::render(&site(cx)).await))
 }
@@ -499,6 +521,8 @@ async fn list_detail(cx: &Cx) -> Result<Content> {
                 "status",
                 "filter",
                 "before",
+                "sort",
+                "hide-acquired",
             ])
         {
             lists::detail(&s, user, id(cx)).await

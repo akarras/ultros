@@ -66,11 +66,13 @@ struct Group {
     by_id: Vec<usize>,
     by_level: Vec<usize>,
     categories: BTreeMap<&'static str, usize>,
+    category_options_html: String,
 }
 
 struct Catalog {
     items: Vec<Entry>,
     groups: BTreeMap<Option<i32>, Group>,
+    category_nav_html: String,
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
@@ -105,8 +107,61 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         group
             .by_level
             .sort_by_key(|&i| std::cmp::Reverse(items[i].item.level_item));
+        let mut opts = String::with_capacity(group.categories.len() * 48);
+        for (&name, &n) in &group.categories {
+            opts.push_str(r#"<option value=""#);
+            discovery::write_escaped_html(&mut opts, name);
+            opts.push_str(r#"">"#);
+            discovery::write_escaped_html(&mut opts, name);
+            use std::fmt::Write as _;
+            let _ = write!(opts, " · {n}</option>");
+        }
+        group.category_options_html = opts;
     }
-    Catalog { items, groups }
+    let mut links = BTreeMap::new();
+    for cat in xiv_gen_db::data().item_search_categorys.values() {
+        if let Some(group) =
+            ultros_api_types::market_heat::market_heat_category(cat.category, cat.key_id.0)
+            && !cat.name.is_empty()
+            && groups.contains_key(&Some(cat.key_id.0))
+        {
+            links.insert((group, cat.order, cat.key_id.0), cat.name.as_str());
+        }
+    }
+    let category_links: Vec<(u8, i32, &'static str)> = links
+        .into_iter()
+        .map(|((group, _, key), name)| (group, key, name))
+        .collect();
+    let mut category_nav_html = String::with_capacity(category_links.len() * 110 + 512);
+    for (id, label) in [
+        (1u8, "Weapons"),
+        (2, "Tools"),
+        (3, "Armor"),
+        (4, "Items"),
+        (5, "Housing"),
+    ] {
+        use std::fmt::Write as _;
+        let _ = write!(
+            category_nav_html,
+            r#"<details class="tc-jobs" name="tc-catalog"><summary>{label}</summary><div class="tc-links">"#
+        );
+        for &(group, key, title) in &category_links {
+            if id == group {
+                let _ = write!(
+                    category_nav_html,
+                    r#"<button type="submit" form="tc-category-form" formaction="/items/category/{key}" aria-current="false">"#
+                );
+                discovery::write_escaped_html(&mut category_nav_html, title);
+                category_nav_html.push_str("</button>");
+            }
+        }
+        category_nav_html.push_str("</div></details>");
+    }
+    Catalog {
+        items,
+        groups,
+        category_nav_html,
+    }
 });
 
 const FILTERS: &[(&str, &str)] = &[
@@ -212,7 +267,7 @@ fn sort_choices(columns: &[Column], sort: &str) -> Vec<Column> {
 }
 
 pub(super) fn accepts_default(q: &Query) -> bool {
-    grid_settings(q, &filters::schema()).is_some_and(|settings| {
+    grid_settings(q, filters::schema()).is_some_and(|settings| {
         let q = &settings.filters.query;
         let sort = q.get("sort").strip_prefix("grid:").unwrap_or(q.get("sort"));
         settings.filters.problem.is_none()
@@ -238,9 +293,9 @@ pub(super) async fn browse(
         filters,
         days,
         mut columns,
-    } = grid_settings(q, &specs)?;
+    } = grid_settings(q, specs)?;
     let rules = filters.resolved();
-    let chips = filters.chips(&specs);
+    let chips = filters.chips(specs);
     let q = &filters.query;
     let research = q.get("research") == "1";
     let widths = fields::layout(q, &mut columns);
@@ -370,16 +425,6 @@ pub(super) async fn browse(
         || market_sort
         || columns.iter().any(|(key, _)| key.starts_with("market-"));
     let research_link = q.url(&[("research", if research { "" } else { "1" })]);
-    let mut links = BTreeMap::new();
-    for cat in xiv_gen_db::data().item_search_categorys.values() {
-        if let Some(group) =
-            ultros_api_types::market_heat::market_heat_category(cat.category, cat.key_id.0)
-            && !cat.name.is_empty()
-            && CATALOG.groups.contains_key(&Some(cat.key_id.0))
-        {
-            links.insert((group, cat.order, cat.key_id.0), cat.name.as_str());
-        }
-    }
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
@@ -395,6 +440,7 @@ pub(super) async fn browse(
                 <div class="tc-links">if count_known {<strong>(gil(count as u64))(if count==1{" result"}else{" results"})</strong>}
                     <a class="tc-view-button" (crate::topcoat::intent(cx, research_link)) aria-label=(if research{"Hide market tools"}else{"Show market data tools"})>(if research{"Data tools ×"}else{"Market data"})</a>
                     table_tools()
+                    <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">"Saved views"</button>
                 </div>
             </div>
             column_picker(query: q, world: market, options: options, widths: &form_widths)
@@ -413,8 +459,12 @@ pub(super) async fn browse(
                 <label>"Item type"<select name="category">
                     if !kind.is_empty(){<option value=(kind)>(kind)</option>}
                     <option value="">"All types"</option>
-                    for (name,n) in &group.categories {
-                        if *name!=kind {<option value=(*name)>(*name)" · "(n)</option>}
+                    if kind.is_empty() {
+                        (::topcoat::view::Unescaped::new_unchecked(group.category_options_html.as_str()))
+                    } else {
+                        for (name,n) in &group.categories {
+                            if *name!=kind {<option value=(*name)>(*name)" · "(n)</option>}
+                        }
                     }
                 </select></label>
                 market_select(site:site,market:market)
@@ -495,22 +545,35 @@ pub(super) async fn browse(
                 }
             </form>
             <nav class="tc-catalog-links" aria-label="Market categories">
-                for (id, label) in [(1,"Weapons"),(2,"Tools"),(3,"Armor"),(4,"Items"),(5,"Housing")] {
-                    <details class="tc-jobs" name="tc-catalog"><summary>(label)</summary>
-                        <div class="tc-links">
-                            for ((group,_,key),title) in &links {
-                                if id==*group {
-                                    <button type="submit" form="tc-category-form" formaction=(format!("/items/category/{key}"))
-                                        aria-current=(if category.is_some_and(|c|c.key_id.0==*key){"page"}else{"false"})>(*title)</button>
-                                }
-                            }
-                        </div>
-                    </details>
+                if let Some(active_cat) = category {
+                    (::topcoat::view::Unescaped::new_unchecked(
+                        CATALOG.category_nav_html.replace(
+                            &format!(r#"formaction="/items/category/{}" aria-current="false""#, active_cat.key_id.0),
+                            &format!(r#"formaction="/items/category/{}" aria-current="page""#, active_cat.key_id.0),
+                        )
+                    ))
+                } else {
+                    (::topcoat::view::Unescaped::new_unchecked(CATALOG.category_nav_html.as_str()))
                 }
                 <details class="tc-jobs" name="tc-catalog"><summary>"Job gear"</summary>
-                    <div class="tc-links">
-                        for job in ["PLD","WAR","DRK","GNB","WHM","SCH","AST","SGE","MNK","DRG","NIN","SAM","RPR","VPR","BRD","MCH","DNC","BLM","SMN","RDM","PCT","BLU","CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL","MIN","BTN","FSH"] {
-                            <a (crate::topcoat::intent(cx, format!("/items/jobset/{job}?world={market}")))>(job)</a>
+                    <div class="tc-job-roles">
+                        for (role, jobs) in [
+                            ("Tank", &["PLD","WAR","DRK","GNB"][..]),
+                            ("Healer", &["WHM","SCH","AST","SGE"][..]),
+                            ("Melee", &["MNK","DRG","NIN","SAM","RPR","VPR"][..]),
+                            ("Ranged", &["BRD","MCH","DNC"][..]),
+                            ("Caster", &["BLM","SMN","RDM","PCT","BLU"][..]),
+                            ("Crafter", &["CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL"][..]),
+                            ("Gatherer", &["MIN","BTN","FSH"][..]),
+                        ] {
+                            <div class="tc-job-group">
+                                <span class="tc-job-role">(role)</span>
+                                <div class="tc-links">
+                                    for &job in jobs {
+                                        <a (crate::topcoat::intent(cx, format!("/items/jobset/{job}?world={market}")))>(job)</a>
+                                    }
+                                </div>
+                            </div>
                         }
                     </div>
                 </details>

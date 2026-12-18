@@ -242,7 +242,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
                 for (item,qty,hq,quote,cost) in rows{
                     <tr role="row">
                         <th role="rowheader" scope="row" data-list-item=(item) data-list-quantity=(qty) data-list-quality=(list_quality(item,hq))>
-                            <div class="tc-list-choice"><a href=(format!("/item/{name}/{item}{}",if hq==Some(true){"?quality=hq"}else{""}))><img src=(icon(item)) alt="">(item_name(item))</a><button (crate::topcoat::add_action(cx,item))></button></div>
+                            <div class="tc-list-choice"><a href=(format!("/item/{name}/{item}{}",if hq==Some(true){"?quality=hq"}else{""}))><img src=(icon(item)) width="28" height="28" alt="">(item_name(item))</a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,item))></button><button (crate::topcoat::add_action(cx,item))></button></span></div>
                         </th>
                         <td role="cell" data-label="Needed">(gil(qty))</td>
                         <td role="cell" data-label="Market / unit">
@@ -297,6 +297,7 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
     let shops = ultros_app::shops_for_npc(data, npc);
     let exchanges = ultros_app::exchanges_for_npc(data, npc);
     let collectables = ultros_app::collectables_for_npc(data, npc);
+    let auto_open = shops.len() + exchanges.len() + collectables.len() <= 3;
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
@@ -327,13 +328,13 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                 <p class="tc-note">"No shops or exchanges are recorded for this NPC."</p>
             }
             for (shop,items) in shops {
-                <details class="tc-group">
+                <details class="tc-group" open=(auto_open)>
                     <summary>(if shop.name.is_empty(){"Gil shop"}else{shop.name.as_str()})" · "(items.len())" items"</summary>
                     <div class="tc-scroll"><table>
                         <thead><tr><th>"Item"</th><th>"Vendor gil"</th><th>"Access"</th></tr></thead>
                         <tbody>
                         for row in items{
-                            <tr><th data-list-item=(row.item) data-list-quality=(list_quality(row.item,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{}",row.item)))><img src=(icon(row.item)) alt="" loading="lazy">(item_name(row.item))</a><button (crate::topcoat::add_action(cx,row.item))></button></div></th>
+                            <tr><th data-list-item=(row.item) data-list-quality=(list_quality(row.item,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{}",row.item)))><img src=(icon(row.item)) width="28" height="28" alt="" loading="lazy">(item_name(row.item))</a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,row.item))></button><button (crate::topcoat::add_action(cx,row.item))></button></span></div></th>
                             <td class=(if data.items.contains_key(&xiv_gen::ItemId(row.item)){"tc-gil"}else{""})>(data.items.get(&xiv_gen::ItemId(row.item)).map(|item|gil(item.price_mid)).unwrap_or("—".into()))</td>
                             <td>(sources::access(row.availability))</td></tr>
                         }
@@ -342,22 +343,23 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                 </details>
             }
             for shop in exchanges {
-                <details class="tc-group">
+                <details class="tc-group" open=(auto_open)>
                     <summary>(if shop.name.is_empty(){"Exchange"}else{shop.name.as_str()})" · "(shop.entries().count())" offers"</summary>
                     <div class="tc-scroll"><table><thead><tr><th>"Receive"</th><th>"Cost"</th></tr></thead><tbody>
                         for trade in shop.entries(){
-                            <tr><th>for (item,amount) in trade.receive {<a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))>(amount)" × "(item_name(item.0))</a>}</th>
-                            <td>for (item,amount) in trade.cost {<div><a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))>(amount)" × "(item_name(item.0))</a></div>}</td></tr>
+                            <tr><th>for (item,amount) in trade.receive {<a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))><img src=(icon(item.0)) width="24" height="24" alt="" loading="lazy">(amount)" × "(item_name(item.0))</a>}</th>
+                            <td>for (item,amount) in trade.cost {<div class="tc-cost-item"><a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))><img src=(icon(item.0)) width="20" height="20" alt="" loading="lazy">(amount)" × "(item_name(item.0))</a></div>}</td></tr>
                         }
                     </tbody></table></div>
                 </details>
             }
             for group in collectables {
-                <details class="tc-group">
+                <details class="tc-group" open=(auto_open)>
                     <summary>(group.reward.map(|item|item_name(item.0)).unwrap_or(&group.shop_name))" · "(group.items.len())" turn-ins"</summary>
                     <div class="tc-links">
+                        <a class="tc-view-button" (crate::topcoat::intent(cx, "/scrip-sources"))>"Compare scrip sources →"</a>
                         for (item,amount) in group.items{
-                            <a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))>(item_name(item.0)) if amount>0 {" · "(amount)}</a>
+                            <a class="tc-material" (crate::topcoat::intent(cx, format!("/item/{}",item.0)))><img src=(icon(item.0)) width="24" height="24" alt="" loading="lazy">(item_name(item.0)) if amount>0 {" · "(amount)}</a>
                         }
                     </div>
                 </details>

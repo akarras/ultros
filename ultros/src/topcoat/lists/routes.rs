@@ -385,7 +385,7 @@ async fn body(c: &Comparison, carry: &str) -> Option<String> {
                                                 data-stacks=(stack.listings.iter().map(i64::to_string).collect::<Vec<_>>().join(","))>
                                                 <th scope="row">
                                                     <a class="tc-identity" href=(format!("/item/{}/{}?quality={}",stop.name,stack.item_id,stack.quality.to_ascii_lowercase()))>
-                                                        <img src=(icon(stack.item_id)) alt="" loading="lazy">(item_name(stack.item_id))
+                                                        <img src=(icon(stack.item_id)) width="24" height="24" alt="" loading="lazy">(item_name(stack.item_id))
                                                     </a>
                                                     <a class="tc-check-row" href=(format!("?review={}{carry}#tc-line-{}",stack.row_id,stack.row_id))>
                                                         "Review count · "(stack.order)<span class="tc-sr">" for "(item_name(stack.item_id))</span>

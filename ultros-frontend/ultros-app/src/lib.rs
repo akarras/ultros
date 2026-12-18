@@ -424,6 +424,17 @@ fn boot_progress_script() -> String {
     .concat()
 }
 
+#[cfg(feature = "ssr")]
+pub const THEME_BOOTSTRAP_JS: &str = include_str!("theme-bootstrap.js");
+#[cfg(feature = "ssr")]
+pub const ITEM_READY_JS: &str = include_str!("item-ready.js");
+#[cfg(feature = "ssr")]
+pub const PLUGIN_LINK_BOOTSTRAP_JS: &str = include_str!("plugin-link-bootstrap.js");
+#[cfg(feature = "ssr")]
+pub fn error_reporting_script_for_ssr() -> Option<String> {
+    error_reporting_script()
+}
+
 pub fn shell(options: LeptosOptions, bootstrap_script: String, plugin_page: bool) -> impl IntoView {
     shell_with_ads(options, bootstrap_script, plugin_page, !plugin_page)
 }

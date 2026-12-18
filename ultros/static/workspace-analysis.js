@@ -91,11 +91,36 @@ function watchFilters({one, attach}, {signal, effect}) {
     const lifetime = note && attach(form)?.signal;
     if (!lifetime) return;
     const snapshot = source => new URLSearchParams(new FormData(source)).toString();
-    // Native controls can change while the modules are loading. Read the
-    // server defaults from a detached form, leaving any edits untouched.
-    const original = form.cloneNode(true);
-    original.reset();
-    const applied = snapshot(original);
+    // Read server defaults from DOM default* properties without cloning 150+ world options.
+    const defaultSnapshot = source => {
+        const params = new URLSearchParams();
+        for (const field of source.elements) {
+            if (field.disabled || !field.name) continue;
+            const tag = field.tagName;
+            if (tag === 'SELECT') {
+                if (field.multiple) {
+                    for (const opt of field.options) {
+                        if (!opt.disabled && opt.defaultSelected) params.append(field.name, opt.value);
+                    }
+                } else {
+                    const chosen = Array.from(field.options).find(o => o.defaultSelected)
+                        || Array.from(field.options).find(o => !o.disabled);
+                    if (chosen) params.append(field.name, chosen.value);
+                }
+            } else if (tag === 'INPUT') {
+                const type = field.type;
+                if (type === 'checkbox' || type === 'radio') {
+                    if (field.defaultChecked) params.append(field.name, field.value || 'on');
+                } else if (!['submit','button','reset','image','file'].includes(type)) {
+                    params.append(field.name, field.defaultValue);
+                }
+            } else if (tag === 'TEXTAREA') {
+                params.append(field.name, field.defaultValue);
+            }
+        }
+        return params.toString();
+    };
+    const applied = defaultSnapshot(form);
     const dirty = signal(snapshot(form) !== applied);
     const refresh = () => dirty.set(snapshot(form) !== applied);
     effect(() => { note.hidden = !dirty(); }, lifetime);
@@ -171,8 +196,10 @@ export function inspector(helpers, runtime) {
             const title = el('th', cell.dataset.column);
             title.scope = 'row';
             const gil = cell.classList.contains('tc-gil') ? 'tc-gil' : '';
+            const tone = delta.startsWith('+') ? ' tc-gain' : delta.startsWith('−') ? ' tc-loss' : '';
+            const deltaClass = delta ? (gil + tone).trim() : 'tc-dim';
             line.append(title, el('td', b, base.classList.contains('tc-gil') ? 'tc-gil' : ''),
-                el('td', a, gil), el('td', delta || '—', delta ? gil : 'tc-dim'));
+                el('td', a, gil), el('td', delta || '—', deltaClass));
         }
         if (values.rows.length) {
             body.append(table);
@@ -237,45 +264,58 @@ export function inspector(helpers, runtime) {
         }
     }, lifetime);
     panel.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); }, {signal:lifetime});
+    const tbody = table.tBodies[0];
     rows.forEach(row => {
-        // The row shortcut alone is undiscoverable, especially on a phone.
-        // Preserve the direct market / planner link and its script-free fallback.
-        const action = one('td:last-child a', row);
-        const actions = document.importNode(actionsTemplate, true);
-        // On a narrow card keep the action verb next to the inspector.
-        // The link's full name stays available to assistive technology.
-        const [verb, ...detail] = action.textContent.split(' ');
-        action.replaceChildren(verb, el('span', ' ' + detail.join(' ')));
-        const trigger = one('button', actions);
-        trigger.setAttribute('aria-label', 'Inspect ' + identity(row));
-        trigger.addEventListener('click', e => {
+        // Reuse SSR-rendered inspector controls when present (zero layout shift),
+        // falling back to cloning the template for dynamic or legacy rows.
+        let trigger = one('.tc-inspect-open', row);
+        if (trigger) {
+            trigger.hidden = false;
+            trigger.setAttribute('aria-label', 'Inspect ' + identity(row));
+        } else {
+            const action = one('td:last-child a', row);
+            const actions = document.importNode(actionsTemplate, true);
+            const [verb, ...detail] = action.textContent.split(' ');
+            action.replaceChildren(verb, el('span', ' ' + detail.join(' ')));
+            trigger = one('button', actions);
+            trigger.setAttribute('aria-label', 'Inspect ' + identity(row));
+            action.replaceWith(actions);
+            actions.append(action);
+        }
+        row.tabIndex = 0;
+        row.setAttribute('aria-controls', panel.id);
+        row.setAttribute('aria-keyshortcuts', 'Enter ArrowUp ArrowDown Escape P');
+        row.setAttribute('aria-description', 'Enter for details, P to pin, up or down to move, Escape to close.');
+    });
+    tbody.addEventListener('click', e => {
+        const row = e.target.closest('tr');
+        if (!row || row.parentElement !== tbody) return;
+        const trigger = e.target.closest('.tc-inspect-open');
+        if (trigger) {
             if (selected() === row) { clear(); return; }
             inspect(row);
             if (!e.detail) {
                 flush();
                 (pin.hidden ? body : pin).focus({preventScroll:true});
             }
-        }, {signal:lifetime});
-        trigger.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); }, {signal:lifetime});
-        action.replaceWith(actions);
-        actions.append(action);
-        row.tabIndex = 0;
-        row.setAttribute('aria-controls', panel.id);
-        row.setAttribute('aria-keyshortcuts', 'Enter ArrowUp ArrowDown Escape P');
-        row.setAttribute('aria-description', 'Enter for details, P to pin, up or down to move, Escape to close.');
-        row.addEventListener('click', e => { if (!e.target.closest('a,button')) inspect(row); }, {signal:lifetime});
-        row.addEventListener('keydown', e => {
-            if (e.target !== row || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
-            if (e.key === 'Escape') { clear(); return; }
-            if (!['Enter',' ','ArrowUp','ArrowDown','p','P'].includes(e.key)) return;
-            e.preventDefault();
-            if (e.key.startsWith('Arrow')) move(e.key === 'ArrowUp' ? -1 : 1, row);
-            else {
-                inspect(row);
-                if (!e.repeat && e.key.toLowerCase() === 'p' && !pin.hidden) togglePin();
-            }
-        }, {signal:lifetime});
-    });
+            return;
+        }
+        if (!e.target.closest('a,button')) inspect(row);
+    }, {signal:lifetime});
+    tbody.addEventListener('keydown', e => {
+        const trigger = e.target.closest('.tc-inspect-open');
+        if (trigger && e.key === 'Escape') { clear(); return; }
+        const row = e.target.closest('tr');
+        if (!row || e.target !== row || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+        if (e.key === 'Escape') { clear(); return; }
+        if (!['Enter',' ','ArrowUp','ArrowDown','p','P'].includes(e.key)) return;
+        e.preventDefault();
+        if (e.key.startsWith('Arrow')) move(e.key === 'ArrowUp' ? -1 : 1, row);
+        else {
+            inspect(row);
+            if (!e.repeat && e.key.toLowerCase() === 'p' && !pin.hidden) togglePin();
+        }
+    }, {signal:lifetime});
     // Opening a search destination should not fight Back's scroll restore,
     // a fragment in a shared link, or someone already using the form.
     const match = one('#tc-search-match')?.closest('tr');

@@ -80,28 +80,55 @@ impl Report {
         let index = index?;
         let warnings = index.warnings();
         let prices = prices?;
-        let build = |&i: &usize| {
-            let entry = &CATALOG.items[i];
-            ExplorerRow::build(
-                entry.item.key_id.0,
-                entry.item,
-                prices.as_ref(),
-                entry.vendor,
-            )
-        };
-        let (count, page, mut rows) = if in_order && !listed && rules.is_empty() {
+        let (count, page, rows, available) = if in_order && !listed && rules.is_empty() {
             let page = q.page(ids.len(), PER_PAGE);
-            let rows = ids
+            let page_ids = ids
                 .iter()
                 .skip((page - 1) * PER_PAGE)
                 .take(PER_PAGE)
-                .map(build)
+                .copied()
                 .collect::<Vec<_>>();
-            (ids.len(), page, rows)
+            let (page_prices, available) = if needs_prices {
+                (prices, true)
+            } else {
+                let fetched = prices_for_items(
+                    state,
+                    market,
+                    page_ids
+                        .iter()
+                        .map(|&i| CATALOG.items[i].item.key_id.0)
+                        .collect(),
+                )
+                .await
+                .ok();
+                let ok = fetched.is_some();
+                (fetched, ok)
+            };
+            let rows = page_ids
+                .iter()
+                .map(|&i| {
+                    let entry = &CATALOG.items[i];
+                    ExplorerRow::build(
+                        entry.item.key_id.0,
+                        entry.item,
+                        page_prices.as_ref(),
+                        entry.vendor,
+                    )
+                })
+                .collect::<Vec<_>>();
+            (ids.len(), page, rows, available)
         } else {
             let mut rows = ids
                 .iter()
-                .map(build)
+                .map(|&i| {
+                    let entry = &CATALOG.items[i];
+                    ExplorerRow::build(
+                        entry.item.key_id.0,
+                        entry.item,
+                        prices.as_ref(),
+                        entry.vendor,
+                    )
+                })
                 .filter(|row| {
                     !listed
                         || row
@@ -123,19 +150,20 @@ impl Report {
             let page = q.page(count, PER_PAGE);
             rows.truncate(page * PER_PAGE);
             rows.drain(..(page - 1) * PER_PAGE);
-            (count, page, rows)
-        };
-        let available = if needs_prices {
-            true
-        } else {
-            let page_prices =
-                prices_for_items(state, market, rows.iter().map(|row| row.item_id).collect())
-                    .await
-                    .ok();
-            for row in &mut rows {
-                *row = ExplorerRow::build(row.item_id, row.item, page_prices.as_ref(), row.vendor);
-            }
-            page_prices.is_some()
+            let available = if needs_prices {
+                true
+            } else {
+                let page_prices =
+                    prices_for_items(state, market, rows.iter().map(|row| row.item_id).collect())
+                        .await
+                        .ok();
+                for row in &mut rows {
+                    *row =
+                        ExplorerRow::build(row.item_id, row.item, page_prices.as_ref(), row.vendor);
+                }
+                page_prices.is_some()
+            };
+            (count, page, rows, available)
         };
         let subjects = rows.iter().map(report::Subject::from).collect::<Vec<_>>();
         let history = traces::History::load(state, api, market, &columns, &subjects).await;
@@ -184,9 +212,9 @@ impl Report {
                                 let lowest=columns.iter().filter_map(|(key,_)|unit_price(row,key)).min();
                                 <tr>
                                     <th scope="row" data-list-item=(row.item_id) data-list-quality=(list_quality(row.item_id,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{market}/{}",row.item_id)))>
-                                        <img loading="lazy" alt="" src=(icon(row.item_id))>
+                                        <img loading="lazy" alt="" width="28" height="28" src=(icon(row.item_id))>
                                         <span>(&row.item.name)<small>(item_category_name(row.item).unwrap_or("Other"))</small></span>
-                                    </a><button (crate::topcoat::add_action(cx,row.item_id))></button></div></th>
+                                    </a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,row.item_id))></button><button (crate::topcoat::add_action(cx,row.item_id))></button></span></div></th>
                                     for &(key,label) in &columns {
                                         if traces::is_chart(key) {
                                             chart_cell(key:key,label:label,trace:history.at(row.into(),key))

@@ -1,7 +1,16 @@
 //! Adapter between a server-rendered Topcoat view and the shared site services.
 //! A full document load owns the toolbar. The Leptos route below it can still
 //! hydrate independently for editors with device state.
+#[cfg(feature = "ssr")]
+pub use crate::components::ad::{AD_CLIENT, ADSENSE_LOADER_URL, slots as ad_slots};
 use crate::components::ad::{Ad, slots};
+#[cfg(feature = "ssr")]
+pub use crate::social_meta::{SocialHead, social_head_en};
+#[cfg(feature = "ssr")]
+pub use crate::{
+    DISCORD_INVITE, ITEM_READY_JS, PLUGIN_LINK_BOOTSTRAP_JS, SSR_END_SENTINEL_ID,
+    THEME_BOOTSTRAP_JS, error_reporting_script_for_ssr,
+};
 use leptos::prelude::*;
 use leptos_meta::{Link, Meta, Title};
 use std::sync::Arc;
@@ -49,8 +58,8 @@ pub fn analyzer_presets(tool: &str, locale: crate::i18n::Locale) -> Vec<(String,
 /// are available. Only validated theme names can reach the root attributes.
 #[derive(Clone, Copy)]
 pub struct InitialTheme {
-    pub(crate) mode: &'static str,
-    pub(crate) palette: &'static str,
+    pub mode: &'static str,
+    pub palette: &'static str,
 }
 
 impl Default for InitialTheme {

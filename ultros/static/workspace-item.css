@@ -13,18 +13,18 @@
     max-height: calc(100dvh - 2rem);
     padding: 0 1rem;
     overscroll-behavior: contain;
-    border-radius: calc(var(--tc-radius) + .3rem);
+    border-radius: var(--tc-radius-lg);
     border: 1px solid var(--tc-line);
-    background: var(--tc-panel);
+    background: var(--tc-elevated);
     color: var(--tc-ink);
-    box-shadow: 0 1rem 3rem #0005;
+    box-shadow: 0 1.25rem 4rem rgb(0 0 0 / 45%);
     overflow-y: auto;
 }
-:is(#tc-item-details,#tc-real-prices)::backdrop { background: rgb(4 9 18 / .62); }
+:is(#tc-item-details,#tc-real-prices)::backdrop { background: var(--tc-backdrop); backdrop-filter: blur(3px); }
 #tc-page :is(#tc-item-details,#tc-real-prices) .tc-title {
     position: sticky; z-index: 1; top: 0; margin: 0 0 .8rem;
     padding: .8rem 0; display: grid; grid-template-columns: auto minmax(0,1fr) auto;
-    border-bottom: 1px solid var(--tc-line); background: var(--tc-panel);
+    border-bottom: 1px solid var(--tc-line); background: var(--tc-elevated);
 }
 #tc-page #tc-real-prices { padding-bottom: 1rem; font-size: var(--tc-body); line-height: 1.45; }
 #tc-page #tc-real-prices .tc-title { grid-template-columns: minmax(0,1fr) auto; }
@@ -348,17 +348,48 @@
 #overview .tc-stats dd > a::before, #overview .tc-check-price::before {
     content: ""; position: absolute; inset: 0;
 }
+#overview .tc-actions > a:not(.tc-button),
+#overview .tc-actions > button[data-stock-open] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.25rem;
+    padding: .42rem .72rem;
+    border: 1px solid var(--tc-line);
+    border-radius: 6px;
+    background: var(--tc-panel);
+    color: var(--tc-link);
+    font-size: var(--tc-body);
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+}
+#overview .tc-actions > a:not(.tc-button):hover,
+#overview .tc-actions > button[data-stock-open]:hover {
+    background: var(--tc-tint);
+    border-color: color-mix(in srgb, var(--tc-accent) 42%, var(--tc-line));
+    text-decoration: none;
+}
 #overview .tc-stats > div:has(dd > a, .tc-check-price):is(:hover,:focus-within) {
-    outline: 2px solid var(--tc-link);
-    outline-offset: -2px;
+    background: var(--tc-tint);
+    outline: 1.5px solid color-mix(in srgb, var(--tc-accent) 60%, var(--tc-line));
+    outline-offset: -1.5px;
 }
-#overview .tc-stats > div:hover dd > a, #overview .tc-check-price:hover { text-decoration: underline; }
-#overview .tc-stats dd > a:focus-visible { outline-offset: 0; }
 #overview .tc-stats > div:has(dd > a) dt {
-    text-decoration: underline;
-    text-decoration-color: color-mix(in srgb,currentColor 45%,transparent);
-    text-underline-offset: .18em;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .35rem;
 }
+#overview .tc-stats > div:has(dd > a) dt::after {
+    content: "↗" / "";
+    font-size: .78em;
+    color: var(--tc-link);
+    opacity: .5;
+}
+#overview .tc-stats > div:has(dd > a):is(:hover,:focus-within) dt::after { opacity: 1; }
+#overview .tc-stats > div:hover dd > a, #overview .tc-check-price:hover { text-decoration: none; }
+#overview .tc-stats dd > a:focus-visible { outline-offset: 0; }
 #overview .tc-stats dd.tc-gil { white-space: nowrap; }
 #listings, #history, #overview { scroll-margin-top: .4rem; }
 .tc-book-heading { display: none; }

@@ -326,6 +326,7 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
             </div>
             <div class="tc-links">
                 table_tools()
+                <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">"Saved views"</button>
             </div>
         </div>
         column_picker(query:q,world:world,options:options,widths:&form_widths)
