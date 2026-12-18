@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn full_link_recovers_classic_filters_sort_and_layout() {
         let mut query = Query::parse(&"/?v=1&cols=listing-world,rev-sale-median&col-order=rev-sale-median.listing-world&col-widths=rev-sale-median.180&listing-world=Faerie&sort=grid:market-sale-median&dir=asc".parse().unwrap());
-        legacy::translate("recipe-analyzer", &mut query).unwrap();
+        legacy::translate("recipe-analyzer", &mut query, None).unwrap();
         let full = url("recipe-analyzer", "Gilgamesh", &query);
         let mut classic = Query::parse(&full.parse().unwrap());
         assert_eq!(classic.get("full"), "1");
@@ -291,7 +291,7 @@ mod tests {
         assert!(classic.get("cols").contains("rev-sale-median"));
         assert!(classic.get("col-widths").contains("rev-sale-median.180"));
         assert!(classic.get("gf").contains("listing-world"));
-        legacy::translate("recipe-analyzer", &mut classic).unwrap();
+        legacy::translate("recipe-analyzer", &mut classic, None).unwrap();
         for key in ["metrics", "gf", "rank", "dir", "col-widths"] {
             assert_eq!(query.get(key), classic.get(key), "{key}");
         }

@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Recipes and Flip Finder keep working when some market data is missing",
+  "blurb": "In Topcoat, a slow sales history, a missing connected region or an extra cost filter no longer stops the whole table. You see the results that could be calculated and a note saying what's missing.",
+  "link": "/flip-finder",
+  "labs": true
+}
