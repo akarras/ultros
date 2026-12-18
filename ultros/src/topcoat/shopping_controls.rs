@@ -14,7 +14,7 @@ pub(super) async fn shopping_templates(cx: &Cx, account: bool) -> Result<impl Vi
         <template id="tc-trip-stack">
             <li class="tc-trip-line">
                 <div class="tc-trip-identity">
-                    <img alt="" loading="lazy">
+                    <img width="28" height="28" alt="" loading="lazy">
                     <div>
                         <a target="_blank" rel="noopener"></a>
                         <span class="tc-trip-quality"></span>
@@ -83,7 +83,7 @@ async fn device_comparison(cx: &Cx) -> Result<impl View> {
         </template>
         <template id="tc-device-stack">
             <tr>
-                <th scope="row"><a class="tc-identity"><img alt="" loading="lazy"></a></th>
+                <th scope="row"><a class="tc-identity"><img width="28" height="28" alt="" loading="lazy"></a></th>
                 <td data-column="Quality"></td><td data-column="Stacks × units"></td>
                 <td data-column="Per unit"><span class="tc-gil"></span></td>
                 <td data-column="Total"><span class="tc-gil"></span></td>

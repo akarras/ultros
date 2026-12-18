@@ -80,7 +80,8 @@ function mobileMenu(shell, aside, focus, signal) {
     drawer.setAttribute('aria-label', 'Site navigation');
     menu.setAttribute('aria-haspopup','dialog');
     menu.setAttribute('aria-controls',drawer.id);
-    const close = el('button', 'Close menu');
+    const close = el('button', '× Close menu');
+    close.type = 'button';
     drawer.append(close);
     shell.append(drawer);
     menu.addEventListener('click', () => {
@@ -119,6 +120,11 @@ function appearance(signal) {
         }
         root.dataset.palette = palette.value;
         root.dataset.theme = mode.value === 'system' ? (system.matches ? 'dark' : 'light') : mode.value;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            const bg = getComputedStyle(root).getPropertyValue('--color-background').trim();
+            if (bg) meta.content = bg;
+        }
     };
     let current = document.cookie.match(/(?:^|;\s*)theme_mode=([^;]+)/)?.[1];
     try { current = localStorage.getItem('theme.mode') || current; } catch { /* optional */ }
@@ -177,6 +183,12 @@ function suggestions(find, signal) {
         const text = find.value.trim();
         update(!e.isComposing && text.length >= 2 ? text : '');
     };
+    const cancelSearch = one('.tc-search-cancel', find.form);
+    cancelSearch?.addEventListener('click', () => {
+        find.value = '';
+        update('');
+        find.blur();
+    }, {signal});
     signal.addEventListener('abort', () => clearTimeout(timer), {once:true});
     find.addEventListener('input',input, {signal});
     find.addEventListener('compositionend',input, {signal});
@@ -384,25 +396,52 @@ function item(signal) {
         window.addEventListener('hashchange', jump, {signal});
         jump();
     }
-    if (one('#tc-home')) renderRecents();
+    if (one('#tc-home')) renderRecents(signal);
 }
-function renderRecents() {
+function renderRecents(signal) {
     const recents = one('#tc-recents');
     const recent = read('recently_viewed');
-    const ids = Array.isArray(recent) ? recent.filter(Number.isInteger) : [];
-    if (recents && ids.length) {
-        recents.className = 'tc-links';
-        recents.append(link('/history','Recently viewed →'));
-        for (const id of ids.slice(0,10)) {
-            const a = link('/item/' + id,'');
-            a.dataset.topcoatLink = 'intent';
-            const img = document.createElement('img');
-            img.src = '/static/itemicon/' + id + '?size=Small';
-            img.width = img.height = 32;
-            img.alt = 'Item ' + id;
-            a.append(img);
-            recents.append(a);
+    const ids = Array.isArray(recent) ? recent.filter(id => Number.isInteger(id) && id > 0) : [];
+    if (!recents || !ids.length) return;
+    const market = recents.dataset.market || '';
+    const version = recents.dataset.version || '';
+    const blockWidth = Number(recents.dataset.block) || 0;
+    recents.className = 'tc-recents';
+    const header = el('div', '', 'tc-title');
+    header.append(el('h2', 'Recently viewed'), link('/history', 'All history →'));
+    const list = el('div', '', 'tc-recents-grid');
+    const blocks = new Map();
+    for (const id of ids.slice(0, 8)) {
+        const href = market ? '/item/' + encodeURIComponent(market) + '/' + id : '/item/' + id;
+        const a = link(href, '');
+        a.className = 'tc-recent-card';
+        a.dataset.topcoatLink = 'intent';
+        const img = document.createElement('img');
+        img.src = '/static/itemicon/' + id + '?size=Small';
+        img.width = img.height = 28;
+        img.alt = '';
+        const label = el('span', 'Item ' + id);
+        a.append(img, label);
+        list.append(a);
+        if (version && blockWidth > 0) {
+            const block = Math.floor(id / blockWidth);
+            if (!blocks.has(block)) blocks.set(block, []);
+            blocks.get(block).push([id, label]);
         }
+    }
+    recents.replaceChildren(header, list);
+    for (const [block, entries] of blocks) {
+        fetch('/static/item-names/' + encodeURIComponent(version) + '/en/' + block, {
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+            signal,
+        }).then(r => r.ok ? r.json() : null).then(data => {
+            if (!data || signal?.aborted) return;
+            for (const [id, label] of entries) {
+                const name = data[id % blockWidth];
+                if (typeof name === 'string' && name) label.textContent = name;
+            }
+        }).catch(() => {});
     }
 }
 
@@ -500,30 +539,74 @@ function tabStrip(strip) {
         strip.removeEventListener('scroll', edges);
     };
 }
-function enhanceCopy(root = document,signal) {
-    if (navigator.clipboard) for (const button of all('.tc-copy',root)) {
-        button.hidden = false;
-        button.addEventListener('click', async () => {
-            const name = button.dataset.copy;
-            try {
-                await navigator.clipboard.writeText(name);
+function showToast(message) {
+    let stack = document.getElementById('tc-toast-stack');
+    if (!stack) {
+        stack = el('div', '', 'tc-toast-stack');
+        stack.id = 'tc-toast-stack';
+        stack.setAttribute('aria-live', 'polite');
+        (document.querySelector('.app-shell') || document.body).append(stack);
+    }
+    while (stack.childElementCount >= 3) stack.firstElementChild.remove();
+    const toast = el('div', message, 'tc-toast-item');
+    toast.setAttribute('role', 'status');
+    stack.append(toast);
+    setTimeout(() => toast.remove(), 2400);
+}
+function enhanceCopy(root = document, signal) {
+    if (!navigator.clipboard) return;
+    for (const button of all('.tc-copy', root)) button.hidden = false;
+    root.addEventListener('click', async event => {
+        const button = event.target.closest?.('.tc-copy, .tc-copy-row');
+        if (!button || !root.contains(button)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const name = button.dataset.copy;
+        if (!name) return;
+        const isRow = button.classList.contains('tc-copy-row');
+        const output = one('#tc-copy-status');
+        try {
+            await navigator.clipboard.writeText(name);
+            if (isRow) {
+                button.dataset.copied = 'true';
+                showToast('Copied "' + name + '"');
+            } else {
                 button.textContent = 'Copied';
-                one('#tc-copy-status').textContent = name + ' copied.';
-            } catch {
+            }
+            if (output) output.textContent = name + ' copied.';
+        } catch {
+            if (!isRow) {
                 const selection = window.getSelection();
-                const target = one('.tc-target, a, h1',button.parentElement);
+                const target = one('.tc-target, a, h1', button.parentElement);
                 if (target) selection?.selectAllChildren(target);
                 button.textContent = 'Select & copy';
-                one('#tc-copy-status').textContent = 'Clipboard unavailable. Copy the selected text.';
             }
-            const output = one('#tc-copy-status');
-            const message = output.textContent;
-            setTimeout(() => {
-                button.textContent = 'Copy';
-                if (output.textContent === message) output.textContent = '';
-            }, 2600);
-        }, {signal});
-    }
+            if (output) output.textContent = 'Clipboard unavailable. Copy the selected text.';
+        }
+        const message = output?.textContent;
+        setTimeout(() => {
+            if (isRow) delete button.dataset.copied;
+            else button.textContent = 'Copy';
+            if (output && output.textContent === message) output.textContent = '';
+        }, 2200);
+    }, { signal });
+}
+function wireTooltips(page, signal) {
+    if (!page || !matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    let loading = false;
+    const onFirstHover = event => {
+        if (event.pointerType !== 'mouse' || loading) return;
+        const anchor = event.target.closest?.('a[href*="/item/"]');
+        if (!anchor) return;
+        loading = true;
+        page.removeEventListener('pointerover', onFirstHover);
+        import('./workspace-tooltip.js' + revision)
+            .then(({ enableTooltips }) => {
+                if (!signal.aborted) enableTooltips(page, signal, anchor);
+            })
+            .catch(() => { loading = false; });
+    };
+    page.addEventListener('pointerover', onFirstHover, { signal });
 }
 function enhanceMaps(root,signal) {
     for (const box of all('.tc-map',root)) {
@@ -565,11 +648,14 @@ function enhanceResults(signal) {
             .catch(()=>{ /* The position buttons submit without scripting. */ });
     }
     if (one('#tc-history')) {
-        import('./workspace-history.js' + revision).catch(()=>{
-            one('#tc-history-status').textContent = 'History could not load. Try refreshing the page.';
-        });
+        import('./workspace-history.js' + revision)
+            .then(({ enableHistory }) => { if (!signal.aborted) enableHistory(signal); })
+            .catch(()=>{
+                one('#tc-history-status').textContent = 'History could not load. Try refreshing the page.';
+            });
     }
     enhanceCopy(document,signal);
+    wireTooltips(one('#tc-page'), signal);
     if (one('#tc-live-toggle[data-feed]')) {
         import('./workspace-live.js' + revision)
             .then(({watchSales})=>!signal.aborted && watchSales({one,signal}))

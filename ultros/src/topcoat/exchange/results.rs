@@ -170,12 +170,12 @@ impl Report {
                                     <tr>
                                         <th scope="row" data-list-item=(t.item) data-list-quality=(list_quality(t.item,Some(false))) data-list-quantity=(t.receives)>
                                             <div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{market}/{}?quality=nq",t.item)))>
-                                                <img alt="" src=(icon(t.item)) loading="lazy">
+                                                <img alt="" width="28" height="28" src=(icon(t.item)) loading="lazy">
                                                 <span>(item_name(t.item))
                                                     if row.trades==0 { <small class="tc-loss">"Needs "(gil(t.currency))" per trade"</small> }
                                                     if !has_shops && offer.vendors.is_empty() && !offer.shops.is_empty(){<small>(&offer.shops)</small>}
                                                 </span>
-                                            </a><button (crate::topcoat::add_action(cx,t.item))></button></div>
+                                            </a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,t.item))></button><button (crate::topcoat::add_action(cx,t.item))></button></span></div>
                                             for &(item,n) in &t.extras {
                                                 <div class="tc-extra">"Also pay "<a (crate::topcoat::intent(cx, format!("/item/{market}/{item}")))>(gil(n))" × "(item_name(item))</a>" per trade"</div>
                                             }

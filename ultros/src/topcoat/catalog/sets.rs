@@ -239,7 +239,7 @@ async fn render(
                     <tbody>
                         for piece in &group.items{
                             <tr><th scope="row" data-list-item=(piece.id.0) data-list-quality=(list_quality(piece.id.0,None))>
-                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",piece.id.0))><img alt="" loading="lazy" src=(icon(piece.id.0))>(&piece.name)</a><button (crate::topcoat::add_action(cx,piece.id.0))></button></div>
+                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",piece.id.0))><img alt="" width="28" height="28" loading="lazy" src=(icon(piece.id.0))>(&piece.name)</a><button (crate::topcoat::add_action(cx,piece.id.0))></button></div>
                             </th>
                             <td data-column="Slot">(slot_label_from_name(&piece.name).unwrap_or("—"))</td>
                             <td data-column="Best world">(prices.best(piece.id.0,false).map(|v|world_name_by_id(&state.world_helper,v.world_id)).unwrap_or("—".into()))</td>
@@ -285,7 +285,7 @@ async fn render(
                                     for m in materials.iter().filter(|v|v.is_shard==include_shards){
                                         <tr data-amount=(m.amount)>
                                             <th scope="row" data-list-item=(m.id.0) data-list-quantity=(m.amount) data-list-quality=(list_quality(m.id.0,None))>
-                                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",m.id.0))><img alt="" loading="lazy" src=(icon(m.id.0))>(&m.name)</a><button (crate::topcoat::add_action(cx,m.id.0))></button></div>
+                                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",m.id.0))><img alt="" width="28" height="28" loading="lazy" src=(icon(m.id.0))>(&m.name)</a><button (crate::topcoat::add_action(cx,m.id.0))></button></div>
                                             </th>
                                             <td data-column="Need">(gil(m.amount))</td><td data-column="To buy" data-remaining="true">(gil(m.amount))</td>
                                             for book in &columns{

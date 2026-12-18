@@ -64,8 +64,8 @@ pub(crate) struct Document {
     pub user: Option<UserData>,
     pub region: String,
     mode: StreamMode,
-    beta: Option<workspace::MarketBeta>,
-    measure: bool,
+    pub(crate) beta: Option<workspace::MarketBeta>,
+    pub(crate) measure: bool,
 }
 
 async fn render_leptos(
@@ -187,6 +187,17 @@ impl Document {
         req: Request<Body>,
         workspace: Option<workspace::Frame>,
     ) -> Response {
+        // Server-rendered Topcoat pages stream directly without spinning up
+        // a Leptos reactive graph, duplicate router match, or hydration markers.
+        if workspace.as_ref().is_some_and(|f| f.page.is_some()) {
+            return crate::topcoat::shell::stream(
+                self,
+                req.uri().path(),
+                req.headers(),
+                workspace.unwrap(),
+            )
+            .await;
+        }
         let worlds = self.state.world_helper.clone();
         let options = self.state.leptos_options.clone();
         let plugin_page = crate::web::plugin::browser::is_page(req.uri().path());

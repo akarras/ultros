@@ -12,7 +12,7 @@ export function places(areas, values) {
         const level = parents.length;
         const kind = ['Region','Datacenter','World'][level];
         const value = [name,kind+'-'+id,JSON.stringify({[kind]:id})].find(v=>allowed.has(v));
-        const node = {name,label:name.replaceAll('-',' '),level,parents,value};
+        const node = {name,norm:normalize(name),label:name.replaceAll('-',' '),level,parents,value};
         if (value) {
             choices.push(node);
             // A region and its only DC can share a name. Plain name
@@ -36,11 +36,11 @@ export function matches(choices, input) {
     if (region) return choices.filter(place=>(place.parents[0] || place).name===region);
     const groups = [[],[],[],[]];
     for (const place of choices) {
-        const name = normalize(place.name);
+        const name = place.norm ?? normalize(place.name);
         if (name === query) groups[0].push(place);
         else if (name.startsWith(query)) groups[1].push(place);
         else if (name.includes(query)) groups[2].push(place);
-        else if (place.parents.some(p=>normalize(p.name).includes(query))) groups[3].push(place);
+        else if (place.parents.some(p=>(p.norm ?? normalize(p.name)).includes(query))) groups[3].push(place);
     }
     return groups.flat();
 }
@@ -141,15 +141,21 @@ export function choose({select,trigger,title,areas,runtime,template,search}) {
     // Reuse each choice across searches and drill-downs. Keep normalization
     // and ranking local so typing still works with the network disconnected.
     const targets=new WeakMap();
+    const templates = {
+        result: get('#wp-result'),
+        region: get('#wp-region'),
+        leaf: get('#wp-leaf'),
+        scope: get('#wp-scope'),
+    };
     function option(p,search=false){
         const key=search?'result':'option';
         if(!p[key]){
             const branch=!search && p.children.length;
-            const type=search?'#wp-result':branch?'#wp-region':'#wp-leaf';
+            const tmpl=search?templates.result:branch?templates.region:templates.leaf;
             const values={label:p.label};
             if(!branch)values.status=p===current?'current':p===home?'home':'';
             if(search)values.parent=[...p.parents.map(parent=>parent.label),...(p.level===2?[]:[levels[p.level]])].join(' › ');
-            p[key]=runtime.instantiate(get(type),values);
+            p[key]=runtime.instantiate(tmpl,values);
             targets.set(p[key],p);
         }
         return p[key];
@@ -203,7 +209,7 @@ export function choose({select,trigger,title,areas,runtime,template,search}) {
         }
         for(const p of [region,dc]){
             if(!p?.value || !p.children.length)continue;
-            const btn=document.importNode(get('#wp-scope').content.firstElementChild,true);
+            const btn=document.importNode(templates.scope.content.firstElementChild,true);
             btn.textContent='All of '+p.label;
             if(current===p)btn.setAttribute('aria-current','true');
             targets.set(btn,p);

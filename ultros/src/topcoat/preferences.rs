@@ -204,35 +204,19 @@ async fn market_fields(
     region: &str,
     welcome: bool,
 ) -> ::topcoat::Result<impl View> {
+    let home_options = super::discovery::world_options_html(&state.world_helper, home);
+    let zone_options = super::discovery::market_options_html(&state.world_helper, region, false);
     Ok(view! {
         <label>"Home world"
             <select name="home" data-value=(home) data-place="true" required=(welcome)>
                 <option value="">(if welcome{"Choose a world"}else{"Not set"})</option>
-                for area in &state.world_helper.world_data().regions {
-                    for dc in &area.datacenters {
-                        <optgroup label=(format!("{} · {}",area.name,dc.name))>
-                            for w in &dc.worlds {
-                                <option value=(&w.name) selected=(w.name==home)>(&w.name)</option>
-                            }
-                        </optgroup>
-                    }
-                }
+                (::topcoat::view::Unescaped::new_unchecked(home_options))
             </select>
         </label>
         <label>"Price zone"
             <select name="zone" data-value=(region) data-place="true">
                 <option value="">"Automatic"</option>
-                for area in &state.world_helper.world_data().regions {
-                    <optgroup label=(&area.name)>
-                        <option value=(&area.name) selected=(area.name==region)>(&area.name)" · Region"</option>
-                        for dc in &area.datacenters {
-                            <option value=(&dc.name) selected=(dc.name==region)>(&dc.name)" · DC"</option>
-                            for w in &dc.worlds {
-                                <option value=(&w.name) selected=(w.name==region)>(&w.name)</option>
-                            }
-                        }
-                    </optgroup>
-                }
+                (::topcoat::view::Unescaped::new_unchecked(zone_options))
             </select>
         </label>
     })

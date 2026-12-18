@@ -30,37 +30,55 @@ function nearest(points,x) {
 
 // The slider visits observations, not equally spaced dates. Individual
 // listing updates can sit very close together on a time-scaled plot.
-function readingSteps(slider, time, total, move) {
-    const position=document.createElement('small');
-    position.className='tc-reading-index';
-    position.setAttribute('aria-hidden','true');
-    time.after(position);
-    const controls=document.createElement('div');
-    controls.className='tc-read-steps';
-    const announce=document.createElement('output');
-    announce.className='tc-sr';
-    function button(by,label) {
-        const b=document.createElement('button');
-        b.type='button';
-        b.className='tc-view-button';
-        b.textContent=by<0?'←':'→';
-        b.title=label;
-        b.setAttribute('aria-label',label);
-        b.addEventListener('click',()=>{
-            if(b.getAttribute('aria-disabled')==='true')return;
-            move(by);
-            announce.textContent=slider.getAttribute('aria-valuetext');
-        });
-        return b;
+function readingSteps(probe, slider, time, total, move, signal) {
+    let position = probe.querySelector('.tc-reading-index');
+    if (position) {
+        position.hidden = false;
+    } else {
+        position = document.createElement('small');
+        position.className = 'tc-reading-index';
+        position.setAttribute('aria-hidden', 'true');
+        time.after(position);
     }
-    const prev=button(-1,'Previous reading');
-    const next=button(1,'Next reading');
-    slider.before(controls);
-    controls.append(prev,slider,next,announce);
-    return i=>{
-        prev.setAttribute('aria-disabled',String(i===0));
-        next.setAttribute('aria-disabled',String(i===total-1));
-        position.textContent=n(i+1)+' / '+n(total);
+    let controls = probe.querySelector('.tc-read-steps');
+    let prev, next, announce;
+    const wire = (b, by) => {
+        b.addEventListener('click', () => {
+            if (b.getAttribute('aria-disabled') === 'true') return;
+            move(by);
+            announce.textContent = slider.getAttribute('aria-valuetext');
+        }, {signal});
+    };
+    if (controls) {
+        controls.hidden = false;
+        [prev, next] = controls.querySelectorAll('button');
+        announce = controls.querySelector('output');
+        wire(prev, -1);
+        wire(next, 1);
+    } else {
+        controls = document.createElement('div');
+        controls.className = 'tc-read-steps';
+        announce = document.createElement('output');
+        announce.className = 'tc-sr';
+        function button(by, label) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'tc-view-button';
+            b.textContent = by < 0 ? '←' : '→';
+            b.title = label;
+            b.setAttribute('aria-label', label);
+            wire(b, by);
+            return b;
+        }
+        prev = button(-1, 'Previous reading');
+        next = button(1, 'Next reading');
+        slider.before(controls);
+        controls.append(prev, slider, next, announce);
+    }
+    return i => {
+        prev.setAttribute('aria-disabled', String(i === 0));
+        next.setAttribute('aria-disabled', String(i === total - 1));
+        position.textContent = n(i + 1) + ' / ' + n(total);
     };
 }
 
@@ -97,7 +115,7 @@ function inspect(section, signal) {
     const position=(i,width)=>Math.max(0,Math.min(100,points[i][1]*10/width));
 
     const move=delta=>render(Math.max(0,Math.min(points.length-1,index+delta)));
-    const steps=points.length>1 ? readingSteps(slider,time,points.length,move) : null;
+    const steps=points.length>1 ? readingSteps(probe,slider,time,points.length,move,signal) : null;
     function render(i) {
         if (i===index) return;
         index=i;
@@ -169,13 +187,21 @@ function inspect(section, signal) {
         section.addEventListener('keydown',e=>{if(e.key==='Escape')drawing(false);}, {signal});
     }
     for(const {scene,width} of charts){
-        function point(e){
-            const rect=scene.getBoundingClientRect();
-            return nearest(points,10*width*(e.clientX-rect.x)/rect.width);
+        let cachedRect = null;
+        let moveRaf = 0;
+        let pendingX = 0;
+        const invalidate = () => { cachedRect = null; };
+        window.addEventListener('resize', invalidate, {signal, passive:true});
+        window.addEventListener('scroll', invalidate, {signal, passive:true});
+        function pointAt(clientX){
+            const rect = cachedRect || (cachedRect = scene.getBoundingClientRect());
+            return nearest(points,10*width*(clientX-rect.x)/rect.width);
         }
+        scene.addEventListener('pointerenter',()=>{ cachedRect = scene.getBoundingClientRect(); }, {signal});
         scene.addEventListener('pointerdown',e=>{
             if(e.button!==0 || !e.isPrimary) return;
-            render(point(e));
+            cachedRect = scene.getBoundingClientRect();
+            render(pointAt(e.clientX));
             if(box && (section.classList.contains('tc-drawing') || e.pointerType==='mouse')){
                 scene.setPointerCapture(e.pointerId);
                 drag=index;
@@ -183,13 +209,21 @@ function inspect(section, signal) {
         }, {signal});
         scene.addEventListener('pointermove',e=>{
             if(!e.isPrimary || (!e.buttons && e.pointerType==='touch')) return;
-            render(point(e));
-            if(drag!==null && index!==drag){
-                start=drag; end=index;
-                selection();
-            }
+            pendingX = e.clientX;
+            if (moveRaf) return;
+            moveRaf = requestAnimationFrame(() => {
+                moveRaf = 0;
+                render(pointAt(pendingX));
+                if(drag!==null && index!==drag){
+                    start=drag; end=index;
+                    selection();
+                }
+            });
         }, {signal});
-        scene.addEventListener('lostpointercapture',()=>{drag=null;}, {signal});
+        scene.addEventListener('lostpointercapture',()=>{
+            if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+            drag=null;
+        }, {signal});
     }
     slider.addEventListener('input',()=>render(Number(slider.value)), {signal});
     slider.addEventListener('keydown',e=>{

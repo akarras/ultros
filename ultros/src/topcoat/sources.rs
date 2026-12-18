@@ -83,6 +83,37 @@ pub(super) async fn render(
     let related = ultros_app::related_item_ids(data, ItemId(id));
     let uses_page = q.page_for("uses-page", uses.len(), PER_PAGE);
     let related_page = q.page_for("related-page", related.len(), PER_PAGE);
+    let visible_uses: Vec<_> = uses
+        .iter()
+        .skip((uses_page - 1) * PER_PAGE)
+        .take(PER_PAGE)
+        .copied()
+        .collect();
+    let visible_related: Vec<_> = related
+        .iter()
+        .skip((related_page - 1) * PER_PAGE)
+        .take(PER_PAGE)
+        .copied()
+        .collect();
+    let price_ids: Vec<i32> = visible_uses
+        .iter()
+        .map(|r| r.item_result)
+        .chain(visible_related.iter().map(|i| i.0))
+        .collect();
+    let source_prices = if !price_ids.is_empty() {
+        crate::web::agent::prices_for_items(site.state, market, price_ids)
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let cheapest_unit = |item_id: i32| -> Option<i32> {
+        let map = source_prices.as_ref()?;
+        map.find_matching_listings(item_id)
+            .chosen(false)
+            .map(|l| l.price)
+            .filter(|&p| p > 0)
+    };
     let vendor_count = vendors.len();
     let trade_count = rewards::exchanges(id).len();
     let leve_count = rewards::leves(id).len();
@@ -210,8 +241,14 @@ pub(super) async fn render(
             <section id="tc-uses">
                 <h2>"Used in "(uses.len())(if uses.len()==1{" recipe"}else{" recipes"})</h2>
                 <div class="tc-source-grid">
-                    for recipe in uses.iter().skip((uses_page-1)*PER_PAGE).take(PER_PAGE) {
-                        <a href=(format!("/recipe/{}?market={market}",recipe.key_id.0))><img src=(icon(recipe.item_result)) width="28" height="28" loading="lazy" alt="">(item_name(recipe.item_result))</a>
+                    for recipe in &visible_uses {
+                        <a href=(format!("/recipe/{}?market={market}",recipe.key_id.0))>
+                            <img src=(icon(recipe.item_result)) width="28" height="28" loading="lazy" alt="">
+                            <span class="tc-source-name">(item_name(recipe.item_result))</span>
+                            if let Some(price) = cheapest_unit(recipe.item_result) {
+                                <small class="tc-gil tc-source-price">(gil(price))</small>
+                            }
+                        </a>
                     }
                 </div>
                 if uses.len()>PER_PAGE{
@@ -225,8 +262,14 @@ pub(super) async fn render(
             <section id="related">
                 <h2>"Related items · "(related.len())</h2>
                 <div class="tc-source-grid">
-                    for item in related.iter().skip((related_page-1)*PER_PAGE).take(PER_PAGE){
-                        <a data-topcoat-link="intent" href=(format!("/item/{market}/{}",item.0))><img src=(icon(item.0)) width="28" height="28" loading="lazy" alt="">(item_name(item.0))</a>
+                    for item in &visible_related {
+                        <a data-topcoat-link="intent" href=(format!("/item/{market}/{}",item.0))>
+                            <img src=(icon(item.0)) width="28" height="28" loading="lazy" alt="">
+                            <span class="tc-source-name">(item_name(item.0))</span>
+                            if let Some(price) = cheapest_unit(item.0) {
+                                <small class="tc-gil tc-source-price">(gil(price))</small>
+                            }
+                        </a>
                     }
                 </div>
                 if related.len()>PER_PAGE {

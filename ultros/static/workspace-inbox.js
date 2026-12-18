@@ -45,7 +45,7 @@ export function notifications(ctx) {
     let sequence=0,subscription,checkCount;
     const badges=all('[data-badge]');
     const nav=one('.side-nav-item[href="/alerts"]');
-    if(nav){
+    if(nav && !one('.tc-unread', nav)){
         const badge=el('span','','tc-unread');
         nav.append(badge);
         badges.push(badge);

@@ -227,6 +227,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             "compare-buy-from",
             "exclude-worlds",
             "need",
+            "quantity",
+            "exclude-shards",
             "pick",
             "uses-page",
             "vendor-page",
@@ -440,6 +442,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         .get("need")
         .parse::<i32>()
         .ok()
+        .or_else(|| q.get("quantity").parse::<i32>().ok())
         .filter(|n| (1..=9999).contains(n));
     let stock = if view == "worlds" {
         world_stock(
@@ -524,6 +527,54 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         dc.map(|dc| (dc.name.as_str(), "Data center")),
         Some((region.name.as_str(), "Region")),
     ];
+    // Pure in-memory cross-world savings check on single-world views.
+    let dc_savings = if let (Some(current_world), Some(dc_ref)) = (selected.as_world(), dc)
+        && !partial
+    {
+        let local_best = match quality_filter {
+            Some(true) => snapshot.offers.floors[1].map(|o| (o.price, true)),
+            Some(false) => snapshot.offers.floors[0].map(|o| (o.price, false)),
+            None => snapshot.offers.floors[0]
+                .map(|o| (o.price, false))
+                .or_else(|| snapshot.offers.floors[1].map(|o| (o.price, true))),
+        };
+        if let Some((local_price, is_hq)) = local_best
+            && local_price > 0
+            && let Ok(dc_prices) =
+                crate::web::agent::prices_for_items(site.state, &dc_ref.name, vec![id]).await
+            && let Some(cheapest) = dc_prices
+                .map
+                .get(
+                    &ultros_api_types::cheapest_listings::CheapestListingMapKey {
+                        item_id: id,
+                        hq: is_hq,
+                    },
+                )
+                .filter(|c| c.price > 0 && c.price < local_price && c.world_id != current_world.id)
+        {
+            let other_world = site.world(cheapest.world_id);
+            let saved = local_price - cheapest.price;
+            let pct = (f64::from(saved) / f64::from(local_price) * 100.0).round() as i32;
+            (pct >= 5 || saved >= 1000).then_some((
+                dc_ref.name.as_str(),
+                other_world,
+                cheapest.price,
+                saved,
+                pct,
+                is_hq,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let confidence = match (freshness, sales) {
+        ("stale", _) => ("low", "Low confidence"),
+        ("fresh", s) if s >= 20 => ("high", "High confidence"),
+        (_, s) if s >= 5 => ("medium", "Moderate confidence"),
+        _ => ("low", "Low confidence"),
+    };
     use overview::{item_prices, item_sections};
     let controls = [("", "All"), ("nq", "NQ"), ("hq", "HQ")];
     use ::topcoat::{
@@ -564,7 +615,14 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             <div class="tc-title">
                 <div class="tc-identity" data-long-name=((entry.name.chars().count()>16).to_string())>
                     <img src=(format!("/static/itemicon/{id}?size=Large")) width="56" height="56" alt="">
-                    <div><small>(category)" · Item level "(entry.level_item)</small>
+                    <div><small>
+                        if entry.item_search_category > 0 {
+                            <a (crate::topcoat::intent(cx, format!("/items/category/{}?world={name}", entry.item_search_category)))>(category)</a>
+                        } else {
+                            (category)
+                        }
+                        " · Item level "(entry.level_item)
+                    </small>
                     <div class="tc-item-heading">
                         <h1>(&entry.name)</h1>
                         <button class="tc-copy" hidden="hidden" type="button" data-copy=(&entry.name) aria-label="Copy item name">"Copy"</button>
@@ -580,14 +638,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                 <form method="get" data-tc-browse="true" class="tc-controls" action=(origin_path)>
                     <label><span class="tc-sr">"Market"</span><select name="market" data-place="true" autocomplete="off" title="Choose a world, data center or region">
                         <option value=(name)>(name.replace('-', " "))</option>
-                            for region in &worlds.world_data().regions {
-                                <optgroup label=(&region.name)><option value=(&region.name)>(region.name.replace('-', " "))" · All worlds"</option>
-                                for dc in &region.datacenters {
-                                    <option value=(&dc.name)>(&dc.name)" · DC"</option>
-                                    for w in &dc.worlds { <option value=(&w.name)>(&w.name)</option> }
-                                }
-                                </optgroup>
-                            }
+                        (::topcoat::view::Unescaped::new_unchecked(super::discovery::market_options_html(worlds, "", true)))
                     </select></label>
                     <input type="hidden" name="quality" value=(q.get("quality"))>
                     <input type="hidden" name="view" value=(if detailed {if q.get("view")=="grid"{"grid"}else{"overlay"}}else{view})>
@@ -644,7 +695,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         </div>
                     }
                 </div>
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class="tc-confidence" data-level=(confidence.0)>(confidence.1)</span>" · "(&updated)</span>
                 if !watch.is_empty() {
                     <div class="tc-live" id="tc-watch" hidden="hidden" data-filter=(&watch) data-recent=(days.is_none().to_string())>
                         <span id="tc-live-status" role="status"></span>
@@ -654,9 +705,20 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             </div>
             <a class="tc-skip-source" href="#listings">"Skip to listings"</a>
             } else {
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class="tc-confidence" data-level=(confidence.0)>(confidence.1)</span>" · "(&updated)</span>
             }
             item_prices(snapshot:&snapshot,site:site,q:q)
+            if let Some((dc_name, other_world, cheap_price, saved, pct, is_hq)) = dc_savings {
+                <div class="tc-savings-banner" role="status">
+                    <span>
+                        "Cheapest " <span class="tc-grade" data-hq=(if is_hq{"true"}else{"false"})>(quality(is_hq))</span>
+                        " on " (dc_name) ": " <strong>(&other_world)</strong> " at "
+                        <strong class="tc-gil tc-price">(gil(cheap_price))</strong>
+                        " — " <span class="tc-gain">"save " (gil(saved)) " (" (pct) "%)"</span>
+                    </span>
+                    <a class="tc-view-button" (crate::topcoat::intent(cx, overview::world_href(q, &other_world, id)))>"View on "(&other_world)" →"</a>
+                </div>
+            }
             if detailed {
                 item_sections(sections:&sections,q:q)
             }
@@ -773,7 +835,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         <thead><tr><th>"World"</th><th>"Quality"</th><th>"Unit price"</th><th>"Qty"</th><th>"Total gil"</th><th>"Buyer"</th><th>"Sold · UTC"</th></tr></thead>
                         <tbody>
                             for s in data.sales.iter().skip(offset).take(PAGE){
-                                <tr><th>(site.world(s.world_id))</th><td>(quality(s.hq))</td><td class="tc-gil">(gil(s.price_per_item))</td><td>(s.quantity)</td>
+                                <tr><th>(site.world(s.world_id))</th><td><span class="tc-grade" data-hq=(if s.hq{"true"}else{"false"})>(quality(s.hq))</span></td><td class="tc-gil">(gil(s.price_per_item))</td><td>(s.quantity)</td>
                                     <td class="tc-gil">(gil(i64::from(s.price_per_item)*i64::from(s.quantity)))</td><td>(s.buyer_name.as_deref().unwrap_or("—"))</td><td>(s.sold_date.format("%b %d %H:%M").to_string())</td></tr>
                             }
                         </tbody>
@@ -798,8 +860,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         </tr></thead>
                         <tbody>
                             for (l,r) in &visible_listings{
-                                <tr><th><a (crate::topcoat::intent(cx, overview::world_href(q,&site.world(l.world_id),id)))>(site.world(l.world_id))</a></th>
-                                <td>(quality(l.hq))</td><td class="tc-price tc-gil">(gil(l.price_per_unit))</td><td>(l.quantity)</td>
+                                let listing_world = site.world(l.world_id);
+                                <tr><th><a (crate::topcoat::intent(cx, overview::world_href(q,&listing_world,id)))>(listing_world)</a></th>
+                                <td><span class="tc-grade" data-hq=(if l.hq{"true"}else{"false"})>(quality(l.hq))</span></td><td class="tc-price tc-gil">(gil(l.price_per_unit))</td><td>(l.quantity)</td>
                                 <td class="tc-gil">(gil(i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
                                 <td><a href=(format!("/retainers/listings/{}",l.retainer_id))>(&r.name)</a></td>
                                 <td>(l.timestamp.format("%b %d %H:%M").to_string())</td></tr>
@@ -819,6 +882,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     <a id="related" (crate::topcoat::intent(cx, format!("{}#related",q.url(&[("view","sources"),("page","")]))))>"Related items"</a>
                 <a data-topcoat-link="never" href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>"Sell & craft →"</a>
                 <a data-topcoat-link="never" href=(format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])))>"Plan a bulk purchase →"</a>
+                <a href=(format!("/itemcard/{name}/{id}")) download=(format!("ultros-{name}-{id}.png")) rel="nofollow">"Download PNG ↓"</a>
             </nav>
             }
         </section>
@@ -882,17 +946,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     // Reuse the existing scope picker for the main market. The optional
     // selector in the deferred fragment never delays the listing book.
     if !partial {
-        for region in &worlds.world_data().regions {
-            for dc in &region.datacenters {
-                markets.choices.push(dc.name.clone());
-                markets
-                    .choices
-                    .extend(dc.worlds.iter().map(|w| w.name.clone()));
-            }
-            markets.choices.push(region.name.clone());
-        }
-        markets.choices.retain(|other| other != name);
-        markets.choices.sort();
+        markets.choices = super::discovery::sorted_market_choices(worlds, name);
     }
     let query = normalized;
     let api = site.api.clone();

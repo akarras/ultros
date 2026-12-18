@@ -172,14 +172,15 @@
 }
 
 :root {
+    color-scheme: dark;
     --color-background: var(--palette-page-dark);
     --color-background-muted: color-mix(in srgb, var(--color-background) 94%, white);
     --color-background-elevated: color-mix(in srgb, var(--color-background) 91%, white);
     --color-background-panel: color-mix(in srgb, var(--color-background) 96%, white);
     --color-text: #fff;
-    --color-text-muted: #bfbfd4;
-    --color-outline: rgb(255 255 255 / .1);
-    --color-outline-strong: rgb(255 255 255 / .2);
+    --color-text-muted: color-mix(in srgb, var(--color-text) 72%, var(--color-background));
+    --color-outline: rgb(255 255 255 / .12);
+    --color-outline-strong: rgb(255 255 255 / .22);
     --decor-spot: rgb(255 255 255 / .06);
     --brand-bg: var(--color-brand-900);
     --brand-fg: var(--color-brand-100);
@@ -190,6 +191,7 @@
     --link-highlight: color-mix(in srgb, var(--brand-ring) 22%, transparent);
 }
 :root[data-theme=light] {
+    color-scheme: light;
     --color-background: var(--palette-page-light);
     --color-background-muted: color-mix(in srgb, var(--color-background) 96%, black);
     --color-background-elevated: color-mix(in srgb, var(--color-background) 25%, white);
@@ -208,20 +210,22 @@
     --link-hover: color-mix(in srgb, var(--brand-ring) 85%, var(--color-text));
     --link-highlight: color-mix(in srgb, var(--brand-ring) 28%, transparent);
 }
-[data-theme] input:not([type=checkbox]):not([type=radio]), [data-theme] select, [data-theme] textarea {
-    background-color: var(--color-background-elevated);
-    color: var(--color-text);
-    border-color: var(--color-outline);
-}
-a:not(.side-nav-item, .mobile-bar-slot, .btn, .btn-ghost, [data-item-section-nav] a) {
-    color: var(--link);
-    background-color: transparent;
-    border-radius: .375rem;
-}
-a:not(.side-nav-item, .mobile-bar-slot, .btn, .btn-ghost, [data-item-section-nav] a):hover {
-    color: var(--link-hover);
-    background-color: var(--link-highlight);
-    text-decoration: underline;
+@layer base {
+    [data-theme] input:not([type=checkbox]):not([type=radio]), [data-theme] select, [data-theme] textarea {
+        background-color: var(--color-background-elevated);
+        color: var(--color-text);
+        border-color: var(--color-outline);
+    }
+    a:not(.side-nav-item, .mobile-bar-slot, .btn, .btn-ghost, [data-item-section-nav] a) {
+        color: var(--link);
+        background-color: transparent;
+        border-radius: .375rem;
+    }
+    a:not(.side-nav-item, .mobile-bar-slot, .btn, .btn-ghost, [data-item-section-nav] a):hover {
+        color: var(--link-hover);
+        background-color: var(--link-highlight);
+        text-decoration: underline;
+    }
 }
 
 /* Fixed navigation and the matching content track share one width. The
@@ -386,7 +390,7 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
         color: var(--color-text);
         background: color-mix(in srgb, var(--brand-ring) 16%, transparent);
     }
-    .mobile-bar-label { font-size: .6rem; line-height: 1; }
+    .mobile-bar-label { font-size: .6875rem; font-weight: 500; line-height: 1.1; }
     .toast-container { bottom: calc(4.25rem + env(safe-area-inset-bottom)); }
 }
 @media (width < 640px) {

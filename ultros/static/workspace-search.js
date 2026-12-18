@@ -9,10 +9,12 @@ export function setup(find, {mount,send}, signal) {
     find.setAttribute('aria-controls',box.id);
     find.setAttribute('aria-autocomplete','list');
     let term, index;
+    const options = () => [...panel.querySelectorAll('a[role=option]')];
     function select(i) {
         index = i;
-        const active = panel.children[i];
-        for (const a of panel.children) a.setAttribute('aria-selected',String(a === active));
+        const list = options();
+        const active = list[i];
+        for (const a of list) a.setAttribute('aria-selected',String(a === active));
         if (!active) return find.removeAttribute('aria-activedescendant');
         find.setAttribute('aria-activedescendant',active.id);
         active.scrollIntoView({block:'nearest'});
@@ -27,10 +29,12 @@ export function setup(find, {mount,send}, signal) {
     signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
     find.addEventListener('keydown', e => {
         if (e.isComposing || box.hidden) return;
-        const n = panel.childElementCount;
+        const list = options();
+        const n = list.length;
+        if (!n) return;
         if (e.key === 'Enter' && index >= 0) {
             e.preventDefault();
-            panel.children[index].click();
+            list[index].click();
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
             select(e.key === 'ArrowDown' ? (index + 1) % n : index <= 0 ? n - 1 : index - 1);

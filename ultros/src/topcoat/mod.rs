@@ -40,6 +40,7 @@ use column_controls::{column_picker, table_pager, table_tools};
 mod community;
 pub(crate) use community::actions::update as edit_access;
 pub(crate) mod controls;
+pub(crate) use controls::item_card_preview;
 use controls::{account_panel, search_panel};
 mod crafting;
 mod discovery;
@@ -82,6 +83,7 @@ mod retainers;
 pub(crate) mod rollout;
 mod saved_views;
 pub(crate) use saved_views::saved_views_template;
+pub(crate) mod shell;
 mod sources;
 mod stock_picker;
 pub(crate) use stock_picker::stock_template;
@@ -339,13 +341,21 @@ fn gil(n: impl Into<i128>) -> String {
     out
 }
 
-/// Use Topcoat's normal hover, focus and touch policy on read-only links.
-/// Plain anchors retain normal document navigation for private workflows.
+/// Use Topcoat's normal hover, focus and touch policy on read-only links for
+/// guests. Signed-in accounts receive `private, no-store` responses, so skip
+/// speculative hover POSTs (`Never`) while keeping in-place navigation on click.
 fn intent(
     cx: &::topcoat::context::Cx,
     href: impl ::topcoat::view::AttributeValueViewParts,
 ) -> ::topcoat::view::Attributes {
-    ::topcoat::runtime::link_attrs(cx, href, ::topcoat::runtime::PrefetchMode::Intent)
+    let mode = if ::topcoat::context::try_context::<crate::leptos::Document>(cx)
+        .is_some_and(|doc| doc.user.is_some())
+    {
+        ::topcoat::runtime::PrefetchMode::Never
+    } else {
+        ::topcoat::runtime::PrefetchMode::Intent
+    };
+    ::topcoat::runtime::link_attrs(cx, href, mode)
 }
 
 // Render the action once with its row, including when a shard replaces a
@@ -354,6 +364,15 @@ fn add_action(cx: &::topcoat::context::Cx, id: i32) -> ::topcoat::view::Attribut
     let label = format!("Add {} to a list", item_name(id));
     ::topcoat::view::attributes! {
         class="tc-list-pick" type="button" aria-haspopup="dialog" title=(&label) aria-label=(label)
+    }
+}
+
+/// Compact per-row copy button placed beside the list picker in item tables.
+fn copy_action(cx: &::topcoat::context::Cx, id: i32) -> ::topcoat::view::Attributes {
+    let name = item_name(id);
+    let label = format!("Copy {name}");
+    ::topcoat::view::attributes! {
+        class="tc-copy-row" type="button" data-copy=(name) title=(&label) aria-label=(label)
     }
 }
 
@@ -413,14 +432,36 @@ fn eligible_language(query: &Query, headers: &HeaderMap, region: &str) -> bool {
 
 impl<'a> Site<'a> {
     fn new(doc: &'a crate::leptos::Document, uri: &'a Uri, headers: &'a HeaderMap) -> Self {
-        Self::from_request(
-            &doc.state,
-            &doc.api,
-            doc.user.as_ref(),
-            &doc.region,
-            uri,
+        Self::with_query(doc, uri, headers, Query::parse(uri))
+    }
+
+    fn with_query(
+        doc: &'a crate::leptos::Document,
+        uri: &'a Uri,
+        headers: &'a HeaderMap,
+        query: Query,
+    ) -> Self {
+        let worlds = &doc.state.world_helper;
+        let home = cookie(headers, "HOME_WORLD").and_then(|name| {
+            worlds
+                .lookup_world_by_name(&name)?
+                .as_world()
+                .map(|w| w.name.as_str())
+        });
+        let zone = cookie(headers, "PRICE_ZONE")
+            .and_then(|name| worlds.lookup_world_by_name(&name))
+            .map(|scope| scope.get_name().to_owned())
+            .unwrap_or_else(|| doc.region.clone());
+        Self {
+            state: &doc.state,
+            api: &doc.api,
+            user: doc.user.as_ref(),
+            zone,
+            home,
             headers,
-        )
+            query,
+            path: uri.path(),
+        }
     }
 
     fn from_request(
@@ -547,6 +588,8 @@ impl<'a> Site<'a> {
                 <form action="/items" method="get" data-tc-browse="true" role="search" class="tc-search">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
                     <input id="tc-find" type="search" name="search" placeholder="Find items, recipes and tools" aria-label="Search Ultros" autocomplete="off" maxlength="160" value=(search)>
+                    <kbd class="tc-kbd" aria-hidden="true">"/"</kbd>
+                    <button type="button" class="tc-search-cancel" aria-label="Cancel search">"Cancel"</button>
                     <button type="submit" aria-label="Run search">"Search"</button>
                     if !plugin_page {
                         <div id="tc-suggestions" class="tc-suggestions" role="listbox" aria-label="Search suggestions" hidden="hidden"></div>

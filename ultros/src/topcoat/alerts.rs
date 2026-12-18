@@ -285,7 +285,15 @@ async fn inbox(
                             <small>
                                 if row.read_at.is_none(){<strong>"Unread · "</strong>}
                                 <time datetime=(row.fired_at.to_rfc3339())>(row.fired_at.format("%b %e, %Y · %H:%M UTC").to_string())</time>
-                                " · "(delivery_state(row))
+                                " · "
+                                {
+                                    let state = delivery_state(row);
+                                    if state == "Delivery failed" {
+                                        <span class="tc-loss">(state)</span>
+                                    } else {
+                                        <span>(state)</span>
+                                    }
+                                }
                             </small>
                             if let Some(path)=event_path(row){<a href=(path)><strong>(event_title(row))</strong></a>}
                             else{<strong>(event_title(row))</strong>}

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "high",
+  "title": "Faster loads, hover item previews and cross-world savings",
+  "blurb": "Market beta pages now stream faster with zero layout jump, show hover price cards on desktop, highlight cheaper data-center worlds on item pages, and add one-click copy buttons and tool shortcuts in search.",
+  "link": "/",
+  "labs": true
+}

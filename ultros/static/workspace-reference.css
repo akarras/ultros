@@ -20,9 +20,23 @@
 #tc-reference-detail { padding:1rem; }
 #tc-reference-detail h2 { display:flex; align-items:baseline; gap:.5rem; font-weight:600; font-size:1.15rem; margin:.2rem 0 .75rem; }
 #tc-reference-detail h3 { font-weight:600; margin:.5rem 0; }
-.tc-verb { font-size:var(--tc-caption); color:var(--tc-green); display:inline-block; font-weight:700; flex:0 0 2.35rem; }
-.tc-verb[data-method=POST] { color:var(--tc-gold); }
-.tc-verb[data-method=WS] { color:var(--tc-link); }
+.tc-verb {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: var(--tc-caption);
+    color: var(--tc-green);
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+    border-radius: 4px;
+    padding: .05rem .32rem;
+    text-align: center;
+    display: inline-block;
+    font-weight: 700;
+    flex: 0 0 3.1rem;
+}
+.tc-verb[data-method=POST] { color: var(--tc-gold); }
+.tc-verb[data-method=PUT], .tc-verb[data-method=PATCH] { color: var(--tc-accent); }
+.tc-verb[data-method=DELETE] { color: var(--tc-red); }
+.tc-verb[data-method=WS] { color: var(--tc-link); }
 #tc-runner { margin:1rem 0; }
 #tc-runner legend { font-weight:600; margin:.3rem 0; }
 #tc-runner fieldset { min-width:0; }

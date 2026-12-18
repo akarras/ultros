@@ -213,7 +213,7 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
     let content = view! {
         <section id="tc-home">
             <div class="tc-title">
-                <div><small>"FINAL FANTASY XIV"</small><h1>"Market overview"</h1></div>
+                <div><small>"FINAL FANTASY XIV"</small><h1>"Market overview" if !name.is_empty() {<span class="tc-home-world">" · "(name)</span>}</h1></div>
                 <form method="get" data-tc-browse="true" class="tc-controls" id="tc-home-market">
                     if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                     if matches!(q.get("panel"), "sales"|"flips"){<input type="hidden" name="panel" value=(q.get("panel"))>}
@@ -234,6 +234,24 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
                         <img alt="" width="36" height="36" src=(if art==1{"/static/images/gil.webp".into()}else{icon(art)})>
                         <strong>(title)<span aria-hidden="true">"\u{a0}→"</span></strong><span>(caption)</span>
                     </a>
+                }
+            </nav>
+            <nav class="tc-links tc-home-tools" aria-label="More market tools">
+                for (key, label) in [
+                    ("trends", "Market Trends"),
+                    ("scrip-sources", "Scrip Sources"),
+                    ("leve-analyzer", "Leves"),
+                    ("venture-analyzer", "Ventures"),
+                    ("vendor-resale", "Vendor Resale"),
+                    ("fc-crafting-analyzer", "FC Crafting"),
+                    ("currency-exchange", "Currency Exchange"),
+                ] {
+                    let target = if key == "currency-exchange" {
+                        format!("/{key}")
+                    } else {
+                        trading_world.map_or_else(|| format!("/{key}"), |w| format!("/{key}/{w}"))
+                    };
+                    <a (crate::topcoat::intent(cx, target))>(label)</a>
                 }
             </nav>
         </section>
@@ -413,8 +431,8 @@ async fn activity(
                                     let buy=world_name_by_id(&state.world_helper,deal.world_id);
                                     let url=format!("/item/{name}/{}?quality={}&compare-buy-from={buy}#tc-trade",deal.item_id,if deal.hq{"hq"}else{"nq"});
                                     <tr>
-                                        <th scope="row"><a (crate::topcoat::intent(cx, url))><img src=(icon(deal.item_id)) alt="">
-                                            (item_name(deal.item_id))" "(quality(deal.hq))</a></th>
+                                        <th scope="row"><a (crate::topcoat::intent(cx, url))><img src=(icon(deal.item_id)) width="28" height="28" alt="">
+                                            (item_name(deal.item_id))" "<span class="tc-grade" data-hq=(if deal.hq{"true"}else{"false"})>(quality(deal.hq))</span></a></th>
                                         <td data-column="Buy on"><a (crate::topcoat::intent(cx, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a></td>
                                         <td class="tc-gil" data-column="Buy">(gil(deal.buy_price))</td>
                                         <td class="tc-gil" data-column="List at">(gil(deal.est_sale_price))</td>
@@ -458,7 +476,7 @@ async fn activity(
                                 let url=format!("/item/{name}/{}?quality={}",row.item_id,if row.hq{"hq"}else{"nq"});
                                 let points=sparkline(&row.sparkline);
                                 let color=change_color(row.pct_change_24h);
-                                <tr><th scope="row"><a (crate::topcoat::intent(cx, &url))><img loading="lazy" alt="" src=(icon(row.item_id))>(item_name(row.item_id)) " " (quality(row.hq))</a></th>
+                                <tr><th scope="row"><a (crate::topcoat::intent(cx, &url))><img loading="lazy" width="28" height="28" alt="" src=(icon(row.item_id))>(item_name(row.item_id)) " " <span class="tc-grade" data-hq=(if row.hq{"true"}else{"false"})>(quality(row.hq))</span></a></th>
                                 <td data-column=(price_label) class="tc-gil">(gil(row.price_now))</td>
                                 <td data-column="Trend">if !points.is_empty() {
                                     <a (crate::topcoat::intent(cx, format!("{url}#market-history"))) class=(color)
@@ -481,8 +499,61 @@ async fn activity(
                     </div>
                 }
             }
-            <div id="tc-recents"></div>
+            <div id="tc-recents" data-version=(xiv_gen_db::pack_version("en")) data-block=(crate::web::static_files::ITEM_NAME_BLOCK) data-market=(name)></div>
         </section>
     }.single().await.ok()?.render(cx);
     Some(secondary)
+}
+
+/// Shared Market Heat band for Market Trends and Home.
+pub(super) async fn heat_band_html(api: &SsrApi, world: &str) -> String {
+    let Ok(Some(h)) = timeout(
+        BUDGET,
+        public_get::<MarketHeatResponse>(api, &format!("/api/v1/market_heat/{world}")),
+    )
+    .await
+    else {
+        return String::new();
+    };
+    if !h.categories.iter().any(|c| c.band != HeatBand::NoData) {
+        return String::new();
+    }
+    let total = h
+        .categories
+        .iter()
+        .map(|c| u128::from(c.gil_volume_24h))
+        .sum::<u128>();
+    let render = async {
+        Some(markup! {
+            <details id="tc-heat">
+                <summary>
+                    <span>"Market heat"<small>"24 hours"</small></span>
+                    for category in &h.categories {
+                        let (label, color) = heat_description(category.band);
+                        <span>
+                            (heat_label(category.category_id))
+                            if category.band == HeatBand::NoData {
+                                <small class=(color)>(label)</small>
+                            } else {
+                                <small class=(color)>(percentage(category.avg_pct_change_24h))</small>
+                            }
+                        </span>
+                    }
+                </summary>
+                <p class="tc-dim">"Prices are weighted by the volume sold. Each bar shows the category’s share of gil traded across these categories."</p>
+                <div class="tc-heat-grid">
+                    for category in &h.categories {
+                        let (label, color) = heat_description(category.band);
+                        let share = if total == 0 { 0.0 } else { category.gil_volume_24h as f64 * 100.0 / total as f64 };
+                        <span>(heat_label(category.category_id))</span>
+                        <span class=(color)>(label)</span>
+                        <meter min="0" max="100" value=(format!("{share:.3}")) aria-label=(format!("{} share of gil traded", heat_label(category.category_id)))></meter>
+                        <span>(format!("{share:.1}%"))</span>
+                        <span class="tc-gil">(gil(category.gil_volume_24h))</span>
+                    }
+                </div>
+            </details>
+        })
+    };
+    render.await.unwrap_or_default()
 }

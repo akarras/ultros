@@ -88,7 +88,44 @@ export function setupRule(form, {runtime,lifetime}) {
         change();
         if(editingDates)inputs.forEach((n,i)=>originals.set(n,{local:n.value,utc:values[i]}));
     }
-    field.addEventListener('change',()=>select(), {signal:lifetime});
-    op.addEventListener('change',change, {signal:lifetime});
+    const preview = form.querySelector('.tc-rule-preview') || (() => {
+        const node = document.createElement('small');
+        node.className = 'tc-rule-preview tc-dim';
+        node.setAttribute('aria-live', 'polite');
+        submit?.after(node);
+        return node;
+    })();
+    const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+    function parseShorthand(raw, kind) {
+        const s = raw.trim();
+        if (!s || editingDates || kind === 'text') return '';
+        const dur = s.match(/^(-?\d+(?:\.\d+)?)\s*(m|min|h|hr|hrs|d|day|days|w|wk)$/i);
+        if (dur) {
+            const val = Number(dur[1]);
+            const u = dur[2].toLowerCase()[0];
+            const unit = u === 'm' ? 'min' : u === 'h' ? 'hr' : u === 'd' ? 'day' : 'wk';
+            const abs = Math.abs(val);
+            return fmt.format(abs) + ' ' + unit + (abs === 1 ? '' : 's') + (val < 0 ? ' ago' : '');
+        }
+        const num = s.match(/^([+-]?\d+(?:\.\d+)?)\s*([kmb])?$/i);
+        if (num && num[2]) {
+            const mult = { k: 1e3, m: 1e6, b: 1e9 }[num[2].toLowerCase()];
+            return fmt.format(Number(num[1]) * mult);
+        }
+        return '';
+    }
+    function updatePreview() {
+        const kind = field.selectedOptions[0]?.dataset.kind || '';
+        const a = parseShorthand(bound.value, kind);
+        const b = !upper.disabled ? parseShorthand(upper.value, kind) : '';
+        if (a && b) preview.textContent = 'Interpreted: ' + a + ' – ' + b;
+        else if (a) preview.textContent = 'Interpreted: ' + a;
+        else if (b) preview.textContent = 'Interpreted: up to ' + b;
+        else preview.textContent = '';
+    }
+    for (const input of inputs) input.addEventListener('input', updatePreview, { signal: lifetime });
+    field.addEventListener('change',()=>{ select(); updatePreview(); }, {signal:lifetime});
+    op.addEventListener('change',()=>{ change(); updatePreview(); }, {signal:lifetime});
     select(true);
+    updatePreview();
 }
