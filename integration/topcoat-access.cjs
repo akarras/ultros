@@ -232,6 +232,30 @@ module.exports=async function testAccess(browser,base,artifacts){
             assert.equal(!!(await owner.$('[value=rename-role]')),frozen,'Unlinked Discord roles become manual roles');
             assert.match(await owner.$eval('#tc-group',el=>el.textContent),frozen?/No longer synced/:/Orphaned/);
             await shot(owner,frozen?'frozen':'mirrored');
+            if(!frozen){
+                await navigate(owner,fixturePath+'?tab=roles&status=sync');
+                await owner.bringToFront();
+                const poll=await owner.waitForResponse(r=>new URL(r.url()).pathname==='/market-beta/group-synced');
+                assert.equal(poll.request().method(),'POST');
+                assert.equal(poll.status(),200);
+                assert.match(poll.headers()['cache-control'],/no-store/);
+                assert.equal(await poll.json(),false,'The fixture has no newer role timestamp');
+                const checkSync=(tab,args)=>tab.evaluate(async args=>{
+                    const response=await fetch('/market-beta/group-synced',{
+                        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args),
+                    });
+                    return response.json();
+                },args);
+                const args=JSON.parse(poll.request().postData());
+                args[2]='0';
+                assert.equal(await checkSync(owner,args),true,'The fixture has synced since the epoch');
+                assert.equal(await checkSync(visitor,args),false,'The session must match the original viewer');
+                args[0]=String(seed+2);
+                assert.equal(await checkSync(visitor,args),false,'Only a group member may read sync progress');
+                assert.ok(!new URL(owner.url()).searchParams.has('status'));
+                await owner.$eval('#tc-sync',node=>node.dispatchEvent(new Event('expire')));
+                await owner.waitForFunction(()=>document.querySelector('#tc-sync')?.innerText.includes('Refresh this page later'));
+            }
             await navigate(member,fixturePath);
             assert.equal(await member.$('[value=sync]'),null);
             assert.equal(!!(await member.$('[value=leave]')),frozen);

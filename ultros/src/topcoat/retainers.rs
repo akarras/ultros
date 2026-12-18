@@ -83,7 +83,7 @@ async fn offers(
     let name = retainer.name;
     let retainer_label = format!("{name} listings on {world}");
     let world_link = world.as_str();
-    let report = markup! {
+    let report = markup! {cx;
         <section id="tc-retainer-report" data-seller=(id) data-subscription=(&subscription)>
             <dl class="tc-stats">
                 <div><dt>"Listings"</dt><dd>(count)</dd></div>
@@ -103,10 +103,10 @@ async fn offers(
                             for offer in visible {
                                 <tr data-item=(offer.item_id) data-hq=(offer.hq.to_string()) data-retainer=(id)>
                                     <th scope="row" data-list-item=(offer.item_id) data-list-quality=(list_quality(offer.item_id,Some(offer.hq)))>
-                                        <a href=(market_link(world_link,offer.item_id,offer.hq))>
+                                        <div class="tc-list-choice"><a href=(market_link(world_link,offer.item_id,offer.hq))>
                                             <img loading="lazy" width="32" height="32" alt="" src=(icon(offer.item_id))>
                                             (item_name(offer.item_id))
-                                        </a>
+                                        </a><button (crate::topcoat::add_action(cx,offer.item_id))></button></div>
                                         <button hidden="hidden" class="tc-copy" data-copy=(item_name(offer.item_id)) aria-label=(format!("Copy {}",item_name(offer.item_id)))>"Copy"</button>
                                     </th>
                                     <td data-column="Quality"><span class="tc-grade">(quality(offer.hq))</span></td>

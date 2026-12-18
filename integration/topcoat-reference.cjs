@@ -69,6 +69,8 @@ module.exports=async function reference(browser,base,artifacts){
         await snap('mobile');
         await page.$eval('#tc-runner textarea',n=>n.select());
         await page.type('#tc-runner textarea','{');
+        // On narrow displays the pinned navigation can cover the submit button.
+        await page.$eval('#tc-runner button[type=submit]',n=>n.scrollIntoView({block:'center'}));
         await page.click('#tc-runner button[type=submit]');
         assert.match(await page.$eval('#tc-result-status',n=>n.innerText),/valid JSON/);
         const post='/api/v1/sparklines/Gilgamesh';

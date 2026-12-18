@@ -14,6 +14,10 @@ pub(crate) async fn picker_template() -> ::topcoat::Result<String> {
         <template id="tc-place-template">
             <dialog id="tc-place-dialog" aria-labelledby="wp-title" aria-describedby="wp-current">
                 picker_body()
+                <template id="wp-region">choice(branch:true,search:false)</template>
+                <template id="wp-leaf">choice(branch:false,search:false)</template>
+                <template id="wp-result">choice(branch:false,search:true)</template>
+                <template id="wp-scope"><button type="button" class="wp-scope"></button></template>
             </dialog>
         </template>
     };
@@ -25,6 +29,10 @@ async fn picker_body(cx: &Cx) -> ::topcoat::Result<impl View> {
     let query = signal(cx, String::new);
     let step = signal(cx, String::new);
     let count = signal(cx, String::new);
+    let region = signal(cx, String::new);
+    let center = signal(cx, String::new);
+    let reset = signal(cx, String::new);
+    let home = signal(cx, String::new);
     let searching = expr!(!query.get().trim().is_empty());
     Ok(view! {
         <div class="wp-head">
@@ -41,12 +49,13 @@ async fn picker_body(cx: &Cx) -> ::topcoat::Result<impl View> {
         </div>
         <div class="wp-viewport">
             <div class="wp-browse" :inert=$(searching) @levelchange=$(|e: Event| step.set(e.data))>
-                <div class="wp-tabs">
+                <div class="wp-tabs" @region=$(|e:Event|region.set(e.data)) @center=$(|e:Event|center.set(e.data))>
                     for (key, name) in [("0","Region"),("1","Data center")] {
                         <button class="wp-tab" type="button" aria-controls=(format!("wp-group-{key}"))
+                            :hidden=$(if key=="0"{region.get().is_empty()}else{center.get().is_empty()})
                             :aria-expanded=$(if step.get() == key { "true" } else { "false" })
                             @click=$(|e: Event| step.set(if step.get() == key { e.current_target.value } else { key.to_owned() }))>
-                            <span>(name)</span><strong></strong>
+                            <span>(name)</span><strong>$(if key=="0"{region.get()}else{center.get()})</strong>
                         </button>
                     }
                 </div>
@@ -69,6 +78,29 @@ async fn picker_body(cx: &Cx) -> ::topcoat::Result<impl View> {
                 <div class="wp-list"></div>
             </div>
         </div>
-        <div class="wp-tools"></div>
+        <div class="wp-tools" @resetlabel=$(|e:Event|reset.set(e.data)) @homeworld=$(|e:Event|home.set(e.data))>
+            <button type="button" class="wp-reset" :hidden=$(reset.get().is_empty())>$(reset.get())</button>
+            <button type="button" class="wp-home" :hidden=$(home.get().is_empty())>"Home · "$(home.get())</button>
+        </div>
     })
+}
+
+#[component]
+async fn choice(cx: &Cx, branch: bool, search: bool) -> ::topcoat::Result<impl View> {
+    let label = signal(cx, String::new);
+    let parent = signal(cx, String::new);
+    let active = signal(cx, || false);
+    let status = signal(cx, String::new);
+    Ok(HoistView::new(view! {
+        if branch {
+            <button type="button" class="wp-item" @label=$(|e:Event|label.set(e.data)) @selected=$(|e:Event|active.set(e.data=="true"))
+                :aria-pressed=$(if active.get(){"true"}else{"false"})>$(label.get())</button>
+        }else{
+            <button type="button" class="wp-item" @label=$(|e:Event|label.set(e.data)) @parent=$(|e:Event|parent.set(e.data))
+                @status=$(|e:Event|status.set(e.data)) :aria-current=$(status.get()=="current")>
+                if search{ <span><strong>$(label.get())</strong><small>$(parent.get())</small></span> }else{ $(label.get()) }
+                <span class="wp-badge" :hidden=$(status.get()!="home")>$(if status.get()=="home"{"Home"}else{""})</span>
+            </button>
+        }
+    }))
 }

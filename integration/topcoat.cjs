@@ -167,6 +167,7 @@ async function test() {
     const hidden = await server('/item/5057',{cookie:'HIDE_ADS=true'});
     assert.doesNotMatch(hidden,/adsbygoogle\.js|<ins [^>]*adsbygoogle/);
     const browser = await puppeteer.launch({
+        timeout:90000,
         headless:true, executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
         args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']
     });
@@ -248,8 +249,8 @@ async function test() {
         const bookStart = slowHistory.indexOf('id="listings"');
         assert.ok(bookStart > slowHistory.indexOf('class="tc-stats"') && bookStart > 0);
         assert.ok(slowHistory.indexOf('id="market-history"') > bookStart);
-        assert.match(slowHistory.slice(0,bookStart),/async[^>]*workspace\.js/);
-        assert.match(slowHistory,/shadowrootmode="open"/);
+        assert.match(slowHistory.slice(0,bookStart),/<script type="module" src="\/static\/workspace\.js/);
+        assert.match(slowHistory.slice(0,bookStart),/tc-chart-loading/);
         const sprite = await fetch(new URL('/static/workspace-icons.svg',base));
         assert.ok(sprite.ok);
         assert.match(sprite.headers.get('cache-control'),/public/);
@@ -480,13 +481,15 @@ async function test() {
         await tab.waitForFunction(()=>window.adsbygoogle?.length > 0);
         await tab.$eval('[data-placement=item_mid] ins',node=>{node.dataset.adStatus='unfilled';});
         await tab.waitForSelector('[data-placement=item_mid].hidden');
-        await tab.waitForSelector('#tc-page[data-navigate=item]');
-        const slots = await tab.evaluateHandle(()=>[...document.querySelectorAll('[data-placement] ins, #ultros-adsbygoogle-loader')]);
+        await tab.waitForSelector('#tc-runtime');
+        const slots = await tab.evaluateHandle(()=>[...document.querySelectorAll('[data-placement] ins')]);
         const [doc] = await Promise.all([
             tab.waitForNavigation({waitUntil:'domcontentloaded'}), tab.click('#history a[href*="view=sales"]')
         ]);
         assert.equal(doc,null);
-        assert.ok(await slots.evaluate(nodes=>nodes.length>=3 && nodes.every(node=>node.isConnected)));
+        assert.ok(await slots.evaluate(nodes=>nodes.length>=2 && nodes.every(node=>node.isConnected)));
+        assert.equal(await tab.evaluate(()=>performance.getEntriesByType('resource')
+            .filter(r=>r.name.includes('adsbygoogle.js') && r.initiatorType==='script').length<=1),true);
         assert.ok(await tab.$('[data-placement=item_mid].hidden'),'An unfilled ad must stay dismissed');
         await slots.dispose();
         await tab.click('.app-bottom-anchor-dismiss');
@@ -731,9 +734,10 @@ async function test() {
         await tab.keyboard.press('Escape');
         await tab.keyboard.press('/');
         await tab.type('#tc-find','Iron Ingot');
-        await tab.waitForSelector('#tc-suggestions a');
+        await tab.waitForSelector('#tc-suggestions a[data-topcoat-link=intent]',{visible:true});
         await tab.keyboard.press('ArrowDown');
-        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.keyboard.press('Enter')]);
+        await tab.keyboard.press('Enter');
+        await tab.waitForFunction(()=>location.pathname.startsWith('/item/') && !!document.querySelector('#overview'));
         assert.match(tab.url(),/\/item\//);
         assert.ok(!resources.some(path=>/\.wasm$|\.rkyv$/.test(path)), 'Unexpected client load');
         const viewport = tab.viewport();
@@ -823,8 +827,22 @@ async function test() {
                 const target = new URL(stackLink);
                 assert.equal(target.searchParams.get('view'),'basket');
                 assert.equal(target.searchParams.get('need'),'7');
-                await tab.click('.tc-dock summary');
+                const [drawer] = await Promise.all([
+                    tab.waitForResponse(r=>new URL(r.url()).pathname==='/market-beta/account-lists'),
+                    tab.click('.tc-dock summary'),
+                ]);
+                assert.match(drawer.headers()['cache-control'],/no-store/);
+                assert.equal(JSON.parse(drawer.request().postData()).args[1],String(id));
                 await tab.waitForFunction(()=>document.querySelector('#tc-lists')?.textContent.includes('3 / 10'));
+                const stale = await tab.evaluate(async (identity,body)=>{
+                    body.args[0]='12345';
+                    const r=await fetch('/market-beta/account-lists',{method:'POST',
+                        headers:{'Content-Type':'application/json','X-Topcoat-Identity':identity},
+                        body:JSON.stringify(body)});
+                    return r.text();
+                },drawer.request().headers()['x-topcoat-identity'],JSON.parse(drawer.request().postData()));
+                assert.match(stale,/Account lists unavailable/);
+                assert.ok(!stale.includes('href='));
                 await tab.keyboard.press('Escape');
                 await visit('/item/' + world + '/5057');
                 const rejected = await tab.evaluate(async id=>(await fetch('/api/v1/list/'+id+'/add/item?viewer=12345',{

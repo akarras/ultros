@@ -105,17 +105,11 @@ export function progressDirectory({one,el,link},viewer) {
     update();
 }
 
-export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId){
+export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId,runtime){
     const room=one('#tc-list-room');
-    const banner=el('section','','tc-pending-progress');
-    banner.id='tc-pending-progress';
-    banner.tabIndex=-1;
-    banner.setAttribute('aria-label','Shopping progress on this device');
-    const notice=el('p');
-    notice.setAttribute('role','status');
-    const actions=el('div');
-    const entries=el('ul');
-    banner.append(notice,actions,entries);
+    const banner=document.importNode(one('#tc-progress-panel').content.firstElementChild,true);
+    const [notice,actions,entries]=banner.children;
+    const change=one('#tc-progress-change');
     room.before(banner);
     const scope=prefix(viewer,listId);
     const meta=()=>one('#tc-list-watch',room)?.dataset;
@@ -244,72 +238,49 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
         const snapshot=drafts.length && !offline && !refreshing && !stale && writable ? tripSnapshot?.() : undefined;
         for(const draft of drafts){
             const b=draft.body;
-            const li=el('li');
-            li.dataset.change=draft.key.slice(scope.length);
-            li.dataset.row=String(b.id);
-            li.setAttribute('aria-live','polite');
             const title=titles.get(b.id)||'Item #'+b.item_id;
             const quality=b.hq===null?'':b.hq?' HQ':' NQ';
             const current=draft.state==='changed' && !offline && !stale && !refreshing && writable &&
                 !duplicates.has(b.id) ?
                 confirmedCount(forms.get(b.id),draft,snapshot) : undefined;
-            const reason={changed:current===undefined?'List changed. Review the row before entering a new count.':
-                    'List changed. '+current+' / '+b.quantity+' confirmed.',
-                locked:'Check access before retrying.',check:'Save unconfirmed. Check before retrying.',queued:'Waiting to sync.'};
-            li.append(el('span',title+quality+' · '+draft.expected+' → '+b.acquired+' / '+b.quantity),
-                el('small',reason[draft.state]));
-            const discard=button(el,current===undefined?'Discard':'Keep '+current,()=>{
-                try{replace(draft);failure='';render();}
-                catch{failure='Could not remove the saved change.';render();}
-            });
-            discard.disabled=syncing;
-            discard.setAttribute('aria-label',current===undefined?'Discard saved progress for '+title+quality:
-                'Keep '+current+' for '+title+quality+' and discard the saved count');
-            discard.dataset.discard='';
-            const controls=el('div','','tc-queue-actions');
-            // A completed purchase can move to another page or disappear
-            // from Still needed. Ask the server for just this authorized row.
+            const name=title+quality;
+            const li=runtime.instantiate(change,{phase:draft.state,confirmed:current??'',desired:b.acquired,quantity:b.quantity,saving:syncing});
+            li.dataset.change=draft.key.slice(scope.length);
+            li.dataset.row=String(b.id);
+            li.firstElementChild.textContent=name+' · '+draft.expected+' → '+b.acquired+' / '+b.quantity;
+            const [review,apply,minus,plus,discard]=li.lastElementChild.children;
+            discard.setAttribute('aria-label',current===undefined?'Discard saved progress for '+name:
+                'Keep '+current+' for '+name+' and discard the saved count');
+            discard.onclick=()=>{
+                try{replace(draft);failure='';}
+                catch{failure='Could not remove the saved change.';}
+                render();
+            };
+            // Only show actions valid for this exact authorized shopping need.
             if(current===undefined && !offline && !disabled && !forms.has(b.id) &&
                 one('#tc-shopping',room)?.dataset.review!==String(b.id)){
-                const review=link('/list/'+listId+'?review='+b.id+trip()+'#tc-pending-progress','Review row');
-                review.className='tc-view-button';
-                review.setAttribute('aria-label','Review shopping row for '+title+quality);
-                controls.append(review);
-            }
+                review.href='/list/'+listId+'?review='+b.id+trip()+'#tc-pending-progress';
+                review.setAttribute('aria-label','Review shopping row for '+name);
+            }else review.remove();
             if(current!==undefined && current!==b.acquired){
-                const apply=button(el,'Set to '+b.acquired,()=>{
-                    void sync(true,{key:draft.key,raw:draft.raw,current});
-                });
-                apply.dataset.resolve='';
-                apply.disabled=syncing;
-                apply.setAttribute('aria-label','Set to '+b.acquired+' for '+title+quality+' instead of '+current);
-                controls.append(apply);
-            }
-            if(offline && !disabled && draft.state==='queued'){
-                // Several purchases can arrive before reconnect. Each tap
-                // keeps the original expected count for the eventual check.
-                for(const delta of [-1,1]){
+                apply.onclick=()=>sync(true,{key:draft.key,raw:draft.raw,current});
+                apply.setAttribute('aria-label','Set to '+b.acquired+' for '+name+' instead of '+current);
+            }else apply.remove();
+            for(const step of [minus,plus]){
+                if(!offline||disabled||draft.state!=='queued'){step.remove();continue;}
+                const delta=Number(step.dataset.step);
+                step.setAttribute('aria-label',(delta<0?'Decrease':'Increase')+' saved count for '+name);
+                step.onclick=()=>{
+                    if(navigator.onLine || !canWrite() || syncing)return;
                     const amount=b.acquired+delta;
-                    const step=button(el,delta<0?'−':'+',()=>{
-                        if(navigator.onLine || !canWrite() || syncing)return;
-                        try{
-                            replace(draft,amount===draft.expected?null:'queued',amount);
-                            failure='';
-                        }catch{
-                            failure='Could not change the saved count.';
-                        }
-                        render();
-                    });
-                    step.dataset.step=String(delta);
-                    step.disabled=amount<0 || amount>b.quantity;
-                    step.setAttribute('aria-label',(delta<0?'Decrease':'Increase')+' saved count for '+title+quality);
-                    controls.append(step);
-                }
+                    try{replace(draft,amount===draft.expected?null:'queued',amount);failure='';}
+                    catch{failure='Could not change the saved count.';}
+                    render();
+                };
             }
-            controls.append(discard);
-            li.append(controls);
             entries.append(li);
         }
+        runtime.flush();
         if(editorPending) actions.append(link('/list/'+listId+'?full=1'+trip(),'Open full editor'));
         if(focused){
             // Preserve the same action across count and socket updates.

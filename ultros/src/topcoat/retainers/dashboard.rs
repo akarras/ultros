@@ -140,17 +140,7 @@ pub(crate) async fn refresh(
     } else if !viewer_matches || values.next().is_some() {
         StatusCode::CONFLICT.into_response()
     } else {
-        let html = if let Some(id) = detail {
-            super::offers(&state, user.ok().map(|u| u.id as i64), id, &q)
-                .await
-                .map(|(_, _, html)| html)
-        } else if let Ok(owner) = user
-            && let Ok(prices) = RetainerPrices::read(&state.db, owner.id as i64).await
-        {
-            report(&state, prices, &q, tab == "undercuts").await
-        } else {
-            None
-        };
+        let html = refreshed(&state, user.ok().map(|u| u.id), &tab, &q).await;
         match html {
             Some(html) => html.into_response(),
             None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -165,6 +155,27 @@ pub(crate) async fn refresh(
         result,
     )
         .into_response()
+}
+
+pub(in crate::topcoat) async fn refreshed(
+    state: &WebState,
+    viewer: Option<u64>,
+    tab: &str,
+    q: &Query,
+) -> Option<String> {
+    if let Some(id) = tab.parse::<i32>().ok().filter(|id| *id > 0) {
+        if !q.supports(&["page"]) {
+            return None;
+        }
+        return super::offers(state, viewer.map(|v| v as i64), id, q)
+            .await
+            .map(|(_, _, html)| html);
+    }
+    if !matches!(tab, "listings" | "undercuts") || !supports(q) {
+        return None;
+    }
+    let prices = RetainerPrices::read(&state.db, viewer? as i64).await.ok()?;
+    report(state, prices, q, tab == "undercuts").await
 }
 
 struct Row<'a> {
@@ -308,7 +319,7 @@ async fn report(
     let all_undercut = shops.iter().map(|s| s.undercut).sum::<usize>();
     let active = shops.iter().find(|shop| Some(shop.retainer.id) == selected);
     let reset = q.url(&[("q", ""), ("page", "")]);
-    Some(markup! {
+    Some(markup! {cx;
         <section id="tc-retainer-report" aria-label="Current retainer prices" data-subscription=(&subscription) data-pairs=(&pairs)>
             if shops.is_empty() {
                 <div class="tc-shop-start">
@@ -387,10 +398,10 @@ async fn report(
                                 for row in visible {
                                     <tr data-retainer=(row.retainer.id) data-item=(row.offer.item_id) data-hq=(row.offer.hq.to_string())>
                                         <th scope="row" data-list-item=(row.offer.item_id) data-list-quality=(list_quality(row.offer.item_id,Some(row.offer.hq)))>
-                                            <a href=(market_link(row.world,row.offer.item_id,row.offer.hq))>
+                                            <div class="tc-list-choice"><a href=(market_link(row.world,row.offer.item_id,row.offer.hq))>
                                                 <img loading="lazy" width="32" height="32" alt="" src=(icon(row.offer.item_id))>
                                                 (item_name(row.offer.item_id))
-                                            </a>
+                                            </a><button (crate::topcoat::add_action(cx,row.offer.item_id))></button></div>
                                             <span class="tc-grade">(quality(row.offer.hq))</span>
                                             <button hidden="hidden" class="tc-copy" data-copy=(item_name(row.offer.item_id)) aria-label=(format!("Copy {}",item_name(row.offer.item_id)))>"Copy"</button>
                                         </th>

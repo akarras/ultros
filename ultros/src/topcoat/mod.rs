@@ -17,18 +17,19 @@ use ultros_app::{
 use url::form_urlencoded;
 
 macro_rules! markup {
-    ($($html:tt)*) => {{
+    (@render [$($name:ident)?] $($html:tt)*) => {{
         use ::topcoat::{context::Cx, view::{ViewExt, view}};
         let cx = &Cx::new();
+        $(let $name = cx;)?
         let fragment = view! { $($html)* };
         fragment.single().await.ok()?.render(cx)
-    }}
+    }};
+    ($name:ident; $($html:tt)*) => { markup!(@render [$name] $($html)*) };
+    ($($html:tt)*) => { markup!(@render [] $($html)*) };
 }
 
 mod alerts;
-pub(crate) use alerts::actions::{
-    adopt as adopt_alert, badge as alert_badge, subscribe as subscribe_push, update as edit_alerts,
-};
+pub(crate) use alerts::actions::{subscribe as subscribe_push, update as edit_alerts};
 mod analysis;
 pub(crate) use analysis::defaults::redirect as restore_view;
 mod basket;
@@ -38,6 +39,8 @@ mod column_controls;
 use column_controls::{column_picker, table_pager, table_tools};
 mod community;
 pub(crate) use community::actions::update as edit_access;
+pub(crate) mod controls;
+use controls::{account_panel, search_panel};
 mod crafting;
 mod discovery;
 use discovery::world_options;
@@ -46,11 +49,14 @@ mod explorer;
 mod fields;
 use fields::rule_form;
 mod home;
-pub(crate) use home::refresh as live_sales;
+mod shopping_controls;
+mod updates;
+use shopping_controls::shopping_templates;
+use updates::update_panel;
 mod inventory;
 pub(crate) use inventory::estimate as inventory_quote;
 mod list_picker;
-pub(crate) use list_picker::list_picker_template;
+pub(crate) use list_picker::{import_template, list_picker_template};
 mod lists;
 pub(crate) use lists::device::recipes::{catalog as device_recipes, stacks as device_stacks};
 pub(crate) use lists::device::{configure as configure_device_lists, items as device_items};
@@ -61,11 +67,12 @@ pub(crate) use lists::stream as live_list;
 mod maps;
 use maps::map_view;
 mod market;
-pub(crate) mod navigation;
 mod planning;
-pub(crate) use planning::{adjust as plan_adjust, save as plan_save, update as plan_update};
+pub(crate) mod routes;
+pub(crate) use planning::{adjust as plan_adjust, save as plan_save};
 mod plugin;
 mod preferences;
+use preferences::defaults;
 pub(crate) use preferences::save::update as save_preferences;
 mod profile;
 mod reference;
@@ -217,6 +224,8 @@ struct Site<'a> {
     home: Option<&'a str>,
     headers: &'a HeaderMap,
     path: &'a str,
+    user: Option<&'a UserData>,
+    zone: String,
 }
 
 impl Site<'_> {
@@ -330,6 +339,24 @@ fn gil(n: impl Into<i128>) -> String {
     out
 }
 
+/// Use Topcoat's normal hover, focus and touch policy on read-only links.
+/// Plain anchors retain normal document navigation for private workflows.
+fn intent(
+    cx: &::topcoat::context::Cx,
+    href: impl ::topcoat::view::AttributeValueViewParts,
+) -> ::topcoat::view::Attributes {
+    ::topcoat::runtime::link_attrs(cx, href, ::topcoat::runtime::PrefetchMode::Intent)
+}
+
+// Render the action once with its row, including when a shard replaces a
+// quote. The toolbar enables all actions only if a list picker is available.
+fn add_action(cx: &::topcoat::context::Cx, id: i32) -> ::topcoat::view::Attributes {
+    let label = format!("Add {} to a list", item_name(id));
+    ::topcoat::view::attributes! {
+        class="tc-list-pick" type="button" aria-haspopup="dialog" title=(&label) aria-label=(label)
+    }
+}
+
 fn icon(id: i32) -> String {
     format!("/static/itemicon/{id}?size=Small")
 }
@@ -384,257 +411,203 @@ fn eligible_language(query: &Query, headers: &HeaderMap, region: &str) -> bool {
             .is_some_and(|base| base.eq_ignore_ascii_case("en"))
 }
 
-pub async fn render(
-    uri: &Uri,
-    headers: &HeaderMap,
-    state: &WebState,
-    api: &SsrApi,
-    user: Option<&UserData>,
-    region: &str,
-) -> Option<Frame> {
-    let query = Query::parse(uri);
-    if !eligible_language(&query, headers, region) {
-        return None;
+impl<'a> Site<'a> {
+    fn new(doc: &'a crate::leptos::Document, uri: &'a Uri, headers: &'a HeaderMap) -> Self {
+        Self::from_request(
+            &doc.state,
+            &doc.api,
+            doc.user.as_ref(),
+            &doc.region,
+            uri,
+            headers,
+        )
     }
-    let worlds = &state.world_helper;
-    let home = cookie(headers, "HOME_WORLD").and_then(|name| {
-        worlds
-            .lookup_world_by_name(&name)?
-            .as_world()
-            .map(|w| w.name.as_str())
-    });
-    let zone = cookie(headers, "PRICE_ZONE")
-        .and_then(|name| worlds.lookup_world_by_name(&name))
-        .map(|scope| scope.get_name().to_owned())
-        .unwrap_or_else(|| region.to_owned());
-    let path = uri.path();
-    let site = Site {
-        state,
-        api,
-        home,
-        headers,
-        query,
-        path,
-    };
-    let q = &site.query;
-    let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
-    let page = if q.get("full") == "1" {
-        None
-    } else {
-        match parts.as_slice() {
-            [""] if q.supports(&["world", "direction", "panel"]) => home::home(&site, &zone).await,
-            ["retainers"] | ["retainers", "listings" | "undercuts"]
-                if retainers::dashboard::supports(q) =>
-            {
-                retainers::dashboard::dashboard(&site, user, parts.last() == Some(&"undercuts"))
-                    .await
-            }
-            ["retainers", "edit"] if q.supports(&["q", "world", "status"]) => {
-                retainers::editor::render(&site, user).await
-            }
-            ["retainers", "listings", id] if q.supports(&["page"]) => {
-                retainers::detail(&site, user, id).await
-            }
-            ["history"] if q.supports(&["page"]) => discovery::history(&site).await,
-            ["welcome"] if q.supports(&[]) => preferences::render(&site, true, &zone).await,
-            ["settings"] if q.supports(&["saved"]) => {
-                preferences::render(&site, false, &zone).await
-            }
-            ["api-docs"] => reference::render(&site).await,
-            ["alerts"] => alerts::render(&site, user, &zone).await,
-            ["profile"] if q.supports(&["find", "status"]) => profile::render(&site, user).await,
-            ["profile", "gil"] => wallet::dashboard(&site, user).await,
-            ["items"] if !q.get("search").trim().is_empty() && q.supports(&["search", "page"]) => {
-                discovery::search(&site).await
-            }
-            ["items"] => explorer::browse(&site, None, &zone).await,
-            ["items", "category", param] => explorer::browse(&site, Some(param), &zone).await,
-            ["items", "jobset", job] if q.supports(&["market", "world", "page"]) => {
-                catalog::gear(&site, user, job, None, &zone).await
-            }
-            ["items", "jobset", job, "set", level]
-                if q.supports(&["market", "world", "save", "status"]) =>
-            {
-                catalog::gear(&site, user, job, Some(level), &zone).await
-            }
-            ["currency-exchange"] if q.supports(&["currency"]) => exchange::landing(&site).await,
-            ["currency-exchange", id] => exchange::render(&site, id).await,
-            ["help"] => discovery::guide(&site, None).await,
-            ["help", slug] => discovery::guide(&site, Some(slug)).await,
-            ["recipe", id] if crafting::is_estimate(q) => crafting::recipe(&site, id, &zone).await,
-            ["recipe", id] => planning::render(&site, id, user, &zone).await,
-            ["npc", id] if q.supports(&[]) => crafting::vendor(&site, id).await,
-            ["list"] if q.supports(&["page", "find", "manage", "status"]) => {
-                lists::directory::index(&site, user).await
-            }
-            ["groups"] if q.supports(&["page", "filter", "discord", "status"]) => {
-                community::index(&site, user).await
-            }
-            ["groups", id]
-                if q.supports(&["page", "filter", "tab", "role", "find", "discord", "status"]) =>
-            {
-                community::group(&site, user, id).await
-            }
-            [kind @ ("group" | "list"), "invite", token] if q.supports(&["status"]) => {
-                community::invite(&site, user, token, *kind == "list").await
-            }
-            ["list", id] if q.get("share") == "1" && q.supports(&["share", "group", "status"]) => {
-                community::share(&site, user, id).await
-            }
-            ["list", "device", id]
-                if q.supports(&["make_online"]) && matches!(q.get("make_online"), "" | "1") =>
-            {
-                lists::device::render(&site, id).await
-            }
-            ["list", id]
-                if q.supports(&[
-                    "page",
-                    "q",
-                    "remaining",
-                    "find",
-                    "travel",
-                    "excluded-worlds",
-                    "excluded-datacenters",
-                    "review",
-                    "mode",
-                    "buy",
-                    "status",
-                    "filter",
-                    "before",
-                ]) && user.is_some() =>
-            {
-                lists::detail(&site, user?, id).await
-            }
-            ["item", id] => market::item(&site, &zone, id).await,
-            ["item", scope, id] => market::item(&site, scope, id).await,
-            ["plugin", ..] if crate::web::plugin::browser::is_page(path) => {
-                plugin::render(&site, user).await
-            }
-            [tool] => analysis::render(&site, tool, home, &zone).await,
-            [tool, world] => analysis::render(&site, tool, Some(world), &zone).await,
-            _ => None,
-        }
-    };
-    // Fragment requests keep the user's toolbar and dialogs in place. Skip
-    // generating any of their HTML or checking for a browser editor bundle.
-    if live_list::requested(path, headers)
-        || live_market::requested(path, headers)
-        || navigation::requested(path, headers)
-    {
-        return Some(Frame {
-            toolbar: Default::default(),
-            page,
-            static_document: false,
+
+    fn from_request(
+        state: &'a WebState,
+        api: &'a SsrApi,
+        user: Option<&'a UserData>,
+        region: &str,
+        uri: &'a Uri,
+        headers: &'a HeaderMap,
+    ) -> Self {
+        let worlds = &state.world_helper;
+        let home = cookie(headers, "HOME_WORLD").and_then(|name| {
+            worlds
+                .lookup_world_by_name(&name)?
+                .as_world()
+                .map(|w| w.name.as_str())
         });
-    }
-    let plugin_page = crate::web::plugin::browser::is_page(path);
-    if plugin_page && page.is_none() {
-        return None;
-    }
-    let static_document = q.get("full") != "1"
-        && matches!(
+        let zone = cookie(headers, "PRICE_ZONE")
+            .and_then(|name| worlds.lookup_world_by_name(&name))
+            .map(|scope| scope.get_name().to_owned())
+            .unwrap_or_else(|| region.to_owned());
+        let path = uri.path();
+        Self {
+            state,
+            api,
+            user,
+            zone,
+            home,
+            headers,
+            query: Query::parse(uri),
             path,
-            "/about" | "/privacy" | "/cookie-policy" | "/bot" | "/changelog"
-        );
-    let server = page.is_some() || static_document;
-    let search = if path == "/items" {
-        q.get("search")
-    } else {
-        ""
-    };
-    let editor_bundle = lists::device::bundle();
-    let show_picker = server
-        && (user.is_some() || editor_bundle.is_some())
-        && !ultros_server_core::lists_readonly::lists_readonly()
-        && ((parts[0] == "list" && !q.get("q").is_empty())
-            || matches!(
-                parts[0],
-                "item" | "recipe" | "items" | "currency-exchange" | "npc" | "retainers"
-            )
-            || analysis::TOOLS.iter().any(|(tool, _)| *tool == parts[0]));
-    let renderer_href = match parts.as_slice() {
-        ["list", id] if id.parse::<i32>().is_ok_and(|id| id > 0) => {
-            Some(lists::view_url(q, server))
         }
-        _ if !server => Some(q.url(&[("full", "")])),
-        _ => page.as_ref().map(|page| page.classic_href.clone()),
     }
-    .unwrap_or_else(|| q.url(&[("full", "1")]));
-    let toolbar = markup! {
-        <div class="tc-tools" data-viewer=(user.map(|u|u.id.to_string()).unwrap_or_default())
-            data-device=(editor_bundle.unwrap_or_default())
-            data-readonly=(ultros_server_core::lists_readonly::lists_readonly().to_string())
-            data-changelog=(if server && path=="/changelog"{ultros_changelog::LATEST_CHANGELOG_DATE}else{""})>
-            <form action="/items" method="get" role="search" class="tc-search">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
-                <input id="tc-find" type="search" name="search" placeholder="Find items, recipes and tools" aria-label="Search Ultros" autocomplete="off" maxlength="160" value=(search)>
-                <button type="submit" aria-label="Run search">"Search"</button>
-                if !plugin_page {
-                    <div id="tc-suggestions" class="tc-suggestions" role="listbox" aria-label="Search suggestions" hidden="hidden"></div>
-                    <template id="tc-search-hit"><a role="option" tabindex="-1"><span></span><small></small></a></template>
+
+    async fn frame(&self, page: Option<Page>) -> Option<Frame> {
+        let Self {
+            path,
+            headers,
+            home,
+            user,
+            query: ref q,
+            ..
+        } = *self;
+        let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
+        // Fragment requests keep the user's toolbar and dialogs in place. Skip
+        // generating any of their HTML or checking for a browser editor bundle.
+        if live_list::requested(path, headers) || live_market::requested(path, headers) {
+            return Some(Frame {
+                browse_sections: &[],
+                toolbar: Default::default(),
+                page,
+                static_document: false,
+            });
+        }
+        let plugin_page = crate::web::plugin::browser::is_page(path);
+        if plugin_page && page.is_none() {
+            return None;
+        }
+        let static_document = q.get("full") != "1"
+            && matches!(
+                path,
+                "/about" | "/privacy" | "/cookie-policy" | "/bot" | "/changelog"
+            );
+        let server = page.is_some() || static_document;
+        let search = if path == "/items" {
+            q.get("search")
+        } else {
+            ""
+        };
+        let editor_bundle = lists::device::bundle();
+        let show_picker = server
+            && (user.is_some() || editor_bundle.is_some())
+            && !ultros_server_core::lists_readonly::lists_readonly()
+            && ((parts[0] == "list" && !q.get("q").is_empty())
+                || matches!(
+                    parts[0],
+                    "item" | "recipe" | "items" | "currency-exchange" | "npc" | "retainers"
+                )
+                || analysis::TOOLS.iter().any(|(tool, _)| *tool == parts[0]));
+        let renderer_href = match parts.as_slice() {
+            ["list", id] if id.parse::<i32>().is_ok_and(|id| id > 0) => {
+                Some(lists::view_url(q, server))
+            }
+            _ if !server => Some(q.url(&[("full", "")])),
+            _ => page.as_ref().map(|page| page.classic_href.clone()),
+        }
+        .unwrap_or_else(|| q.url(&[("full", "1")]));
+        use ::topcoat::{
+            context::Cx,
+            view::{ViewExt, view},
+        };
+        let cx = &Cx::new();
+        let mut panels = Vec::new();
+        if server {
+            if matches!(
+                parts[0],
+                "item" | "recipe" | "recipe-analyzer" | "fc-crafting-analyzer"
+            ) {
+                panels.push(("tc-pricing", "pricing"));
+            }
+            match parts[0] {
+                "item" => panels.push(("tc-book-update", "book")),
+                "list" if user.is_some() && parts.len() == 2 => {
+                    panels.push(("tc-list-update", "shopping"));
+                    if q.get("mode") == "routes" {
+                        panels.push(("tc-reprice", "trip"));
+                    }
                 }
-            </form>
-            if server { <a href="#tc-site-nav" class="tc-menu-jump">"Menu"</a> }
-            <a href="/settings" class="tc-world" title="Home world and market defaults" aria-label=(home.map(|w|format!("Home world {w}, change market defaults")).unwrap_or_else(||"Set world and market defaults".into()))><span class="tc-dot"></span>(home.unwrap_or("Set world"))</a>
-            if server && !plugin_page {
-                <dialog id="tc-worlds" aria-labelledby="tc-world-heading">
-                    <div class="tc-title"><h2 id="tc-world-heading">"Market defaults"</h2>
-                        <form method="dialog"><button>"Close"</button></form>
-                    </div>
-                    <p role="status">"Loading worlds…"</p>
-                    <form id="tc-world-form" class="tc-controls" hidden="hidden">
-                        <label>"Home world"<select name="home" data-place="true" data-value=(home.unwrap_or(""))><option value="">"No home world"</option></select></label>
-                        <label>"Price zone"<select name="zone" data-place="true" data-value=(cookie(headers,"PRICE_ZONE").unwrap_or_default())><option value="">"Automatic"</option></select></label>
-                        <button>"Save defaults"</button>
-                    </form>
-                    <a href="/settings">"All settings →"</a>
-                </dialog>
+                "retainers" => panels.push(("tc-seller-update", "sellers")),
+                "" if q.get("panel") == "sales" => panels.push(("tc-sales-update", "sales")),
+                _ => {}
             }
-            if show_picker { <template id="tc-add-slot"></template> }
-            if plugin_page {
-                <a href="/list">"Lists"</a>
-            } else {
-                <details class="tc-dock">
-                    <summary>"Lists"<span id="tc-count"></span></summary>
-                    <div class="tc-dock-body"><h2>"Shopping lists"</h2><div id="tc-lists"></div><a href="/list">"Manage lists →"</a>
-                        if server {<button type="button" data-stock-open="true" hidden="hidden">"On-hand materials"</button>}
-                    </div>
-                </details>
-            }
-            if server && !plugin_page { <a class="tc-mode" href=(&renderer_href) title="Open this page in Classic and stay in the beta for other pages" aria-label="Classic view for this page">"Classic"<span>" view"</span></a> }
-            else if q.get("full")=="1" { <a class="tc-mode" href=(&renderer_href)>"Beta view"</a> }
-            if server {
-                <details id="tc-appearance" class="tc-dock" hidden="hidden">
-                    <summary aria-label="Change appearance" title="Appearance">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                            <circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"></path>
-                        </svg>
-                    </summary>
-                    <div class="tc-dock-body">
-                        <h2>"Appearance"</h2>
-                        <div class="tc-controls">
-                            <label>"Mode"<select id="tc-theme-mode">
-                                <option value="dark">"Dark"</option><option value="light">"Light"</option><option value="system">"System"</option>
-                            </select></label>
-                            <label>"Palette"<select id="tc-theme-palette">
-                                for palette in ultros_app::workspace::ThemePalette::ALL {
-                                    <option value=(palette.as_str())>(palette.label())</option>
-                                }
-                            </select></label>
+        }
+        let toolbar = view! {
+            <div class="tc-tools" data-viewer=(user.map(|u|u.id.to_string()).unwrap_or_default())
+                data-device=(editor_bundle.unwrap_or_default())
+                data-readonly=(ultros_server_core::lists_readonly::lists_readonly().to_string())
+                data-changelog=(if server && path=="/changelog"{ultros_changelog::LATEST_CHANGELOG_DATE}else{""})>
+                #[key(id)]
+                for (id,kind) in panels {
+                    <template id=(id)>update_panel(kind:kind)</template>
+                }
+                if server && parts[0]=="list" && parts.len()>1 {shopping_templates(account:parts[1]!="device")}
+                <form action="/items" method="get" role="search" class="tc-search">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+                    <input id="tc-find" type="search" name="search" placeholder="Find items, recipes and tools" aria-label="Search Ultros" autocomplete="off" maxlength="160" value=(search)>
+                    <button type="submit" aria-label="Run search">"Search"</button>
+                    if !plugin_page {
+                        <div id="tc-suggestions" class="tc-suggestions" role="listbox" aria-label="Search suggestions" hidden="hidden"></div>
+                        <template id="tc-search-panel">search_panel()</template>
+                    }
+                </form>
+                if server { <a href="#tc-site-nav" class="tc-menu-jump">"Menu"</a> }
+                <a href="/settings" class="tc-world" data-home=(home.unwrap_or("")) title="Home world and market defaults" aria-label=(home.map(|w|format!("Home world {w}, change market defaults")).unwrap_or_else(||"Set world and market defaults".into()))><span class="tc-dot"></span>(home.unwrap_or("Set world"))</a>
+                if server && !plugin_page {
+                    <template id="tc-defaults">defaults()</template>
+                }
+                if show_picker { <template id="tc-add-slot"></template> }
+                if plugin_page {
+                    <a href="/list">"Lists"</a>
+                } else {
+                    <details class="tc-dock">
+                        <summary>"Lists"<span id="tc-count"></span></summary>
+                        if let Some(viewer)=user {
+                            <template id="tc-account-panel">account_panel(viewer:viewer.id.to_string())</template>
+                        }
+                        <div class="tc-dock-body"><h2>"Shopping lists"</h2><div id="tc-lists"></div><a href="/list">"Manage lists →"</a>
+                            if server {<button type="button" data-stock-open="true" hidden="hidden">"On-hand materials"</button>}
                         </div>
-                        <a href="/settings">"All settings →"</a>
-                    </div>
-                </details>
-                <a href="/alerts" class="tc-account">"Alerts" if !plugin_page {<span class="tc-unread" data-badge="true"></span>}</a>
-                if let Some(account)=user { <a href="/profile" class="tc-account">(&account.username)</a> }
-            }
-        </div>
-    };
-    Some(Frame {
-        toolbar: toolbar.into(),
-        page,
-        static_document,
-    })
+                    </details>
+                }
+                if server && !plugin_page { <a class="tc-mode" href=(&renderer_href) title="Open this page in Classic and stay in the beta for other pages" aria-label="Classic view for this page">"Classic"<span>" view"</span></a> }
+                else if q.get("full")=="1" { <a class="tc-mode" href=(&renderer_href)>"Beta view"</a> }
+                if server {
+                    <details id="tc-appearance" class="tc-dock" hidden="hidden">
+                        <summary aria-label="Change appearance" title="Appearance">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"></path>
+                            </svg>
+                        </summary>
+                        <div class="tc-dock-body">
+                            <h2>"Appearance"</h2>
+                            <div class="tc-controls">
+                                <label>"Mode"<select id="tc-theme-mode">
+                                    <option value="dark">"Dark"</option><option value="light">"Light"</option><option value="system">"System"</option>
+                                </select></label>
+                                <label>"Palette"<select id="tc-theme-palette">
+                                    for palette in ultros_app::workspace::ThemePalette::ALL {
+                                        <option value=(palette.as_str())>(palette.label())</option>
+                                    }
+                                </select></label>
+                            </div>
+                            <a href="/settings">"All settings →"</a>
+                        </div>
+                    </details>
+                    <a href="/alerts" class="tc-account">"Alerts" if !plugin_page {<span class="tc-unread" data-badge="true"></span>}</a>
+                    if let Some(account)=user { <a href="/profile" class="tc-account">(&account.username)</a> }
+                }
+            </div>
+        }.single().await.ok()?.render(cx);
+        Some(Frame {
+            browse_sections: &[],
+            toolbar: toolbar.into(),
+            page,
+            static_document,
+        })
+    }
 }
 
 #[cfg(test)]

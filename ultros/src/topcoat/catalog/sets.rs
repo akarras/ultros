@@ -228,8 +228,9 @@ async fn render(
             for book in &columns{
                 if book.prices.is_none(){<p class="tc-note" role="alert">"Couldn’t load prices in "(book.name)". Reload to retry."</p>}
             }
+            <button type="button" class="tc-view-button tc-list-batch" aria-haspopup="dialog">"Add gear set"</button>
             <div class="tc-scroll" role="region" tabindex="0" aria-label="Equipment prices">
-                <table class="tc-compact" data-list-batch="Add gear set">
+                <table class="tc-compact" data-list-batch="true">
                     <thead><tr>
                         <th>"Item"</th><th>"Slot"</th><th>"Best world"</th>
                         for book in &columns{<th>(book.name)" · Best"</th><th>(book.name)" · HQ"</th>}
@@ -238,7 +239,7 @@ async fn render(
                     <tbody>
                         for piece in &group.items{
                             <tr><th scope="row" data-list-item=(piece.id.0) data-list-quality=(list_quality(piece.id.0,None))>
-                                <a href=(format!("/item/{market}/{}",piece.id.0))><img alt="" loading="lazy" src=(icon(piece.id.0))>(&piece.name)</a>
+                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",piece.id.0))><img alt="" loading="lazy" src=(icon(piece.id.0))>(&piece.name)</a><button (crate::topcoat::add_action(cx,piece.id.0))></button></div>
                             </th>
                             <td data-column="Slot">(slot_label_from_name(&piece.name).unwrap_or("—"))</td>
                             <td data-column="Best world">(prices.best(piece.id.0,false).map(|v|world_name_by_id(&state.world_helper,v.world_id)).unwrap_or("—".into()))</td>
@@ -274,8 +275,9 @@ async fn render(
                 for include_shards in [false,true]{
                     if materials.iter().any(|m|m.is_shard==include_shards){
                         <h3>(if include_shards{"Crystals, shards and clusters"}else{"Ingredients"})</h3>
+                        <button type="button" class="tc-view-button tc-list-batch" aria-haspopup="dialog">(if include_shards{"Add crystals"}else{"Add ingredients"})</button>
                         <div class="tc-scroll" role="region" tabindex="0" aria-label=(if include_shards{"Crystal prices"}else{"Ingredient prices"})>
-                            <table class="tc-compact" data-list-batch=(if include_shards{"Add crystals"}else{"Add ingredients"})>
+                            <table class="tc-compact" data-list-batch="true">
                                 <thead><tr><th>"Material"</th><th>"Need"</th><th>"To buy"</th>
                                     for book in &columns{<th>(book.name)" · Unit"</th><th>(book.name)" · Total"</th>}
                                 </tr></thead>
@@ -283,7 +285,7 @@ async fn render(
                                     for m in materials.iter().filter(|v|v.is_shard==include_shards){
                                         <tr data-amount=(m.amount)>
                                             <th scope="row" data-list-item=(m.id.0) data-list-quantity=(m.amount) data-list-quality=(list_quality(m.id.0,None))>
-                                                <a href=(format!("/item/{market}/{}",m.id.0))><img alt="" loading="lazy" src=(icon(m.id.0))>(&m.name)</a>
+                                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",m.id.0))><img alt="" loading="lazy" src=(icon(m.id.0))>(&m.name)</a><button (crate::topcoat::add_action(cx,m.id.0))></button></div>
                                             </th>
                                             <td data-column="Need">(gil(m.amount))</td><td data-column="To buy" data-remaining="true">(gil(m.amount))</td>
                                             for book in &columns{

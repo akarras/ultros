@@ -110,7 +110,7 @@ impl Study {
             } else {
                 markup! {
                     <p class="tc-study-message">"Density shows "(&self.scope)" only. "
-                        <a data-study="restore-compare" href=(self.link(&[("mode","price")]))>"Back to comparison"</a>
+                        <a data-topcoat-link="intent" data-study="restore-compare" href=(self.link(&[("mode","price")]))>"Back to comparison"</a>
                     </p>
                 }
             });
@@ -154,7 +154,7 @@ impl Study {
                     </select>
                     <button type="submit" class="tc-view-button">"Compare"</button>
                     if !selected.is_empty(){
-                        <a data-study="clear-peer" href=(self.link(&[("against",""),("show","")]))>"Remove"</a>
+                        <a data-topcoat-link="intent" data-study="clear-peer" href=(self.link(&[("against",""),("show","")]))>"Remove"</a>
                     }
                 </form>
                 if let Some(peer)=peer {
@@ -166,7 +166,7 @@ impl Study {
                                 <strong>(gap.label(&self.scope,peer))</strong>
                                 <span>"Shared "(measure)" · "(format_time(gap.at,"%d %b %Y, %H:%M"))" UTC"</span>
                             } else if panel.keys.iter().any(|k| !k.active) {
-                                <a data-study="show-pair" href=(self.link(&[("show","")]))>"Show both to compare"</a>
+                                <a data-topcoat-link="intent" data-study="show-pair" href=(self.link(&[("show","")]))>"Show both to compare"</a>
                             } else {
                                 <span>"No intervals with sales in both markets"</span>
                             }

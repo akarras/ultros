@@ -1,6 +1,6 @@
 // Shareable links always describe the complete shopping target. Only this
 // open document knows how many units the player chose to use from stock.
-export function enableBasket(panel,{read,estimate},{signal,effect,flush}) {
+export function enableBasket(panel,{read},{signal,effect,flush,snapshot}) {
     const {item,zone} = panel.dataset;
     const target = Number(panel.dataset.goal);
     const original = document.getElementById('tc-basket-results');
@@ -97,11 +97,10 @@ export function enableBasket(panel,{read,estimate},{signal,effect,flush}) {
             params.set('zone',zone);
             params.set('item',item);
             params.set('need',String(target));
-            const response=await estimate(endpoint,JSON.stringify({[item]:amount}),controller.signal);
-            const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+            const doc=await snapshot('tc-pricing',endpoint.pathname+endpoint.search,JSON.stringify({[item]:amount}),controller.signal);
             if(request()!==controller) return;
             if(read()[item]!==saved() || order.valueAsNumber!==target) return refresh();
-            const next=doc.body.firstElementChild;
+            const next=doc.firstElementChild;
             if(next?.id!==original.id || next.nextElementSibling)throw new Error();
             const plan=next.querySelector('#tc-basket');
             if(!plan || Number(plan.dataset.needed)!==target-amount) {

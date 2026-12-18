@@ -9,9 +9,7 @@ license = "MIT or Apache-2.0"
 [dependencies]
 csv = "1.4"
 leptos_i18n.workspace = true
-topcoat = { version = "=0.12.1", default-features = false, features = ["view", "runtime"] }
-# The runtime renders its asset as a view even with the router disabled.
-topcoat-asset = { version = "=0.12.1", default-features = false, features = ["view"] }
+topcoat = { version = "=0.12.1", default-features = false, features = ["view", "router", "runtime", "asset"] }
 universalis = { path = "../universalis", features = ["websocket"] }
 ultros-db = { path = "../ultros-db", features = ["rkyv"] }
 ultros-list-doc = { path = "../ultros-list-doc" }

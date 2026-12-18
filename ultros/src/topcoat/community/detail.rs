@@ -1,4 +1,5 @@
 use super::*;
+use crate::topcoat::controls::sync_notice;
 
 fn role_source(role: &GroupRole) -> &'static str {
     match (role.source, role.sync_state) {
@@ -124,8 +125,7 @@ pub(in crate::topcoat) async fn group(
     let cx = &Cx::new();
     let group = &group;
     let body = view! {
-        <section class="tc-access" id="tc-group" data-group=(id) data-sync=(latest.map(|dt|dt.to_rfc3339()).unwrap_or_default())
-            data-watch=((q.get("status")=="sync" && linked && owner).to_string())>
+        <section class="tc-access" id="tc-group" data-group=(id)>
             <div class="tc-title">
                 <div><a href="/groups">"← Groups"</a><h1>(&group.name)</h1>
                     <span class="tc-dim">(source(group))" · "(if owner{"Owner"}else{"Member"})
@@ -156,7 +156,9 @@ pub(in crate::topcoat) async fn group(
             if group.frozen_reason.is_some(){
                 <p class="tc-warning">"No longer synced with Discord. The current members and roles are preserved. Discord changes won’t appear here."</p>
             }
-            if !status.is_empty(){<p class="tc-notice" role="status">(status)</p>}
+            if q.get("status")=="sync" && linked && owner {
+                sync_notice(viewer:viewer.to_string(),id:id,since:latest.map_or(0, |dt|dt.timestamp_micros()).to_string(),href:q.url(&[("status","")]),status:status)
+            }else if !status.is_empty(){<p class="tc-notice" role="status">(status)</p>}
             <nav class="tc-tabs" aria-label="Group sections">
                 <a href=(format!("/groups/{id}")) aria-current=((current=="members").to_string())>"Members · "(count)</a>
                 <a href="?tab=roles" aria-current=((current=="roles").to_string())>"Roles · "(roles.len())</a>

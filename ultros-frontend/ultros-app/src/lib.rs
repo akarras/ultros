@@ -451,17 +451,15 @@ pub fn shell_with_ads(
     let assets = workspace.map(|frame| {
         let version = env!("GIT_HASH");
         let styles = frame.page.as_ref().map(|page| page.styles).unwrap_or_default();
-        let early_script = frame.page.as_ref().is_some_and(|page|page.deferred.is_some());
         view! {
             <link rel="stylesheet" href=format!("/static/workspace.css?v={version}") />
+            {(!frame.browse_sections.is_empty()).then(|| view! {
+                <link id="tc-runtime" rel="modulepreload" href=format!("/static/workspace-runtime.js?v={version}") />
+            })}
+            <script type="module" src=workspace::script_url()></script>
             {styles.iter().map(|name| view! {
                 <link rel="stylesheet" href=format!("/static/workspace-{name}.css?v={version}") />
             }).collect_view()}
-            {if early_script {
-                view! { <link rel="modulepreload" href=format!("/static/workspace.js?v={version}") /> }.into_any()
-            } else {
-                view! { <script type="module" src=format!("/static/workspace.js?v={version}")></script> }.into_any()
-            }}
         }
     });
     let error_reporting_script = (!plugin_page).then(error_reporting_script).flatten();

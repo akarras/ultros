@@ -506,6 +506,7 @@ ul.tc-roster strong { font-weight:600; }
 #tc-new-rule .tc-alert-check { justify-content:center; }
 #tc-new-rule .tc-alert-check:has(:checked), #tc-new-rule .tc-choose-destinations label:has(:checked) { border-color:var(--tc-accent); }
 #tc-alert-median { display:flex; flex-wrap:wrap; gap:.4rem 1rem; padding:.55rem .65rem; background:var(--tc-tint); border-radius:6px; }
+#tc-alert-median > div:not([hidden]) { display:contents; }
 #tc-alert-median .tc-gil { color:var(--tc-gold); font-weight:600; }
 #tc-new-rule .tc-alert-actions { display:flex; flex:1 1 100%; gap:.6rem; align-items:center; }
 #tc-new-rule .tc-alert-all { margin-inline-start:auto; }

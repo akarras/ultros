@@ -96,36 +96,6 @@ struct PlotData {
     interval: Option<i64>,
 }
 
-/// A table-only change can retain the plot and its keyboard cursor. The
-/// token covers the input to the current plot, never account information.
-/// Window queries use the same starting minute as the history service.
-fn series_key(
-    item: i32,
-    market: &str,
-    query: &Query,
-    now: i64,
-    sales: &[ultros_api_types::SaleHistory],
-) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut key = DefaultHasher::new();
-    let window = query.get("period");
-    (
-        item,
-        market,
-        query.get("quality"),
-        window,
-        query.get("against"),
-    )
-        .hash(&mut key);
-    if !window.is_empty() {
-        now.div_euclid(60).hash(&mut key);
-    }
-    for s in sales {
-        (s.sold_date, s.price_per_item, s.quantity, s.world_id, s.hq).hash(&mut key);
-    }
-    format!("{:016x}", key.finish())
-}
-
 fn history_path(name: &str, id: i32, days: i64, quality: Option<bool>, now: i64) -> String {
     // A new explicit 'to' every second turns live reads into distinct,
     // immutable chart entries. Keep the end open (including the most recent
@@ -362,15 +332,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let period = q.get("period");
     let days = period.parse::<i64>().ok();
     let refresh = Refresh::from(site.headers);
-    if refresh == Refresh::Chart {
-        // An explicit window has no dependency on the listing book or
-        // newest sale. Dynamic first loads always use the full document.
-        if !detailed || (q.get("range").is_empty() && q.get("from").is_empty()) {
-            return None;
-        }
-        let html = history::prepare(site, q, name, id, None)?.await;
-        return Some(site.page(String::new(), String::new(), html));
-    }
     let partial = refresh != Refresh::Full;
     // Plans, vendor tables and trade verdicts are deliberate snapshots.
     // Never replace an in-progress basket or an interactive comparison.
@@ -449,19 +410,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         SalesCadence::NotEnoughData => "Not enough data",
     };
     let now = chrono::Utc::now().timestamp();
-    let key = if !detailed && refresh != Refresh::Book {
-        series_key(id, name, q, now, &data.sales)
-    } else {
-        String::new()
-    };
-    let navigating = navigation::requested(site.path, site.headers);
-    let reuse = !key.is_empty()
-        && navigating
-        && site
-            .headers
-            .get("x-ultros-series")
-            .is_some_and(|value| value == key.as_str());
-    let recent = if !reuse && !detailed && days.is_none() && refresh != Refresh::Book {
+    let recent = if !detailed && days.is_none() && refresh != Refresh::Book {
         data.sales
             .iter()
             .rev()
@@ -626,12 +575,11 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                 <div class="tc-actions"><a href=(format!("{full}#item-add-to-list")) class="tc-button tc-add-link" data-list-quality=(list_quality(id,quality_filter))>"Add to list"</a><a href=(format!("/alerts?tab=new&item={id}&market={name}{}",if quality_filter==Some(true){"&hq=1"}else{""}))>"Price alert"</a>
                     <button type="button" data-stock-open=(id) hidden="hidden">"On hand"</button></div>
             </div>
-            if !navigating {item_stats(entry:entry)}
+            item_stats(entry:entry)
             <div class="tc-title tc-market-bar">
                 <form method="get" class="tc-controls" action=(origin_path)>
-                    <label><span class="tc-sr">"Market"</span><select name="market" data-place="true" title="Choose a world, data center or region">
+                    <label><span class="tc-sr">"Market"</span><select name="market" data-place="true" autocomplete="off" title="Choose a world, data center or region">
                         <option value=(name)>(name.replace('-', " "))</option>
-                        if !navigating {
                             for region in &worlds.world_data().regions {
                                 <optgroup label=(&region.name)><option value=(&region.name)>(region.name.replace('-', " "))" · All worlds"</option>
                                 for dc in &region.datacenters {
@@ -640,7 +588,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                                 }
                                 </optgroup>
                             }
-                        }
                     </select></label>
                     <input type="hidden" name="quality" value=(q.get("quality"))>
                     <input type="hidden" name="view" value=(if detailed {if q.get("view")=="grid"{"grid"}else{"overlay"}}else{view})>
@@ -661,13 +608,13 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                 </form>
                 <nav class="tc-tabs tc-quality" aria-label="Filter by quality">
                     for (key,label) in controls {
-                        <a data-filter-quality=(key) href=(q.url(&[("quality",key),("page",""),("hq","")])) aria-current=((key==q.get("quality")).to_string())>(label)</a>
+                        <a data-filter-quality=(key) (crate::topcoat::intent(cx, q.url(&[("quality",key),("page",""),("hq","")]))) aria-current=((key==q.get("quality")).to_string())>(label)</a>
                     }
                 </nav>
                 <div class="tc-nearby">
                     <nav class="tc-scopes" aria-label="Nearby markets">
                         for (place,kind) in scopes.into_iter().flatten().filter(|(place,_)|*place!=name) {
-                            <a href=(q.url(&[("market",place),("page",""),("pick","")]))
+                            <a (crate::topcoat::intent(cx, q.url(&[("market",place),("page",""),("pick","")])))
                                 title=(format!("{kind} · {place}"))
                                 aria-label=(format!("Switch to {kind} {}",place.replace('-', " ")))>(if kind=="Home world"{"Home".to_owned()}else{place.replace('-', " ")})</a>
                         }
@@ -693,7 +640,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                                     <button type="submit" class="tc-view-button">"Apply exclusions"</button>
                                 </form>
                             </details>
-                            if hidden>0 {<a href=(restore)>"Show all worlds"</a>}
+                            if hidden>0 {<a (crate::topcoat::intent(cx, restore))>"Show all worlds"</a>}
                         </div>
                     }
                 </div>
@@ -773,7 +720,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             }
             if view=="worlds" {
                 <form method="get" action=(format!("{origin_path}#listings")) class="tc-controls tc-stack-search">
-                    if origin!=name {<a class="tc-return-market" href=(sections.back(q))>"← Back to "(origin)</a>}
+                    if origin!=name {<a class="tc-return-market" (crate::topcoat::intent(cx, sections.back(q)))>"← Back to "(origin)</a>}
                     <input type="hidden" name="view" value="worlds">
                     <input type="hidden" name="market" value=(name)>
                     for (key,value) in &q.0 {
@@ -783,7 +730,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     }
                     <label>"Minimum units"<input type="number" name="need" min="1" max="9999" required="required" value=(need.map(|n|n.to_string()).unwrap_or_default()) placeholder="Units"></label>
                     <button>"Find cheapest stack"</button>
-                    if need.is_some(){<a class="tc-clear-target" href=(format!("{}#listings",q.url(&[("need",""),("page","")])))>"Clear target"</a>}
+                    if need.is_some(){<a class="tc-clear-target" (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("need",""),("page","")]))))>"Clear target"</a>}
                 </form>
             }
             if view=="basket" {
@@ -797,10 +744,10 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     <p>"No matching records for "(name)" · "(if view=="sales"{"no recent sales"}else{"no available listings"})
                         if let Some(high)=quality_filter {" in "(quality(high))}"."</p>
                     <nav class="tc-links" aria-label="Try another market or source">
-                        if quality_filter.is_some() {<a href=(q.url(&[("quality",""),("hq",""),("page","")]))>"All qualities"</a>}
-                        if hidden>0 && view!="sales" {<a href=(restore)>"Show all worlds"</a>}
-                        if name!=region.name {<a href=(q.url(&[("market",&region.name),("page","")]))>"Check "(&region.name)</a>}
-                        <a href=(format!("{}#sources",q.url(&[("view","sources"),("page","")])))>"Sources & uses"</a>
+                        if quality_filter.is_some() {<a (crate::topcoat::intent(cx, q.url(&[("quality",""),("hq",""),("page","")])))>"All qualities"</a>}
+                        if hidden>0 && view!="sales" {<a (crate::topcoat::intent(cx, restore))>"Show all worlds"</a>}
+                        if name!=region.name {<a (crate::topcoat::intent(cx, q.url(&[("market",&region.name),("page","")])))>"Check "(&region.name)</a>}
+                        <a (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>"Sources & uses"</a>
                     </nav>
                 </div>
             } else {
@@ -812,7 +759,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                             <th role="columnheader">"Cheapest stack"</th><th role="columnheader">"Listings"</th><th role="columnheader">"Units available"</th></tr></thead>
                         <tbody role="rowgroup">
                         for (world,s) in stock.iter().skip(offset).take(PAGE) {
-                            <tr role="row"><th role="rowheader"><a href=(overview::world_href(q,&site.world(*world),id))>(site.world(*world))</a></th>
+                            <tr role="row"><th role="rowheader"><a (crate::topcoat::intent(cx, overview::world_href(q,&site.world(*world),id)))>(site.world(*world))</a></th>
                                 for (label,i) in stock_columns.into_iter().flatten() {
                                     <td role="cell" data-column=(label) class=(if s.lowest[i].is_some(){"tc-gil"}else{""})>(amount(s.lowest[i]))</td>
                                 }
@@ -842,7 +789,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         for (key,label,dir) in [("","Unit price","ascending"),("quantity","Qty","descending"),("total","Total gil","ascending"),("recent","Listed · UTC","descending")]{
                             if key=="recent"{<th>"Retainer"</th>}
                             <th scope="col" aria-sort=(if order==key{dir}else{"none"})>
-                                <a aria-current=((order==key).to_string()) href=(format!("{}#listings",q.url(&[("order",key),("page","")])))
+                                <a aria-current=((order==key).to_string()) (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("order",key),("page","")]))))
                                     title=(format!("Sort by {label}, {dir}"))>(label)
                                     if order==key {<span aria-hidden="true">(if dir=="ascending"{" ↑"}else{" ↓"})</span>}
                                 </a>
@@ -851,7 +798,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         </tr></thead>
                         <tbody>
                             for (l,r) in &visible_listings{
-                                <tr><th><a href=(overview::world_href(q,&site.world(l.world_id),id))>(site.world(l.world_id))</a></th>
+                                <tr><th><a (crate::topcoat::intent(cx, overview::world_href(q,&site.world(l.world_id),id)))>(site.world(l.world_id))</a></th>
                                 <td>(quality(l.hq))</td><td class="tc-price tc-gil">(gil(l.price_per_unit))</td><td>(l.quantity)</td>
                                 <td class="tc-gil">(gil(i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
                                 <td><a href=(format!("/retainers/listings/{}",l.retainer_id))>(&r.name)</a></td>
@@ -861,15 +808,15 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     }
                 </table></div>
                 <nav aria-label="Market pages" class="tc-pager">
-                    if page>1 {<a href=(format!("{}#listings",q.url(&[("page",&(page-1).to_string())])))>"← Previous"</a>}
+                    if page>1 {<a (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("page",&(page-1).to_string())]))))>"← Previous"</a>}
                     <span>(offset+1)"–"((offset+PAGE).min(count))" of "(count)</span>
-                    if page*PAGE<count {<a href=(format!("{}#listings",q.url(&[("page",&(page+1).to_string())])))>"Next →"</a>}
+                    if page*PAGE<count {<a (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("page",&(page+1).to_string())]))))>"Next →"</a>}
                 </nav>
             }
             if !matches!(view,"basket"|"sources"|"verdicts") {
             <nav class="tc-links" aria-label="More item tools">
-                    <a id="sources" href=(format!("{}#sources",q.url(&[("view","sources"),("page","")])))>"Recipes & vendors"</a>
-                    <a id="related" href=(format!("{}#related",q.url(&[("view","sources"),("page","")])))>"Related items"</a>
+                    <a id="sources" (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>"Recipes & vendors"</a>
+                    <a id="related" (crate::topcoat::intent(cx, format!("{}#related",q.url(&[("view","sources"),("page","")]))))>"Related items"</a>
                 <a href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>"Sell & craft →"</a>
                 <a href=(format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])))>"Plan a bulk purchase →"</a>
             </nav>
@@ -923,8 +870,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     // Hold six small tiers across the stream, never the entire listing book.
     let tiers = book.iter().take(6).cloned().collect::<Vec<_>>();
     let mut markets = Markets {
-        key,
-        reuse,
         primary: name.to_owned(),
         refresh: if partial && days.is_some() {
             Refresh::Book
@@ -936,7 +881,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     };
     // Reuse the existing scope picker for the main market. The optional
     // selector in the deferred fragment never delays the listing book.
-    if !partial && !reuse {
+    if !partial {
         for region in &worlds.world_data().regions {
             for dc in &region.datacenters {
                 markets.choices.push(dc.name.clone());
@@ -955,7 +900,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         async move {
             let summary = async {
                 let samples = match days {
-                    _ if markets.refresh == Refresh::Book || markets.reuse => None,
+                    _ if markets.refresh == Refresh::Book => None,
                     Some(days) => {
                         let peer = query.get("against");
                         let (main, other) = futures::join!(
@@ -1002,8 +947,6 @@ fn large_price(unit: i32, quantity: i32) -> bool {
 /// line and one bar path. The client reads SVGPointList for the cursor.
 #[derive(Default)]
 struct Markets {
-    key: String,
-    reuse: bool,
     refresh: Refresh,
     primary: String,
     world_pair: bool,
@@ -1055,13 +998,6 @@ async fn charts(
         value => value,
     };
     let comparing = other.is_some();
-    // A failed history read has no reusable key, so the next action can
-    // recover immediately even in the same minute.
-    let token = if markets.reuse || (!unavailable && (against.is_empty() || comparing)) {
-        markets.key.as_str()
-    } else {
-        ""
-    };
     let plot::Plot {
         lines,
         readings,
@@ -1111,7 +1047,7 @@ async fn charts(
             })
             .unwrap_or_default()
     };
-    Some(markup! {
+    Some(markup! {cx;
         <details id="tc-chart-fold" open=(!period.is_empty() || !against.is_empty())>
         <summary>
             <span>"Price & volume"<small>"Market depth"</small></span>
@@ -1127,7 +1063,7 @@ async fn charts(
                 <div class="tc-title"><h2>"Price & volume"</h2>
                     <nav class="tc-tabs" aria-label="Price history window">
                         for (key,title) in [("","Recent"),("7","7D"),("30","30D"),("90","90D")]{
-                            <a href=(period_link(key)) aria-current=((key==period).to_string())>(title)</a>
+                            <a (crate::topcoat::intent(cx, period_link(key))) aria-current=((key==period).to_string())>(title)</a>
                         }
                     </nav>
                 </div>
@@ -1145,19 +1081,17 @@ async fn charts(
                     </select>
                     <button class="tc-view-button">(if period.is_empty(){"Compare 30D"}else{"Compare"})</button>
                     if !against.is_empty() {
-                        <a href=(format!("{}#market-history",q.url(&[("market",against),("against",&markets.primary),("page","")]))) aria-label="Swap compared markets">"Swap"</a>
-                        <a href=(format!("{}#market-history",q.url(&[("against","")])))>"Remove"</a>
+                        <a (crate::topcoat::intent(cx, format!("{}#market-history",q.url(&[("market",against),("against",&markets.primary),("page","")])))) aria-label="Swap compared markets">"Swap"</a>
+                        <a (crate::topcoat::intent(cx, format!("{}#market-history",q.url(&[("against","")]))))>"Remove"</a>
                     }
                 </form>
                 if markets.world_pair && !against.is_empty() && q.get("compare-buy-from")!=against {
-                    <a class="tc-verify" href=(format!("{}#tc-trade",q.url(&[("compare-buy-from",against)])))>"Check a flip from "(against)" → "(&markets.primary)</a>
+                    <a class="tc-verify" (crate::topcoat::intent(cx, format!("{}#tc-trade",q.url(&[("compare-buy-from",against)]))))>"Check a flip from "(against)" → "(&markets.primary)</a>
                 }
                 }
-                <div id="tc-market-series" data-series=(token) data-reuse=(markets.reuse.to_string())>
-                if markets.reuse {
-                    // The only URL inside the retained plot is updated below.
-                } else if unavailable {
-                    <p class="tc-note">"This price history is unavailable. "<a href=(q.url(&[("period",""),("against","")]))>"See recent sales"</a>" or try again later."</p>
+                <div id="tc-market-series">
+                if unavailable {
+                    <p class="tc-note">"This price history is unavailable. "<a (crate::topcoat::intent(cx, q.url(&[("period",""),("against","")])))>"See recent sales"</a>" or try again later."</p>
                 } else if n>1 || (comparing && n>0) {
                     if let Some(message)=&note {<p class="tc-chart-hint" role="status">(message)</p>}
                     if comparing {
@@ -1208,7 +1142,7 @@ async fn charts(
             </section>
             }
             <section id="tc-market-depth">
-                <div class="tc-title"><h2>"Market depth"</h2><a href=(q.url(&[("view","depth"),("page","")]))>"All tiers →"</a></div>
+                <div class="tc-title"><h2>"Market depth"</h2><a (crate::topcoat::intent(cx, q.url(&[("view","depth"),("page","")])))>"All tiers →"</a></div>
                 if book.is_empty(){<p class="tc-note">"No active offers in this selection."</p>}
                 else {
                     <div class="tc-axis"><span>"Unit price"</span><span>"Cumulative units"</span></div>
@@ -1231,50 +1165,6 @@ mod tests {
         assert!(large_price(1_000_000, 1));
         assert!(large_price(100_000, 100));
         assert!(large_price(999_999_999, 999));
-    }
-
-    #[test]
-    fn only_reuse_a_plot_for_the_same_market_sales_and_window() {
-        let q = |s: &str| Query::parse(&format!("/item/5057?{s}").parse().unwrap());
-        let key = |s, time| series_key(5057, "Faerie", &q(s), time, &[]);
-        let original = key("period=7", 60000);
-        assert_eq!(
-            original,
-            key("period=7&view=sales&order=total&page=2", 60059)
-        );
-        assert_ne!(original, key("period=7", 60060));
-        assert_ne!(original, key("period=30", 60000));
-        assert_ne!(original, key("period=7&quality=hq", 60000));
-        assert_ne!(original, key("period=7&against=Adamantoise", 60000));
-        assert_ne!(
-            original,
-            series_key(5057, "Gilgamesh", &q("period=7"), 60000, &[])
-        );
-        assert_eq!(key("view=sales", 60000), key("view=depth", 60360));
-        let sale = ultros_api_types::SaleHistory {
-            id: 1,
-            sold_item_id: 5057,
-            world_id: 1,
-            price_per_item: 300,
-            quantity: 3,
-            sold_date: chrono::DateTime::from_timestamp(60000, 0)
-                .unwrap()
-                .naive_utc(),
-            hq: false,
-            buying_character_id: 0,
-            buyer_name: None,
-        };
-        let current = |s: &ultros_api_types::SaleHistory| {
-            series_key(5057, "Faerie", &q(""), 60000, std::slice::from_ref(s))
-        };
-        assert_ne!(current(&sale), key("view=listings", 60000));
-        assert_ne!(
-            current(&sale),
-            current(&ultros_api_types::SaleHistory {
-                price_per_item: 301,
-                ..sale
-            })
-        );
     }
 
     #[test]

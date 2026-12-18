@@ -148,20 +148,20 @@ impl Report {
         let fragment = view! {
             if listed || !rules.is_empty() { <p class="tc-dim">(gil(count as u64))(if count==1{" result"}else{" results"})</p> }
                 if !warnings.is_empty(){
-                    <p class="tc-note" role="status">"Unavailable · "(warnings.join(", "))". Filters on these fields kept rows with unknown data. "<a href=(q.url(&[]))>"Retry"</a></p>
+                    <p class="tc-note" role="status">"Unavailable · "(warnings.join(", "))". Filters on these fields kept rows with unknown data. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Retry"</a></p>
                 }
             if history.unavailable {
-                <p class="tc-note" role="status">"Some price history is temporarily unavailable. "<a href=(q.url(&[]))>"Retry charts"</a></p>
+                <p class="tc-note" role="status">"Some price history is temporarily unavailable. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Retry charts"</a></p>
             }
                 if !available {
-                    <p class="tc-note">"Market prices are unavailable. " <a href=(q.url(&[]))>"Retry prices"</a></p>
+                    <p class="tc-note">"Market prices are unavailable. " <a (crate::topcoat::intent(cx, q.url(&[])))>"Retry prices"</a></p>
                 }
                 if count == 0 {
                     <p class="tc-note" role="status">"No matching items. "
                         if filtered {
-                            <a href=(filters::clear(q,market))>"Clear filters"</a>" to keep browsing on "(market)"."
+                            <a (crate::topcoat::intent(cx, filters::clear(q,market)))>"Clear filters"</a>" to keep browsing on "(market)"."
                         }else{
-                            <a href=(format!("/items{}",filters::clear(q,market)))>"Browse all items on "(market)</a>
+                            <a (crate::topcoat::intent(cx, format!("/items{}",filters::clear(q,market))))>"Browse all items on "(market)</a>
                         }
                     </p>
                 } else {
@@ -172,7 +172,7 @@ impl Report {
                                     if traces::is_chart(key) {
                                         <span title="Charts use only the current page">(title)</span>
                                     } else {
-                                    <a href=(sort_url(q,key,sort,dir))>(title)
+                                    <a (crate::topcoat::intent(cx, sort_url(q,key,sort,dir)))>(title)
                                         if key==sort {<span aria-hidden="true">(if dir=="desc"{" ↓"}else{" ↑"})</span>}
                                     </a>
                                     }
@@ -183,10 +183,10 @@ impl Report {
                             for row in &rows {
                                 let lowest=columns.iter().filter_map(|(key,_)|unit_price(row,key)).min();
                                 <tr>
-                                    <th scope="row" data-list-item=(row.item_id) data-list-quality=(list_quality(row.item_id,None))><a href=(format!("/item/{market}/{}",row.item_id))>
+                                    <th scope="row" data-list-item=(row.item_id) data-list-quality=(list_quality(row.item_id,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{market}/{}",row.item_id)))>
                                         <img loading="lazy" alt="" src=(icon(row.item_id))>
                                         <span>(&row.item.name)<small>(item_category_name(row.item).unwrap_or("Other"))</small></span>
-                                    </a></th>
+                                    </a><button (crate::topcoat::add_action(cx,row.item_id))></button></div></th>
                                     for &(key,label) in &columns {
                                         if traces::is_chart(key) {
                                             chart_cell(key:key,label:label,trace:history.at(row.into(),key))
@@ -201,7 +201,7 @@ impl Report {
                                             <td data-column=(label)>
                                                 if let Some(best)=row.cheapest {
                                                     let world=world_name_by_id(&state.world_helper,best.world_id);
-                                                    <a href=(format!("/item/{world}/{}?quality={}#listings",row.item_id,if best.hq{"hq"}else{"nq"}))
+                                                    <a (crate::topcoat::intent(cx, format!("/item/{world}/{}?quality={}#listings",row.item_id,if best.hq{"hq"}else{"nq"})))
                                                         aria-label=(format!("{world} · Lowest {} listings for {}",quality(best.hq),row.item.name))>(world)</a>
                                                 } else { "—" }
                                             </td>
@@ -215,7 +215,7 @@ impl Report {
                                                     _=>"view=sources#tc-vendors",
                                                 };
                                                 <td data-column=(label)>
-                                                    <a href=(format!("/item/{market}/{}?{target}",row.item_id))
+                                                    <a (crate::topcoat::intent(cx, format!("/item/{market}/{}?{target}",row.item_id)))
                                                         class=(if lowest==Some(price){"tc-gil tc-price"}else{"tc-gil"})
                                                         title=(basis)
                                                         aria-label=(if key=="vendor"{format!("{value} gil · {basis} · Find vendors for {}",row.item.name)}else{format!("{value} gil · {basis} · {label} listings for {} on {market}",row.item.name)})>(value)</a>

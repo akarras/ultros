@@ -56,7 +56,7 @@ async function compareTrades(tab, base, world) {
 }
 
 async function exerciseStrategy(tab, visit, world) {
-    const go = selector => Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
+    const go = selector => require('./topcoat-follow.cjs')(tab,selector);
     const nav='.tc-flip-modes a';
     await visit('/flip-finder/'+world+'?vel=0.25&sold=Week&sales=2');
     await go(nav+':last-child');

@@ -1,74 +1,43 @@
-// The GET form works throughout. The first real query starts one scheduler
-// for this document. Typing, composition and dismissal all drive the same
-// pending request, listbox and active option.
-export function setup(find, {signal, effect}) {
+// Topcoat owns the request, cancellation and option markup. The browser
+// manages combobox focus, including while a new query is being composed.
+export function setup(find, {mount,send}, signal) {
     const box = find.form.querySelector('#tc-suggestions');
-    const template = find.form.querySelector('#tc-search-hit').content.firstElementChild;
-    const query = signal(null);
-    const choices = signal([]);
-    const index = signal(-1);
+    box.replaceChildren(find.form.querySelector('#tc-search-panel').content.cloneNode(true));
+    mount(box,signal);
+    const panel = box.firstElementChild;
     find.setAttribute('role','combobox');
     find.setAttribute('aria-controls',box.id);
     find.setAttribute('aria-autocomplete','list');
-
-    let timer, request;
-    effect(() => {
-        const edit = query();
-        clearTimeout(timer);
-        request?.abort();
-        choices.set([]);
-        index.set(-1);
-        if (!edit) return;
-        // Download time counts towards the debounce on the first query.
-        timer = setTimeout(async () => {
-            request = new AbortController();
-            const {signal} = request;
-            try {
-                const res = await fetch('/api/v1/search?q=' + encodeURIComponent(edit.text), {signal});
-                if (!res.ok) return;
-                const hits = await res.json();
-                if (signal.aborted || !Array.isArray(hits)) return;
-                const options = [];
-                for (const hit of hits.slice(0,8)) {
-                    if (typeof hit?.url !== 'string') continue;
-                    let url;
-                    try { url = new URL(hit.url, location.origin); } catch { continue; }
-                    if (url.origin !== location.origin || url.protocol !== location.protocol) continue;
-                    const a = document.importNode(template,true);
-                    a.href = url.href;
-                    a.id = 'tc-hit-' + options.length;
-                    a.firstElementChild.textContent = hit.title;
-                    a.lastElementChild.textContent = hit.category || hit.result_type;
-                    options.push(a);
-                }
-                choices.set(options);
-            } catch { /* Submit normally if search is offline. */ }
-        },Math.max(0,160 - (performance.now() - edit.at)));
-    });
-    effect(() => {
-        const options = choices();
-        box.replaceChildren(...options);
-        box.hidden = !options.length;
-        find.setAttribute('aria-expanded',String(!box.hidden));
-    });
-    effect(() => {
-        const options = choices(), active = options[index()];
-        options.forEach(a => a.setAttribute('aria-selected',String(a === active)));
+    let term, index;
+    function select(i) {
+        index = i;
+        const active = panel.children[i];
+        for (const a of panel.children) a.setAttribute('aria-selected',String(a === active));
         if (!active) return find.removeAttribute('aria-activedescendant');
         find.setAttribute('aria-activedescendant',active.id);
         active.scrollIntoView({block:'nearest'});
-    });
+    }
+    function refresh() {
+        box.hidden = !term || panel.firstElementChild?.dataset.query !== term;
+        find.setAttribute('aria-expanded',String(!box.hidden));
+        select(-1);
+    }
+    const observer = new MutationObserver(refresh);
+    observer.observe(panel,{childList:true,subtree:true,attributeFilter:['data-query']});
+    signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
     find.addEventListener('keydown', e => {
         if (e.isComposing || box.hidden) return;
-        const n = choices().length;
-        if (e.key === 'Enter' && index() >= 0) {
+        const n = panel.childElementCount;
+        if (e.key === 'Enter' && index >= 0) {
             e.preventDefault();
-            choices()[index()].click();
+            panel.children[index].click();
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
-            index.set(i => e.key === 'ArrowDown' ? (i + 1) % n : i <= 0 ? n - 1 : i - 1);
+            select(e.key === 'ArrowDown' ? (index + 1) % n : index <= 0 ? n - 1 : index - 1);
         }
-    });
-    addEventListener('pagehide', () => query.set(null));
-    return query.set;
+    }, {signal});
+    return {
+        hide() { term = ''; refresh(); },
+        show(text) { term = text; send(panel,'suggest',text); refresh(); },
+    };
 }

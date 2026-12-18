@@ -1,23 +1,19 @@
 // Use the existing list and market streams as invalidation signals. Never
 // put socket payloads into the DOM or infer permission from their presence.
 export async function followList(helpers,viewer,listId,attachEditors,trip){
-    const {one,all,link,el,pendingLocalEdits,tabStrip,revision}=helpers;
+    const {one,all,pendingLocalEdits,tabStrip,revision}=helpers;
     const room=one('#tc-list-room');
     const meta=()=>one('#tc-list-watch',room)?.dataset;
     if(!room || !meta() || (!window.WebSocket && !trip)) return;
-    const {watchMarkets}=await import('./workspace-live.js'+revision);
-    const tools=el('div','','tc-live tc-list-live');
-    const status=el('span','Connecting…');
-    status.setAttribute('role','status');
-    const toggle=el('button','Pause','tc-view-button');
-    toggle.type='button';
-    const reload=link(location.href,'Reload');
-    reload.hidden=true;
-    const back=one('.tc-back-shop',room)?.cloneNode(true) || link('/list','← Lists');
-    back.className='tc-list-back';
-    const recovery=link('/list/'+listId+'?full=1'+(one('#tc-shopping,#tc-project',room)?.dataset.trip||''),'Sync changes in the full editor');
-    recovery.hidden=true;
-    tools.append(back,status,toggle,reload,recovery);
+    const [{watchMarkets},{snapshot}]=await Promise.all([
+        import('./workspace-live.js'+revision),import('./workspace-runtime.js'+revision)
+    ]);
+    const tools=document.importNode(one('#tc-list-live').content.firstElementChild,true);
+    const [back,status,toggle,reload,recovery]=tools.children;
+    const shop=one('.tc-back-shop',room);
+    if(shop){back.href=shop.href;back.textContent=shop.textContent;}
+    reload.href=location.href;
+    recovery.href='/list/'+listId+'?full=1'+(one('#tc-shopping,#tc-project',room)?.dataset.trip||'');
     room.before(tools);
 
     const subscriptions=[{SubscribeList:{subscription_id:1,list_id:Number(listId)}}];
@@ -125,18 +121,17 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
                 if(localWork()) return 'held';
                 if(busy()) return 'busy';
             }
-            const headers={'X-Ultros-Viewer':viewer,'X-Ultros-List':'snapshot'};
             const generation=trip?.generation;
-            if(trip?.active)headers['X-Ultros-Trip']='counts';
-            if(catchup && !one('.tc-log',room)) headers['X-Ultros-List-Version']=meta().version;
-            const response=await fetch(endpoint,{signal,cache:'no-store',headers,redirect:'error'});
+            const version=catchup && !one('.tc-log',room) ? meta().version : undefined;
+            const next=await snapshot('tc-list-update',endpoint.pathname+endpoint.search,
+                JSON.stringify({viewer,counts:!!trip?.active,version}),signal);
             if(signal.aborted) return;
             catchup=false;
-            if([401,403,404,409].includes(response.status)){
+            if(!next){
                 lostAccess();
                 return 'stop';
             }
-            if(response.status===204) {
+            if(!next.hasChildNodes()) {
                 // A purchase can finish between sending the initial
                 // document stamp and receiving its acknowledgement.
                 if(trip?.saving || trip?.generation!==generation)return 'busy';
@@ -147,17 +142,12 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
                 if(localWork())return 'held';
                 return;
             }
-            if(!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
-            const html=await response.text();
-            if(signal.aborted)return;
+            const html=next.innerHTML;
             if(html===last && !trip?.active){
                 verified=checking;
                 if(localWork())return 'held';
                 return;
             }
-            const fragment=document.createElement('template');
-            fragment.innerHTML=html;
-            const next=fragment.content;
             const data=one('#tc-list-watch',next);
             const header=one('#tc-shopping,#tc-project',next);
             if(!data || header?.dataset.list!==listId || one('script,iframe',next)) throw new Error();
@@ -179,7 +169,7 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
             const focus=document.activeElement;
             const hadFocus=room.contains(focus);
             const title=one('h1',header)?.textContent;
-            room.replaceChildren(next);
+            room.replaceChildren(...next.childNodes);
             room.dispatchEvent(new Event('ultros:content',{bubbles:true}));
             if(title && header.id==='tc-project') document.title=title+' · '+
                 (one('.tc-log',room)?'Activity':'Crafting project')+' • Ultros';
@@ -189,7 +179,6 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
             room.dispatchEvent(new Event('ultros:list-access'));
             all('.tc-tabs',room).forEach(tabStrip);
             all('.tc-scroll',room).forEach((e,i)=>{e.scrollLeft=scroll[i]||0;});
-            room.dispatchEvent(new Event('ultros:offers',{bubbles:true}));
             if(hadFocus){
                 const row=focus.closest('form.tc-progress')?.dataset.row;
                 // Different qualities can link to the same item. Keep the

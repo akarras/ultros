@@ -40,7 +40,7 @@ function save(key,rows){
 const lock=action=>navigator.locks?navigator.locks.request('ultros.guest_alerts.v1',action):Promise.resolve().then(action);
 const money=new Intl.NumberFormat('en');
 
-export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts,announce,subscribe}){
+export async function enable({page,viewer,one,guestKey,historyKey,counts,announce,subscribe,state,signal}){
     const signed=!!viewer;
     const feedback=one('#tc-alert-message');
     const say=message=>{if(feedback)feedback.textContent=message;};
@@ -48,36 +48,32 @@ export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts
     const rules=one('#tc-local-rules');
     const form=one('#tc-new-rule[data-guest=true]');
     const adopt=one('#tc-adopt');
-    const controls=(parent,title,action)=>{
-        const button=el('button',title,'tc-secondary');
-        button.type='button';
+    const runtime=page?await state():null;
+    const bind=(button,action)=>{
         button.onclick=async()=>{
             button.disabled=true;
             try{await action();}
             catch{say('Couldn’t save this change. Check your browser storage and try again.');}
             finally{button.disabled=false;}
         };
-        parent.append(button);
-        return button;
     };
-    const tools=()=>el('div','','tc-controls');
-    const itemIcon=(row,id)=>{
-        if(!Number.isSafeInteger(id)||id<=0)return;
-        const icon=el('img','');
-        icon.loading='lazy';
-        icon.alt='';
-        icon.height=icon.width=32;
-        icon.src='/static/itemicon/'+id+'?size=Small';
-        row.append(icon);
-    };
+    function browserRow(section,id,path,fields){
+        const line=runtime.instantiate(one('template',section),fields);
+        const image=one('img',line);
+        if(Number.isSafeInteger(id)&&id>0)image.src='/static/itemicon/'+id+'?size=Small';
+        else image.remove();
+        one('a',line).href=path;
+        return line;
+    }
     function savedAlerts(){
         const saved=load(historyKey);
         if(!history)return;
-        if(!saved.length&&signed){history.replaceChildren();history.hidden=true;return;}
-        history.hidden=false;
-        const top=el('div','','tc-title');
-        top.append(el('h2','On this device'));
-        const actions=tools();
+        history.hidden=!saved.length&&signed;
+        const list=one('ul',history);
+        const [mark,clear]=history.querySelectorAll('.tc-title button');
+        mark.hidden=!saved.some(row=>!row.read);
+        one('.tc-note',history).hidden=!!saved.length;
+        one('details',history).hidden=!saved.length;
         const current=new Set(saved.map(row=>row.id.Local));
         const change=async(id,remove=false)=>{
             await lock(()=>{
@@ -91,32 +87,17 @@ export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts
             counts();
             savedAlerts();
         };
-        if(saved.some(r=>!r.read))controls(actions,'Mark all read',()=>change(null));
-        if(saved.length){
-            const details=el('details','');
-            details.append(el('summary','Clear history'));
-            controls(details,'Confirm clearing local history',()=>change(null,true));
-            actions.append(details);
-        }
-        top.append(actions);
-        const list=el('ul','','tc-roster tc-notifications');
+        bind(mark,()=>change(null));
+        bind(clear,()=>change(null,true));
+        list.replaceChildren();
         for(const row of saved.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))){
-            const line=el('li',''),desc=el('div','');
-            line.dataset.unread=String(!row.read);
-            itemIcon(line,row.item_id);
             const path=/^\/item\/(?:[\w-]+\/)?\d+(?:\?quality=hq)?$/.test(row.url)?row.url:'/item/'+Number(row.item_id);
-            desc.append(el('small',(row.read?'':'Unread · ')+new Date(row.at).toLocaleString()),
-                link(path,row.title),el('p',row.body));
-            line.append(desc);
-            if(!row.read){
-                const mark=tools();
-                controls(mark,'Mark read',()=>change(row.id.Local));
-                line.append(mark);
-            }
+            const line=browserRow(history,row.item_id,path,{title:row.title,detail:row.body,flag:!row.read,
+                stamp:new Date(row.at).toLocaleString()});
+            line.dataset.unread=String(!row.read);
+            bind(one('button',line),()=>change(row.id.Local));
             list.append(line);
         }
-        history.replaceChildren(top,list);
-        if(!saved.length)history.append(el('p','No notifications in this browser yet.','tc-note'));
     }
     if(history)savedAlerts();
 
@@ -159,18 +140,19 @@ export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts
     function drawRules(rows){
         if(!rules || signed)return;
         rules.hidden=false;
-        const top=el('div','','tc-title');
-        top.append(el('h2',rows.length+' / 50 browser alerts'));
-        const actions=tools();
-        if(window.Notification?.permission==='default'){
-            controls(actions,'Enable desktop notifications',async()=>{
+        one('h2 span',rules).textContent=rows.length;
+        const permission=one('.tc-title button',rules);
+        permission.hidden=window.Notification?.permission!=='default';
+        if(!permission.hidden){
+            bind(permission,async()=>{
                 const result=await Notification.requestPermission();
                 say(result==='granted'?'Desktop notifications enabled.':'Notifications remain available in your inbox.');
                 drawRules(load(guestKey));
             });
         }
-        top.append(actions);
-        const list=el('ul','','tc-roster tc-notifications');
+        const list=one('ul',rules);
+        list.replaceChildren();
+        one(':scope > a',rules).hidden=!!rows.length;
         const change=async(id,remove)=>{
             await lock(()=>{
                 const rows=load(guestKey);
@@ -182,48 +164,31 @@ export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts
             await refresh();
         };
         for(const row of rows){
-            const item=el('li',''),desc=el('div','');
-            itemIcon(item,row.item_id);
             const key=Object.entries(row.world_selector)[0].join(':');
             const marketName=market.names.get(key);
             const where=marketName||key;
             const path='/item/'+(marketName?encodeURIComponent(marketName)+'/':'')+Number(row.item_id)+(row.hq_only?'?quality=hq':'');
-            const price=el('span',money.format(row.price_threshold),'tc-gil');
-            const line=el('p',where+' · '+(row.hq_only?'HQ only':'Any quality')+' · ≤ ');
-            line.append(price);
-            desc.append(link(path,name(row.item_id)),line,
-                el('small',(row.enabled?'Active':'Paused')+' · '+(row.cooldown_seconds/60)+' min cooldown'));
-            if(row.last_fired_at)desc.append(el('small','Last triggered '+new Date(row.last_fired_at).toLocaleString()));
-            const buttons=tools();
-            controls(buttons,row.enabled?'Pause':'Resume',()=>change(row.id,false));
-            const details=el('details','');
-            details.append(el('summary','Delete'));
-            controls(details,'Confirm deletion',()=>change(row.id,true));
-            buttons.append(details);
-            item.append(desc,buttons);
+            const item=browserRow(rules,row.item_id,path,{title:name(row.item_id),flag:row.enabled,
+                detail:where+' · '+(row.hq_only?'HQ only':'Any quality'),price:money.format(row.price_threshold),
+                stamp:row.cooldown_seconds/60,fired:row.last_fired_at?new Date(row.last_fired_at).toLocaleString():''});
+            const [toggle,remove]=item.querySelectorAll('button');
+            bind(toggle,()=>change(row.id,false));
+            bind(remove,()=>change(row.id,true));
             list.append(item);
         }
-        rules.replaceChildren(top,list);
-        if(!rows.length)rules.append(link('/alerts?tab=new','Create your first price alert →'));
     }
 
     function offerAdoption(rows){
         if(!signed||!adopt)return;
         adopt.hidden=!rows.length;
         if(!rows.length)return;
-        const panel=el('div','','tc-controls');
         const paused=new Set(rows.filter(r=>!r.enabled).map(r=>r.id));
         const active=new Set(rows.filter(r=>r.enabled).map(r=>r.id));
-        const text=el('p','Browser alerts stop checking prices while you’re signed in. Move them to your Ultros inbox for background delivery.');
-        const include=el('input','');
-        if(paused.size){
-            const choice=el('label','','tc-alert-check');
-            include.type='checkbox';
-            choice.append(include,'Turn on and move '+paused.size+' paused '+(paused.size===1?'alert':'alerts'));
-            panel.append(choice);
-        }
-        const button=controls(panel,'Move alerts to account',async()=>{
-            const resume=include.checked;
+        const panel=runtime.instantiate(one('template',adopt),{count:active.size,paused:paused.size,total:rows.length});
+        one('.tc-controls',adopt)?.remove();
+        adopt.append(panel);
+        bind(one('button',panel),async()=>{
+            const resume=one('input',panel).checked;
             await lock(async()=>{
                 const rows=load(guestKey);
                 for(const row of rows){
@@ -233,14 +198,9 @@ export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts
                     let receipt=JSON.parse(localStorage.getItem(key));
                     if(!receipt?.alert_id){
                         const {item_id,world_selector,price_threshold,hq_only,cooldown_seconds}=row;
-                        const res=await fetch('/market-beta/alerts/'+viewer+'/adopt',{
-                            method:'POST',headers:{'Content-Type':'application/json'},
-                            body:JSON.stringify({trigger:{type:'below_threshold',item_id,world_selector,price_threshold,hq_only},
-                                cooldown_seconds,endpoint_ids:[]})
-                        });
-                        if(!res.ok){say('Couldn’t transfer all alerts. Check the signed-in account and remaining rules.');return;}
-                        receipt=await res.json();
-                        if(!receipt.alert_id)throw new Error();
+                        const id=await runtime.transferAlert(viewer,{item_id,world_selector,price_threshold,hq_only,cooldown_seconds});
+                        if(!id){say('Couldn’t transfer all alerts. Check the signed-in account and remaining rules.');return;}
+                        receipt={alert_id:id};
                         try{localStorage.setItem(key,JSON.stringify(receipt));}catch{
                             say('The account rule was created, but this browser couldn’t save the transfer. Check account rules before retrying.');
                             return;
@@ -251,14 +211,6 @@ export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts
                 location.assign('/alerts?tab=rules');
             });
         });
-        const update=()=>{
-            const count=active.size+(include.checked?paused.size:0);
-            button.disabled=!count;
-            button.textContent=count?'Move '+count+' '+(count===1?'alert':'alerts')+' to account':'Move alerts to account';
-        };
-        include.onchange=update;
-        update();
-        adopt.replaceChildren(text,panel);
     }
 
     function receive({Listings}){
@@ -316,7 +268,7 @@ export async function enable({page,viewer,one,el,link,guestKey,historyKey,counts
     addEventListener('storage',e=>{
         if(e.key===guestKey||!e.key)refresh().catch(()=>{});
         if(e.key===historyKey||!e.key)savedAlerts();
-    });
-    addEventListener('online',()=>refresh().catch(()=>{}));
+    },{signal});
+    addEventListener('online',()=>refresh().catch(()=>{}),{signal});
     await refresh();
 }

@@ -249,8 +249,9 @@ async fn materials(
             if lines.is_empty(){<p class="tc-note">"No purchases required with these options."</p>}
             else{
                 <form method="post" action=(format!("/market-beta/recipe/{}/adjust{query}",plan.root.id))>
+                    <button type="button" class="tc-view-button tc-list-batch" aria-haspopup="dialog">(if plan.buy{"Add finished item"}else{"Add missing materials"})</button>
                     <div class="tc-scroll" role="region" aria-label="Materials and costs" tabindex="0">
-                        <table data-list-batch=(if plan.buy{"Add finished item"}else{"Add missing materials"}) id="tc-plan-table" role="table">
+                        <table data-list-batch="true" id="tc-plan-table" role="table">
                             <thead role="rowgroup"><tr role="row">
                                 for label in ["Item","Needed","Owned","Source","Buy / craft","Extra","Spend"]{<th role="columnheader" scope="col">(label)</th>}
                             </tr></thead>
@@ -259,7 +260,7 @@ async fn materials(
                                     <tr data-material=(row.m.item) role="row">
                                         if row.qty>0{
                                             <th role="rowheader" scope="row" data-list-item=(row.m.item) data-list-quantity=(row.qty) data-list-quality=(row.hq)>
-                                                <a href=(&row.market)><img width="25" height="25" loading="lazy" src=(icon(row.m.item)) alt="">(item_name(row.m.item))</a>
+                                                <div class="tc-list-choice"><a href=(&row.market)><img width="25" height="25" loading="lazy" src=(icon(row.m.item)) alt="">(item_name(row.m.item))</a><button (crate::topcoat::add_action(cx,row.m.item))></button></div>
                                             </th>
                                         }else{
                                             <th role="rowheader" scope="row"><a href=(&row.market)><img width="25" height="25" loading="lazy" src=(icon(row.m.item)) alt="">(item_name(row.m.item))</a></th>

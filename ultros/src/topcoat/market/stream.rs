@@ -15,7 +15,6 @@ pub(super) enum Refresh {
     Full,
     Book,
     Recent,
-    Chart,
 }
 
 impl Refresh {
@@ -23,7 +22,6 @@ impl Refresh {
         match headers.get(HEADER).and_then(|s| s.to_str().ok()) {
             Some("book") => Self::Book,
             Some("recent") => Self::Recent,
-            Some("chart") => Self::Chart,
             _ => Self::Full,
         }
     }
@@ -38,8 +36,8 @@ pub(super) fn watch(selector: AnySelector, id: i32) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
-    let result = if let Some(page) = frame.and_then(|frame| frame.page) {
+pub(in crate::topcoat) async fn content(page: Option<Page>) -> Option<String> {
+    if let Some(page) = page {
         let chart = match page.deferred {
             Some(markup) => markup.await,
             None => String::new(),
@@ -49,9 +47,17 @@ pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
         html.push_str(&page.content);
         html.push_str(&chart);
         html.push_str(&page.secondary);
-        html.into_response()
+        Some(html)
     } else {
-        StatusCode::CONFLICT.into_response()
+        None
+    }
+}
+
+pub(crate) async fn fragment(frame: Option<Frame>) -> Response {
+    let result = match content(frame.and_then(|frame| frame.page)).await {
+        None => StatusCode::CONFLICT.into_response(),
+        Some(html) if html.is_empty() => StatusCode::NO_CONTENT.into_response(),
+        Some(html) => html.into_response(),
     };
     (
         [
@@ -76,7 +82,7 @@ mod tests {
         assert!(!requested("/item", &headers));
         assert!(!requested("/profile/gil", &headers));
         headers.insert(HEADER, "chart".parse().unwrap());
-        assert!(requested("/item/5057", &headers));
+        assert!(!requested("/item/5057", &headers));
         headers.insert(HEADER, "all".parse().unwrap());
         assert!(!requested("/item/5057", &headers));
     }

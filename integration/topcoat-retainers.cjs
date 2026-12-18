@@ -1,3 +1,4 @@
+const shard=require('./topcoat-shard.cjs');
 const assert = require('node:assert/strict');
 
 // TEST_AUTH=1 needs no market seed. Optionally pass TEST_SELLER=<test user id>
@@ -61,7 +62,7 @@ async function checkRetainers(tab, visit, base) {
             await tab.click(pause);
             assert.equal(await tab.$eval('#tc-live-status',node=>node.textContent),'Paused');
             await tab.click('#tc-shop-pricing summary');
-            const refresh = tab.waitForResponse(r=>r.url().includes('/market-beta/retainers/listings/report'));
+            const refresh = tab.waitForResponse(r=>shard.args(r.request(),'retainers/report')?.[0].startsWith('/market-beta/retainers/listings/report'));
             await tab.click(pause);
             await tab.focus('#tc-shop-pricing summary');
             assert.equal((await refresh).status(),200);

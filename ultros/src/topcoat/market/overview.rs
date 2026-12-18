@@ -306,16 +306,16 @@ pub(super) async fn item_sections(
     Ok(view! {
         <nav id="history" data-item-section-nav="true" class="tc-tabs tc-section-tabs" aria-label="Item sections">
             for (key,label,count) in [("listings","Listings",counts.listings),("sales","Sales",counts.sales)] {
-                <a href=(sections.href(q,key)) aria-current=((key==active).to_string())>
+                <a (crate::topcoat::intent(cx, sections.href(q,key))) aria-current=((key==active).to_string())>
                     (label)<span class="tc-tab-count" data-market-count=(key)>(gil(count as u64))</span>
                 </a>
             }
-            <a href=(sections.href(q,"worlds")) aria-current=((active=="worlds").to_string()) class="tc-compare-worlds"><span>"Compare "</span>"worlds"</a>
+            <a (crate::topcoat::intent(cx, sections.href(q,"worlds"))) aria-current=((active=="worlds").to_string()) class="tc-compare-worlds"><span>"Compare "</span>"worlds"</a>
             <details>
                 <summary data-selected=(selected.is_some().to_string())>(selected.unwrap_or("More"))</summary>
                 <div>
                     for (key,label) in tools {
-                        <a href=(if key=="charts" { if active=="charts" {"#market-history".to_owned()} else {history::expand(q)} } else {sections.href(q,key)})
+                        <a data-topcoat-link=(matches!(key,"depth"|"sources"|"related").then_some("intent")) href=(if key=="charts" { if active=="charts" {"#market-history".to_owned()} else {history::expand(q)} } else {sections.href(q,key)})
                             aria-current=((key==active).to_string())>
                             (label)
                             if key=="depth" {<span class="tc-tab-count" data-market-count="depth">(gil(counts.tiers as u64))</span>}

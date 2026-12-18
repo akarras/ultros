@@ -1,5 +1,5 @@
 // The Rust chart engine owns the geometry and observations. This module
-// handles only the cursor, selection and same-item history navigation.
+// handles only the cursor and range selection.
 const date = new Intl.DateTimeFormat('en', {
     timeZone:'UTC', year:'numeric', month:'short', day:'numeric',
     hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZoneName:'short',
@@ -64,7 +64,7 @@ function readingSteps(slider, time, total, move) {
     };
 }
 
-function inspect(section) {
+function inspect(section, signal) {
     const probe=section.querySelector('.tc-probe');
     if(!probe) return;
     const {mode,indexed,unit}=probe.dataset;
@@ -163,10 +163,10 @@ function inspect(section) {
     }
     if(box){
         box.hidden=false;
-        select.addEventListener('click',()=>drawing(!section.classList.contains('tc-drawing')));
-        box.querySelector('[data-edge=from]').addEventListener('click',()=>{start=index; selection();});
-        box.querySelector('[data-edge=to]').addEventListener('click',()=>{end=index; selection();});
-        section.addEventListener('keydown',e=>{if(e.key==='Escape')drawing(false);});
+        select.addEventListener('click',()=>drawing(!section.classList.contains('tc-drawing')), {signal});
+        box.querySelector('[data-edge=from]').addEventListener('click',()=>{start=index; selection();}, {signal});
+        box.querySelector('[data-edge=to]').addEventListener('click',()=>{end=index; selection();}, {signal});
+        section.addEventListener('keydown',e=>{if(e.key==='Escape')drawing(false);}, {signal});
     }
     for(const {scene,width} of charts){
         function point(e){
@@ -180,7 +180,7 @@ function inspect(section) {
                 scene.setPointerCapture(e.pointerId);
                 drag=index;
             }
-        });
+        }, {signal});
         scene.addEventListener('pointermove',e=>{
             if(!e.isPrimary || (!e.buttons && e.pointerType==='touch')) return;
             render(point(e));
@@ -188,160 +188,46 @@ function inspect(section) {
                 start=drag; end=index;
                 selection();
             }
-        });
-        scene.addEventListener('lostpointercapture',()=>{drag=null;});
+        }, {signal});
+        scene.addEventListener('lostpointercapture',()=>{drag=null;}, {signal});
     }
-    slider.addEventListener('input',()=>render(Number(slider.value)));
+    slider.addEventListener('input',()=>render(Number(slider.value)), {signal});
     slider.addEventListener('keydown',e=>{
         if(e.key!=='PageUp' && e.key!=='PageDown')return;
         e.preventDefault();
         move(e.key==='PageUp'?10:-10);
-    });
+    }, {signal});
     slider.hidden=points.length<2;
     render(Number(slider.value));
 }
 
 // Keep forms outside the replaceable panel current, so navigating to a
 // different world or quality also keeps the selected type and window.
-function refreshLinks(url) {
-    const keys=['mode','group','overlays','range','from','to','floor','pressure','sort','cellscale','goal','against'];
-    const form=document.querySelector('.tc-market-bar form');
-    const set=(key,value)=>{
-        const field=form.elements.namedItem(key)||document.createElement('input');
-        if(!value){field.remove();return;}
-        field.type='hidden';
-        field.name=key;
-        field.value=value;
-        if(!field.isConnected) form.append(field);
-    };
-    for(const key of [...keys,'hq','view']) set(key,url.searchParams.get(key));
-    for(const a of document.querySelectorAll('.tc-market-bar a,.tc-section-tabs a')){
-        if(a.getAttribute('href')?.startsWith('#')) continue;
-        const target=new URL(a.href);
-        const scope=a.closest('.tc-scopes');
-        const quality=a.closest('.tc-quality');
-        for(const key of [...keys,'show',...(scope?['view','hq']:[quality?'view':'hq'])]){
-            const value=url.searchParams.get(key);
-            if(value) target.searchParams.set(key,value);
-            else target.searchParams.delete(key);
+export function enableStudy(signal){
+    const section=document.querySelector('.tc-study');
+    inspect(section, signal);
+    section.dataset.active='true';
+    const dates=section.querySelector('.tc-dates');
+    if (!dates) return;
+    dates.addEventListener('keydown',event=>{
+        if(event.key==='Escape'){
+            dates.open=false;
+            dates.querySelector('summary').focus();
         }
-        target.searchParams.delete('values');
-        a.href=target.href;
-    }
-}
-
-export function enableStudy(){
-    let section=document.querySelector('.tc-study');
-    let current=new URL(location.href);
-    let pending;
-    const activate=()=>{
-        inspect(section);
-        section.querySelector('.tc-dates')?.addEventListener('keydown',event=>{
-            if(event.key==='Escape'){
-                event.currentTarget.open=false;
-                event.currentTarget.querySelector('summary').focus();
-            }
-        });
-        section.dataset.active='true';
-    };
-    activate();
-    async function go(url,push,source){
-        pending?.abort();
-        const request=pending=new AbortController();
-        section.setAttribute('aria-busy','true');
-        try{
-            const response=await fetch(url,{headers:{'X-Ultros-Market':'chart'},signal:request.signal});
-            if(!response.ok) throw new Error('Chart unavailable');
-            const parsed=new DOMParser().parseFromString(await response.text(),'text/html');
-            const next=parsed.body.firstElementChild;
-            if(!next?.matches('section.tc-study#market-history') || next.nextElementSibling){
-                throw new Error('Expected a chart fragment');
-            }
-            if(request.signal.aborted) return;
-            if(push && url.href!==location.href) history.pushState(null,'',url);
-            const key=source?.dataset.study;
-            const y=section.getBoundingClientRect().top;
-            // On phones return the space to the plot after a selection.
-            const fold=source?.closest('.tc-study-options')?.querySelector('summary');
-            const folded=fold && fold.getClientRects().length>0;
-            if(!folded && section.querySelector('.tc-study-options[open]')){
-                next.querySelector('.tc-study-options').open=true;
-            }
-            // Keep a submitted form reachable for keyboard users. When
-            // changing the range or view, collapse it back to its summary.
-            if(source?.closest('.tc-study-plan[open]')){
-                next.querySelector('.tc-study-plan').open=true;
-            }
-            section.replaceWith(next);
-            section=next;
-            current=url;
-            section.dispatchEvent(new Event('ultros:content',{bubbles:true}));
-            activate();
-            refreshLinks(url);
-            const focus=[...section.querySelectorAll('[data-study]')].find(a=>
-                key && a.dataset.study===(key==='clear-goal'?'goal':key==='clear-peer'?'peer':key) && (!['market','isolate'].includes(key) ||
-                a.closest('.tc-series-control')?.textContent===source.closest('.tc-series-control')?.textContent));
-            if(source){
-                const target=folded?section.querySelector('.tc-study-options summary'):focus;
-                (target?.closest('.tc-place')||target||section.querySelector('h2')).focus({preventScroll:true});
-            }
-            if(push){
-                if(url.hash==='#tc-readings') section.querySelector('#tc-readings')?.scrollIntoView({block:'nearest'});
-                else if(y< -90 || key==='zoom') section.scrollIntoView({block:'start'});
-            }
-        }catch{
-            if(!request.signal.aborted) {
-                if(url.href===location.href) location.reload();
-                else location.assign(url);
-            }
-        }finally{
-            if(request===pending) section.removeAttribute('aria-busy');
-        }
-    }
-    section.parentElement.addEventListener('click',event=>{
-        const link=event.target.closest('a[data-study][href]');
-        if (!link || !section.contains(link) || event.defaultPrevented || event.button!==0 ||
-            event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        const url=new URL(link.href);
-        if(url.origin!==location.origin || url.pathname!==location.pathname) return;
-        event.preventDefault();
-        go(url,true,link);
-    });
-    window.addEventListener('popstate',()=>{
-        const url=new URL(location.href);
-        if(url.pathname===current.pathname && url.search!==current.search) go(url,false);
-    });
-    // A normal GET submission is the fallback when scripting is disabled.
-    section.parentElement.addEventListener('submit',event=>{
-        const form=event.target;
-        if (!section.contains(form)) return;
-        if (form.matches('.tc-goal-form,.tc-pair-form')) {
-            event.preventDefault();
-            const url=new URL(form.action);
-            url.search=new URLSearchParams(new FormData(form)).toString();
-            go(url,true,form.querySelector('[data-study]'));
-            return;
-        }
-        if (!form.closest('.tc-dates')) return;
-        event.preventDefault();
+    }, {signal});
+    document.addEventListener('click',event=>{
+        if(dates.open && !dates.contains(event.target)) dates.open=false;
+    }, {signal});
+    const form=dates.querySelector('form');
+    const field=form.elements.namedItem('from');
+    form.addEventListener('input',()=>field.setCustomValidity(''), {signal});
+    form.addEventListener('submit',event=>{
         const data=new FormData(form);
         const from=Date.parse(data.get('from')+'Z'),to=Date.parse(data.get('to')+'Z');
-        const field=form.elements.namedItem('from');
-        field.setCustomValidity('');
         if(!(from<to && from<Date.now())){
+            event.preventDefault();
             field.setCustomValidity('Choose a start before the end of the window and before now.');
             field.reportValidity();
-            form.addEventListener('input',()=>field.setCustomValidity(''),{once:true});
-            return;
         }
-        data.set('from',Math.floor(from/1000));
-        data.set('to',Math.floor(to/1000));
-        const url=new URL(form.action);
-        url.search=new URLSearchParams(data).toString();
-        go(url,true,form);
-    });
-    document.addEventListener('click',e=>{
-        const details=section.querySelector('.tc-dates[open]');
-        if(details && !details.contains(e.target)) details.open=false;
-    });
+    }, {signal});
 }

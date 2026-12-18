@@ -56,6 +56,18 @@ fn request_hides_ads(headers: &axum::http::HeaderMap) -> bool {
         })
 }
 
+/// The authenticated request context shared by both renderers. Topcoat
+/// reruns receive a fresh instance on every request, including prefetches.
+pub(crate) struct Document {
+    pub state: WebState,
+    pub api: SsrApi,
+    pub user: Option<UserData>,
+    pub region: String,
+    mode: StreamMode,
+    beta: Option<workspace::MarketBeta>,
+    measure: bool,
+}
+
 async fn render_leptos(
     state: WebState,
     region: Option<Region>,
@@ -64,8 +76,6 @@ async fn render_leptos(
     mode: StreamMode,
     api: SsrApi,
 ) -> Response {
-    let worlds = state.world_helper.clone();
-    let options = state.leptos_options.clone();
     let plugin_page = crate::web::plugin::browser::is_page(req.uri().path());
     if plugin_page && !crate::web::plugin::browser::valid_page_request(&req) {
         let mut response = axum::http::StatusCode::FORBIDDEN.into_response();
@@ -81,16 +91,6 @@ async fn render_leptos(
         avatar: u.avatar_url,
     });
 
-    // Build the bootstrap script body once per request. We serialize a borrowed
-    // view of WorldData to avoid cloning the (small but non-trivial) world tree.
-    #[derive(serde::Serialize)]
-    struct BootstrapRef<'a> {
-        world_data: &'a ultros_api_types::world::WorldData,
-        region: &'a str,
-        current_user: &'a Option<UserData>,
-        lists_readonly: bool,
-    }
-    let lists_readonly = ultros_server_core::lists_readonly::lists_readonly();
     use crate::topcoat::Rollout;
     let rollout = Rollout::configured();
     let controller = req.extensions().get();
@@ -101,7 +101,7 @@ async fn render_leptos(
         req.uri(),
         req.headers(),
         crate::topcoat::rollout::Landing {
-            worlds: &worlds,
+            worlds: &state.world_helper,
             signed_in: current_user.is_some(),
         },
     )
@@ -109,120 +109,59 @@ async fn render_leptos(
     let selected = visit.selected;
     let show_exit =
         selected || (!plugin_page && controller.is_some_and(|c| c.show_exit(req.headers())));
-    use crate::topcoat::{live_list, navigation};
-    let updating_list = live_list::requested(req.uri().path(), req.headers());
-    let navigating = navigation::requested(req.uri().path(), req.headers());
-    let workspace = if selected
-        && (!updating_list || live_list::same_viewer(current_user.as_ref(), req.headers()))
-        && (!navigating
-            || (req.method() == axum::http::Method::GET
-                && navigation::same_viewer(current_user.as_ref(), req.headers())))
-    {
-        crate::topcoat::render(
-            req.uri(),
-            req.headers(),
-            &state,
-            &api,
-            current_user.as_ref(),
-            &region_str,
-        )
-        .await
-    } else {
-        None
+    let doc = Document {
+        state,
+        api,
+        user: current_user,
+        region: region_str,
+        mode,
+        beta: (rollout != Rollout::Off).then_some(workspace::MarketBeta(show_exit)),
+        measure: visit.measure,
     };
-    if updating_list {
-        return live_list::fragment(workspace).await;
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path();
+    let updating_list = crate::topcoat::live_list::requested(path, &parts.headers);
+    let updating_market = crate::topcoat::live_market::requested(path, &parts.headers);
+    let rerun = parts.method == axum::http::Method::POST;
+    if rerun {
+        if !crate::topcoat::routes::runtime_request(&parts)
+            || updating_market
+            || updating_list
+            || plugin_page
+        {
+            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        }
+        if !selected || crate::topcoat::restore_view(&parts.uri, &parts.headers, None).is_some() {
+            return crate::topcoat::routes::reload();
+        }
     }
-    if crate::topcoat::live_market::requested(req.uri().path(), req.headers()) {
-        return crate::topcoat::live_market::fragment(workspace).await;
+    if updating_list
+        && (!selected || !crate::topcoat::live_list::same_viewer(doc.user.as_ref(), &parts.headers))
+    {
+        return crate::topcoat::live_list::fragment(None).await;
     }
-    if navigating {
-        return navigation::fragment(workspace).await;
+    if updating_market && !selected {
+        return crate::topcoat::live_market::fragment(None).await;
     }
-    let server_only = workspace.as_ref().is_some_and(|frame| frame.server_only());
-    let sample = (rollout != Rollout::Off && req.method() == axum::http::Method::GET).then(|| {
+    let mut response = if selected {
+        crate::topcoat::routes::dispatch(doc, Request::from_parts(parts.clone(), body)).await
+    } else {
+        doc.shell(Request::from_parts(parts.clone(), body), None)
+            .await
+    };
+    if rerun || updating_list || updating_market {
+        return response;
+    }
+    let server_only = response
+        .headers()
+        .get("x-ultros-renderer")
+        .is_some_and(|h| h == "server");
+    let sample = (rollout != Rollout::Off && parts.method == axum::http::Method::GET).then(|| {
         let mut sample =
-            crate::web_metrics::DocumentSample::new(req.uri().path(), selected, server_only);
-        sample.dashboard = visit.observation(server_only, req.uri(), req.headers());
+            crate::web_metrics::DocumentSample::new(parts.uri.path(), selected, server_only);
+        sample.dashboard = visit.observation(server_only, &parts.uri, &parts.headers);
         sample
     });
-    let bootstrap_script = if server_only {
-        String::new()
-    } else {
-        let bootstrap_json = serde_json::to_string(&BootstrapRef {
-            world_data: worlds.world_data(),
-            region: &region_str,
-            current_user: &current_user,
-            lists_readonly,
-        })
-        .unwrap_or_else(|_| "null".to_string());
-        format!(
-            "window.__ULTROS_BOOTSTRAP__={};",
-            escape_for_script_tag(&bootstrap_json)
-        )
-    };
-    let mode = if server_only {
-        StreamMode::InOrder
-    } else {
-        mode
-    };
-    let region_for_ctx = region_str.clone();
-    let current_user_for_ctx = current_user.clone();
-    let theme = workspace::InitialTheme::from_cookies(
-        crate::topcoat::cookie(req.headers(), "theme_mode").as_deref(),
-        crate::topcoat::cookie(req.headers(), "theme_palette").as_deref(),
-    );
-    let additional_context = move || {
-        provide_context(theme);
-        provide_context(LocalWorldData(Ok(worlds.clone())));
-        provide_context(GuessedRegion(region_for_ctx.clone()));
-        provide_context(BootstrapUser(current_user_for_ctx.clone()));
-        provide_context(ListsReadonly(lists_readonly));
-        if rollout != Rollout::Off {
-            provide_context(workspace::MarketBeta(show_exit));
-        }
-        if visit.measure {
-            provide_context(workspace::MeasureItemResult);
-        }
-        if let Some(frame) = &workspace {
-            provide_context(frame.clone());
-        }
-        provide_context(api.clone());
-    };
-    let preload_ads = !plugin_page && !request_hides_ads(req.headers());
-    let app_fn = move || {
-        shell_with_ads(
-            options.clone(),
-            bootstrap_script.clone(),
-            plugin_page,
-            preload_ads,
-        )
-    };
-    let mut response = match mode {
-        StreamMode::OutOfOrder => {
-            let handler = leptos_axum::render_app_to_stream_with_context_and_replace_blocks(
-                additional_context,
-                app_fn,
-                true,
-            );
-            handler(req).await.into_response()
-        }
-        StreamMode::InOrder => {
-            let handler =
-                leptos_axum::render_app_to_stream_in_order_with_context(additional_context, app_fn);
-            handler(req).await.into_response()
-        }
-    };
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    if rollout != Rollout::Off {
-        response.headers_mut().insert(
-            "x-ultros-renderer",
-            HeaderValue::from_static(if server_only { "server" } else { "leptos" }),
-        );
-    }
     if let Some(sample) = sample {
         response.extensions_mut().insert(sample);
     }
@@ -233,6 +172,128 @@ async fn render_leptos(
         crate::web::plugin::browser::page_headers(&mut response);
     }
     response
+}
+
+impl Document {
+    pub(crate) async fn shell(
+        &self,
+        req: Request<Body>,
+        workspace: Option<workspace::Frame>,
+    ) -> Response {
+        let worlds = self.state.world_helper.clone();
+        let options = self.state.leptos_options.clone();
+        let plugin_page = crate::web::plugin::browser::is_page(req.uri().path());
+        let current_user = self.user.clone();
+        let region_str = &self.region;
+        let api = self.api.clone();
+        let beta = self.beta;
+        let measure = self.measure;
+        let server_only = workspace
+            .as_ref()
+            .is_some_and(workspace::Frame::server_only);
+        // Build the bootstrap script body once per request. We serialize a borrowed
+        // view of WorldData to avoid cloning the (small but non-trivial) world tree.
+        #[derive(serde::Serialize)]
+        struct BootstrapRef<'a> {
+            world_data: &'a ultros_api_types::world::WorldData,
+            region: &'a str,
+            current_user: &'a Option<UserData>,
+            lists_readonly: bool,
+        }
+        let lists_readonly = ultros_server_core::lists_readonly::lists_readonly();
+        let bootstrap_script = if server_only {
+            String::new()
+        } else {
+            let bootstrap_json = serde_json::to_string(&BootstrapRef {
+                world_data: worlds.world_data(),
+                region: region_str,
+                current_user: &current_user,
+                lists_readonly,
+            })
+            .unwrap_or_else(|_| "null".to_string());
+            format!(
+                "window.__ULTROS_BOOTSTRAP__={};",
+                escape_for_script_tag(&bootstrap_json)
+            )
+        };
+        let region_for_ctx = region_str.clone();
+        let current_user_for_ctx = current_user.clone();
+        let theme = workspace::InitialTheme::from_cookies(
+            crate::topcoat::cookie(req.headers(), "theme_mode").as_deref(),
+            crate::topcoat::cookie(req.headers(), "theme_palette").as_deref(),
+        );
+        let additional_context = move || {
+            provide_context(theme);
+            provide_context(LocalWorldData(Ok(worlds.clone())));
+            provide_context(GuessedRegion(region_for_ctx.clone()));
+            provide_context(BootstrapUser(current_user_for_ctx.clone()));
+            provide_context(ListsReadonly(lists_readonly));
+            if let Some(beta) = beta {
+                provide_context(beta);
+            }
+            if measure {
+                provide_context(workspace::MeasureItemResult);
+            }
+            if let Some(frame) = &workspace {
+                provide_context(frame.clone());
+            }
+            provide_context(api.clone());
+        };
+        let preload_ads = !plugin_page && !request_hides_ads(req.headers());
+        let app_fn = move || {
+            shell_with_ads(
+                options.clone(),
+                bootstrap_script.clone(),
+                plugin_page,
+                preload_ads,
+            )
+        };
+        let mut response = match self.mode {
+            // Server-only documents need the shell and its metadata, but
+            // never consume Leptos resource scripts. Appending per-request
+            // scripts would force Topcoat to reload every destination.
+            _ if server_only => {
+                leptos_axum::handle_response_inner(
+                    additional_context,
+                    app_fn,
+                    req,
+                    |app, _hydration_chunks, _| {
+                        let html = app.to_html_stream_in_order();
+                        Box::pin(async move {
+                            Box::pin(html) as futures::stream::BoxStream<'static, String>
+                        })
+                    },
+                )
+                .await
+            }
+            StreamMode::OutOfOrder => {
+                let handler = leptos_axum::render_app_to_stream_with_context_and_replace_blocks(
+                    additional_context,
+                    app_fn,
+                    true,
+                );
+                handler(req).await.into_response()
+            }
+            StreamMode::InOrder => {
+                let handler = leptos_axum::render_app_to_stream_in_order_with_context(
+                    additional_context,
+                    app_fn,
+                );
+                handler(req).await.into_response()
+            }
+        };
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        if beta.is_some() {
+            response.headers_mut().insert(
+                "x-ultros-renderer",
+                HeaderValue::from_static(if server_only { "server" } else { "leptos" }),
+            );
+        }
+        response
+    }
 }
 
 #[instrument(skip(state, req, user, api))]
@@ -410,9 +471,19 @@ pub(crate) async fn create_leptos_app(
     if !in_order_routes.is_empty() {
         router = router.leptos_routes_with_handler(in_order_routes, in_order_handler);
     }
-    Ok(router
-        .leptos_routes_with_handler(streaming_routes, custom_handler)
-        .layer(Extension(api)))
+    router = router.leptos_routes_with_handler(streaming_routes, custom_handler);
+    if crate::topcoat::Rollout::configured() != crate::topcoat::Rollout::Off {
+        for path in crate::topcoat::controls::paths() {
+            router = router.route(
+                path,
+                axum::routing::post(crate::topcoat::controls::dispatch),
+            );
+        }
+        for path in crate::topcoat::routes::runtime_paths() {
+            router = router.route(path, axum::routing::post(in_order_handler));
+        }
+    }
+    Ok(router.layer(Extension(api)))
     // .with_state(state)
     // .layer(Extension(Arc::new(leptos_options))))
 }

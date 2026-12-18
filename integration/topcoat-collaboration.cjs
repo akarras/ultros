@@ -1,6 +1,7 @@
 'use strict';
 // Real two-account subscriptions. The browser never renders a WebSocket
 // payload. It must obtain a fresh, viewer-bound HTML fragment for each change.
+const shard=require('./topcoat-shard.cjs');
 const assert=require('node:assert/strict');
 const activate=require('./topcoat-activate.cjs');
 
@@ -36,7 +37,7 @@ module.exports=async function collaboration(browser,base,world){
         const text=await r.text();
         return text?JSON.parse(text):null;
     },path,method,body);
-    const snapshot=r=>r.request().headers()['x-ultros-list']==='snapshot';
+    const snapshot=r=>!!shard.args(r.request(),'list/snapshot');
     const online=()=>member.waitForSelector('.tc-list-live .tc-online');
     const state=async()=>member.evaluate(()=>({
         title:document.querySelector('#tc-shopping h1, #tc-project h1')?.textContent,
@@ -77,9 +78,12 @@ module.exports=async function collaboration(browser,base,world){
             member.waitForResponse(snapshot),
             go(member,'/'+list).then(()=>member.bringToFront()).then(online)
         ]);
-        assert.equal(catchup.status(),204,'unchanged list skips repricing on connect');
+        assert.equal(catchup.status(),200);
+        assert.match(await shard.html(catchup),/<div data-snapshot="ready"><\/div>/,'unchanged list skips repricing on connect');
         assert.match(catchup.headers()['cache-control'],/no-store/);
-        assert.match(catchup.headers().vary,/X-Ultros-Viewer/i);
+        const [address,options]=shard.args(catchup.request(),'list/snapshot');
+        assert.equal(address,'/'+list);
+        assert.equal(JSON.parse(options).viewer,String(memberId));
         assert.equal((await state()).title,name);
         assert.equal((await versions())[id],await member.$eval('#tc-list-watch',node=>node.dataset.doc));
         const wrong=await member.evaluate(async key=>{
@@ -92,7 +96,7 @@ module.exports=async function collaboration(browser,base,world){
             member.waitForResponse(r=>snapshot(r)&&r.status()===200),
             edit(2)
         ]);
-        const html=await changed.text();
+        const html=await shard.html(changed);
         assert.doesNotMatch(html,/<script|<html|tc-tools|adsbygoogle/);
         assert.match(html,/id="tc-shopping"/);
         await member.waitForFunction(sel=>document.querySelector(sel)?.value==='2',{},field);
@@ -135,7 +139,7 @@ module.exports=async function collaboration(browser,base,world){
         await member.evaluate(()=>{
             const original=window.fetch;
             window.fetch=async(url,init)=>{
-                if(new Headers(init?.headers).get('X-Ultros-List')==='snapshot'){
+                if(String(url)==='/market-beta/list/snapshot'){
                     window.fetch=original;
                     return new Response(null,{status:503});
                 }

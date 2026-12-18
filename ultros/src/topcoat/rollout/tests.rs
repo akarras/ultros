@@ -341,23 +341,28 @@ fn only_known_tool_urls_are_eligible() {
     ));
     assert!(!assignment::auxiliary("/market-beta/profile", "item"));
     for (action, tool) in [
-        ("inventory/craft", "item"),
-        ("inventory/basket", "item"),
-        ("inventory/recipe-analyzer", "recipe-analyzer"),
+        ("market-book", "item"),
+        ("pricing", "item"),
+        ("pricing", "recipe-analyzer"),
         ("inventory/fc-crafting-analyzer.csv", "fc-crafting-analyzer"),
         ("retainers/1/report", "retainers"),
         ("list/4/project", "lists"),
+        ("list/snapshot", "lists"),
+        ("list/itinerary", "lists"),
+        ("retainers/report", "retainers"),
     ] {
         let path = format!("/market-beta/{action}");
         assert!(assignment::auxiliary(&path, tool));
         assert!(!assignment::auxiliary(&path, "home"));
     }
-    assert!(assignment::auxiliary("/market-beta/alerts/1/badge", "item"));
-    assert!(!assignment::auxiliary("/market-beta/alerts/1/push", "item"));
-    assert!(!assignment::auxiliary(
-        "/market-beta/inventory/basket",
-        "recipe-analyzer"
+    assert!(assignment::auxiliary(
+        "/market-beta/notification-count",
+        "item"
     ));
+    assert!(assignment::auxiliary("/market-beta/sales", "home"));
+    assert!(!assignment::auxiliary("/market-beta/sales", "item"));
+    assert!(!assignment::auxiliary("/market-beta/alerts/1/push", "item"));
+    assert!(!assignment::auxiliary("/market-beta/pricing", "lists"));
 }
 
 #[tokio::test]
@@ -572,9 +577,6 @@ async fn treatment_round_trip_respects_labs_and_is_stable_across_replicas() {
     }
     h.insert("x-ultros-market", "book".parse().unwrap());
     h.remove("sec-fetch-mode");
-    assert!(visit(&b, ITEM, &h).await.selected);
-    h.remove("x-ultros-market");
-    h.insert("x-ultros-navigate", "1".parse().unwrap());
     let updated = visit(&b, ITEM, &h).await;
     assert!(updated.selected && updated.cookie.is_none() && updated.observation.is_none());
     b.0.cache.write().unwrap().read = Some(Instant::now() - STALE);
@@ -617,7 +619,6 @@ async fn crawlers_preloads_overrides_language_and_privacy_signals_do_not_enroll(
         ("sec-fetch-dest", "iframe"),
         ("accept-language", "de-DE"),
         ("x-ultros-market", "book"),
-        ("x-ultros-navigate", "1"),
         ("cookie", "TOPCOAT=0"),
         ("cookie", "__Host-ultros-study-item=invalid"),
     ] {

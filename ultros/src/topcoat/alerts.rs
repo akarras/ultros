@@ -11,8 +11,10 @@ use ultros_api_types::world_helper::AnySelector;
 
 pub(super) mod actions;
 mod destinations;
+pub(super) mod local;
 mod rules;
 use destinations::delivery;
+use local::{adoption, browser_row};
 use rules::{create_rule, rule_table};
 
 const ACTION: &str = "/market-beta/alerts";
@@ -162,20 +164,43 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
                 }
                 <noscript><p>"Turn on JavaScript to manage alerts saved in this browser."</p></noscript>
             }
-            if tab!="new"{<div id="tc-adopt" hidden="hidden"></div>}
+            if signed && tab!="new"{adopt_controls()}
             if tab=="inbox"{
                 if signed{inbox(viewer:viewer,events:&events,unread:unread,older:before.is_some())}
-                <section id="tc-local-history" hidden="hidden"></section>
+                <section id="tc-local-history" hidden="hidden">
+                    <div class="tc-title">
+                        <h2>"On this device"</h2>
+                        <div class="tc-controls">
+                            <button type="button" class="tc-secondary">"Mark all read"</button>
+                            <details><summary>"Clear history"</summary>
+                                <button type="button" class="tc-secondary">"Confirm clearing local history"</button>
+                            </details>
+                        </div>
+                    </div>
+                    <ul class="tc-roster tc-notifications"></ul>
+                    <p class="tc-note">"No notifications in this browser yet."</p>
+                    <template>browser_row(history:true)</template>
+                </section>
             }else if tab=="rules"{
                 if signed{rule_table(site:site,viewer:viewer,rules:&rules,targets:&targets,lists:&lists)}
-                <section id="tc-local-rules" hidden="hidden"></section>
+                if !signed{
+                    <section id="tc-local-rules" hidden="hidden">
+                        <div class="tc-title">
+                            <h2><span></span>" / 50 browser alerts"</h2>
+                            <div class="tc-controls"><button type="button" class="tc-secondary" hidden="hidden">"Enable desktop notifications"</button></div>
+                        </div>
+                        <ul class="tc-roster tc-notifications"></ul>
+                        <a href="/alerts?tab=new">"Create your first price alert →"</a>
+                        <template>browser_row(history:false)</template>
+                    </section>
+                }
             }else if tab=="new"{
                 if account_kind.is_some(){
                     <a href=(q.url(&[("kind","price"),("list","")]))>"Create a browser price alert"</a>
                 }else{
                     create_rule(site:site,viewer:viewer,targets:&targets,lists:&lists,zone:zone)
                 }
-                <div id="tc-adopt" hidden="hidden"></div>
+                if signed{adopt_controls()}
             }else{
                 delivery(viewer:viewer,targets:&targets,guilds:guilds,discord:q.get("discord")=="1")
             }
@@ -291,5 +316,15 @@ fn event_title(event: &AlertEvent) -> String {
         } else {
             "Ultros alert".into()
         }
+    })
+}
+
+#[component]
+async fn adopt_controls(cx: &Cx) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+                <div id="tc-adopt" hidden="hidden">
+                    <p>"Browser alerts stop checking prices while you’re signed in. Move them to your Ultros inbox for background delivery."</p>
+                    <template>adoption()</template>
+                </div>
     })
 }

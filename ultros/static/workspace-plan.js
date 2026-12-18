@@ -1,6 +1,6 @@
 // Server links and forms cover public planning. Only paid listing snapshots
 // and on-hand stock need a private POST. The clipboard gets a public URL.
-export function enable({one,all,el,revision},{signal,effect}) {
+export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) {
     const panel=one('#tc-plan');
     const note=one('#tc-plan-message');
     const options=one('#tc-plan-options');
@@ -194,15 +194,12 @@ export function enable({one,all,el,revision},{signal,effect}) {
         async function load(saved) {
             notice('Recalculating purchases…');
             try{
-                const response=await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
-                    headers:{'Content-Type':'application/json'},
-                    body:JSON.stringify({purchases:[...held().values()],stock:saved})});
-                if(!response.ok)throw new Error();
-                const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+                const doc=await snapshot('tc-pricing',endpoint,JSON.stringify({
+                    purchases:[...held().values()],stock:saved
+                }),lifetime);
                 const section=doc.querySelector('#tc-plan-results');
                 if(!section)throw new Error();
                 privateTarget.replaceChildren(section);
-                section.dispatchEvent(new CustomEvent('ultros:offers',{bubbles:true}));
                 bind();
                 notice(useStock?'Saved stock applied. Shared allocations take priority.':'');
                 const hash=location.hash.slice(1);

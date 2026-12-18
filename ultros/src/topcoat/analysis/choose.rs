@@ -51,13 +51,13 @@ pub(super) async fn tabs(
     Ok(view! {
         <nav class="tc-tabs tc-section-tabs" aria-label="Analysis tools">
             for (key,label) in TOOLS.into_iter().filter(|(key,_)|quick(key)) {
-                <a href=(link(key)) aria-current=((key==tool).to_string())>(label)</a>
+                <a (crate::topcoat::intent(cx, link(key))) aria-current=((key==tool).to_string())>(label)</a>
             }
             <details>
                 <summary data-selected=(selected.is_some().to_string())>(selected.unwrap_or("More tools"))</summary>
                 <div>
                     for (key,label) in more {
-                        <a href=(link(key)) aria-current=((key==tool).to_string()) title=(purpose(key))>
+                        <a (crate::topcoat::intent(cx, link(key))) aria-current=((key==tool).to_string()) title=(purpose(key))>
                             (label)
                             <small>(match key {
                                 "vendor-resale" => "Buy from NPCs",

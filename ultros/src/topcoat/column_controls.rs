@@ -185,7 +185,7 @@ pub(super) async fn table_pager(
                     <a href=(link(1))>"Return to the first page"</a>
                 } else {
                     if number>1 {
-                        <a rel="prev" aria-label="Previous page" href=(link(number-1))>"←"<span>" Previous"</span></a>
+                        <a rel="prev" aria-label="Previous page" (crate::topcoat::intent(cx, link(number-1)))>"←"<span>" Previous"</span></a>
                     }
                     if pages>2 {
                         <form method="get" action="#tc-table-page">
@@ -203,7 +203,7 @@ pub(super) async fn table_pager(
                         <span>"Page "(number)" of "(pages)</span>
                     }
                     if number<pages {
-                        <a rel="next" aria-label="Next page" href=(link(number+1))><span>"Next "</span>"→"</a>
+                        <a rel="next" aria-label="Next page" (crate::topcoat::intent(cx, link(number+1)))><span>"Next "</span>"→"</a>
                     }
                 }
             </nav>

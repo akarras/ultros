@@ -65,32 +65,17 @@ function loadStyles(){
 }
 
 export async function openImport(trigger,save){
-    await loadStyles();
+    const revision=new URL(import.meta.url).search;
+    const [runtime,response]=await Promise.all([
+        import('./workspace-runtime.js'+revision),
+        fetch(new URL('./workspace-controls/import.html'+revision,import.meta.url),{redirect:'error'}),
+        loadStyles(),
+    ]);
+    const dialog=document.importNode(await runtime.template(response,'tc-import'),true);
     if(!trigger.isConnected)return;
     const host=trigger.closest('#tc-shopping,#tc-device');
-    const dialog=el('dialog');
-    dialog.id='tc-import';
-    dialog.setAttribute('aria-labelledby','tc-import-label');
-    // Fixed template only. Catalog names, paste contents and errors are text.
-    dialog.innerHTML=`
-        <div class="tc-title"><h2 id="tc-import-label">Import items</h2>
-            <button type="button" class="tc-view-button" data-close>Cancel</button>
-        </div>
-        <form class="tc-controls" data-source>
-            <label>Paste a MakePlace list or one item per line
-                <textarea required maxlength="65536" rows="7" spellcheck="false"
-                    placeholder="Eastern Indoor Pond: 2&#10;Ruby Red Dye: 7"></textarea>
-            </label>
-            <p>Include Furniture and Dyes. Skip the combined breakdown. Only item names are sent for matching.</p>
-            <button type="submit">Preview items</button>
-        </form>
-        <form class="tc-controls" data-preview hidden>
-            <p>Quantities add to existing rows. Review the amounts or uncheck items to leave them out.</p>
-            <div class="tc-preview-rows"></div>
-            <button type="button" data-back>Back to text</button>
-            <button type="submit">Add to list</button>
-        </form>
-        <output role="status"></output>`;
+    const controller=new AbortController();
+    runtime.mount(dialog,controller.signal);
     host.append(dialog);
     const one=s=>dialog.querySelector(s);
     const source=one('[data-source]'),preview=one('[data-preview]');
@@ -99,10 +84,15 @@ export async function openImport(trigger,save){
     const text=one('textarea'),status=one('output');
     const container=one('.tc-preview-rows');
     let entries=[],skipped=0,saving=false;
-    const controller=new AbortController();
+    const rowTemplate=one('#tc-import-row').content.firstElementChild;
+    let rows;
+    function phase(value) {
+        runtime.send(source,'phase',value);
+        runtime.flush();
+    }
     function update(){
         const selected=entries.filter(e=>e.include.checked);
-        submit.disabled=!selected.length;
+        runtime.send(preview,'selection',selected.length);
         const total=selected.reduce((sum,e)=>sum+(e.qty.valueAsNumber||0),0);
         status.textContent=selected.length+' selected · '+total.toLocaleString()+' units'+
             (skipped?' · Skipped '+skipped+' breakdown lines.':'');
@@ -111,7 +101,7 @@ export async function openImport(trigger,save){
         event.preventDefault();
         const button=one('[data-source] button');
         if(button.disabled)return;
-        text.readOnly=button.disabled=true;
+        phase('checking');
         status.textContent='Checking names…';
         try{
             const parsed=parse(text.value);
@@ -123,35 +113,34 @@ export async function openImport(trigger,save){
             const items=combine(parsed.rows,await result.json());
             if(!dialog.open)return;
             skipped=parsed.skipped;
+            rows?.abort();
+            rows=new AbortController();
             container.replaceChildren();
             entries=items.map(item=>{
-                const line=el('div'),include=el('input'),label=el('label'),qty=el('input');
-                include.type='checkbox';
-                include.checked=true;
-                const name=el('span',item.name);
+                const line=document.importNode(rowTemplate,true);
+                runtime.mount(line,rows.signal);
+                const [include,qty]=line.querySelectorAll('input');
+                const name=line.querySelector('span');
+                name.textContent=item.name;
                 if(!item.market)name.append(el('small','Not on the market board'));
-                label.append(include,name);
-                qty.type='number';qty.min='1';qty.max=String(limit);qty.required=true;
                 qty.value=String(item.quantity);
                 qty.setAttribute('aria-label','Quantity of '+item.name);
-                include.onchange=()=>{qty.disabled=!include.checked;update();};
+                include.onchange=update;
                 qty.oninput=update;
-                line.append(label,qty);
                 container.append(line);
                 return {item,include,qty};
             });
-            preview.hidden=false;
-            source.hidden=true;
             update();
+            phase('review');
             entries[0].include.focus();
         }catch(error){
+            phase('paste');
             status.textContent=error.message;
             text.focus();
-        }finally{button.disabled=text.readOnly=false;}
+        }
     };
     back.onclick=()=>{
-        preview.hidden=true;
-        source.hidden=false;
+        runtime.flush();
         status.textContent='';
         text.focus();
     };
@@ -160,8 +149,8 @@ export async function openImport(trigger,save){
         if(saving || submit.disabled || preview.hidden)return;
         const selected=entries.filter(e=>e.include.checked);
         if(!selected.length)return;
-        saving=submit.disabled=back.disabled=close.disabled=true;
-        container.inert=true;
+        saving=true;
+        phase('saving');
         status.textContent='Adding items…';
         try{
             await save(selected.map(({item,qty})=>({
@@ -171,14 +160,13 @@ export async function openImport(trigger,save){
         }catch(error){
             // An interrupted write may have committed. Never blindly repeat it.
             status.textContent=error.message;
-            close.disabled=false;
-            close.textContent='Close';
+            phase('failed');
             close.focus();
         }finally{saving=false;}
     };
     close.onclick=()=>dialog.close();
     dialog.oncancel=e=>{if(saving)e.preventDefault();};
-    dialog.onclose=()=>{controller.abort();dialog.remove();if(trigger.isConnected)trigger.focus();};
+    dialog.onclose=()=>{rows?.abort();controller.abort();dialog.remove();if(trigger.isConnected)trigger.focus();};
     dialog.showModal();
     text.focus();
 }

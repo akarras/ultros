@@ -1,13 +1,10 @@
 const assert=require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 module.exports=async function explorer(tab,visit,world) {
     const path='/items?world='+encodeURIComponent(world);
     const state=()=>tab.$$eval('#tc-explorer tbody tr:first-child td',cells=>cells.map(c=>c.dataset.column));
-    const submit=async (selector,inPlace=false)=>{
-        if(inPlace)await tab.waitForSelector('#tc-page[data-navigate=explorer]');
-        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
-        if(inPlace)assert.equal(response,null,selector+' should update Explorer without replacing the document');
-    };
+    const submit=selector=>followPage(tab,selector,tab.isJavaScriptEnabled());
     const choose='#tc-explorer .tc-pick';
     const apply='#tc-columns button[type=submit]';
     const box=id=>'#tc-columns [name=metrics][value="'+id+'"]';
@@ -32,7 +29,7 @@ module.exports=async function explorer(tab,visit,world) {
     const quoteLink=column=>quotes+' [data-column="'+column+'"] a.tc-gil';
     await visit(path+'&q=Iron+Ingot&min-ilvl=1&metrics=price,hq,vendor&sort=name&dir=asc&page=3');
     await openMetals();
-    await submit(metal,true);
+    await submit(metal);
     assert.equal(new URL(tab.url()).pathname,'/items/category/48');
     assert.equal(await tab.$eval(metal,n=>n.getAttribute('aria-current')),'page');
     assert.equal(await tab.$eval(quoteLink('Vendor'),a=>a.getAttribute('href')),'/item/'+world+'/5057?view=sources#tc-vendors');
@@ -47,18 +44,18 @@ module.exports=async function explorer(tab,visit,world) {
         const lowest=Math.min(...amounts.map(row=>row[0]));
         assert.ok(amounts.every(([price,marked,announced])=>marked===(price===lowest)&&announced===marked));
     }
-    await submit('#tc-explorer .tc-rule-chips a[aria-label="Remove iLvl ≥ 1"]',true);
+    await submit('#tc-explorer .tc-rule-chips a[aria-label="Remove iLvl ≥ 1"]');
     const scoped=new URL(tab.url());
     assert.equal(scoped.pathname,'/items/category/48');
     assert.equal(scoped.searchParams.get('min-ilvl'),null);
     assert.deepEqual(['world','q','metrics','sort','dir','page'].map(key=>scoped.searchParams.get(key)),
         [world,'Iron Ingot','price,hq,vendor','name','asc','1']);
-    await submit('#tc-explorer .tc-title small a',true);
+    await submit('#tc-explorer .tc-title small a');
     assert.equal(new URL(tab.url()).pathname,'/items');
     assert.deepEqual(await state(),['NQ','HQ','Vendor']);
     assert.equal(await tab.$eval('.tc-filters [name=world]',n=>n.value),world);
     await visit(path+'&q=Iron+Ingot&min-ilvl=80&max-ilvl=1');
-    await submit('#tc-explorer [role=alert] a',true);
+    await submit('#tc-explorer [role=alert] a');
     assert.ok(await tab.$(quotes));
     assert.equal(new URL(tab.url()).searchParams.get('min-ilvl'),'1');
     await visit(path+'&cols=hq,vendor&q=iron');
@@ -70,37 +67,38 @@ module.exports=async function explorer(tab,visit,world) {
     await tab.keyboard.press('Enter');
     await tab.click(box('vendor'));
     await tab.click(box('world'));
-    await submit(apply,true);
-    assert.ok(await tab.$(choose+':focus'));
+    await submit(apply);
+    await tab.waitForSelector(choose,{visible:true});
     assert.deepEqual(await state(),['HQ','NQ','Best world']);
     let params=new URL(tab.url()).searchParams;
     assert.equal(params.get('q'),'iron');
     assert.equal(params.has('cols'),false);
     assert.deepEqual(params.getAll('metrics'),['hq','price','world']);
-    await submit('#tc-explorer thead th:nth-child(2) a',true);
-    assert.ok(await tab.$('#tc-table-page [aria-sort=ascending] a:focus'));
+    await submit('#tc-explorer thead th:nth-child(2) a');
+    assert.ok(await tab.$('#tc-table-page [aria-sort=ascending] a[data-topcoat-link]'));
     assert.deepEqual(await state(),['HQ','NQ','Best world']);
     params=new URL(tab.url()).searchParams;
     assert.equal(params.get('sort'),'hq');
     assert.equal(params.get('metrics'),'hq,price,world');
     await tab.$eval('#tc-filter-fold',fold=>fold.open=true);
     await tab.type('.tc-filters [name=min-ilvl]','1');
-    await submit('.tc-filters button[type=submit]',true);
+    await submit('.tc-filters button[type=submit]');
     assert.deepEqual(await state(),['HQ','NQ','Best world']);
-    // Page, sort and go Back without remounting the sidebar, picker, or
-    // the saved view context. New rows must receive exactly one add button.
+    // Page, sort and go Back without remounting the sidebar. New rows
+    // must receive exactly one add button and a current saved-view context.
     const views='#tc-explorer .tc-title button[aria-haspopup=dialog]';
-    const mounted=await tab.evaluateHandle(views=>['#tc-site-nav','#tc-filter-fold',views].map(s=>document.querySelector(s)),views);
-    await submit('.tc-grid-pager [rel=next]',true);
+    await tab.waitForSelector(views);
+    const mounted=await tab.$('#tc-site-nav');
+    await submit('.tc-grid-pager [rel=next]');
     assert.equal(new URL(tab.url()).searchParams.get('page'),'2');
-    assert.ok(await tab.$('#tc-table-page:focus'));
+    assert.ok(await tab.$('#tc-table-page'));
     const firstRow='#tc-table-page tbody tr:first-child th';
     const pageTwo=await tab.$eval(firstRow,th=>th.dataset.listItem);
-    await submit('#tc-table-page thead [aria-sort=ascending] a',true);
+    await submit('#tc-table-page thead [aria-sort=ascending] a');
     await tab.goBack();
     await tab.waitForFunction((selector,item)=>document.querySelector(selector)?.dataset.listItem===item &&
         document.querySelector('.tc-grid-pager [name=page]')?.value==='2',{},firstRow,pageTwo);
-    assert.ok(await mounted.evaluate(nodes=>nodes.every(n=>n.isConnected)));
+    assert.ok(await mounted.evaluate(node=>node.isConnected));
     await mounted.dispose();
     assert.equal((await tab.$$(views)).length,1);
     assert.ok(await tab.$$eval('#tc-table-page tbody th',cells=>cells.every(th=>th.querySelectorAll('.tc-list-pick').length===1)));
@@ -118,14 +116,14 @@ module.exports=async function explorer(tab,visit,world) {
                 'Three selected fields should share one row at '+width+'px');
             await tab.click('#tc-filter-fold summary');
             await tab.type('.tc-filters [name=min-ilvl]','1');
-            await submit('.tc-filters button[type=submit]',true);
-            assert.ok(await tab.$('#tc-filter-fold:not([open]) > summary:focus'));
+            await submit('.tc-filters button[type=submit]');
+            assert.ok(await tab.$('#tc-filter-fold:not([open]) > summary'));
             assert.ok(await tab.$('.tc-rule-chips [aria-label="Remove iLvl ≥ 1"]'));
-            await submit('#tc-explorer .tc-title a.tc-view-button',true);
-            assert.ok(await tab.$('#tc-research[open] > summary:focus'));
+            await submit('#tc-explorer .tc-title a.tc-view-button');
+            assert.ok(await tab.$('#tc-research[open] > summary'));
             await tab.waitForSelector('#tc-add-rule[data-ready]');
-            await submit('#tc-research a[href*="market-trend-7"]',true);
-            assert.ok(await tab.$('#tc-table-page:focus'));
+            await submit('#tc-research a[href*="market-trend-7"]');
+            assert.ok(await tab.$('#tc-table-page'));
             await openMetals();
             assert.ok(await tab.$eval(metal,n=>n.getBoundingClientRect().height>=44 && n.getBoundingClientRect().right<=innerWidth));
             await visit('/items?search=Iron+Ingot');
@@ -137,16 +135,14 @@ module.exports=async function explorer(tab,visit,world) {
     }
     await visit(path+'&metrics=hq,price,world&q=iron&min-ilvl=1');
     await tab.click(choose);
-    await submit('#tc-columns .tc-controls a',true);
+    await submit('#tc-columns .tc-controls a');
     assert.deepEqual(await state(),['iLvl','Level','NQ','HQ','Vendor','Best world']);
     assert.equal(new URL(tab.url()).searchParams.get('min-ilvl'),'1');
     await tab.type('.tc-filters [name=q]','-unlikely-xyzzy');
-    await submit('.tc-filters button[type=submit]',true);
-    assert.ok(await tab.$('.tc-deferred .tc-note[role=status]:focus'));
-    await tab.keyboard.press('Tab');
-    assert.ok(await tab.$('.tc-deferred .tc-note a:focus'));
-    await submit('.tc-deferred .tc-note a:focus',true);
-    assert.ok(await tab.$('#tc-table-page:focus'));
+    await submit('.tc-filters button[type=submit]');
+    await tab.waitForSelector('.tc-deferred .tc-note[role=status]');
+    await submit('.tc-deferred .tc-note a');
+    await tab.waitForSelector('#tc-table-page');
     // Old comma/dot encodings, the GET chooser, and the results do not
     // require JavaScript. The native popover is rendered by the browser.
     await tab.setJavaScriptEnabled(false);

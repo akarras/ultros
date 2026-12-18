@@ -84,7 +84,7 @@ pub(super) async fn landing(site: &Site<'_>) -> Option<Page> {
         })
         .collect::<Vec<_>>();
     filtered.sort_by_key(|i| (&i.name, i.key_id.0));
-    let content = markup! {
+    let content = markup! {cx;
         <section id="tc-currencies">
             <div class="tc-title">
                 <div><small>"Resale tools"</small><h1>"Currency exchange"</h1></div>
@@ -100,7 +100,7 @@ pub(super) async fn landing(site: &Site<'_>) -> Option<Page> {
                 <p class="tc-dim">"Choose a currency to compare marketable rewards, shop locations and resale value."</p>
                 <div class="tc-currency-index">
                 for item in filtered {
-                    <a href=(format!("/currency-exchange/{}",item.key_id.0))>
+                    <a (crate::topcoat::intent(cx, format!("/currency-exchange/{}",item.key_id.0)))>
                         <img loading="lazy" alt="" width="32" height="32" src=(icon(item.key_id.0))>
                         <span>(&item.name)<small>(item_category_name(item).unwrap_or("Currency"))</small></span>
                     </a>
@@ -348,9 +348,9 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
         if !chips.is_empty(){
             <nav class="tc-links tc-rule-chips" aria-label="Exchange filters">
                 for (caption,target) in &chips{
-                    <a href=(target) class="tc-view-button" aria-label=(format!("Remove {caption}"))>(caption)" ×"</a>
+                    <a (crate::topcoat::intent(cx, target)) class="tc-view-button" aria-label=(format!("Remove {caption}"))>(caption)" ×"</a>
                 }
-                if chips.len()>1 { <a href=(clear)>"Clear all"</a> }
+                if chips.len()>1 { <a (crate::topcoat::intent(cx, clear))>"Clear all"</a> }
             </nav>
         }
         <details id="tc-column-filters" open=(filters.problem.is_some())>

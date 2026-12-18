@@ -130,10 +130,11 @@ async function layouts(browser,base,world,artifacts) {
             const before=await state();
             assert.ok(before.focus && before.dense && before.tableY>0);
             assert.ok(before.top>0 && before.top<850);
-            await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.keyboard.press('Enter')]);
-            assert.equal(tab.url(),before.href);
+            await tab.keyboard.press('Enter');
             await tab.waitForSelector('#overview h1');
+            assert.equal(tab.url(),before.href);
             await tab.goBack({waitUntil:'domcontentloaded'});
+            await tab.waitForSelector('#tc-dense[data-ready]');
             await tab.waitForSelector(link);
             await tab.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
             assert.deepEqual(await state(),before,'Back lost the selected row at '+width);

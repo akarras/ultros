@@ -152,25 +152,17 @@ export function enableTrips(helpers,viewer,listId,queued){
                 !document.hidden && navigator.onLine)session.checkFailed();
         },
         async quote(skip,version,signal){
-            const url='/market-beta/list/'+listId+'/trip?mode=routes'+one('#tc-shopping',room).dataset.trip;
-            const res=await fetch(url,{
-                method:'POST',redirect:'error',cache:'no-store',signal,
-                headers:{'Content-Type':'application/json','X-Ultros-Viewer':viewer,'X-Ultros-List-Version':version},
-                body:JSON.stringify(skip)
-            });
+            const url='/list/'+listId+'?mode=routes'+one('#tc-shopping',room).dataset.trip;
+            const quote=await helpers.runtime.snapshot('tc-reprice',url,JSON.stringify({viewer,version,skip}),signal);
             if(signal.aborted)return;
-            if([401,403,404].includes(res.status)){
+            if(!quote){
                 room.dispatchEvent(new Event('ultros:trip-revoked'));
                 if(meta()){room.replaceChildren();room.dispatchEvent(new Event('ultros:list-access'));location.reload();}
                 return;
             }
-            if(res.status===409)return null;
-            if(!res.ok || !res.headers.get('content-type')?.startsWith('text/plain'))throw Error();
-            const template=document.createElement('template');
-            template.innerHTML=await res.text();
-            const result=template.content.firstElementChild;
-            if(template.content.childElementCount!==1 || !result?.matches('#tc-route-results,.tc-note') ||
-                one('iframe,script,form',result))throw Error();
+            if(quote.dataset.snapshot==='changed')return null;
+            const result=quote.firstElementChild;
+            if(!result?.matches('#tc-route-results,.tc-note'))throw Error();
             return result;
         }
     };
@@ -186,51 +178,26 @@ export function enableTrips(helpers,viewer,listId,queued){
 // A selected itinerary is one snapshot, independent of the changing list.
 // Both editors supply row counts, guarded writes and their own price source.
 export function mountTrip(helpers,options){
-    const {one,all,el,link,revision}=helpers;
+    const {one,all,el,revision,runtime}=helpers;
     const {room,refresh}=options;
-    const panel=el('section','','tc-project tc-active-trip');
-    panel.id='tc-active-trip';
-    panel.hidden=true;
-    panel.setAttribute('aria-label','Locked shopping trip');
+    const panel=runtime.instantiate(one('#tc-trip-panel'),{},helpers.signal);
     room.after(panel);
-    const header=el('div','','tc-title');
-    const title=el('h2');
-    title.tabIndex=-1;
-    const total=el('strong','','tc-gil');
-    const perWorld=el('strong','','tc-gil');
-    const totals=el('div','','tc-trip-totals');
-    const whole=el('span','Locked total');
-    const here=el('span','This stop');
-    whole.append(total);
-    here.append(perWorld);
-    totals.append(whole,here);
-    header.append(title,totals);
-    const summary=el('p','','tc-dim');
-    const meter=el('progress');
-    meter.setAttribute('aria-label','Stacks recorded');
-    const nav=el('nav','','tc-trip-nav');
-    nav.setAttribute('aria-label','Trip stops');
-    const status=el('p','','tc-trip-status');
-    status.setAttribute('role','status');
-    const drift=el('p','','tc-note');
-    const tools=el('div','','tc-trip-actions');
-    const undo=button(el,'Undo purchase',()=>save(null));
-    const pop=button(el,'Open companion',open);
-    const review=button(el,'Review new prices',()=>reviewTrip());
-    const end=button(el,'End trip',()=>{
+    const title=one('h2',panel), [total,perWorld]=all('.tc-trip-totals strong',panel);
+    const summary=one('.tc-dim',panel), meter=one('progress',panel), nav=one('nav',panel);
+    const status=one('.tc-trip-status',panel), drift=one('.tc-note',panel);
+    const [undo,pop,review,end]=all('.tc-trip-actions button',panel);
+    const detail=one('.tc-trip-lines',panel), next=one(':scope > button',panel);
+    const missing=one('.tc-trip-missing',panel), preview=one('.tc-trip-preview',panel);
+    undo.onclick=()=>save(null);
+    pop.onclick=open;
+    review.onclick=()=>reviewTrip();
+    next.onclick=()=>select(index+1);
+    end.onclick=()=>{
         if(pending)return;
         close();
         if(options.end)options.end();
         else location.reload();
-    });
-    tools.append(undo,pop,review,end);
-    const detail=el('div','','tc-trip-lines');
-    const next=button(el,'Next world',()=>select(index+1),'tc-button');
-    const missing=el('ul','','tc-trip-missing');
-    const preview=el('section','','tc-trip-preview');
-    preview.hidden=true;
-    preview.setAttribute('aria-label','Review replacement routes');
-    panel.append(header,summary,meter,nav,drift,tools,status,detail,next,missing,preview);
+    };
     const unavailable=new Set(), receipts=new Map();
     const typed=new Map();
     let live,active,rendered,index=0,version,drafts=[],syncing=false,history=[],generation=0;
@@ -239,7 +206,7 @@ export function mountTrip(helpers,options){
     const editable=()=>options.editable() && live.project===active.source.project;
     const orders=()=>withDrafts(live.rows,drafts,live.project,!navigator.onLine);
     const stops=()=>progress(active.stops,orders(),unavailable);
-    const message=text=>{status.textContent=text;};
+    const message=text=>runtime.send(panel,'message',text);
     function discardReview(){
         checking?.abort();
         checking=null;
@@ -263,7 +230,9 @@ export function mountTrip(helpers,options){
         meter.max=1;
         detail.replaceChildren();
         nav.replaceChildren();
-        title.textContent=total.textContent=perWorld.textContent=summary.textContent=drift.textContent=status.textContent='';
+        title.textContent=total.textContent=perWorld.textContent=summary.textContent='';
+        message('');
+        runtime.send(panel,'notice','');
         confirming=uncertain=false;
         missing.replaceChildren();
     }
@@ -309,7 +278,6 @@ export function mountTrip(helpers,options){
             pop.disabled=false;
         }).catch(()=>{pop.hidden=true;});
     }
-    pop.disabled=true;
     function adoptCounts(){
         const model=options.read();
         if(!model){close();live=null;return;}
@@ -326,72 +294,55 @@ export function mountTrip(helpers,options){
         draw();
     }
 
+    const stackTemplate=one('#tc-trip-stack').content.firstElementChild;
     function line(s,canEdit){
-        const row=el('li','','tc-trip-line');
+        const row=document.importNode(stackTemplate,true);
         row.dataset.stack=s.key;
         row.dataset.state=s.done?'done':s.changed||s.skipped?'changed':'open';
-        const identity=el('div','','tc-trip-identity');
-        const img=el('img');
-        img.alt='';
-        img.src=s.icon;
-        img.loading='lazy';
-        const name=link(s.href,s.name);
-        name.target='_blank';
-        name.rel='noopener';
+        one('img',row).src=s.icon;
+        const name=one('a',row);
+        name.href=s.href;
+        name.textContent=s.name;
         name.dataset.focus=s.key+'-name';
         name.setAttribute('aria-label',s.name+' · Open item in a new tab');
-        const quality=el('span',s.quality,'tc-trip-quality');
-        const info=el('div');
-        const caption=el('span',stackStatus(s),'tc-trip-caption');
-        info.append(name,quality,caption);
-        identity.append(img,info);
-        const prices=el('div','','tc-trip-cost');
-        const amount=el('strong',gil(BigInt(s.price)*BigInt(s.quantity)),'tc-gil');
-        const price=el('span',gil(s.quantity)+' × ','tc-dim');
-        price.append(el('span',gil(s.price),'tc-gil'));
-        prices.append(amount,price);
-        row.append(identity,prices);
-        if(!s.done && !s.changed){
-            const actions=el('form','','tc-trip-order');
-            const skip=button(el,s.skipped?'Restore':'Unavailable',()=>{
-                if(blocked())return;
-                discardReview();
-                if(!unavailable.delete(s.key))unavailable.add(s.key);
-                message(unavailable.has(s.key)?'This stack will be left out of the next quote.':'Stack restored.');
-                draw();
-            });
-            skip.dataset.focus=s.key+'-skip';
-            skip.disabled=!!blocked();
-            skip.setAttribute('aria-label',(s.skipped?'Restore ':'Mark unavailable · ')+s.name+' '+s.quality);
-            if(canEdit && !s.skipped){
-                const quantity=el('input');
-                quantity.type='number';
-                quantity.inputMode='numeric';
-                quantity.min='1';
-                quantity.max=String(s.left);
-                quantity.required=true;
-                quantity.disabled=!!blocked()||!s.canBuy;
-                quantity.setAttribute('aria-label','Quantity purchased for '+s.name+' '+s.quality);
-                quantity.dataset.focus=s.key+'-quantity';
-                const draft=typed.get(s.key);
-                quantity.value=draft?.left===s.left?draft.value:String(s.left);
-                quantity.oninput=()=>typed.set(s.key,{left:s.left,value:quantity.value});
-                const buy=el('button','Bought','tc-button');
-                buy.type='submit';
-                buy.dataset.focus=s.key+'-buy';
-                buy.setAttribute('aria-label','Bought · '+s.name+' '+s.quality);
-                buy.disabled=quantity.disabled;
-                actions.append(quantity,buy);
-                actions.onsubmit=event=>{
-                    event.preventDefault();
-                    void save(s.key,quantity.valueAsNumber);
-                };
-            }
-            actions.append(skip);
-            row.append(actions);
-        }
+        one('.tc-trip-quality',row).textContent=s.quality;
+        one('.tc-trip-caption',row).textContent=stackStatus(s);
+        const [amount,price]=all('.tc-gil',row);
+        amount.textContent=gil(BigInt(s.price)*BigInt(s.quantity));
+        price.textContent=gil(s.price);
+        price.previousElementSibling.textContent=gil(s.quantity);
+        const form=one('form',row), [quantity,buy,skip]=form.children;
+        if(s.done||s.changed){form.remove();return row;}
+        const label=s.name+' '+s.quality;
+        skip.dataset.focus=s.key+'-skip';
+        skip.disabled=!!blocked();
+        if(s.skipped)skip.textContent='Restore';
+        skip.setAttribute('aria-label',(s.skipped?'Restore ':'Mark unavailable · ')+label);
+        if(!canEdit || s.skipped){quantity.remove();buy.remove();return row;}
+        quantity.max=String(s.left);
+        buy.disabled=quantity.disabled=!!blocked()||!s.canBuy;
+        quantity.setAttribute('aria-label','Quantity purchased for '+label);
+        quantity.dataset.focus=s.key+'-quantity';
+        buy.dataset.focus=s.key+'-buy';
+        buy.setAttribute('aria-label','Bought · '+label);
+        const draft=typed.get(s.key);
+        quantity.value=draft?.left===s.left?draft.value:String(s.left);
+        quantity.oninput=()=>typed.set(s.key,{left:s.left,value:quantity.value});
         return row;
     }
+    detail.onsubmit=event=>{
+        event.preventDefault();
+        void save(event.target.closest('li').dataset.stack,one('input',event.target).valueAsNumber);
+    };
+    detail.onclick=event=>{
+        const skip=event.target.closest('button[type=button]');
+        if(!skip||blocked())return;
+        const key=skip.closest('li').dataset.stack;
+        discardReview();
+        if(!unavailable.delete(key))unavailable.add(key);
+        message(unavailable.has(key)?'This stack will be left out of the next quote.':'Stack restored.');
+        draw();
+    };
     function draw(){
         if(!active || !live)return;
         const focus=document.activeElement;
@@ -406,7 +357,7 @@ export function mountTrip(helpers,options){
         title.textContent=stop.world+' · Stop '+(index+1)+' of '+current.length;
         total.textContent=active.total;
         perWorld.textContent=gil(stop.stacks.reduce((sum,s)=>sum+BigInt(s.price)*BigInt(s.quantity),0n));
-        here.hidden=current.length===1;
+        perWorld.parentElement.hidden=current.length===1;
         summary.textContent=done+' of '+stacks.length+' stacks recorded'+
             (active.shortages.length?' · Partial route':done===stacks.length?' · Trip complete':'');
         meter.max=stacks.length;
@@ -422,13 +373,13 @@ export function mountTrip(helpers,options){
         if(uncertain)notes.push('Check current counts before recording more purchases.');
         if(options.blocked() && !options.local)notes.push('Sync changes in the full editor before recording purchases.');
         if(drafts.length)notes.push('Review pending counts above before repricing.');
-        drift.textContent=notes.join(' ');
-        drift.hidden=!notes.length;
-        undo.hidden=!canEdit;
-        undo.disabled=!canUndo;
-        end.disabled=!!pending;
-        review.textContent=uncertain || !version?'Check counts':'Review new prices';
-        review.disabled=!!(syncing || pending || options.blocked() || checking || drafts.length || !navigator.onLine);
+        runtime.send(panel,'notice',notes.join(' '));
+        runtime.send(panel,'undoable',canUndo?'ready':canEdit?'blocked':'hidden');
+        runtime.send(panel,'pending',!!pending);
+        runtime.send(panel,'checkcounts',uncertain||!version);
+        runtime.send(panel,'reviewable',!(syncing||pending||options.blocked()||checking||drafts.length||!navigator.onLine));
+        runtime.send(panel,'another',another);
+        runtime.flush();
         // A locked itinerary keeps its stop order and stack identities. A
         // network or price update can arrive between pointerdown and click.
         // Leave unchanged controls mounted, including any quantity draft.
@@ -467,7 +418,6 @@ export function mountTrip(helpers,options){
             });
         }
         rendered={trip:active,index,canEdit,disabled,stacks:stop.stacks};
-        next.hidden=!another;
         companionFrame=companionState(active,current,index,canEdit && !blocked(),canUndo,summary.textContent,drift.textContent||status.textContent);
         companion?.updateCompanion(companionFrame);
         if(restore && !focus.isConnected){

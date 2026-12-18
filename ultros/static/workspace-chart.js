@@ -1,5 +1,5 @@
 // The SVG and all readings work without this optional pointer and keyboard layer.
-export function exploreChart(one, all, root = document) {
+export function exploreChart(one, all, root = document, signal) {
     const plot = one('.tc-plot',root);
     if (!plot || plot.getAttribute('role') === 'slider') return;
     const readings = all('.tc-chart-table li',root);
@@ -72,14 +72,14 @@ export function exploreChart(one, all, root = document) {
         const next = lo > 0 && x - positions[lo-1] <= positions[lo] - x ? lo-1 : lo;
         if (next !== index) select(next);
     };
-    plot.addEventListener('pointermove', inspect);
-    plot.addEventListener('pointerdown', inspect);
+    plot.addEventListener('pointermove', inspect, {signal});
+    plot.addEventListener('pointerdown', inspect, {signal});
     plot.addEventListener('keydown', event => {
         const keys = {ArrowLeft:index-1, ArrowRight:index+1, ArrowDown:index-1, ArrowUp:index+1,
             Home:0, End:positions.length-1, PageUp:index+10, PageDown:index-10};
         if (!Object.hasOwn(keys,event.key)) return;
         event.preventDefault();
         select(keys[event.key]);
-    });
+    }, {signal});
     select(index);
 }

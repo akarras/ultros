@@ -30,7 +30,7 @@ export function pageCsv(table) {
     return records.map(row=>row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
-function exportButton({one, el}) {
+function exportButton({one, el, lifetime}) {
     const table = one('#tc-trades');
     const results = one('#tc-results');
     const button = el('button','Export page','tc-view-button tc-export');
@@ -46,7 +46,7 @@ function exportButton({one, el}) {
         a.href = URL.createObjectURL(file);
         a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-    });
+    }, {signal:lifetime});
     const all = one('.tc-export-all', results);
     if (!all) return;
     // Keep a direct CSV link when scripts are disabled. Once both exports
@@ -59,11 +59,11 @@ function exportButton({one, el}) {
     all.replaceWith(menu);
     options.append(button, all);
     menu.append(toggle, options);
-    options.addEventListener('click', () => { menu.open = false; toggle.focus(); });
+    options.addEventListener('click', () => { menu.open = false; toggle.focus(); }, {signal:lifetime});
     menu.addEventListener('keydown', e => {
         if (e.key === 'Escape') { menu.open = false; toggle.focus(); }
-    });
-    document.addEventListener('click', closeExports);
+    }, {signal:lifetime});
+    document.addEventListener('click', closeExports, {signal:lifetime});
 }
 
 // Compare the displayed snapshot, including its rounding. Missing prices,
@@ -100,145 +100,25 @@ function watchFilters({one, attach}, {signal, effect}) {
     const refresh = () => dirty.set(snapshot(form) !== applied);
     effect(() => { note.hidden = !dirty(); }, lifetime);
     const [apply, undo] = note.querySelectorAll('button');
-    apply.addEventListener('click', () => form.requestSubmit());
+    apply.addEventListener('click', () => form.requestSubmit(), {signal:lifetime});
     undo.addEventListener('click', () => {
         form.reset();
         refresh();
         const toggle = one('summary', fold);
         (toggle.getClientRects().length ? toggle : one('button[type=submit]', form)).focus();
-    });
+    }, {signal:lifetime});
     form.addEventListener('input', refresh, {signal:lifetime});
     form.addEventListener('change', refresh, {signal:lifetime});
-}
-
-// A ranking and its filters form one snapshot. Keep the existing document,
-// list picker and stock editor alive, then install both server sections in
-// the same task. Private on-hand estimates use a separate opt-in POST flow.
-function navigation({one, enhanceRanking, revision, savedViews}) {
-    const root = one('#tc-analysis');
-    if (!root || one('#tc-page[data-navigate], #tc-stock-results')) return;
-    const tool = one('#tc-results')?.dataset.tool;
-    // Use the server-selected option even when the form has unapplied edits.
-    const market = 'select[name=world] option[selected]';
-    let world = one(market, root)?.value;
-    const worlds = new Set(Array.from(one('select[name=world]',root)?.options || [],o=>o.value));
-    const fold = one('#tc-filter-fold', root);
-    const tabs = one('.tc-section-tabs', root);
-    const active = tabs && one('a[aria-current=true]', tabs);
-    const modes = one('.tc-flip-modes .tc-tabs', root);
-    const stock = one('#tc-stock-scan', root);
-    const stockLink = stock && one('[data-stock-start]', stock);
-    if (!tool || !world || !fold || !active || (stock && !stockLink)) return;
-    const controls = [
-        '#tc-filter-fold > form', '#tc-filter-fold form > a', '#tc-add-rule',
-        '.tc-flip-modes a', '.tc-applied-limits a', '.tc-rule-chips a', '#tc-column-filters > a',
-        '#tc-trades thead a', '#tc-results .tc-pager :is(a,form)', '#tc-columns', '#tc-columns a',
-        '#tc-results .tc-market-fields', '#tc-results .tc-estimates a', '#tc-results .tc-note a',
-    ].join(',');
-    function accept(url, control) {
-        if (url.pathname !== '/' + tool && !url.pathname.startsWith('/' + tool + '/')) return false;
-        const query = url.searchParams;
-        if (query.has('full') || query.get('on-hand') === '1') return false;
-        return !control || control.matches(controls);
-    }
-    function apply(fragment, url, control) {
-        const next = one('#tc-analysis', fragment);
-        const results = one('#tc-results', fragment);
-        const previous = one('#tc-results');
-        const destination = next && one(market, next)?.value;
-        if (!next || !previous || results?.dataset.tool !== tool || !one('h2', results) ||
-            !destination || !worlds.has(destination) || one('#tc-stock-results', next)) return false;
-        const changed = world !== destination;
-        const title = one(':scope > .tc-title', next);
-        const fresh = one('#tc-filter-fold', next);
-        const selected = one('.tc-section-tabs a[aria-current=true][href]', next);
-        const scan = one('.tc-flip-modes .tc-tabs', next);
-        const start = one('#tc-stock-scan [data-stock-start][href]', next);
-        if (!title || !fresh || !selected || Boolean(start) !== Boolean(stock) ||
-            Boolean(scan) !== Boolean(modes)) return false;
-
-        const sort = control?.closest('#tc-trades thead');
-        const columns = control?.closest('#tc-columns');
-        const paging = control?.closest('.tc-pager');
-        const switchMode = control?.closest('.tc-flip-modes');
-        const filters = control?.matches('#tc-filter-fold > form');
-        const left = one('#tc-table-page', previous)?.scrollLeft || 0;
-        const details = filters && document.activeElement?.closest('#tc-limits, #tc-model');
-        const picker = one(':scope > .tc-title .tc-view-button', root);
-        // Changing the table should leave the controls above it in place.
-        if (sort || paging || columns) {
-            for (const selector of ['#tc-limits','#tc-model','#tc-column-filters','.tc-market-scope']) {
-                const after = one(selector, fragment);
-                if (after) after.open = !!one(selector)?.open;
-            }
-        }
-        const density = one('#tc-dense', results);
-        if (density && one('#tc-dense', previous)?.checked) density.checked = true;
-        // These elements own persistent listeners for saved views, tab
-        // alignment, mobile folding and browser stock changes.
-        one('#tc-views[open]', root)?.close();
-        // The active world also determines sibling tool links, the saved
-        // view's pinned market, and where on-hand pricing will be applied.
-        if (!changed && picker) title.append(picker);
-        const freshTabs = selected.closest('.tc-section-tabs');
-        tabs.replaceChildren(...freshTabs.childNodes);
-        freshTabs.replaceWith(tabs);
-        if (modes) {
-            modes.replaceChildren(...scan.childNodes);
-            scan.replaceWith(modes);
-        }
-        if (stock) {
-            const panel = start.closest('#tc-stock-scan');
-            stock.dataset.endpoint = panel.dataset.endpoint;
-            stockLink.setAttribute('href', start.getAttribute('href'));
-            panel.replaceWith(stock);
-        }
-        fold.replaceChildren(...fresh.childNodes);
-        if (filters) fold.open = false;
-        fresh.replaceWith(fold);
-        root.replaceChildren(...next.childNodes);
-        previous.replaceWith(results);
-        world = destination;
-
-        return () => {
-            if (changed) savedViews();
-            enhanceRanking();
-            results.dispatchEvent(new CustomEvent('ultros:offers', {bubbles:true}));
-            const table = one('#tc-table-page', results);
-            if (table) table.scrollLeft = left;
-            const error = one('#tc-column-filters [role=alert]', root);
-            if (error) return error;
-            if (sort && table) return one('th[aria-sort] a', table) || table;
-            if (paging && table) return table;
-            if (columns && table) return one('.tc-pick', results);
-            if (switchMode) return one('[aria-current=true]', modes);
-            if (control?.matches('#tc-add-rule, .tc-rule-chips a') || url.hash === '#tc-column-filters') {
-                return one('#tc-column-filters summary', root);
-            }
-            if (filters) {
-                const toggle = one('summary', fold);
-                if (toggle.getClientRects().length) return toggle;
-                const drawer = details && one('#' + details.id, fold);
-                if (drawer) drawer.open = true;
-                return one('button', drawer || fold);
-            }
-            return one('h2', results);
-        };
-    }
-    import('./workspace-navigate.js' + revision)
-        .then(({navigate}) => navigate({key:'analysis', accept, apply}))
-        .catch(() => { /* Native forms and links remain available. */ });
 }
 
 export function inspector(helpers, runtime) {
     const {one, all, el, link, attach} = helpers;
     const {signal, effect, flush} = runtime;
-    navigation(helpers);
     watchFilters(helpers, runtime);
     const panel = one('#tc-inspect');
     const lifetime = attach(panel)?.signal;
     if (!lifetime) return;
-    exportButton({one, el});
+    exportButton({one, el, lifetime});
     const table = one('#tc-trades');
     const rows = all('tbody tr', table);
     const selected = signal(null);
@@ -252,11 +132,11 @@ export function inspector(helpers, runtime) {
     const actionsTemplate = one('#tc-inspect-actions', panel).content.firstElementChild;
     const comparison = one('#tc-comparison', panel).content.firstElementChild;
     const [prev,next,pin,close] = all('.tc-inspect-heading button', panel);
-    prev.addEventListener('click', () => move(-1));
-    next.addEventListener('click', () => move(1));
-    pin.addEventListener('click', togglePin);
+    prev.addEventListener('click', () => move(-1), {signal:lifetime});
+    next.addEventListener('click', () => move(1), {signal:lifetime});
+    pin.addEventListener('click', togglePin, {signal:lifetime});
     pin.hidden = rows.length < 2;
-    close.addEventListener('click', clear);
+    close.addEventListener('click', clear, {signal:lifetime});
 
     function clear() {
         const target = opener || selected();
@@ -356,7 +236,7 @@ export function inspector(helpers, runtime) {
             row.style.removeProperty('scroll-margin-bottom');
         }
     }, lifetime);
-    panel.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
+    panel.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); }, {signal:lifetime});
     rows.forEach(row => {
         // The row shortcut alone is undiscoverable, especially on a phone.
         // Preserve the direct market / planner link and its script-free fallback.
@@ -375,15 +255,15 @@ export function inspector(helpers, runtime) {
                 flush();
                 (pin.hidden ? body : pin).focus({preventScroll:true});
             }
-        });
-        trigger.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); });
+        }, {signal:lifetime});
+        trigger.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); }, {signal:lifetime});
         action.replaceWith(actions);
         actions.append(action);
         row.tabIndex = 0;
         row.setAttribute('aria-controls', panel.id);
         row.setAttribute('aria-keyshortcuts', 'Enter ArrowUp ArrowDown Escape P');
         row.setAttribute('aria-description', 'Enter for details, P to pin, up or down to move, Escape to close.');
-        row.addEventListener('click', e => { if (!e.target.closest('a,button')) inspect(row); });
+        row.addEventListener('click', e => { if (!e.target.closest('a,button')) inspect(row); }, {signal:lifetime});
         row.addEventListener('keydown', e => {
             if (e.target !== row || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
             if (e.key === 'Escape') { clear(); return; }
@@ -394,7 +274,7 @@ export function inspector(helpers, runtime) {
                 inspect(row);
                 if (!e.repeat && e.key.toLowerCase() === 'p' && !pin.hidden) togglePin();
             }
-        });
+        }, {signal:lifetime});
     });
     // Opening a search destination should not fight Back's scroll restore,
     // a fragment in a shared link, or someone already using the form.

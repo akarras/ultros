@@ -20,13 +20,60 @@ pub(crate) async fn list_picker_template() -> ::topcoat::Result<String> {
                 <a id="tc-editor" href="/list">"Create a list or use the full editor →"</a>
                 <template id="tc-add-row-template">
                     <div class="tc-add-row">
-                        batch_fields()
+                        batch_fields(import:false)
                     </div>
                 </template>
             </dialog>
         </template>
     };
     Ok(HoistView::new(template).single().await?.render(cx))
+}
+
+pub(crate) async fn import_template() -> ::topcoat::Result<String> {
+    let cx = &Cx::new();
+    let template = view! {
+        <template>
+            <dialog id="tc-import" aria-labelledby="tc-import-label">
+                import_forms()
+                <template id="tc-import-row"><div>batch_fields(import:true)</div></template>
+            </dialog>
+        </template>
+    };
+    Ok(HoistView::new(template).single().await?.render(cx))
+}
+
+#[component]
+async fn import_forms(cx: &Cx) -> ::topcoat::Result<impl View> {
+    // An unconfirmed write is terminal. Only closing the dialog is safe.
+    let phase = signal(cx, || "paste".to_owned());
+    let selected = signal(cx, || false);
+    let checking = expr!(phase.get() == "checking");
+    let saving = expr!(phase.get() == "saving");
+    let review = expr!(phase.get() == "review");
+    Ok(view! {
+        <div class="tc-title"><h2 id="tc-import-label">"Import items"</h2>
+            <button type="button" class="tc-view-button" data-close="true" :disabled=$(saving)>
+                $(if phase.get()=="failed" { "Close" } else { "Cancel" })
+            </button>
+        </div>
+        <form class="tc-controls" data-source="true" @phase=$(|e: Event| phase.set(e.data))
+            :hidden=$(if checking { false } else { phase.get()!="paste" })>
+            <label>"Paste a MakePlace list or one item per line"
+                <textarea required="required" maxlength="65536" rows="7" spellcheck="false" :readonly=$(checking)
+                    placeholder=("Eastern Indoor Pond: 2\nRuby Red Dye: 7")></textarea>
+            </label>
+            <p>"Include Furniture and Dyes. Skip the combined breakdown. Only item names are sent for matching."</p>
+            <button type="submit" :disabled=$(checking)>"Preview items"</button>
+        </form>
+        <form class="tc-controls" data-preview="true" @selection=$(|e: Event| selected.set(e.data!="0"))
+            :hidden=$(if checking { true } else { phase.get()=="paste" })>
+            <p>"Quantities add to existing rows. Review the amounts or uncheck items to leave them out."</p>
+            <div class="tc-preview-rows" :inert=$(!review)></div>
+            <button type="button" data-back="true" :disabled=$(!review) @click=$(|_e| phase.set("paste".to_owned()))>"Back to text"</button>
+            <button type="submit" :disabled=$(if review { !selected.get() } else { true })>"Add to list"</button>
+        </form>
+        <output role="status"></output>
+    })
 }
 
 #[component]
@@ -76,7 +123,7 @@ async fn picker_form(cx: &Cx) -> ::topcoat::Result<impl View> {
 }
 
 #[component]
-async fn batch_fields(cx: &Cx) -> ::topcoat::Result<impl View> {
+async fn batch_fields(cx: &Cx, import: bool) -> ::topcoat::Result<impl View> {
     // Each cloned row has its own scope and can safely reuse the same IDs.
     let included = signal(cx, || true);
     Ok(view! {
@@ -84,10 +131,12 @@ async fn batch_fields(cx: &Cx) -> ::topcoat::Result<impl View> {
             <input type="checkbox" checked="checked" @change=$(|e: Event| included.set(e.target.checked))>
             <span></span>
         </label>
-        <input type="number" min="1" max="999999" required="required" :disabled=$(!included.get())>
-        <select :disabled=$(!included.get())>
-            quality_options()
-        </select>
+        <input type="number" min="1" max=(if import {i32::MAX} else {999999}) required="required" :disabled=$(!included.get())>
+        if !import {
+            <select :disabled=$(!included.get())>
+                quality_options()
+            </select>
+        }
     })
 }
 

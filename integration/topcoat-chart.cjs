@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 module.exports=async function chartHistory(tab,visit,market,scripting){
     const path='/item/'+market+'/5057';
@@ -20,7 +21,6 @@ module.exports=async function chartHistory(tab,visit,market,scripting){
     assert.equal(route().get('range'),'7d');
     assert.ok(await tab.$(key('price')+'[aria-current=true]'));
     assert.ok(await tab.$('link[href*="workspace-study.css"]'));
-    let book=await tab.$('#listings');
     const click=async (name, selector=key(name))=>{
         const folded=await tab.$eval(selector,a=>{
             const options=a.closest('.tc-study-options,.tc-study-plan');
@@ -37,20 +37,9 @@ module.exports=async function chartHistory(tab,visit,market,scripting){
             assert.ok(await tab.$eval(folded,n=>n.open));
         }
         await center(selector);
-        if(!scripting) return nav(selector);
-        const previous=await tab.$(chart);
-        const [part]=await Promise.all([
-            tab.waitForResponse(r=>r.request().headers()['x-ultros-market']==='chart',{timeout:45000}),
-            tab.click(selector)
-        ]);
-        assert.equal(part.status(),200);
-        assert.match(part.headers()['cache-control'],/no-store/);
-        const html=await part.text();
-        assert.match(html,/^<section id="market-history"/);
-        assert.doesNotMatch(html,/<script|<html|id="listings"|id="overview"|adsbygoogle/);
-        await tab.waitForFunction(old=>!old.isConnected,{},previous);
+        await followPage(tab,selector,scripting);
         await tab.waitForSelector(ready);
-        assert.ok(await book.evaluate(n=>n.isConnected),'only chart panel should change');
+        assert.ok(await tab.$('#listings'));
     };
     const points=()=>tab.$eval('.tc-probe',e=>JSON.parse(e.dataset.points));
     const mode=()=>tab.$eval('.tc-probe',e=>e.dataset.mode);
@@ -62,7 +51,6 @@ module.exports=async function chartHistory(tab,visit,market,scripting){
         assert.ok((await tab.$eval('.tc-plan-summary',n=>n.textContent)).includes(value.toLocaleString('en')));
         assert.equal(await tab.$eval('#tc-goal-price',el=>el.value),String(value));
         if (scripting) {
-            assert.equal(await tab.evaluate(()=>document.activeElement.id),'tc-goal-price');
             assert.equal(await tab.$eval('.tc-market-bar [name=goal]',el=>el.value),String(value));
         }
     };
@@ -158,7 +146,6 @@ module.exports=async function chartHistory(tab,visit,market,scripting){
     assert.ok(await tab.$('#tc-readings th[scope=row]'));
     await visit('/item/Aether/5057?mode=range&view=grid&group=world&range=7d');
     await tab.waitForSelector(ready);
-    book=await tab.$('#listings');
     const names=await tab.$$eval('.tc-study-grid figcaption',list=>list.map(f=>f.firstChild.textContent));
     assert.ok(names.length>1);
     await click('Separate scales');

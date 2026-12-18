@@ -2,6 +2,12 @@
 //! Each section saves independently so a stale tab cannot reset another
 //! part of a player's configuration.
 use super::*;
+use ::topcoat::{
+    context::{Cx, context},
+    router::request::headers,
+    runtime::{shard, signal},
+    view::{HoistView, View, ViewExt, component, view},
+};
 use ultros_app::{
     recipe_report::CrafterLevels,
     workspace::{
@@ -46,7 +52,8 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
         "Settings"
     };
     let section = if welcome { "welcome" } else { "worlds" };
-    let content = markup! {
+    let cx = &Cx::new();
+    let content = view! {
         <section id="tc-preferences" data-setup=(welcome.to_string())>
             <div class="tc-title">
                 <div><small>"This browser"</small><h1>(title)</h1></div>
@@ -67,36 +74,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                     if saved=="worlds"{ <span role="status">"Saved"</span> }
                 </div>
                 <div class="tc-controls">
-                    <label>"Home world"
-                        <select name="home" data-place="true" required=(welcome)>
-                            <option value="">(if welcome{"Choose a world"}else{"Not set"})</option>
-                            for area in &site.state.world_helper.world_data().regions {
-                                for dc in &area.datacenters {
-                                    <optgroup label=(format!("{} · {}",area.name,dc.name))>
-                                        for w in &dc.worlds {
-                                            <option value=(&w.name) selected=(w.name==home)>(&w.name)</option>
-                                        }
-                                    </optgroup>
-                                }
-                            }
-                        </select>
-                    </label>
-                    <label>"Price zone"
-                        <select name="zone" data-place="true">
-                            <option value="">"Automatic"</option>
-                            for area in &site.state.world_helper.world_data().regions {
-                                <optgroup label=(&area.name)>
-                                    <option value=(&area.name) selected=(area.name==region)>(&area.name)" · Region"</option>
-                                    for dc in &area.datacenters {
-                                        <option value=(&dc.name) selected=(dc.name==region)>(&dc.name)" · DC"</option>
-                                        for w in &dc.worlds {
-                                            <option value=(&w.name) selected=(w.name==region)>(&w.name)</option>
-                                        }
-                                    }
-                                </optgroup>
-                            }
-                        </select>
-                    </label>
+                    market_fields(state:site.state,home:home,region:region,welcome:welcome)
                     <label>"Language"
                         <select name="language" aria-describedby="tc-locale-hint">
                             for (code,native,name) in language_options() {
@@ -210,10 +188,97 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                 </div>
             }
         </section>
-    };
+    }.single().await.ok()?.render(cx);
     Some(site.page(
         title.into(),
         "Set your preferred Ultros market, language, appearance and crafting levels.".into(),
         content,
     ))
+}
+
+#[component]
+async fn market_fields(
+    cx: &Cx,
+    state: &WebState,
+    home: &str,
+    region: &str,
+    welcome: bool,
+) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <label>"Home world"
+            <select name="home" data-value=(home) data-place="true" required=(welcome)>
+                <option value="">(if welcome{"Choose a world"}else{"Not set"})</option>
+                for area in &state.world_helper.world_data().regions {
+                    for dc in &area.datacenters {
+                        <optgroup label=(format!("{} · {}",area.name,dc.name))>
+                            for w in &dc.worlds {
+                                <option value=(&w.name) selected=(w.name==home)>(&w.name)</option>
+                            }
+                        </optgroup>
+                    }
+                }
+            </select>
+        </label>
+        <label>"Price zone"
+            <select name="zone" data-value=(region) data-place="true">
+                <option value="">"Automatic"</option>
+                for area in &state.world_helper.world_data().regions {
+                    <optgroup label=(&area.name)>
+                        <option value=(&area.name) selected=(area.name==region)>(&area.name)" · Region"</option>
+                        for dc in &area.datacenters {
+                            <option value=(&dc.name) selected=(dc.name==region)>(&dc.name)" · DC"</option>
+                            for w in &dc.worlds {
+                                <option value=(&w.name) selected=(w.name==region)>(&w.name)</option>
+                            }
+                        }
+                    </optgroup>
+                }
+            </select>
+        </label>
+    })
+}
+
+#[component]
+pub(super) async fn defaults(cx: &Cx) -> ::topcoat::Result<impl View> {
+    let opened = signal(cx, || false);
+    Ok(HoistView::new(view! {
+        <dialog id="tc-worlds" aria-labelledby="tc-world-heading" @toggle=$(|_e| { if !opened.get() { opened.set(true); } })>
+            <div class="tc-title"><h2 id="tc-world-heading">"Market defaults"</h2>
+                <form method="dialog"><button>"Close"</button></form>
+            </div>
+            market_defaults(open:$(opened.get()))
+            <a href="/settings">"All settings →"</a>
+        </dialog>
+    }))
+}
+
+#[shard("/market-beta/market-defaults")]
+pub(super) async fn market_defaults(cx: &Cx, open: bool) -> ::topcoat::Result<impl View> {
+    // Read defaults from this request. No market or cookie data is trusted
+    // from the caller, and a closed dialog costs no directory lookup.
+    let fields = open.then(|| {
+        let state = context::<WebState>(cx);
+        let read = |key| {
+            cookie(headers(cx), key)
+                .and_then(|name| {
+                    state
+                        .world_helper
+                        .lookup_world_by_name(&name)
+                        .map(|w| w.get_name().to_owned())
+                })
+                .unwrap_or_default()
+        };
+        (state, read("HOME_WORLD"), read("PRICE_ZONE"))
+    });
+    Ok(view! {
+        if let Some((state,home,zone))=fields {
+            <p>"Your home world sets the default for analyzers. The price zone controls item and gear prices."</p>
+            <form id="tc-world-form" class="tc-controls" action="/settings">
+                market_fields(state:state,home:&home,region:&zone,welcome:false)
+                <button>"Save defaults"</button>
+            </form>
+        } else {
+            <p role="status">"Loading worlds…"</p>
+        }
+    })
 }

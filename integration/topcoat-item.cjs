@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const followPage = require('./topcoat-follow.cjs');
 
 function selectedMarketFits(el) {
     const text = el.selectedOptions[0].textContent;
@@ -82,21 +83,7 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
     const pricing = process.env.TEST_PRICING === '1';
     const item = '/item/Gilgamesh/5057';
     const link = async selector => new URL(await tab.$eval(selector,a=>a.href));
-    const follow = async selector => {
-        const soft = scripting && !(await tab.$('#item-verdicts, #tc-basket-stock, .tc-study')) &&
-            !(await tab.$eval(selector,n=>n.href && new URL(n.href).searchParams.get('view')==='verdicts'));
-        if (soft) await tab.waitForSelector('#tc-page[data-navigate=item]');
-        const [response] = await Promise.all([
-            tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-            tab.click(selector)
-        ]);
-        if (soft) {
-            assert.equal(response,null,'Expected to keep the current item document for '+selector);
-        } else {
-            assert.equal(response.status(),200,selector);
-            assert.equal(response.headers()['x-ultros-renderer'],'server',selector);
-        }
-    };
+    const follow = selector=>followPage(tab,selector,scripting);
     const scope = () => tab.$eval('#overview',section=>section.dataset.scope);
     const checkState = () => {
         const query = new URL(tab.url()).searchParams;
@@ -241,14 +228,14 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
         if (pricing) {
             await visit(item+'?period=7');
             // Simulate a late chunk deterministically, even with a hot cache.
-            // Removing the slotted result reveals the actual loading state.
+            // Removing the streamed result reveals the actual loading state.
             const shift = await tab.evaluate(async () => {
                 await document.fonts.ready;
                 const top = () => document.querySelector('#listings').getBoundingClientRect().top;
                 const full = top();
                 const plotted = !!document.querySelector('#tc-market-series .tc-plot');
-                document.querySelector('#tc-page > [slot="chart"]').remove();
-                const loading = document.querySelector('#tc-page').shadowRoot.querySelector('[part="loading"]');
+                document.querySelector('#tc-page > [data-history="chart"]').remove();
+                const loading = document.querySelector('#tc-page > .tc-chart-loading');
                 return {height:loading.offsetHeight, moved:Math.abs(full-top()), plotted};
             });
             assert.ok(shift.height > 0);

@@ -140,13 +140,13 @@ impl Report {
                     <p class="tc-market-scope tc-dim">"Market columns use NQ sales on "(market)" · "(days)"d unless marked. Lowest listing is the raw asking price."</p>
                 }
                 if !warnings.is_empty() || history.unavailable {
-                    <p class="tc-note" role="status">"Some market data is unavailable. Filters kept rows with unknown statistics. "<a href=(q.url(&[]))>"Retry"</a></p>
+                    <p class="tc-note" role="status">"Some market data is unavailable. Filters kept rows with unknown statistics. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Retry"</a></p>
                 }
                 if count==0 {
                     <p class="tc-note">
                         if priced==0 && show!="all" {"No recent sales to price these rewards. "}
                         else {"No offers match these filters. "}
-                        <a href=(q.url(&[("gf",""),("page",""),("show","all")]))>"See all offers"</a>
+                        <a (crate::topcoat::intent(cx, q.url(&[("gf",""),("page",""),("show","all")])))>"See all offers"</a>
                     </p>
                 } else {
                     <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label="Exchange offers">
@@ -156,7 +156,7 @@ impl Report {
                                     <th scope="col" data-width-key=(key) style=(widths.get(key).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if asc{"ascending"}else{"descending"})>
                                         if traces::is_chart(key){<span title="Charts use only the current page">(title)</span>}
                                         else{
-                                            <a href=(sort_link(q,sort,asc,key))>(title)
+                                            <a (crate::topcoat::intent(cx, sort_link(q,sort,asc,key)))>(title)
                                                 if key==sort {<span aria-hidden="true">(if asc{" ↑"}else{" ↓"})</span>}
                                             </a>
                                         }
@@ -169,18 +169,18 @@ impl Report {
                                     let t=&offer.trade;
                                     <tr>
                                         <th scope="row" data-list-item=(t.item) data-list-quality=(list_quality(t.item,Some(false))) data-list-quantity=(t.receives)>
-                                            <a href=(format!("/item/{market}/{}?quality=nq",t.item))>
+                                            <div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{market}/{}?quality=nq",t.item)))>
                                                 <img alt="" src=(icon(t.item)) loading="lazy">
                                                 <span>(item_name(t.item))
                                                     if row.trades==0 { <small class="tc-loss">"Needs "(gil(t.currency))" per trade"</small> }
                                                     if !has_shops && offer.vendors.is_empty() && !offer.shops.is_empty(){<small>(&offer.shops)</small>}
                                                 </span>
-                                            </a>
+                                            </a><button (crate::topcoat::add_action(cx,t.item))></button></div>
                                             for &(item,n) in &t.extras {
-                                                <div class="tc-extra">"Also pay "<a href=(format!("/item/{market}/{item}"))>(gil(n))" × "(item_name(item))</a>" per trade"</div>
+                                                <div class="tc-extra">"Also pay "<a (crate::topcoat::intent(cx, format!("/item/{market}/{item}")))>(gil(n))" × "(item_name(item))</a>" per trade"</div>
                                             }
                                             for &(item,n) in &t.bonus {
-                                                <div class="tc-extra">"Also get "<a href=(format!("/item/{market}/{item}"))>(gil(n))" × "(item_name(item))</a>" per trade"</div>
+                                                <div class="tc-extra">"Also get "<a (crate::topcoat::intent(cx, format!("/item/{market}/{item}")))>(gil(n))" × "(item_name(item))</a>" per trade"</div>
                                             }
                                             if !offer.vendors.is_empty() {
                                                 <details class="tc-exchange-shops">
@@ -189,7 +189,7 @@ impl Report {
                                                         else {(&offer.shops)}
                                                     </summary>
                                                     for &(npc,name) in &offer.vendors{
-                                                        <a href=(format!("/npc/{npc}"))>(name)" →"</a>
+                                                        <a (crate::topcoat::intent(cx, format!("/npc/{npc}")))>(name)" →"</a>
                                                     }
                                                 </details>
                                             }

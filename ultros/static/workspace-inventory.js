@@ -65,11 +65,12 @@ function loadStyles() {
 }
 let stockControls;
 async function stockDialog(){
+    if (stockControls) await loadStyles();
     const rev = new URL(import.meta.url).search;
     stockControls ??= Promise.all([
-        import('./workspace-signals.js'+rev),
+        import('./workspace-runtime.js'+rev),
         fetch(new URL('./workspace-controls/stock.html'+rev,import.meta.url),{redirect:'error'}),
-        loadStyles(), import('./workspace-state.js'+rev),
+        loadStyles(),
     ]).then(async ([runtime,response])=>({
         runtime, template:await runtime.template(response,'tc-stock-dialog'),
     })).catch(error=>{ stockControls = null; throw error; });
@@ -238,15 +239,6 @@ export async function consent(data,run,notice) {
     dialog.showModal();
 }
 
-export async function estimate(endpoint,body,signal) {
-    const url=new URL(endpoint,location.origin);
-    if(url.origin!==location.origin||!url.pathname.startsWith('/market-beta/inventory/'))throw new Error();
-    const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
-        redirect:'error',cache:'no-store',body,signal});
-    if(!response.ok)throw new Error();
-    return response;
-}
-
 function csvDownload(button,endpoint,body,output) {
     button.addEventListener('click',async e=>{
         e.preventDefault();
@@ -255,7 +247,10 @@ function csvDownload(button,endpoint,body,output) {
         const url=new URL(endpoint,location.origin);
         url.pathname+='.csv';
         try{
-            const response=await estimate(url,body);
+            if(url.origin!==location.origin || !url.pathname.startsWith('/market-beta/inventory/'))throw new Error();
+            const response=await fetch(url,{method:'POST',body,redirect:'error',cache:'no-store',
+                headers:{'Content-Type':'application/json'}});
+            if(!response.ok)throw new Error();
             if(!response.headers.get('content-type')?.startsWith('text/csv'))throw new Error();
             const href=URL.createObjectURL(await response.blob());
             const a=el('a');
@@ -268,7 +263,7 @@ function csvDownload(button,endpoint,body,output) {
     });
 }
 
-export function pricing() {
+export function pricing(signal) {
     const scan=one('#tc-stock-scan');
     const craft=one('#tc-stock-craft');
     const panel=scan||craft;
@@ -317,10 +312,9 @@ export function pricing() {
         start.disabled=true;
         note.textContent='Applying on-hand quantities…';
         try{
-            const res=await estimate(endpoint,body);
-            const html=await res.text();
+            const {snapshot}=await import('./workspace-runtime.js'+new URL(import.meta.url).search);
+            const doc=await snapshot('tc-pricing',endpoint,body,signal);
             if(index!==request)return;
-            const doc=new DOMParser().parseFromString(html,'text/html');
             const child=doc.querySelector(scan?'#tc-results':'#tc-craft-quote');
             if(!child)throw new Error();
             if(scan){
@@ -352,13 +346,14 @@ export function pricing() {
             if(scan&&!results)location.assign(start.href);
             else void run(data);
         },message=>{note.textContent=message;});
-    });
+    }, {signal});
     resetEstimate=()=>{
         reset();
         if(results){location.reload();return;}
         try{refresh();}catch{note.textContent=unavailable;}
     };
-    addEventListener('ultros:stock',resetEstimate);
+    signal?.addEventListener('abort',()=>{ ++request; resetEstimate=()=>{}; },{once:true});
+    addEventListener('ultros:stock',resetEstimate,{signal});
     addEventListener('storage',e=>{
         if(e.key===key||!e.key){
             if(updated||start?.disabled){
@@ -366,6 +361,6 @@ export function pricing() {
                 note.append(control('Refresh estimates',resetEstimate));
             }else resetEstimate();
         }
-    });
+    },{signal});
     try{refresh();}catch{note.textContent=unavailable;}
 }

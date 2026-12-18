@@ -1,7 +1,10 @@
+use super::routes::topic;
 use super::*;
 use ::topcoat::{
     context::Cx,
-    view::{View, component, view},
+    router::href,
+    runtime::link,
+    view::{View, ViewExt, component, view},
 };
 
 /// The fallback picker still explains where each world belongs when the
@@ -33,7 +36,7 @@ pub(super) async fn market_select(
     market: &str,
 ) -> ::topcoat::Result<impl View> {
     Ok(view! {
-        <label class="tc-market-select"><span>"Market"</span><select name="world" data-place="true" required="required">
+        <label class="tc-market-select"><span>"Market"</span><select name="world" data-place="true" autocomplete="off" required="required">
             if market.is_empty() {<option value="">"Select a market"</option>}
             for region in &site.state.world_helper.world_data().regions {
                 <optgroup label=(&region.name)>
@@ -50,12 +53,12 @@ pub(super) async fn market_select(
     })
 }
 
-pub(super) async fn guide(site: &Site<'_>, slug: Option<&str>) -> Option<Page> {
+pub(super) async fn guide(cx: &Cx, site: &Site<'_>, slug: Option<&str>) -> Option<Page> {
     if let Some(slug) = slug {
         let topic = ultros_app::help_topic(slug)?;
-        let content = markup! {
+        let content = view! {
             <article class="tc-guide">
-                <a href="/help">"← All guides"</a>
+                link(href: href!(routes::guides), "← All guides")
                 <div class="tc-title"><h1>(topic.title)</h1><small>(topic.category)</small></div>
                 <p>(topic.summary)</p><p>(topic.purpose)</p>
                 if let Some(image)=topic.image {
@@ -69,24 +72,32 @@ pub(super) async fn guide(site: &Site<'_>, slug: Option<&str>) -> Option<Page> {
                     }
                 </div>
             </article>
-        };
+        }.single().await.ok()?.render(cx);
         let mut page = site.page(topic.title.into(), topic.summary.into(), content);
         page.placement = Placement::Guide;
         Some(page)
     } else {
-        let content = markup! {
+        let content = view! {
             <section><h1>"Help & guides"</h1><div class="tc-guide-grid">
                 for topic in ultros_app::HELP_TOPICS {
-                    <a href=(format!("/help/{}",topic.slug))><small>(topic.category)</small><h2>(topic.title)</h2><p>(topic.summary)</p></a>
+                    <a (intent(cx, href!(routes::guide, topic: topic.slug)))><small>(topic.category)</small><h2>(topic.title)</h2><p>(topic.summary)</p></a>
                 }
             </div></section>
-        };
+        }.single().await.ok()?.render(cx);
         Some(site.page(
             "Help".into(),
             "Guides to Ultros market data, lists, crafting and analyzers.".into(),
             content,
         ))
     }
+}
+
+pub(super) fn result_intent(kind: &str) -> Option<&'static str> {
+    matches!(
+        kind,
+        "item" | "category" | "currency" | "npc" | "job equipment"
+    )
+    .then_some("intent")
 }
 
 pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
@@ -108,20 +119,20 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
     let page = q.page(count, 40);
     let prev = q.url(&[("page", &(page - 1).to_string())]);
     let next = q.url(&[("page", &(page + 1).to_string())]);
-    let content = markup! {
+    let content = markup! {cx;
         <section id="tc-search-results">
             <div class="tc-title">
                 <div><small>"Search · " if count>1 {"Top "}(count)(if count==1{" match"}else{" matches"})</small><h1>(term)</h1></div>
                 <nav class="tc-links" aria-label="Item explorer">
-                    if matches_name {<a class="tc-view-button" href=(compare)>"Compare item prices →"</a>}
-                    <a href=(browse)>"Browse all items"</a>
+                    if matches_name {<a class="tc-view-button" (crate::topcoat::intent(cx, compare))>"Compare item prices →"</a>}
+                    <a (crate::topcoat::intent(cx, browse))>"Browse all items"</a>
                 </nav>
             </div>
             if count==0 {<p class="tc-note">"No matches. Try a shorter name or browse a category."</p>}
             else {
                 <ol aria-label=(format!("Top {count} search results"))>
                     for hit in results.into_iter().skip((page-1)*40).take(40) {
-                        <li><a href=(&hit.url)>
+                        <li><a href=(&hit.url) data-topcoat-link=(result_intent(&hit.result_type))>
                             <span>
                                 if let Some(id)=hit.icon_id.filter(|id|*id>0) {
                                     <img loading="lazy" alt="" width="28" height="28" src=(icon(id))>
@@ -135,9 +146,9 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
                 </ol>
                 if count>40 {
                     <nav class="tc-pager" aria-label="Results">
-                        if page>1 {<a href=(prev)>"← Previous"</a>}
+                        if page>1 {<a (crate::topcoat::intent(cx, prev))>"← Previous"</a>}
                         <span>"Page "(page)" of "(count.div_ceil(40))</span>
-                        if page*40<count {<a href=(next)>"Next →"</a>}
+                        if page*40<count {<a (crate::topcoat::intent(cx, next))>"Next →"</a>}
                     </nav>
                 }
             }

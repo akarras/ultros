@@ -1,3 +1,4 @@
+const shard=require('./topcoat-shard.cjs');
 const assert=require('node:assert/strict');
 
 module.exports=async function checkHome(tab,visit,world){
@@ -32,16 +33,14 @@ module.exports=async function checkHome(tab,visit,world){
     assert.equal(await tab.$('#tc-ticker, #tc-movers'),null);
     assert.ok((await tab.$$('#tc-opportunities tbody tr')).length<=5);
 
-    const endpoint='/market-beta/sales/'+encodeURIComponent(world);
-    const refresh=tab.waitForResponse(response=>new URL(response.url()).pathname===endpoint,{timeout:12000});
+    const refresh=tab.waitForResponse(r=>shard.args(r.request(),'sales')?.[0]===world,{timeout:12000});
     await visit(home+'&panel=sales');
     assert.equal(await tab.$eval(active,node=>node.textContent),'Live sales');
     assert.equal(await tab.$('#tc-movers, #tc-opportunities'),null);
     await tab.waitForSelector('#tc-live-status.tc-online');
     const response=await refresh;
     assert.match(response.headers()['cache-control']||'',/no-store/);
-    assert.match(response.headers()['content-type'],/^text\/plain/);
-    const html=await response.text();
+    const html=await shard.html(response);
     assert.match(html,/id="tc-ticker"/);
     assert.doesNotMatch(html,/<script|tc-page|tc-activity|tc-tools|\.wasm|\.rkyv/);
     assert.ok((await tab.$$('#tc-ticker li')).length<=8);

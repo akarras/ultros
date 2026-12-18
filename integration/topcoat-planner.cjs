@@ -1,3 +1,4 @@
+const shard=require('./topcoat-shard.cjs');
 const assert=require('node:assert/strict');
 const {join}=require('node:path');
 
@@ -44,7 +45,8 @@ module.exports=async function planner(browser,base,world,artifacts){
     page.on('request',r=>{
         const uri=new URL(r.url());
         requests.push(uri.pathname);
-        if(uri.pathname.endsWith('/43/quote'))quotes.push({url:uri,body:r.postData()});
+        const args=shard.args(r,'pricing');
+        if(args && new URL(args[0],base).pathname.endsWith('/43/quote'))quotes.push({url:uri,body:args[1]});
     });
     page.setDefaultTimeout(25000);
     let listId;

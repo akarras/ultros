@@ -213,19 +213,19 @@ module.exports=async (browser,base,world,artifacts)=>{
             await visit('/alerts?tab=new&kind='+kind+'&item=5057&market='+world+'&list='+listId);
             if(kind==='median'){
                 await tab.waitForFunction(()=>/NQ|unavailable/.test(document.querySelector('#tc-alert-median')?.textContent));
-                if(await tab.$('#tc-alert-median span')){
-                    const requests=()=>resources.filter(path=>path.startsWith('/api/v1/item_stats/')).length;
+                if(await tab.$('#tc-alert-median [data-hq]')){
+                    const requests=()=>resources.filter(path=>path.startsWith('/market-beta/median')).length;
                     const initial=requests();
                     await tab.click(rule+' [name=hq]');
-                    assert.doesNotMatch(await tab.$eval('#tc-alert-median',el=>el.textContent),/NQ/);
+                    assert.doesNotMatch(await tab.$eval('#tc-alert-median',el=>el.innerText),/NQ/);
                     await tab.click(rule+' [name=hq]');
-                    assert.match(await tab.$eval('#tc-alert-median',el=>el.textContent),/NQ/);
+                    assert.match(await tab.$eval('#tc-alert-median',el=>el.innerText),/NQ/);
                     const percent=async value=>{
                         await tab.$eval(rule+' [name=percent]',el=>el.select());
                         await tab.type(rule+' [name=percent]',value);
                     };
                     await percent('50');
-                    for(const values of await tab.$$eval('#tc-alert-median > span',rows=>rows.map(row=>
+                    for(const values of await tab.$$eval('#tc-alert-median [data-hq]',rows=>rows.map(row=>
                         [...row.querySelectorAll('.tc-gil')].map(n=>Number(n.textContent.replaceAll(',','')))))){
                         if(values.length===2)assert.equal(values[1],Math.floor(values[0]/2));
                     }
@@ -241,11 +241,11 @@ module.exports=async (browser,base,world,artifacts)=>{
                     const original=market.value;
                     const calls=[],send=window.fetch;
                     window.fetch=(url,options)=>{
-                        if(!String(url).startsWith('/api/v1/item_stats/'))return send(url,options);
-                        return new Promise(resolve=>calls.push({signal:options.signal,finish:median=>resolve(Response.json({
-                            item_id:5057,variants:[false,true].map(hq=>({hq,p50_30d:median,
-                                confidence_band:'high',cleaned_sample_size_30d:1000})),
-                        }))}));
+                        if(!String(url).startsWith('/market-beta/median'))return send(url,options);
+                        return new Promise(resolve=>calls.push({signal:options.signal,finish:median=>{
+                            const html=[false,true].map(hq=>`<span data-hq="${hq}">${hq?'HQ':'NQ'} · Median <span class="tc-gil" data-median="${median}">${median}</span><span data-cap><span></span><span class="tc-gil"></span></span></span>`).join('');
+                            resolve(new Response(JSON.stringify({t:'snapshot',html})+'\n',{headers:{'Content-Type':'application/x-ndjson'}}));
+                        }}));
                     };
                     const frame=()=>new Promise(requestAnimationFrame);
                     const change=async value=>{
@@ -265,10 +265,10 @@ module.exports=async (browser,base,world,artifacts)=>{
                         await frame();
                         calls[0].finish(100);
                         await frame();
-                        const result={count:calls.length,aborted:calls[0].signal.aborted,prices:output.textContent};
+                        const result={count:calls.length,aborted:calls[0].signal.aborted,prices:output.innerText};
                         form.reset();
                         await frame();
-                        return {...result,reset:output.textContent};
+                        return {...result,reset:output.innerText};
                     }finally{window.fetch=send;}
                 });
                 assert.equal(race.count,2);

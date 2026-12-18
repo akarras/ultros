@@ -5,7 +5,7 @@ use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
 };
 use std::collections::HashMap;
 
@@ -17,13 +17,12 @@ pub(super) fn valid(stock: &Stock) -> bool {
 
 pub(crate) async fn estimate(
     State(state): State<WebState>,
-    axum::Extension(api): axum::Extension<SsrApi>,
     Path(kind): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     Json(stock): Json<Stock>,
 ) -> Response {
-    let response = render(&state, &api, &kind, &uri, &headers, stock).await;
+    let response = render(&state, &kind, &uri, &headers, stock).await;
     (
         [
             (header::CACHE_CONTROL, "private, no-store"),
@@ -37,7 +36,6 @@ pub(crate) async fn estimate(
 
 async fn render(
     state: &WebState,
-    api: &SsrApi,
     kind: &str,
     uri: &Uri,
     headers: &HeaderMap,
@@ -52,27 +50,39 @@ async fn render(
     if !valid(&stock) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let content = match kind {
-        "recipe-analyzer" | "fc-crafting-analyzer" => {
-            analysis::with_stock(state, api, kind, headers, uri, stock).await
-        }
+    match kind {
         "recipe-analyzer.csv" | "fc-crafting-analyzer.csv" => {
-            return analysis::export::send(
+            analysis::export::send(
                 state,
                 kind.trim_end_matches(".csv"),
                 uri,
                 headers,
                 Some(stock),
             )
-            .await;
+            .await
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub(super) async fn quote(
+    state: &WebState,
+    api: &SsrApi,
+    kind: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    stock: Stock,
+) -> Option<String> {
+    if !valid(&stock) {
+        return None;
+    }
+    match kind {
+        "recipe-analyzer" | "fc-crafting-analyzer" => {
+            analysis::with_stock(state, api, kind, headers, uri, stock).await
         }
         "craft" => verdicts::with_stock(state, uri, stock).await,
         "basket" => basket::with_stock(state, uri, stock).await,
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    match content {
-        Some(html) => Html(html).into_response(),
-        None => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        _ => None,
     }
 }
 
