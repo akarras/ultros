@@ -297,8 +297,14 @@ fn draw_symbol(
         icon.view_box.unwrap_or("0 0 24 24"),
         icon.data,
     );
-    let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default())
-        .context("failed to parse embedded social-card icon")?;
+    let tree = resvg::usvg::Tree::from_str(
+        &svg,
+        &resvg::usvg::Options::default(),
+        // Icon paths only — no text, so the font-less default resolver
+        // matches the empty `Options::fontdb` this used before usvg 0.51.
+        &resvg::usvg::Resolvers::default(),
+    )
+    .context("failed to parse embedded social-card icon")?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size * SCALE, size * SCALE)
         .context("failed to allocate social-card icon")?;
     resvg::render(
