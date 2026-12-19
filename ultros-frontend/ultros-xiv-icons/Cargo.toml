@@ -8,7 +8,7 @@ license = "MIT"
 
 [dependencies]
 ultros-api-types = {path = "../../ultros-api-types"}
-tar = "0.4.45"
+tar = "0.4.47"
 # zstd: better compression than gzip for the icon tarball; this crate is only
 # pulled into the server (via `ultros-charts/image` feature → `ultros` → here),
 # never into the WASM client, so the zstd-sys C dep is safe.
