@@ -1,11 +1,15 @@
 //! The in-process full-text item/recipe/NPC search index (tantivy) behind
 //! `/api/v1/search`.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, Query, QueryParser};
-use tantivy::schema::{STORED, Schema, TextOptions, Value};
+use tantivy::query::{BooleanQuery, BoostQuery, Occur, Query, QueryParser, TermQuery};
+use tantivy::schema::{IndexRecordOption, STORED, Schema, Term, TextOptions, Value};
+use tantivy::tokenizer::{
+    AsciiFoldingFilter, LowerCaser, NgramTokenizer, RemoveLongFilter, SimpleTokenizer, Stemmer,
+    TextAnalyzer, Token, TokenFilter, TokenStream, Tokenizer,
+};
 use tantivy::{Index, IndexReader, ReloadPolicy, doc};
 use tracing::{error, info, warn};
 use ultros_api_types::search::SearchResult;
@@ -14,30 +18,96 @@ use ultros_game_sources::{
     venture_rewards,
 };
 use xiv_gen::{
-    ClassJobId, Data, ItemId, ItemSearchCategoryId, ItemUiCategoryId, Recipe, RecipeId,
+    ClassJobId, Data, ItemId, ItemSearchCategoryId, ItemUiCategoryId, Language, Recipe, RecipeId,
     RecipeLevelTableId,
 };
 
+const LOCALE_COUNT: usize = 7;
+
 #[derive(Clone)]
 pub struct SearchService {
-    index: Arc<Index>,
+    inner: Arc<SearchServiceInner>,
+}
+
+struct SearchServiceInner {
+    locales: [OnceLock<Option<LocaleIndex>>; LOCALE_COUNT],
+}
+
+struct LocaleIndex {
     reader: IndexReader,
+    exact_parser: QueryParser,
+    fuzzy_parser: Option<QueryParser>,
+    cjk_analyzer: Option<TextAnalyzer>,
     title_field: tantivy::schema::Field,
     type_field: tantivy::schema::Field,
     url_field: tantivy::schema::Field,
     icon_id_field: tantivy::schema::Field,
     category_field: tantivy::schema::Field,
     display_category_field: tantivy::schema::Field,
-    kind_field: tantivy::schema::Field,
+}
+
+fn language_index(lang: Language) -> usize {
+    match lang {
+        Language::En => 0,
+        Language::Ja => 1,
+        Language::De => 2,
+        Language::Fr => 3,
+        Language::Cn => 4,
+        Language::Ko => 5,
+        Language::Tc => 6,
+    }
+}
+
+/// Parses an ISO/Ultros language query parameter (`en`, `ja`, `de`, `fr`, `cn`,
+/// `ko`, `tc`, ASCII case-insensitively) into a [`Language`], returning `None`
+/// for unknown codes.
+pub fn language_from_code(code: &str) -> Option<Language> {
+    if code.eq_ignore_ascii_case("en") {
+        Some(Language::En)
+    } else if code.eq_ignore_ascii_case("ja") {
+        Some(Language::Ja)
+    } else if code.eq_ignore_ascii_case("de") {
+        Some(Language::De)
+    } else if code.eq_ignore_ascii_case("fr") {
+        Some(Language::Fr)
+    } else if code.eq_ignore_ascii_case("cn") {
+        Some(Language::Cn)
+    } else if code.eq_ignore_ascii_case("ko") {
+        Some(Language::Ko)
+    } else if code.eq_ignore_ascii_case("tc") {
+        Some(Language::Tc)
+    } else {
+        None
+    }
+}
+
+fn is_cjk(lang: Language) -> bool {
+    matches!(
+        lang,
+        Language::Ja | Language::Cn | Language::Tc | Language::Ko
+    )
+}
+
+fn tokenizer_name(lang: Language) -> &'static str {
+    match lang {
+        Language::En => "ultros_en",
+        Language::De => "ultros_de",
+        Language::Fr => "ultros_fr",
+        Language::Ja | Language::Cn | Language::Tc | Language::Ko => "ultros_cjk_ngram",
+    }
 }
 
 /// Documents scored before weighting. The user sees the best
-/// [`SEARCH_RESULTS`] of the weighted list, so this has to be wide enough that
-/// an item demoted below a recipe by the raw scores can still climb back.
+/// [`DEFAULT_SEARCH_LIMIT`] (or caller-requested `limit`) of the weighted list,
+/// so this has to be wide enough that an item demoted below a recipe by the raw
+/// scores can still climb back.
 const SEARCH_CANDIDATES: usize = 60;
 
-/// Results returned to the search box.
-const SEARCH_RESULTS: usize = 10;
+/// Default number of results returned to the search box.
+pub const DEFAULT_SEARCH_LIMIT: usize = 10;
+
+#[cfg(test)]
+const SEARCH_RESULTS: usize = DEFAULT_SEARCH_LIMIT;
 
 /// Boost on the `kind` field in the exact parser. Recall only: it keeps a
 /// query like "bastard sword recipe" from treating "recipe" as a dead word,
@@ -99,25 +169,34 @@ fn type_weight(result_type: &str) -> f32 {
     }
 }
 
-/// Does a query word name this type? Plural-insensitive so "ventures" and
-/// "recipes" count too.
+#[inline]
+fn strip_trailing_s(word: &str) -> &str {
+    word.trim_end_matches(['s', 'S'])
+}
+
+/// Does a query word name this type? Plural-insensitive and ASCII
+/// case-insensitive so "ventures", "Recipes", and "RECIPES" count too,
+/// comparing `&str` slices directly with zero heap allocations.
 fn query_names_type(query: &str, result_type: &str) -> bool {
-    let singular = |word: &str| word.trim_end_matches('s').to_string();
-    let mut words = query.split_whitespace().map(singular);
-    words.any(|word| {
-        kind_terms(result_type)
+    let terms = kind_terms(result_type);
+    if terms.is_empty() {
+        return false;
+    }
+    query.split_whitespace().any(|word| {
+        let singular_word = strip_trailing_s(word);
+        terms
             .split(' ')
-            .any(|term| singular(term) == word)
+            .any(|term| strip_trailing_s(term).eq_ignore_ascii_case(singular_word))
     })
 }
 
 /// Applies [`type_weight`] — or [`NUDGE_WEIGHT`] for a type the query names —
-/// to raw tantivy scores and keeps the best [`SEARCH_RESULTS`].
+/// to raw tantivy scores and keeps the best `limit` results.
 ///
 /// `query` is the plain-text form the index was searched with (see
 /// [`plain_text_query`]). The sort is stable, so results that weigh the same
 /// stay in the order tantivy ranked them.
-fn rank(mut results: Vec<SearchResult>, query: &str) -> Vec<SearchResult> {
+fn rank_with_limit(mut results: Vec<SearchResult>, query: &str, limit: usize) -> Vec<SearchResult> {
     for result in &mut results {
         result.score *= if query_names_type(query, &result.result_type) {
             NUDGE_WEIGHT
@@ -126,8 +205,13 @@ fn rank(mut results: Vec<SearchResult>, query: &str) -> Vec<SearchResult> {
         };
     }
     results.sort_by(|a, b| b.score.total_cmp(&a.score));
-    results.truncate(SEARCH_RESULTS);
+    results.truncate(limit);
     results
+}
+
+#[cfg(test)]
+fn rank(results: Vec<SearchResult>, query: &str) -> Vec<SearchResult> {
+    rank_with_limit(results, query, DEFAULT_SEARCH_LIMIT)
 }
 
 /// Row id of the carpenter `ClassJob`, the first of the eight Disciples of the
@@ -217,350 +301,646 @@ fn plain_text_query(query: &str) -> String {
         .collect()
 }
 
-impl SearchService {
-    pub fn new() -> anyhow::Result<Self> {
-        let mut schema_builder = Schema::builder();
+/// Token filter that runs Tantivy's [`NgramTokenizer`] over each token emitted
+/// by an upstream tokenizer (e.g. `SimpleTokenizer -> LowerCaser ->
+/// AsciiFoldingFilter`). Splitting on whitespace/punctuation first keeps spaces,
+/// parentheses, and middle dots (`・`) out of CJK n-grams and avoids inflating
+/// field lengths on short names like `"侍 (SAM)"`.
+#[derive(Clone)]
+struct NgramTokenFilter {
+    ngram: NgramTokenizer,
+}
 
-        // Use a tokenizer that handles apostrophes better if possible, or just standard English
-        // For now, we'll stick to standard but rely on fuzzy search to help with "Samurai's" vs "Samurai"
-        let title_options = TextOptions::default()
-            .set_indexing_options(
-                tantivy::schema::TextFieldIndexing::default()
-                    .set_tokenizer("en_stem")
-                    .set_index_option(tantivy::schema::IndexRecordOption::WithFreqsAndPositions),
-            )
-            .set_stored();
-
-        let title_field = schema_builder.add_text_field("title", title_options.clone());
-        let type_field = schema_builder.add_text_field("type", STORED);
-        let url_field = schema_builder.add_text_field("url", STORED);
-        let icon_id_field = schema_builder.add_i64_field("icon_id", STORED);
-        // Category field uses same options as title for searchability
-        let category_field = schema_builder.add_text_field("category", title_options);
-        // Shown under the title, never searched. A recipe's crafter lives here
-        // rather than in `category` so that "carpenter" keeps returning the
-        // carpenter gear page instead of a thousand carpenter recipes.
-        let display_category_field = schema_builder.add_text_field("display_category", STORED);
-        // Type words ("recipe", "venture", "vendor"), searchable only, so a
-        // query naming a type gives that type's document one more matched
-        // term. See `kind_terms`.
-        let kind_options = TextOptions::default().set_indexing_options(
-            tantivy::schema::TextFieldIndexing::default()
-                .set_tokenizer("en_stem")
-                .set_index_option(tantivy::schema::IndexRecordOption::WithFreqs),
-        );
-        let kind_field = schema_builder.add_text_field("kind", kind_options);
-
-        let schema = schema_builder.build();
-
-        let index = Index::create_in_ram(schema.clone());
-        let mut index_writer = index.writer(50_000_000)?;
-
-        let data = xiv_gen_db::data();
-
-        // Index Items
-        for (id, item) in &data.items {
-            if item.item_search_category > 0 {
-                let category_name = data
-                    .item_search_categorys
-                    .get(&ItemSearchCategoryId(item.item_search_category))
-                    .map(|c| c.name.as_str())
-                    .unwrap_or("");
-
-                index_writer.add_document(doc!(
-                    title_field => item.name.as_str(),
-                    type_field => "item",
-                    url_field => format!("/item/{}", id.0),
-                    icon_id_field => id.0 as i64, // Use Item ID for image lookup
-                    category_field => category_name,
-                    display_category_field => category_name,
-                    kind_field => kind_terms("item"),
-                ))?;
-            }
-        }
-
-        // Index Categories
-        for cat in data.item_search_categorys.values() {
-            index_writer.add_document(doc!(
-                title_field => cat.name.as_str(),
-                type_field => "category",
-                // Keyed by id: this index is built from English game data, so
-                // a name-keyed URL would send every non-English visitor to a
-                // category their client cannot resolve. See
-                // `resolve_category_param` in `item_explorer.rs`.
-                url_field => format!("/items/category/{}", cat.key_id.0),
-                // Categories don't have a direct icon, maybe use a default or 0
-                icon_id_field => 0i64,
-                category_field => "",
-                display_category_field => "",
-                kind_field => kind_terms("category"),
-            ))?;
-        }
-
-        // Index Jobs
-        for job in data.class_jobs.values() {
-            if job.job_index > 0 || job.doh_dol_job_index >= 0 {
-                let name = if job.abbreviation.is_empty() {
-                    job.name.to_string()
-                } else {
-                    format!("{} ({})", job.name, job.abbreviation)
-                };
-                index_writer.add_document(doc!(
-                    title_field => name,
-                    type_field => "job equipment", // Renamed from "job"
-                    url_field => format!("/items/jobset/{}", job.name),
-                    icon_id_field => 0i64, // Jobs don't have a simple icon ID in this context easily accessible or needed?
-                    category_field => "",
-                    display_category_field => "",
-                    kind_field => kind_terms("job equipment"),
-                ))?;
-            }
-        }
-
-        // Index Currencies — the same set the Currency Exchange page lists:
-        // what the special shops *take* for marketable goods. `SpecialShop.item`
-        // is the received item, and reading it here once listed "Wolf Barding"
-        // as a currency while "Wolf Mark" was unreachable.
-        for id in exchange_currencies(data) {
-            let Some(item) = data.items.get(&id) else {
-                continue;
-            };
-            let category_name = data
-                .item_ui_categorys
-                .get(&ItemUiCategoryId(item.item_ui_category))
-                .map(|c| c.name.as_str())
-                .unwrap_or("");
-            index_writer.add_document(doc!(
-                title_field => item.name.as_str(),
-                type_field => "currency",
-                url_field => format!("/currency-exchange/{}", id.0),
-                icon_id_field => id.0 as i64, // Use Item ID for image lookup
-                category_field => "",
-                display_category_field => category_name,
-                kind_field => kind_terms("currency"),
-            ))?;
-        }
-
-        // Index Recipes
-        //
-        // The item index only covers marketable items, so a craft whose result
-        // is untradeable — rarefied collectables, quest turn-ins — had no way
-        // into the search box even when every ingredient is bought on the
-        // market (issue #1384). Recipes are indexed for every craftable item,
-        // untradeable or not, since the planner is worth reaching directly;
-        // `type_weight` keeps them under the item page.
-        //
-        // Several recipes can share a result item (cross-class crafts). Index
-        // the lowest recipe id of each so the list holds one row per craftable
-        // item rather than the same name repeated per job.
-        let mut recipe_by_result: BTreeMap<i32, RecipeId> = BTreeMap::new();
-        for (id, recipe) in &data.recipes {
-            if recipe.item_result == 0 {
-                continue;
-            }
-            let first = recipe_by_result.entry(recipe.item_result).or_insert(*id);
-            if id.0 < first.0 {
-                *first = *id;
-            }
-        }
-
-        let carpenter = carpenter_row(data);
-        for (item_id, recipe_id) in recipe_by_result {
-            let (Some(item), Some(recipe)) = (
-                data.items.get(&ItemId(item_id)),
-                data.recipes.get(&recipe_id),
-            ) else {
-                continue;
-            };
-            if item.name.is_empty() {
-                continue;
-            }
-
-            index_writer.add_document(doc!(
-                title_field => item.name.as_str(),
-                type_field => "recipe",
-                url_field => format!("/recipe/{}", recipe_id.0),
-                icon_id_field => item_id as i64, // Use Item ID for image lookup
-                // Left unsearchable on purpose: the recipe is found by the name
-                // of what it makes, the same string the item document holds.
-                category_field => "",
-                display_category_field => recipe_label(data, carpenter, recipe),
-                kind_field => kind_terms("recipe"),
-            ))?;
-        }
-
-        // Index NPCs — every vendor, exchange or collectables counter with a
-        // `/npc/:id` page.
-        // Generic names ("Merchant & Mender") repeat across the world, so the
-        // zone is both the subtitle and a low-weight searchable term.
-        for id in shop_npcs(data) {
-            let Some(resident) = data.e_npc_residents.get(&id) else {
-                continue;
-            };
-            if resident.singular.is_empty() {
-                continue;
-            }
-            let zone = npc_zone(data, id);
-            index_writer.add_document(doc!(
-                title_field => title_case(&resident.singular),
-                type_field => "npc",
-                url_field => format!("/npc/{}", id.0),
-                icon_id_field => 0i64,
-                category_field => zone.as_str(),
-                display_category_field => zone.as_str(),
-                kind_field => kind_terms("npc"),
-            ))?;
-        }
-
-        // Index Ventures — one doc per reward item (lowest task id, like
-        // recipes), landing on the analyzer with that row revealed.
-        // `venture_rewards` is sorted by task id, so `or_insert` keeps the
-        // lowest.
-        let mut venture_by_item: BTreeMap<i32, VentureReward> = BTreeMap::new();
-        for reward in venture_rewards(data) {
-            venture_by_item.entry(reward.item.0).or_insert(reward);
-        }
-        for (item_id, reward) in venture_by_item {
-            let Some(item) = data.items.get(&ItemId(item_id)) else {
-                continue;
-            };
-            if item.name.is_empty() {
-                continue;
-            }
-            index_writer.add_document(doc!(
-                title_field => item.name.as_str(),
-                type_field => "venture",
-                url_field => format!("/venture-analyzer?item={item_id}"),
-                icon_id_field => item_id as i64,
-                category_field => "",
-                display_category_field => venture_label(data, &reward),
-                kind_field => kind_terms("venture"),
-            ))?;
-        }
-
-        // Index Scrip sources — crafted collectable turn-ins (the page can't
-        // price gathered ones yet) and the crafter scrips themselves. A
-        // turn-in that several counters accept keeps its best payout.
-        let mut best_turn_in: BTreeMap<i32, (ScripType, u32)> = BTreeMap::new();
-        for turn_in in scrip_turn_ins(data) {
-            if turn_in.scrip_type.is_gatherer() || turn_in.scrip_type.filter_key().is_none() {
-                continue;
-            }
-            let entry = best_turn_in
-                .entry(turn_in.item_id)
-                .or_insert((turn_in.scrip_type, turn_in.scrip_amount));
-            if turn_in.scrip_amount > entry.1 {
-                *entry = (turn_in.scrip_type, turn_in.scrip_amount);
-            }
-        }
-        for (item_id, (scrip, amount)) in best_turn_in {
-            let Some(item) = data.items.get(&ItemId(item_id)) else {
-                continue;
-            };
-            if item.name.is_empty() {
-                continue;
-            }
-            let scrip_name = scrip.item_name().unwrap_or("Scrip");
-            index_writer.add_document(doc!(
-                title_field => item.name.as_str(),
-                type_field => "scrip source",
-                url_field => format!("/scrip-sources?item={item_id}"),
-                icon_id_field => item_id as i64,
-                category_field => "",
-                display_category_field => format!("{amount} {scrip_name}"),
-                kind_field => kind_terms("scrip source"),
-            ))?;
-        }
-        for scrip in [ScripType::OrangeCrafters, ScripType::PurpleCrafters] {
-            let (Some(id), Some(key)) = (scrip_item(data, scrip), scrip.filter_key()) else {
-                continue;
-            };
-            let Some(item) = data.items.get(&id) else {
-                continue;
-            };
-            index_writer.add_document(doc!(
-                title_field => item.name.as_str(),
-                type_field => "scrip source",
-                url_field => format!("/scrip-sources?scrip={key}"),
-                icon_id_field => id.0 as i64,
-                category_field => "",
-                display_category_field => "Scrip sources",
-                kind_field => kind_terms("scrip source"),
-            ))?;
-        }
-
-        index_writer.commit()?;
-        info!("SearchService: Indexing complete.");
-
-        let reader = index
-            .reader_builder()
-            .reload_policy(ReloadPolicy::Manual)
-            .try_into()?;
-
+impl NgramTokenFilter {
+    fn new(min_gram: usize, max_gram: usize) -> tantivy::Result<Self> {
         Ok(Self {
-            index: Arc::new(index),
-            reader,
-            title_field,
-            type_field,
-            url_field,
-            icon_id_field,
-            category_field,
-            display_category_field,
-            kind_field,
+            ngram: NgramTokenizer::new(min_gram, max_gram, false)?,
         })
     }
+}
 
-    pub fn search(&self, query_str: &str) -> Vec<SearchResult> {
-        let searcher = self.reader.searcher();
-        // Exact match parser (High boost)
-        let mut exact_parser = QueryParser::for_index(
-            &self.index,
-            vec![self.title_field, self.category_field, self.kind_field],
-        );
-        exact_parser.set_field_boost(self.title_field, 5.0);
-        exact_parser.set_field_boost(self.category_field, 1.0);
-        exact_parser.set_field_boost(self.kind_field, KIND_BOOST);
+impl TokenFilter for NgramTokenFilter {
+    type Tokenizer<T: Tokenizer> = NgramTokenFilterWrapper<T>;
 
-        // Fuzzy match parser (Low boost)
-        let mut fuzzy_parser =
-            QueryParser::for_index(&self.index, vec![self.title_field, self.category_field]);
-        fuzzy_parser.set_field_boost(self.title_field, 0.5);
-        fuzzy_parser.set_field_boost(self.category_field, 0.1);
-        fuzzy_parser.set_field_fuzzy(self.title_field, false, 2, true);
-        fuzzy_parser.set_field_fuzzy(self.category_field, false, 1, true);
+    fn transform<T: Tokenizer>(self, tokenizer: T) -> Self::Tokenizer<T> {
+        NgramTokenFilterWrapper {
+            inner: tokenizer,
+            ngram: self.ngram,
+            buffer: Vec::new(),
+        }
+    }
+}
 
-        let query_str = plain_text_query(query_str);
-        let exact_query = exact_parser.parse_query(&query_str);
-        let fuzzy_query = fuzzy_parser.parse_query(&query_str);
+#[derive(Clone)]
+struct NgramTokenFilterWrapper<T> {
+    inner: T,
+    ngram: NgramTokenizer,
+    buffer: Vec<Token>,
+}
 
-        let query = match (exact_query, fuzzy_query) {
-            (Ok(eq), Ok(fq)) => Box::new(BooleanQuery::union(vec![eq, fq])) as Box<dyn Query>,
-            (Ok(eq), Err(_)) => eq,
-            (Err(_), Ok(fq)) => fq,
-            (Err(e), Err(_)) => {
-                warn!("SearchService: Invalid query '{}': {}", query_str, e);
-                return vec![];
+impl<T: Tokenizer> Tokenizer for NgramTokenFilterWrapper<T> {
+    type TokenStream<'a> = NgramTokenFilterStream<'a, T::TokenStream<'a>>;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> Self::TokenStream<'a> {
+        self.buffer.clear();
+        NgramTokenFilterStream {
+            tail: self.inner.token_stream(text),
+            ngram: &mut self.ngram,
+            buffer: &mut self.buffer,
+            index: 0,
+        }
+    }
+}
+
+struct NgramTokenFilterStream<'a, T> {
+    tail: T,
+    ngram: &'a mut NgramTokenizer,
+    buffer: &'a mut Vec<Token>,
+    index: usize,
+}
+
+impl<T: TokenStream> TokenStream for NgramTokenFilterStream<'_, T> {
+    fn advance(&mut self) -> bool {
+        if self.index + 1 < self.buffer.len() {
+            self.index += 1;
+            return true;
+        }
+        loop {
+            if !self.tail.advance() {
+                self.buffer.clear();
+                self.index = 0;
+                return false;
             }
-        };
+            self.buffer.clear();
+            self.index = 0;
+            let upstream = self.tail.token();
+            if upstream.text.is_ascii() {
+                // Keep pure-ASCII tokens (like job acronyms "SAM"/"PLD" or "G8")
+                // intact instead of shattering them into 1-2 char n-grams that
+                // bloat field norms on short CJK names such as "侍 (SAM)" or
+                // "武士 (SAM)".
+                let mut tok = upstream.clone();
+                tok.position = 0;
+                self.buffer.push(tok);
+                return true;
+            }
+            let base_offset = upstream.offset_from;
+            let mut stream = self.ngram.token_stream(&upstream.text);
+            while stream.advance() {
+                let mut tok = stream.token().clone();
+                tok.position = 0;
+                tok.offset_from += base_offset;
+                tok.offset_to += base_offset;
+                self.buffer.push(tok);
+            }
+            if !self.buffer.is_empty() {
+                return true;
+            }
+        }
+    }
 
-        // tantivy 0.26: `TopDocs` itself no longer implements `Collector`; chain
-        // `.order_by_score()` to get a score-ordered collector (the previous default).
-        // More candidates than the box shows: `rank` reweights by result type
-        // afterwards, so the final ten aren't tantivy's top ten.
-        let collector = TopDocs::with_limit(SEARCH_CANDIDATES).order_by_score();
-        let top_docs = match searcher.search(&query, &collector) {
-            Ok(docs) => docs,
-            Err(e) => {
-                error!("SearchService: Search execution failed: {}", e);
-                return vec![];
+    fn token(&self) -> &Token {
+        &self.buffer[self.index]
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.buffer[self.index]
+    }
+}
+
+fn build_locale_index(lang: Language) -> anyhow::Result<LocaleIndex> {
+    let tok_name = tokenizer_name(lang);
+    let mut schema_builder = Schema::builder();
+
+    let title_options = TextOptions::default()
+        .set_indexing_options(
+            tantivy::schema::TextFieldIndexing::default()
+                .set_tokenizer(tok_name)
+                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        )
+        .set_stored();
+
+    let title_field = schema_builder.add_text_field("title", title_options.clone());
+    let type_field = schema_builder.add_text_field("type", STORED);
+    let url_field = schema_builder.add_text_field("url", STORED);
+    let icon_id_field = schema_builder.add_i64_field("icon_id", STORED);
+    // Category field uses same options as title for searchability
+    let category_field = schema_builder.add_text_field("category", title_options);
+    // Shown under the title, never searched. A recipe's crafter lives here
+    // rather than in `category` so that "carpenter" keeps returning the
+    // carpenter gear page instead of a thousand carpenter recipes.
+    let display_category_field = schema_builder.add_text_field("display_category", STORED);
+    // Type words ("recipe", "venture", "vendor"), searchable only, so a
+    // query naming a type gives that type's document one more matched
+    // term. See `kind_terms`.
+    let kind_options = TextOptions::default().set_indexing_options(
+        tantivy::schema::TextFieldIndexing::default()
+            .set_tokenizer("en_stem")
+            .set_index_option(IndexRecordOption::WithFreqs),
+    );
+    let kind_field = schema_builder.add_text_field("kind", kind_options);
+
+    let schema = schema_builder.build();
+    let index = Index::create_in_ram(schema);
+
+    let cjk_analyzer = match lang {
+        Language::Ja | Language::Cn | Language::Tc | Language::Ko => {
+            let analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
+                .filter(LowerCaser)
+                .filter(AsciiFoldingFilter)
+                .filter(NgramTokenFilter::new(1, 2)?)
+                .build();
+            index.tokenizers().register(tok_name, analyzer.clone());
+            Some(analyzer)
+        }
+        Language::De => {
+            let analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
+                .filter(RemoveLongFilter::limit(40))
+                .filter(LowerCaser)
+                .filter(AsciiFoldingFilter)
+                .filter(Stemmer::new(tantivy::tokenizer::Language::German))
+                .build();
+            index.tokenizers().register(tok_name, analyzer);
+            None
+        }
+        Language::Fr => {
+            let analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
+                .filter(RemoveLongFilter::limit(40))
+                .filter(LowerCaser)
+                .filter(AsciiFoldingFilter)
+                .filter(Stemmer::new(tantivy::tokenizer::Language::French))
+                .build();
+            index.tokenizers().register(tok_name, analyzer);
+            None
+        }
+        Language::En => {
+            let analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
+                .filter(RemoveLongFilter::limit(40))
+                .filter(LowerCaser)
+                .filter(AsciiFoldingFilter)
+                .filter(Stemmer::new(tantivy::tokenizer::Language::English))
+                .build();
+            index.tokenizers().register(tok_name, analyzer);
+            None
+        }
+    };
+
+    let mut index_writer = index.writer_with_num_threads(1, 20_000_000)?;
+
+    let en_data = xiv_gen_db::data_for(Language::En);
+    let data = xiv_gen_db::data_for(lang);
+
+    // Index Items
+    for (id, item) in &data.items {
+        if item.item_search_category > 0 && !item.name.is_empty() {
+            let category_name = data
+                .item_search_categorys
+                .get(&ItemSearchCategoryId(item.item_search_category))
+                .map(|c| c.name.as_str())
+                .unwrap_or("");
+
+            index_writer.add_document(doc!(
+                title_field => item.name.as_str(),
+                type_field => "item",
+                url_field => format!("/item/{}", id.0),
+                icon_id_field => id.0 as i64, // Use Item ID for image lookup
+                category_field => category_name,
+                display_category_field => category_name,
+                kind_field => kind_terms("item"),
+            ))?;
+        }
+    }
+
+    // Index Categories
+    for cat in data.item_search_categorys.values() {
+        if cat.name.is_empty() {
+            continue;
+        }
+        index_writer.add_document(doc!(
+            title_field => cat.name.as_str(),
+            type_field => "category",
+            // Keyed by numeric id so the route resolves identically across
+            // every locale. See `resolve_category_param` in `item_explorer.rs`.
+            url_field => format!("/items/category/{}", cat.key_id.0),
+            icon_id_field => 0i64,
+            category_field => "",
+            display_category_field => "",
+            kind_field => kind_terms("category"),
+        ))?;
+    }
+
+    // Index Jobs
+    for job in data.class_jobs.values() {
+        if job.job_index > 0 || job.doh_dol_job_index >= 0 {
+            if job.name.is_empty() && job.abbreviation.is_empty() {
+                continue;
+            }
+            let name = if job.abbreviation.is_empty() || job.abbreviation == job.name {
+                job.name.to_string()
+            } else {
+                format!("{} ({})", job.name, job.abbreviation)
+            };
+            // Always emit the canonical English job abbreviation in the route
+            // so `/items/jobset/{abbr}` resolves identically across SSR and
+            // every client locale.
+            let canonical_abbr = en_data
+                .class_jobs
+                .get(&job.key_id)
+                .map(|en_job| en_job.abbreviation.as_str())
+                .filter(|abbr| !abbr.is_empty())
+                .or_else(|| (!job.abbreviation.is_empty()).then_some(job.abbreviation.as_str()))
+                .unwrap_or(job.name.as_str());
+            let searchable_abbr = if canonical_abbr == job.abbreviation {
+                ""
+            } else {
+                canonical_abbr
+            };
+            index_writer.add_document(doc!(
+                title_field => name,
+                type_field => "job equipment", // Renamed from "job"
+                url_field => format!("/items/jobset/{canonical_abbr}"),
+                icon_id_field => 0i64,
+                category_field => searchable_abbr,
+                display_category_field => "",
+                kind_field => kind_terms("job equipment"),
+            ))?;
+        }
+    }
+
+    // Index Currencies — the same set the Currency Exchange page lists:
+    // what the special shops *take* for marketable goods. `SpecialShop.item`
+    // is the received item, and reading it here once listed "Wolf Barding"
+    // as a currency while "Wolf Mark" was unreachable.
+    for id in exchange_currencies(data) {
+        if en_data
+            .items
+            .get(&id)
+            .is_some_and(|en_item| en_item.name == "Gil" || en_item.name == "MGP")
+        {
+            continue;
+        }
+        let Some(item) = data.items.get(&id) else {
+            continue;
+        };
+        if item.name.is_empty() {
+            continue;
+        }
+        let category_name = data
+            .item_ui_categorys
+            .get(&ItemUiCategoryId(item.item_ui_category))
+            .map(|c| c.name.as_str())
+            .unwrap_or("");
+        index_writer.add_document(doc!(
+            title_field => item.name.as_str(),
+            type_field => "currency",
+            url_field => format!("/currency-exchange/{}", id.0),
+            icon_id_field => id.0 as i64, // Use Item ID for image lookup
+            category_field => "",
+            display_category_field => category_name,
+            kind_field => kind_terms("currency"),
+        ))?;
+    }
+
+    // Index Recipes
+    //
+    // The item index only covers marketable items, so a craft whose result
+    // is untradeable — rarefied collectables, quest turn-ins — had no way
+    // into the search box even when every ingredient is bought on the
+    // market (issue #1384). Recipes are indexed for every craftable item,
+    // untradeable or not, since the planner is worth reaching directly;
+    // `type_weight` keeps them under the item page.
+    //
+    // Several recipes can share a result item (cross-class crafts). Index
+    // the lowest recipe id of each so the list holds one row per craftable
+    // item rather than the same name repeated per job.
+    let mut recipe_by_result: BTreeMap<i32, RecipeId> = BTreeMap::new();
+    for (id, recipe) in &data.recipes {
+        if recipe.item_result == 0 {
+            continue;
+        }
+        let first = recipe_by_result.entry(recipe.item_result).or_insert(*id);
+        if id.0 < first.0 {
+            *first = *id;
+        }
+    }
+
+    // Resolve Carpenter's row id from English data (`CRP`), since localized
+    // packs translate `ClassJob::abbreviation`.
+    let carpenter = carpenter_row(en_data);
+    for (item_id, recipe_id) in recipe_by_result {
+        let (Some(item), Some(recipe)) = (
+            data.items.get(&ItemId(item_id)),
+            data.recipes.get(&recipe_id),
+        ) else {
+            continue;
+        };
+        if item.name.is_empty() {
+            continue;
+        }
+
+        index_writer.add_document(doc!(
+            title_field => item.name.as_str(),
+            type_field => "recipe",
+            url_field => format!("/recipe/{}", recipe_id.0),
+            icon_id_field => item_id as i64, // Use Item ID for image lookup
+            // Left unsearchable on purpose: the recipe is found by the name
+            // of what it makes, the same string the item document holds.
+            category_field => "",
+            display_category_field => recipe_label(data, carpenter, recipe),
+            kind_field => kind_terms("recipe"),
+        ))?;
+    }
+
+    // Index NPCs — every vendor, exchange or collectables counter with a
+    // `/npc/:id` page.
+    // Generic names ("Merchant & Mender") repeat across the world, so the
+    // zone is both the subtitle and a low-weight searchable term.
+    for id in shop_npcs(data) {
+        let Some(resident) = data.e_npc_residents.get(&id) else {
+            continue;
+        };
+        if resident.singular.is_empty() {
+            continue;
+        }
+        let zone = npc_zone(data, id);
+        index_writer.add_document(doc!(
+            title_field => title_case(&resident.singular),
+            type_field => "npc",
+            url_field => format!("/npc/{}", id.0),
+            icon_id_field => 0i64,
+            category_field => zone.as_str(),
+            display_category_field => zone.as_str(),
+            kind_field => kind_terms("npc"),
+        ))?;
+    }
+
+    // Index Ventures — one doc per reward item (lowest task id, like
+    // recipes), landing on the analyzer with that row revealed.
+    // `venture_rewards` is sorted by task id, so `or_insert` keeps the
+    // lowest.
+    let mut venture_by_item: BTreeMap<i32, VentureReward> = BTreeMap::new();
+    for reward in venture_rewards(data) {
+        venture_by_item.entry(reward.item.0).or_insert(reward);
+    }
+    for (item_id, reward) in venture_by_item {
+        let Some(item) = data.items.get(&ItemId(item_id)) else {
+            continue;
+        };
+        if item.name.is_empty() {
+            continue;
+        }
+        index_writer.add_document(doc!(
+            title_field => item.name.as_str(),
+            type_field => "venture",
+            url_field => format!("/venture-analyzer?item={item_id}"),
+            icon_id_field => item_id as i64,
+            category_field => "",
+            display_category_field => venture_label(data, &reward),
+            kind_field => kind_terms("venture"),
+        ))?;
+    }
+
+    // Index Scrip sources — crafted collectable turn-ins (the page can't
+    // price gathered ones yet) and the crafter scrips themselves. A
+    // turn-in that several counters accept keeps its best payout.
+    let mut best_turn_in: BTreeMap<i32, (ScripType, u32)> = BTreeMap::new();
+    for turn_in in scrip_turn_ins(data) {
+        if turn_in.scrip_type.is_gatherer() || turn_in.scrip_type.filter_key().is_none() {
+            continue;
+        }
+        let entry = best_turn_in
+            .entry(turn_in.item_id)
+            .or_insert((turn_in.scrip_type, turn_in.scrip_amount));
+        if turn_in.scrip_amount > entry.1 {
+            *entry = (turn_in.scrip_type, turn_in.scrip_amount);
+        }
+    }
+    for (item_id, (scrip, amount)) in best_turn_in {
+        let Some(item) = data.items.get(&ItemId(item_id)) else {
+            continue;
+        };
+        if item.name.is_empty() {
+            continue;
+        }
+        let scrip_name = scrip_item(en_data, scrip)
+            .and_then(|id| data.items.get(&id))
+            .map(|i| i.name.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| scrip.item_name())
+            .unwrap_or("Scrip");
+        index_writer.add_document(doc!(
+            title_field => item.name.as_str(),
+            type_field => "scrip source",
+            url_field => format!("/scrip-sources?item={item_id}"),
+            icon_id_field => item_id as i64,
+            category_field => "",
+            display_category_field => format!("{amount} {scrip_name}"),
+            kind_field => kind_terms("scrip source"),
+        ))?;
+    }
+    for scrip in [ScripType::OrangeCrafters, ScripType::PurpleCrafters] {
+        // Resolve the scrip's item id from English data because `scrip_item`
+        // matches English names, then look up the localized item name.
+        let (Some(id), Some(key)) = (scrip_item(en_data, scrip), scrip.filter_key()) else {
+            continue;
+        };
+        let Some(item) = data.items.get(&id) else {
+            continue;
+        };
+        if item.name.is_empty() {
+            continue;
+        }
+        index_writer.add_document(doc!(
+            title_field => item.name.as_str(),
+            type_field => "scrip source",
+            url_field => format!("/scrip-sources?scrip={key}"),
+            icon_id_field => id.0 as i64,
+            category_field => "",
+            display_category_field => "Scrip sources",
+            kind_field => kind_terms("scrip source"),
+        ))?;
+    }
+
+    index_writer.commit()?;
+    info!(
+        locale = lang.to_path_part(),
+        "SearchService: Indexing complete."
+    );
+
+    let reader = index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()?;
+
+    // Pre-build reusable parsers once per locale so hot-path searches perform
+    // zero QueryParser allocations per keystroke.
+    let mut exact_parser =
+        QueryParser::for_index(&index, vec![title_field, category_field, kind_field]);
+    exact_parser.set_field_boost(title_field, 5.0);
+    exact_parser.set_field_boost(category_field, 1.0);
+    exact_parser.set_field_boost(kind_field, KIND_BOOST);
+
+    // Fuzzy Levenshtein matching is only enabled for Latin-script locales; on
+    // 1-2 char CJK n-grams, edit distance 2 would match every token in the
+    // vocabulary. CJK locales instead fall back to a weighted n-gram union.
+    let fuzzy_parser = (!is_cjk(lang)).then(|| {
+        let mut parser = QueryParser::for_index(&index, vec![title_field, category_field]);
+        parser.set_field_boost(title_field, 0.5);
+        parser.set_field_boost(category_field, 0.1);
+        parser.set_field_fuzzy(title_field, false, 2, true);
+        parser.set_field_fuzzy(category_field, false, 1, true);
+        parser
+    });
+
+    Ok(LocaleIndex {
+        reader,
+        exact_parser,
+        fuzzy_parser,
+        cjk_analyzer,
+        title_field,
+        type_field,
+        url_field,
+        icon_id_field,
+        category_field,
+        display_category_field,
+    })
+}
+
+impl LocaleIndex {
+    fn build_cjk_relaxed_query(&self, query_str: &str) -> Option<Box<dyn Query>> {
+        let mut analyzer = self.cjk_analyzer.as_ref()?.clone();
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for word in query_str.split_whitespace() {
+            let mut stream = analyzer.token_stream(word);
+            while stream.advance() {
+                let text = stream.token().text.as_str();
+                if text.trim().is_empty() || !seen.insert(text.to_owned()) {
+                    continue;
+                }
+                let char_len = text.chars().count();
+                let (title_boost, category_boost) = if char_len >= 2 {
+                    (0.25_f32, 0.05_f32)
+                } else {
+                    (0.05_f32, 0.01_f32)
+                };
+                let title_term = Term::from_field_text(self.title_field, text);
+                clauses.push((
+                    Occur::Should,
+                    Box::new(BoostQuery::new(
+                        Box::new(TermQuery::new(title_term, IndexRecordOption::WithFreqs)),
+                        title_boost,
+                    )),
+                ));
+                let category_term = Term::from_field_text(self.category_field, text);
+                clauses.push((
+                    Occur::Should,
+                    Box::new(BoostQuery::new(
+                        Box::new(TermQuery::new(category_term, IndexRecordOption::WithFreqs)),
+                        category_boost,
+                    )),
+                ));
+            }
+        }
+
+        if clauses.is_empty() {
+            None
+        } else {
+            Some(Box::new(BooleanQuery::new(clauses)))
+        }
+    }
+
+    fn search(&self, query_str: &str, limit: usize) -> Vec<SearchResult> {
+        if limit == 0 {
+            return vec![];
+        }
+        let query_str = plain_text_query(query_str);
+        if query_str.trim().is_empty() {
+            return vec![];
+        }
+
+        let searcher = self.reader.searcher();
+        // More candidates than the box shows: `rank_with_limit` reweights by
+        // result type afterwards, so the final list isn't tantivy's raw top N.
+        let candidates = SEARCH_CANDIDATES.max(limit.saturating_mul(6));
+        let collector = TopDocs::with_limit(candidates).order_by_score();
+
+        let top_docs = if let Some(fuzzy_parser) = &self.fuzzy_parser {
+            let exact_query = self.exact_parser.parse_query(&query_str);
+            let fuzzy_query = fuzzy_parser.parse_query(&query_str);
+
+            let query = match (exact_query, fuzzy_query) {
+                (Ok(eq), Ok(fq)) => Box::new(BooleanQuery::union(vec![eq, fq])) as Box<dyn Query>,
+                (Ok(eq), Err(_)) => eq,
+                (Err(_), Ok(fq)) => fq,
+                (Err(e), Err(_)) => {
+                    warn!("SearchService: Invalid query '{}': {}", query_str, e);
+                    return vec![];
+                }
+            };
+
+            match searcher.search(&query, &collector) {
+                Ok(docs) => docs,
+                Err(e) => {
+                    error!("SearchService: Search execution failed: {}", e);
+                    return vec![];
+                }
+            }
+        } else {
+            let exact_query = self.exact_parser.parse_query(&query_str);
+            match exact_query {
+                Ok(eq) => {
+                    let exact_docs = match searcher.search(&eq, &collector) {
+                        Ok(docs) => docs,
+                        Err(e) => {
+                            error!("SearchService: Search execution failed: {}", e);
+                            return vec![];
+                        }
+                    };
+                    if exact_docs.len() >= limit {
+                        exact_docs
+                    } else if let Some(relaxed) = self.build_cjk_relaxed_query(&query_str) {
+                        let combined = BooleanQuery::union(vec![eq, relaxed]);
+                        match searcher.search(&combined, &collector) {
+                            Ok(docs) => docs,
+                            Err(e) => {
+                                error!("SearchService: Relaxed CJK search failed: {}", e);
+                                exact_docs
+                            }
+                        }
+                    } else {
+                        exact_docs
+                    }
+                }
+                Err(e) => {
+                    if let Some(relaxed) = self.build_cjk_relaxed_query(&query_str) {
+                        match searcher.search(&relaxed, &collector) {
+                            Ok(docs) => docs,
+                            Err(err) => {
+                                error!("SearchService: Relaxed CJK search failed: {}", err);
+                                return vec![];
+                            }
+                        }
+                    } else {
+                        warn!("SearchService: Invalid query '{}': {}", query_str, e);
+                        return vec![];
+                    }
+                }
             }
         };
 
         let results = top_docs
             .into_iter()
-            .map(|(score, doc_address)| {
+            .filter_map(|(score, doc_address)| {
                 let retrieved_doc: tantivy::schema::TantivyDocument =
-                    searcher.doc(doc_address).unwrap();
+                    match searcher.doc(doc_address) {
+                        Ok(doc) => doc,
+                        Err(e) => {
+                            error!("SearchService: Failed to retrieve doc: {}", e);
+                            return None;
+                        }
+                    };
                 let title = retrieved_doc
                     .get_first(self.title_field)
                     .and_then(|v| v.as_str())
@@ -585,18 +965,101 @@ impl SearchService {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
 
-                SearchResult {
+                Some(SearchResult {
                     score,
                     title,
                     result_type,
                     url,
                     icon_id,
                     category,
-                }
+                })
             })
             .collect();
 
-        rank(results, &query_str)
+        rank_with_limit(results, &query_str, limit)
+    }
+}
+
+impl SearchService {
+    /// Initializes the search service, eagerly building the English index and
+    /// leaving the other 6 FFXIV locale indexes lazily initialized on first
+    /// search so non-English locales consume zero RAM until requested.
+    pub fn new() -> anyhow::Result<Self> {
+        let en_index = build_locale_index(Language::En)?;
+        let locales = std::array::from_fn(|_| OnceLock::new());
+        let _ = locales[language_index(Language::En)].set(Some(en_index));
+        Ok(Self {
+            inner: Arc::new(SearchServiceInner { locales }),
+        })
+    }
+
+    fn locale_index(&self, lang: Language) -> Option<&LocaleIndex> {
+        self.inner.locales[language_index(lang)]
+            .get_or_init(|| match build_locale_index(lang) {
+                Ok(index) => Some(index),
+                Err(err) => {
+                    error!(
+                        locale = lang.to_path_part(),
+                        "SearchService: failed to build locale index: {err}"
+                    );
+                    None
+                }
+            })
+            .as_ref()
+    }
+
+    /// Searches the specified FFXIV locale index, lazily constructing that
+    /// locale's Tantivy index on first use.
+    pub fn search_in_locale(
+        &self,
+        lang: Language,
+        query_str: &str,
+        limit: usize,
+    ) -> Vec<SearchResult> {
+        if limit == 0 {
+            return vec![];
+        }
+        let Some(locale) = self.locale_index(lang) else {
+            return vec![];
+        };
+        locale.search(query_str, limit)
+    }
+
+    /// Searches the English index using [`DEFAULT_SEARCH_LIMIT`].
+    pub fn search(&self, query_str: &str) -> Vec<SearchResult> {
+        self.search_in_locale(Language::En, query_str, DEFAULT_SEARCH_LIMIT)
+    }
+
+    /// Runs [`Self::search_in_locale`] on Tokio's blocking thread pool so
+    /// Tantivy indexing/querying never stalls async worker threads.
+    pub async fn search_in_locale_blocking(
+        &self,
+        lang: Language,
+        query_str: String,
+        limit: usize,
+    ) -> Vec<SearchResult> {
+        if limit == 0 {
+            return vec![];
+        }
+        let service = self.clone();
+        match tokio::task::spawn_blocking(move || service.search_in_locale(lang, &query_str, limit))
+            .await
+        {
+            Ok(results) => results,
+            Err(err) => {
+                error!(
+                    locale = lang.to_path_part(),
+                    "SearchService: blocking search task failed: {err}"
+                );
+                vec![]
+            }
+        }
+    }
+
+    /// Runs [`Self::search`] on Tokio's blocking thread pool.
+    pub async fn search_blocking(&self, query_str: String) -> Vec<SearchResult> {
+        self.search_in_locale_blocking(Language::En, query_str, DEFAULT_SEARCH_LIMIT)
+            .await
     }
 }
 
@@ -1188,5 +1651,346 @@ mod tests {
                 summary(&results)
             );
         }
+    }
+
+    const ALL_LANGUAGES: [Language; LOCALE_COUNT] = [
+        Language::En,
+        Language::Ja,
+        Language::De,
+        Language::Fr,
+        Language::Cn,
+        Language::Ko,
+        Language::Tc,
+    ];
+
+    fn shared_service() -> &'static SearchService {
+        static SERVICE: OnceLock<SearchService> = OnceLock::new();
+        SERVICE.get_or_init(|| SearchService::new().expect("index builds from embedded data"))
+    }
+
+    #[test]
+    fn non_english_locale_indexes_are_lazily_initialized() {
+        let service = SearchService::new().expect("index builds from embedded data");
+        assert!(
+            service.inner.locales[language_index(Language::En)]
+                .get()
+                .is_some()
+        );
+        for lang in [
+            Language::Ja,
+            Language::De,
+            Language::Fr,
+            Language::Cn,
+            Language::Ko,
+            Language::Tc,
+        ] {
+            assert!(
+                service.inner.locales[language_index(lang)].get().is_none(),
+                "{lang:?} should not be initialized until searched"
+            );
+        }
+        // Searching Japanese initializes only Japanese and leaves the others untouched.
+        let _ = service.search_in_locale(Language::Ja, "インゴット", 5);
+        assert!(
+            service.inner.locales[language_index(Language::Ja)]
+                .get()
+                .is_some()
+        );
+        assert!(
+            service.inner.locales[language_index(Language::Fr)]
+                .get()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn finds_iron_ingot_across_all_seven_locales() {
+        let service = shared_service();
+        let iron_ingot = ItemId(5057);
+        for lang in ALL_LANGUAGES {
+            let data = xiv_gen_db::data_for(lang);
+            let item = data
+                .items
+                .get(&iron_ingot)
+                .unwrap_or_else(|| panic!("ItemId(5057) missing from {lang:?} pack"));
+            assert!(
+                !item.name.is_empty(),
+                "ItemId(5057) has empty name in {lang:?}"
+            );
+
+            let results = service.search_in_locale(lang, &item.name, DEFAULT_SEARCH_LIMIT);
+            let item_pos = results
+                .iter()
+                .position(|r| r.result_type == "item" && r.url == "/item/5057")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{lang:?}: searching {:?} did not return /item/5057, got {:?}",
+                        item.name,
+                        results
+                            .iter()
+                            .map(|r| (&r.title, &r.result_type, &r.url))
+                            .collect::<Vec<_>>()
+                    )
+                });
+            if let Some(recipe_pos) = results
+                .iter()
+                .position(|r| r.result_type == "recipe" && r.title == item.name)
+            {
+                assert!(
+                    item_pos < recipe_pos,
+                    "{lang:?}: item ({item_pos}) should outrank recipe ({recipe_pos}) for {:?}",
+                    item.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cjk_unspaced_and_substring_queries_match_items() {
+        let service = shared_service();
+        let iron_ingot = ItemId(5057);
+
+        // Unspaced/partial substring checks across all 4 CJK locales.
+        for lang in [Language::Ja, Language::Cn, Language::Tc, Language::Ko] {
+            let data = xiv_gen_db::data_for(lang);
+            let full_name = &data.items[&iron_ingot].name;
+            let chars: Vec<char> = full_name.chars().collect();
+            assert!(
+                chars.len() >= 2,
+                "{lang:?}: expected multi-char name for ItemId(5057), got {full_name:?}"
+            );
+
+            // Search by a 2-char (or up to 4-char) inner/prefix substring with no spaces.
+            let sub_len = chars.len().min(4);
+            let sub: String = chars[..sub_len].iter().collect();
+            let sub_results = service.search_in_locale(lang, &sub, DEFAULT_SEARCH_LIMIT);
+            assert!(
+                !sub_results.is_empty(),
+                "{lang:?}: substring query {sub:?} (from {full_name:?}) returned no results"
+            );
+
+            // Strip spaces from spaced CJK names (e.g. Korean "철 주괴" -> "철주괴") and
+            // verify the relaxed n-gram fallback still locates the exact item.
+            if full_name.contains(' ') {
+                let compact: String = full_name.chars().filter(|c| !c.is_whitespace()).collect();
+                let compact_results =
+                    service.search_in_locale(lang, &compact, DEFAULT_SEARCH_LIMIT);
+                assert!(
+                    compact_results
+                        .iter()
+                        .any(|r| r.result_type == "item" && r.url == "/item/5057"),
+                    "{lang:?}: compact query {compact:?} did not return /item/5057, got {:?}",
+                    compact_results
+                        .iter()
+                        .map(|r| (&r.title, &r.url))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+
+        // Japanese unspaced item containing Katakana middle dot searched without the dot.
+        let ja_data = xiv_gen_db::data_for(Language::Ja);
+        let dotted_item = ja_data
+            .items
+            .iter()
+            .filter(|(_, i)| i.item_search_category > 0 && i.name.contains('・'))
+            .min_by_key(|(id, _)| id.0)
+            .expect("Japanese pack has a marketable item containing middle dot");
+        let without_dot = dotted_item.1.name.replace('・', "");
+        let expected_url = format!("/item/{}", dotted_item.0.0);
+        let results = service.search_in_locale(Language::Ja, &without_dot, DEFAULT_SEARCH_LIMIT);
+        assert!(
+            results
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == expected_url),
+            "Japanese dotless query {without_dot:?} did not return {expected_url} ({:?}), got {:?}",
+            dotted_item.1.name,
+            results
+                .iter()
+                .map(|r| (&r.title, &r.url))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn french_and_german_ascii_folding_and_stemming_match_accented_items() {
+        let service = shared_service();
+
+        // French: unaccented "epee" must match items titled with accented "Épée".
+        let fr_results = service.search_in_locale(Language::Fr, "epee", DEFAULT_SEARCH_LIMIT);
+        assert!(
+            fr_results
+                .iter()
+                .any(|r| r.title.to_lowercase().contains("épée")),
+            "French query 'epee' did not match any accented 'Épée' item, got {:?}",
+            summary(&fr_results)
+        );
+
+        // German: "eisen" matches Eisen items and "eisenbarren" matches ItemId(5057).
+        let de_eisen = service.search_in_locale(Language::De, "eisen", DEFAULT_SEARCH_LIMIT);
+        assert!(
+            de_eisen
+                .iter()
+                .any(|r| r.title.to_lowercase().contains("eisen")),
+            "German query 'eisen' did not match any Eisen item, got {:?}",
+            summary(&de_eisen)
+        );
+        let de_ingot = service.search_in_locale(Language::De, "eisenbarren", DEFAULT_SEARCH_LIMIT);
+        assert!(
+            de_ingot
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == "/item/5057"),
+            "German query 'eisenbarren' did not return /item/5057, got {:?}",
+            de_ingot
+                .iter()
+                .map(|r| (&r.title, &r.url))
+                .collect::<Vec<_>>()
+        );
+
+        // German ASCII folding: an umlauted item searched with plain ASCII vowels matches.
+        let de_data = xiv_gen_db::data_for(Language::De);
+        let umlaut_item = de_data
+            .items
+            .iter()
+            .filter(|(_, i)| {
+                i.item_search_category > 0
+                    && (i.name.contains('ä')
+                        || i.name.contains('ö')
+                        || i.name.contains('ü')
+                        || i.name.contains('Ä')
+                        || i.name.contains('Ö')
+                        || i.name.contains('Ü'))
+            })
+            .min_by_key(|(id, _)| id.0)
+            .expect("German pack has marketable items with umlauts");
+        let ascii_query = umlaut_item
+            .1
+            .name
+            .replace(['ä', 'Ä'], "a")
+            .replace(['ö', 'Ö'], "o")
+            .replace(['ü', 'Ü'], "u")
+            .replace('ß', "ss");
+        let expected_url = format!("/item/{}", umlaut_item.0.0);
+        let folded_results =
+            service.search_in_locale(Language::De, &ascii_query, DEFAULT_SEARCH_LIMIT);
+        assert!(
+            folded_results
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == expected_url),
+            "German ASCII-folded query {ascii_query:?} did not return {expected_url} ({:?}), got {:?}",
+            umlaut_item.1.name,
+            folded_results
+                .iter()
+                .map(|r| (&r.title, &r.url))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn job_results_emit_canonical_english_acronym_urls_across_locales() {
+        let service = shared_service();
+        let en_data = xiv_gen_db::data_for(Language::En);
+        // Check combat jobs and a crafter whose localized names and abbreviations
+        // differ across locales (e.g. DE: MÖN/KRG/ZMR, FR: MOI/GUE/MEN, JA: モ/戦/木).
+        let target_abbrs = ["MNK", "WAR", "SAM", "CRP"];
+
+        for lang in ALL_LANGUAGES {
+            let data = xiv_gen_db::data_for(lang);
+            for &expected_abbr in &target_abbrs {
+                let (job_id, _) = en_data
+                    .class_jobs
+                    .iter()
+                    .find(|(_, j)| j.abbreviation == expected_abbr)
+                    .unwrap_or_else(|| panic!("English ClassJob {expected_abbr} missing"));
+                let localized_job = data
+                    .class_jobs
+                    .get(job_id)
+                    .unwrap_or_else(|| panic!("{lang:?}: ClassJob {job_id:?} missing"));
+                assert!(
+                    localized_job.job_index > 0 || localized_job.doh_dol_job_index >= 0,
+                    "{lang:?}: ClassJob {expected_abbr} is not an indexed job"
+                );
+
+                let expected_url = format!("/items/jobset/{expected_abbr}");
+                let results =
+                    service.search_in_locale(lang, &localized_job.name, DEFAULT_SEARCH_LIMIT);
+                assert!(
+                    results
+                        .iter()
+                        .any(|r| r.result_type == "job equipment" && r.url == expected_url),
+                    "{lang:?}: searching job {:?} did not yield canonical URL {expected_url}, got {:?}",
+                    localized_job.name,
+                    results
+                        .iter()
+                        .map(|r| (&r.title, &r.result_type, &r.url))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn query_names_type_is_ascii_case_and_plural_insensitive() {
+        assert!(query_names_type("iron ingot recipe", "recipe"));
+        assert!(query_names_type("IRON INGOT RECIPES", "recipe"));
+        assert!(query_names_type("Aldgoat Skin Ventures", "venture"));
+        assert!(query_names_type("Merchant VENDOR", "npc"));
+        assert!(!query_names_type("iron ingot", "recipe"));
+        assert!(!query_names_type("s", "unknown_type"));
+        assert!(!query_names_type("", "recipe"));
+    }
+
+    #[test]
+    fn language_from_code_parses_all_supported_locales() {
+        for (code, expected) in [
+            ("en", Language::En),
+            ("EN", Language::En),
+            ("ja", Language::Ja),
+            ("Ja", Language::Ja),
+            ("de", Language::De),
+            ("fr", Language::Fr),
+            ("cn", Language::Cn),
+            ("ko", Language::Ko),
+            ("tc", Language::Tc),
+        ] {
+            assert_eq!(language_from_code(code), Some(expected), "{code:?}");
+        }
+        assert_eq!(language_from_code(""), None);
+        assert_eq!(language_from_code("es"), None);
+        assert_eq!(language_from_code("klingon"), None);
+    }
+
+    #[tokio::test]
+    async fn blocking_helpers_respect_locale_and_limit() {
+        let service = shared_service();
+
+        let empty = service
+            .search_in_locale_blocking(Language::En, "iron ingot".to_owned(), 0)
+            .await;
+        assert!(empty.is_empty());
+
+        let en_limited = service
+            .search_in_locale_blocking(Language::En, "ingot".to_owned(), 3)
+            .await;
+        assert_eq!(en_limited.len(), 3);
+
+        let en_default = service.search_blocking("Iron Ingot".to_owned()).await;
+        assert!(
+            en_default
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == "/item/5057")
+        );
+
+        let ja_name = xiv_gen_db::data_for(Language::Ja).items[&ItemId(5057)]
+            .name
+            .clone();
+        let ja_results = service
+            .search_in_locale_blocking(Language::Ja, ja_name, DEFAULT_SEARCH_LIMIT)
+            .await;
+        assert!(
+            ja_results
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == "/item/5057")
+        );
     }
 }
