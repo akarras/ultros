@@ -253,7 +253,7 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
 // Follow one item without rerunning the document shell, history queries,
 // third-party scripts or toolbar. Live mode is a local preference. A user
 // comparing prices can pause and keep their position in a stable book.
-export function watchItem({one,all,exploreChart,remember,signal}) {
+export function watchItem({one,all,exploreChart,remember,signal:pageSignal}) {
     const controls = one('#tc-watch');
     const status = one('#tc-live-status');
     const toggle = one('#tc-live-toggle');
@@ -264,14 +264,19 @@ export function watchItem({one,all,exploreChart,remember,signal}) {
     }));
     let sales = true, lastBook, lastChart;
     let pressing = false;
+    let chartController = null;
+    pageSignal?.addEventListener('abort', () => {
+        chartController?.abort();
+        chartController = null;
+    }, {once:true});
     const table = one('#listings');
     const dynamic = node=>!node.matches('#history, .tc-book-heading, .tc-stack-search, .tc-links');
     const rows = node=>[...node.children].filter(dynamic);
     // An in-flight update must not move a retainer link under a pointer
     // or discard a text selection. A focused table catches up after blur.
-    table.addEventListener('pointerdown',()=>{pressing = true;},{signal});
+    table.addEventListener('pointerdown',()=>{pressing = true;},{signal:pageSignal});
     for (const event of ['pointerup','pointercancel','blur']) {
-        window.addEventListener(event,()=>{pressing = false;},{signal});
+        window.addEventListener(event,()=>{pressing = false;},{signal:pageSignal});
     }
     const inUse = ()=>{
         const selection = window.getSelection();
@@ -283,7 +288,7 @@ export function watchItem({one,all,exploreChart,remember,signal}) {
     };
     toggle.textContent = 'Pause';
     remember(true);
-    watchMarkets({subscriptions,status,toggle,signal,initial:true,
+    watchMarkets({subscriptions,status,toggle,signal:pageSignal,initial:true,
         resync(){ sales=true; },
         onToggle:remember,
         relevant(event) {
@@ -318,7 +323,8 @@ export function watchItem({one,all,exploreChart,remember,signal}) {
                     throw new Error();
                 }
                 if (inUse()) { sales ||= full; return 'busy'; }
-                if (lastBook!==next.innerHTML) {
+                const nextHtml = next.innerHTML;
+                if (lastBook!==nextHtml) {
                     const scroller = one('.tc-scroll',table);
                     const left = scroller?.scrollLeft || 0;
                     // Leave the section disclosure, link labels and keyboard focus
@@ -327,7 +333,7 @@ export function watchItem({one,all,exploreChart,remember,signal}) {
                         const current = one(`[data-market-count="${count.dataset.marketCount}"]`,table);
                         if (current) current.textContent = count.textContent;
                     }
-                    lastBook=next.innerHTML;
+                    lastBook=nextHtml;
                     rows(table).forEach(node=>node.remove());
                     const end = one('nav.tc-links',table);
                     for (const node of rows(next)) table.insertBefore(node,end);
@@ -337,17 +343,23 @@ export function watchItem({one,all,exploreChart,remember,signal}) {
                 const updated = one('#tc-updated');
                 updated.textContent=stamp.textContent;
                 updated.dataset.freshness=stamp.dataset.freshness;
-                if (one('.tc-stats',root).innerHTML!==stats.innerHTML) one('.tc-stats',root).replaceWith(stats);
+                const currentStats = one('.tc-stats',root);
+                if (currentStats.innerHTML!==stats.innerHTML) currentStats.replaceWith(stats);
                 const currentDepth = one('#tc-market-depth');
                 if (currentDepth && currentDepth.innerHTML!==depth.innerHTML) currentDepth.replaceWith(depth);
-                if (chart && lastChart!==chart.innerHTML) {
-                    const previous=one('#tc-market-series');
-                    const details=one('details',chart);
-                    if (details && previous) details.open = !!one('details[open]',previous);
-                    lastChart=chart.innerHTML;
-                    if (previous) {
-                        previous.replaceWith(chart);
-                        exploreChart(one,all,chart);
+                if (chart) {
+                    const chartHtml = chart.innerHTML;
+                    if (lastChart!==chartHtml) {
+                        const previous=one('#tc-market-series');
+                        const details=one('details',chart);
+                        if (details && previous) details.open = !!one('details[open]',previous);
+                        lastChart=chartHtml;
+                        if (previous && !pageSignal?.aborted) {
+                            chartController?.abort();
+                            chartController = new AbortController();
+                            previous.replaceWith(chart);
+                            exploreChart(one,all,chart,chartController.signal);
+                        }
                     }
                 }
             } catch(error) {

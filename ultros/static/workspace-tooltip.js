@@ -96,11 +96,8 @@ function renderCard(card, data, world) {
     }
 }
 
-function positionCard(card, anchor) {
-    const rect = anchor.getBoundingClientRect();
+function placeCard(card, rect, width, height) {
     const pad = 12;
-    const width = card.offsetWidth || 290;
-    const height = card.offsetHeight || 150;
     let left = rect.left;
     if (left + width > innerWidth - pad) left = Math.max(pad, innerWidth - width - pad);
     if (left < pad) left = pad;
@@ -122,12 +119,17 @@ export function enableTooltips(root, signal, initialAnchor) {
         (document.querySelector('.app-shell') || document.body).append(card);
     }
     let timer = 0;
+    let positionFrame = 0;
     let activeAnchor = null;
     let inflight = null;
 
     const hide = () => {
         clearTimeout(timer);
         timer = 0;
+        if (positionFrame) {
+            cancelAnimationFrame(positionFrame);
+            positionFrame = 0;
+        }
         inflight?.abort();
         inflight = null;
         activeAnchor = null;
@@ -145,9 +147,22 @@ export function enableTooltips(root, signal, initialAnchor) {
             inflight = new AbortController();
             const data = await getCard(info.world, info.id, inflight.signal);
             if (signal.aborted || !data || activeAnchor !== anchor || !anchor.isConnected) return;
+            // Read anchor geometry before mutating card DOM so we never force a sync reflow.
+            const rect = anchor.getBoundingClientRect();
+            const estWidth = Math.min(304, innerWidth - 24);
+            const estHeight = 120 + (data.can_be_hq ? 24 : 0) + (data.vendor ? 24 : 0) + (data.description ? 56 : 0);
             renderCard(card, data, info.world);
+            placeCard(card, rect, estWidth, estHeight);
             card.hidden = false;
-            positionCard(card, anchor);
+            positionFrame = requestAnimationFrame(() => {
+                positionFrame = 0;
+                if (signal.aborted || activeAnchor !== anchor || card.hidden) return;
+                const width = card.offsetWidth || estWidth;
+                const height = card.offsetHeight || estHeight;
+                if (width !== estWidth || height !== estHeight) {
+                    placeCard(card, rect, width, height);
+                }
+            });
         }, 280);
     };
 

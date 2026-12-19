@@ -89,12 +89,34 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 // Blocked scripts and native GET forms share the same server markup.
             });
     }
+    // Closed details can still report layout rectangles. Only Explorer exposes
+    // a closed #tc-research form via CSS (::details-content at >= 881px).
+    // Inferring that from media/feature queries avoids forcing a synchronous layout.
+    const exposedClosed = drawer => drawer.id === 'tc-research' &&
+        globalThis.CSS?.supports?.('selector(details::details-content)') &&
+        globalThis.matchMedia?.('(min-width: 881px)').matches;
     function enhanceRanking(){
         for (const [form, controller] of panels) {
             if (!form.isConnected) {
                 controller.abort();
                 panels.delete(form);
             }
+        }
+        const rule=one('#tc-add-rule');
+        if (rule && !rule.dataset.ready) {
+            rule.dataset.ready = 'true';
+            const enhance = () => mountPanel(rule, async () =>
+                (await import('./workspace-filters.js' + revision)).setupRule);
+            const drawer = rule.closest('details');
+            if (drawer && !drawer.open && !exposedClosed(drawer)) {
+                const show=()=>{
+                    drawer.removeEventListener('toggle',show);
+                    rule.removeEventListener('focusin',show);
+                    enhance();
+                };
+                drawer.addEventListener('toggle',show, {signal:pageSignal});
+                rule.addEventListener('focusin',show, {signal:pageSignal});
+            } else enhance();
         }
         // Keep the same layout when pricing replaces the table, without tying
         // density to filters, shared URLs or the current account.
@@ -116,24 +138,6 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 }
             }, {signal:pageSignal});
         }
-        const rule=one('#tc-add-rule');
-        if (rule && !rule.dataset.ready) {
-            rule.dataset.ready = 'true';
-            const enhance = () => mountPanel(rule, async () =>
-                (await import('./workspace-filters.js' + revision)).setupRule);
-            const drawer = rule.closest('details');
-            // Closed details can still report layout rectangles. Only Explorer
-            // exposes a closed form via CSS, including after rotating a phone.
-            if (drawer && !drawer.open && !rule.checkVisibility?.()) {
-                const show=()=>{
-                    drawer.removeEventListener('toggle',show);
-                    rule.removeEventListener('focusin',show);
-                    enhance();
-                };
-                drawer.addEventListener('toggle',show, {signal:pageSignal});
-                rule.addEventListener('focusin',show, {signal:pageSignal});
-            } else enhance();
-        }
         const columns = one('#tc-columns');
         if (columns?.showPopover) {
             const show = () => mountPanel(columns, async () =>
@@ -145,8 +149,8 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             inspect({one,all,el,link,attach});
         }
     }
-    savedViews();
     enhanceRanking();
+    savedViews();
     // A private stock quote can arrive before or after the table adapter.
     one('#tc-stock-results')?.addEventListener('ultros:offers', enhanceRanking, {signal:pageSignal});
 }

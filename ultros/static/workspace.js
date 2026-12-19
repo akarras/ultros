@@ -29,12 +29,34 @@ function read(key) {
 function storageSet(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Storage is optional. */ }
 }
+const THEME_BG = Object.assign(Object.create(null), {
+    ultros: { dark: '#100c19', light: '#f7f5fb' },
+    violet: { dark: '#100c19', light: '#f7f5fb' },
+    maelstrom: { dark: '#10151c', light: '#f5f6f8' },
+    'twin-adder': { dark: '#0d1813', light: '#f8f7ee' },
+    emerald: { dark: '#0d1813', light: '#f8f7ee' },
+    ascian: { dark: '#130d13', light: '#f8f4f4' },
+    rose: { dark: '#130d13', light: '#f8f4f4' },
+    ishgard: { dark: '#0d151f', light: '#f4f7fa' },
+    sky: { dark: '#0d151f', light: '#f4f7fa' },
+    crystarium: { dark: '#131024', light: '#f7f4fb' },
+    sharlayan: { dark: '#0e1522', light: '#faf8f0' },
+    tuliyollal: { dark: '#1c1311', light: '#fbf4e9' },
+    'immortal-flames': { dark: '#171411', light: '#f7f3ed' },
+    uldah: { dark: '#1b151b', light: '#faf5eb' },
+    amber: { dark: '#1b151b', light: '#faf5eb' },
+    limsa: { dark: '#0c1921', light: '#f3f9fa' },
+    teal: { dark: '#0c1921', light: '#f3f9fa' },
+    garlemald: { dark: '#14171b', light: '#f3f4f5' },
+});
 function shortcuts(find, signal) {
     // These two links live in the shared Classic shell. Only opt them in
-    // on pages where Topcoat owns navigation.
+    // on pages where Topcoat owns navigation, preserving signed-in "never".
     if (one('#tc-runtime')) {
+        const mode = one('.tc-tools')?.dataset.viewer ? 'never' : 'intent';
         for (const a of all('.side-nav-brand-link[href="/"], .mobile-bar a[href="/items"]')) {
-            a.dataset.topcoatLink = 'intent';
+            if (!a.dataset.topcoatLink) a.dataset.topcoatLink = mode;
+            else if (mode === 'never' && a.dataset.topcoatLink !== 'never') a.dataset.topcoatLink = 'never';
         }
     }
     const focus = () => { find.focus(); find.select(); };
@@ -71,37 +93,40 @@ function mobileMenu(shell, aside, focus, signal) {
     all('.mobile-bar-slot')[1]?.addEventListener('click', focus, {signal});
     const menu = one('.mobile-bar button');
     if (!menu) return;
-    const drawer = el('dialog', '', 'tc-nav-dialog');
-    signal.addEventListener('abort', () => {
-        if (drawer.contains(aside)) shell.prepend(aside);
-        drawer.remove();
-    }, {once:true});
-    drawer.id = 'tc-mobile-nav';
-    drawer.setAttribute('aria-label', 'Site navigation');
     menu.setAttribute('aria-haspopup','dialog');
-    menu.setAttribute('aria-controls',drawer.id);
-    const close = el('button', '× Close menu');
-    close.type = 'button';
-    drawer.append(close);
-    shell.append(drawer);
+    menu.setAttribute('aria-controls','tc-mobile-nav');
+    let drawer;
     menu.addEventListener('click', () => {
+        if (!drawer) {
+            drawer = el('dialog', '', 'tc-nav-dialog');
+            drawer.id = 'tc-mobile-nav';
+            drawer.setAttribute('aria-label', 'Site navigation');
+            const close = el('button', '× Close menu');
+            close.type = 'button';
+            drawer.append(close);
+            shell.append(drawer);
+            signal.addEventListener('abort', () => {
+                if (drawer.contains(aside)) shell.prepend(aside);
+                drawer.remove();
+            }, {once:true});
+            close.addEventListener('click', () => drawer.close(), {signal});
+            drawer.addEventListener('close', () => {
+                menu.setAttribute('aria-expanded','false');
+                shell.insertBefore(aside, one('main', shell));
+            }, {signal});
+            drawer.addEventListener('click', e => {
+                if (e.target.closest('.side-nav-item-hero')) {
+                    drawer.close();
+                    focus();
+                } else if (e.target === drawer && e.clientX > drawer.getBoundingClientRect().right) drawer.close();
+            }, {signal});
+            matchMedia('(min-width: 1024px)').addEventListener('change', e => {
+                if (e.matches && drawer.open) drawer.close();
+            }, {signal});
+        }
         drawer.append(aside);
         drawer.showModal();
         menu.setAttribute('aria-expanded','true');
-    }, {signal});
-    close.addEventListener('click', () => drawer.close(), {signal});
-    drawer.addEventListener('close', () => {
-        menu.setAttribute('aria-expanded','false');
-        shell.insertBefore(aside, one('main', shell));
-    }, {signal});
-    drawer.addEventListener('click', e => {
-        if (e.target.closest('.side-nav-item-hero')) {
-            drawer.close();
-            focus();
-        } else if (e.target === drawer && e.clientX > drawer.getBoundingClientRect().right) drawer.close();
-    }, {signal});
-    matchMedia('(min-width: 1024px)').addEventListener('change', e => {
-        if (e.matches && drawer.open) drawer.close();
     }, {signal});
 }
 
@@ -113,28 +138,44 @@ function appearance(signal) {
     const mode = one('#tc-theme-mode');
     const palette = one('#tc-theme-palette');
     const settings = one('#tc-preferences #appearance');
-    const apply = () => {
+    let colorFrame = 0;
+    signal?.addEventListener('abort', () => { if (colorFrame) cancelAnimationFrame(colorFrame); }, {once:true});
+    const apply = (changedByUser = false) => {
         if (settings) {
-            settings.elements.mode.value = mode.value;
-            settings.elements.palette.value = palette.value;
+            if (settings.elements.mode.value !== mode.value) settings.elements.mode.value = mode.value;
+            if (settings.elements.palette.value !== palette.value) settings.elements.palette.value = palette.value;
         }
-        root.dataset.palette = palette.value;
-        root.dataset.theme = mode.value === 'system' ? (system.matches ? 'dark' : 'light') : mode.value;
+        const nextPalette = palette.value;
+        const nextTheme = mode.value === 'system' ? (system.matches ? 'dark' : 'light') : mode.value;
+        const changed = root.dataset.palette !== nextPalette || root.dataset.theme !== nextTheme;
+        if (root.dataset.palette !== nextPalette) root.dataset.palette = nextPalette;
+        if (root.dataset.theme !== nextTheme) root.dataset.theme = nextTheme;
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
-            const bg = getComputedStyle(root).getPropertyValue('--color-background').trim();
-            if (bg) meta.content = bg;
+            const bg = THEME_BG[nextPalette]?.[nextTheme];
+            if (bg) {
+                if (meta.content !== bg) meta.content = bg;
+            } else if (changed || changedByUser || !meta.content) {
+                if (colorFrame) cancelAnimationFrame(colorFrame);
+                colorFrame = requestAnimationFrame(() => {
+                    colorFrame = 0;
+                    if (signal?.aborted) return;
+                    const computed = getComputedStyle(root).getPropertyValue('--color-background').trim();
+                    if (computed && meta.content !== computed) meta.content = computed;
+                });
+            }
         }
     };
     let current = document.cookie.match(/(?:^|;\s*)theme_mode=([^;]+)/)?.[1];
     try { current = localStorage.getItem('theme.mode') || current; } catch { /* optional */ }
-    mode.value = current === 'system' ? current : root.dataset.theme;
-    palette.value = root.dataset.palette;
+    const initialMode = current === 'system' ? current : root.dataset.theme;
+    if (mode.value !== initialMode) mode.value = initialMode;
+    if (palette.value !== root.dataset.palette) palette.value = root.dataset.palette;
     menu.hidden = false;
-    apply();
-    system.addEventListener('change', apply, {signal});
+    apply(false);
+    system.addEventListener('change', () => apply(true), {signal});
     const save = () => {
-        apply();
+        apply(true);
         for (const [key,value] of [['mode',mode.value],['palette',palette.value]]) {
             try { localStorage.setItem('theme.' + key, value); } catch { /* cookies still work */ }
             document.cookie = 'theme_' + key + '=' + encodeURIComponent(value) + '; Path=/; SameSite=Lax; Max-Age=31536000' +
@@ -636,7 +677,9 @@ function enhanceResults(signal) {
     }
     if (one('#tc-characters')) {
         if (one('#tc-wallet-charts .tc-plot')) import('./workspace-chart.js' + revision)
-            .then(({exploreChart})=>all('#tc-wallet-charts > section').forEach(root=>exploreChart(one,all,root)))
+            .then(({exploreChart}) => {
+                if (!signal.aborted) all('#tc-wallet-charts > section').forEach(root => exploreChart(one, all, root, signal));
+            })
             .catch(()=>{ /* Chart values are always available as text. */ });
         if (one('#tc-consent')) import('./workspace-wallet.js' + revision)
             .then(({walletControls})=>walletControls({one,all}))
