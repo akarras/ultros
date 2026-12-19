@@ -92,7 +92,7 @@ use self::error::{ApiError, WebError};
 use self::oauth::{AuthDiscordUser, AuthUserCache};
 use crate::event::{EventSenders, EventType};
 use crate::leptos::create_leptos_app;
-use crate::search_service::SearchService;
+use crate::search_service::{DEFAULT_SEARCH_LIMIT, SearchService, language_from_code};
 use crate::topcoat::rollout::Controller;
 use crate::web::api::alerts::{
     clear_alert_events, create_alert, delete_alert, list_alert_events, list_alerts,
@@ -3000,13 +3000,27 @@ async fn claim_character(
 pub(crate) struct SearchQuery {
     /// Search text matching item names, NPCs, currencies, and Ultros tools.
     q: String,
+    /// Optional game-data locale (`en`, `ja`, `de`, `fr`, `cn`, `ko`, `tc`). Defaults to `en`.
+    #[serde(default)]
+    lang: Option<String>,
 }
 
 async fn search(
     State(service): State<SearchService>,
     Query(query): Query<SearchQuery>,
-) -> Json<Vec<ultros_api_types::search::SearchResult>> {
-    Json(service.search(&query.q))
+) -> impl IntoResponse {
+    let lang = query
+        .lang
+        .as_deref()
+        .and_then(language_from_code)
+        .unwrap_or(xiv_gen::Language::En);
+    let results = service
+        .search_in_locale_blocking(lang, query.q, DEFAULT_SEARCH_LIMIT)
+        .await;
+    (
+        [(header::VARY, HeaderValue::from_static("Accept-Encoding"))],
+        Json(results),
+    )
 }
 
 // #[debug_handler(state = WebState)]
@@ -5305,6 +5319,83 @@ mod cache_header_tests {
             .unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+#[cfg(test)]
+mod search_route_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn api_search_supports_optional_lang_and_sets_vary_header() {
+        let service = SearchService::new().expect("search index builds");
+        let en_resp = search(
+            State(service.clone()),
+            Query(SearchQuery {
+                q: "Iron Ingot".to_owned(),
+                lang: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(en_resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(en_resp.headers()[header::VARY], "Accept-Encoding");
+        let en_body = axum::body::to_bytes(en_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let en_hits: Vec<ultros_api_types::search::SearchResult> =
+            serde_json::from_slice(&en_body).unwrap();
+        assert!(
+            en_hits
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == "/item/5057")
+        );
+
+        let ja_name = xiv_gen_db::data_for(xiv_gen::Language::Ja).items[&xiv_gen::ItemId(5057)]
+            .name
+            .clone();
+        let ja_resp = search(
+            State(service.clone()),
+            Query(SearchQuery {
+                q: ja_name,
+                lang: Some("ja".to_owned()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(ja_resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(ja_resp.headers()[header::VARY], "Accept-Encoding");
+        let ja_body = axum::body::to_bytes(ja_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let ja_hits: Vec<ultros_api_types::search::SearchResult> =
+            serde_json::from_slice(&ja_body).unwrap();
+        assert!(
+            ja_hits
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == "/item/5057")
+        );
+
+        let fallback_resp = search(
+            State(service),
+            Query(SearchQuery {
+                q: "Iron Ingot".to_owned(),
+                lang: Some("unknown".to_owned()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(fallback_resp.status(), axum::http::StatusCode::OK);
+        let fallback_body = axum::body::to_bytes(fallback_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let fallback_hits: Vec<ultros_api_types::search::SearchResult> =
+            serde_json::from_slice(&fallback_body).unwrap();
+        assert!(
+            fallback_hits
+                .iter()
+                .any(|r| r.result_type == "item" && r.url == "/item/5057")
+        );
     }
 }
 

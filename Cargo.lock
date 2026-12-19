@@ -11637,6 +11637,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "tantivy",
+ "tokio",
  "tracing",
  "ultros-api-types",
  "ultros-game-sources",

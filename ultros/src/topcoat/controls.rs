@@ -363,7 +363,10 @@ fn tool_matches(term: &str) -> Vec<ultros_api_types::search::SearchResult> {
 async fn suggestions(cx: &Cx, query: String) -> Result<impl View> {
     let term = query.trim();
     let hits = if (2..=160).contains(&term.chars().count()) {
-        let mut results = context::<WebState>(cx).search_service.search(term);
+        let mut results = context::<WebState>(cx)
+            .search_service
+            .search_blocking(term.to_owned())
+            .await;
         let tools = tool_matches(term);
         if !tools.is_empty() {
             // Put direct tool/guide matches ahead when query strongly matches a tool name,
