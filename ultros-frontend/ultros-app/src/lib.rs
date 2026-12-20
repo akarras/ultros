@@ -1231,10 +1231,11 @@ mod error_filter_wiring {
         // The cascade shapes are recognized WITHOUT the tachys breadcrumb (it
         // is not in the array the SDK hands beforeSend): the `RefCell already
         // borrowed` cascade via the js-sys futures-executor rust_panic location,
-        // and the unhandled wasm trap via the exact RuntimeError "unreachable"
-        // value. Deleting either silently re-opens the #6661/#4908/#6570 flood.
+        // and the unhandled wasm trap via its anchored RuntimeError value in
+        // every engine's wording. Deleting either silently re-opens the
+        // #6661/#4908/#6570 flood.
         assert!(FILTER_JS.contains("ULTROS_JSSYS_EXECUTOR_RE"));
-        assert!(FILTER_JS.contains("\"unreachable\""));
+        assert!(FILTER_JS.contains("BARE_TRAP_VALUE_RE.test(ex.value)"));
         // Under panic=immediate-abort every prod panic is that bare trap, so
         // the trap is dropped only AFTER symbolication, and only when its top
         // frames are tachys hydration code. beforeSend calls both hooks;
