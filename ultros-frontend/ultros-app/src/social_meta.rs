@@ -184,8 +184,8 @@ pub(crate) fn SocialMetadata() -> impl IntoView {
     }
 }
 
-/// Pre-computed evergreen social metadata for server-only English documents
-/// rendered without a Leptos reactive graph.
+/// Pre-computed evergreen social metadata for server-only documents rendered
+/// without a Leptos reactive graph.
 #[cfg(feature = "ssr")]
 pub struct SocialHead {
     pub image_url: String,
@@ -196,28 +196,43 @@ pub struct SocialHead {
 }
 
 #[cfg(feature = "ssr")]
-pub fn social_head_en(path: &str) -> SocialHead {
+pub fn social_head(locale: Locale, path: &str) -> SocialHead {
     let npc = match SocialCardKind::from_route(path) {
-        SocialCardKind::Npc(id) => xiv_gen_db::data_for(xiv_gen::Language::En)
+        SocialCardKind::Npc(id) => xiv_gen_db::data_for(crate::social_card::game_language(locale))
             .e_npc_residents
             .get(&xiv_gen::ENpcResidentId(id)),
         _ => None,
     };
-    let (image_url, page_url, content) = card_for(Locale::en, path, npc);
+    let (image_url, page_url, content) = card_for(locale, path, npc);
+    let mut alternates = [""; 6];
+    let mut idx = 0;
+    for candidate in [
+        Locale::en,
+        Locale::ja,
+        Locale::de,
+        Locale::fr,
+        Locale::ko,
+        Locale::cn,
+        Locale::tc,
+    ] {
+        if candidate != locale {
+            alternates[idx] = og_locale(candidate);
+            idx += 1;
+        }
+    }
+    debug_assert_eq!(idx, 6);
     SocialHead {
         image_url,
         image_alt: format!("Ultros. {}. {}", content.title, content.subtitle),
         page_url,
-        locale: og_locale(Locale::en),
-        alternates: [
-            og_locale(Locale::ja),
-            og_locale(Locale::de),
-            og_locale(Locale::fr),
-            og_locale(Locale::ko),
-            og_locale(Locale::cn),
-            og_locale(Locale::tc),
-        ],
+        locale: og_locale(locale),
+        alternates,
     }
+}
+
+#[cfg(feature = "ssr")]
+pub fn social_head_en(path: &str) -> SocialHead {
+    social_head(Locale::en, path)
 }
 
 /// Image URL, page URL and preview copy for the route at `path`.
@@ -451,5 +466,30 @@ mod tests {
             );
             assert!(social_image_url(locale, &kind, Some("Gilgamesh")).ends_with("/home/default"));
         }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn social_head_localizes_metadata_and_excludes_active_locale_from_alternates() {
+        let ja = social_head(Locale::ja, "/flip-finder");
+        assert_eq!(ja.locale, "ja_JP");
+        assert_eq!(ja.page_url, "https://ultros.app/flip-finder?lang=ja");
+        assert_eq!(
+            ja.image_url,
+            "https://ultros.app/social/v2/ja/tool/flip-finder"
+        );
+        assert!(!ja.alternates.contains(&"ja_JP"));
+        assert_eq!(
+            ja.alternates,
+            ["en_US", "de_DE", "fr_FR", "ko_KR", "zh_CN", "zh_TW"]
+        );
+        let en = social_head_en("/flip-finder");
+        let en_direct = social_head(Locale::en, "/flip-finder");
+        assert_eq!(en.locale, en_direct.locale);
+        assert_eq!(en.page_url, en_direct.page_url);
+        assert_eq!(en.image_url, en_direct.image_url);
+        assert_eq!(en.image_alt, en_direct.image_alt);
+        assert_eq!(en.alternates, en_direct.alternates);
+        assert_ne!(ja.image_alt, en.image_alt);
     }
 }

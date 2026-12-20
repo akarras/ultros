@@ -5,7 +5,9 @@
 pub use crate::components::ad::{AD_CLIENT, ADSENSE_LOADER_URL, slots as ad_slots};
 use crate::components::ad::{Ad, slots};
 #[cfg(feature = "ssr")]
-pub use crate::social_meta::{SocialHead, social_head_en};
+pub use crate::components::meta::{HREFLANG_LOCALES, localized_alternate_url};
+#[cfg(feature = "ssr")]
+pub use crate::social_meta::{SocialHead, social_head, social_head_en};
 #[cfg(feature = "ssr")]
 pub use crate::{
     DISCORD_INVITE, ITEM_READY_JS, PLUGIN_LINK_BOOTSTRAP_JS, SSR_END_SENTINEL_ID,
@@ -45,13 +47,16 @@ pub fn analyzer_presets(tool: &str, locale: crate::i18n::Locale) -> Vec<(String,
         "flip-finder" | "trends" => vec![],
         _ => return vec![],
     };
-    std::iter::once(("Recommended".to_string(), recommended_query(tool)))
-        .chain(
-            presets
-                .into_iter()
-                .map(|preset| (preset.label, explicit_query(tool, &preset.query))),
-        )
-        .collect()
+    std::iter::once((
+        crate::i18n::td_string!(locale, grid_view_recommended).to_string(),
+        recommended_query(tool),
+    ))
+    .chain(
+        presets
+            .into_iter()
+            .map(|preset| (preset.label, explicit_query(tool, &preset.query))),
+    )
+    .collect()
 }
 
 /// Initial document colors for either renderer, before client preferences
@@ -351,5 +356,16 @@ mod tests {
             assert!(rest.contains("<p>later result</p>"));
             assert!(!rest.contains("/static/workspace.js"));
         }
+    }
+
+    #[test]
+    fn analyzer_presets_localizes_recommended_label() {
+        let en = analyzer_presets("recipe-analyzer", crate::i18n::Locale::en);
+        let ja = analyzer_presets("recipe-analyzer", crate::i18n::Locale::ja);
+        let de = analyzer_presets("recipe-analyzer", crate::i18n::Locale::de);
+        assert_eq!(en[0].0, "Recommended");
+        assert_eq!(ja[0].0, "おすすめ");
+        assert_eq!(de[0].0, "Empfohlen");
+        assert_eq!(en[0].1, ja[0].1);
     }
 }
