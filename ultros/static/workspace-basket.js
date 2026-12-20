@@ -137,6 +137,19 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
     count.addEventListener('input',()=>{reset();readAmount();},options);
     restore.addEventListener('click',()=>{reset('Showing the full order.');flush();apply.focus();},options);
     order.addEventListener('input',refresh,options);
+    const presets = document.querySelector('.tc-basket-presets');
+    presets?.addEventListener('click',event=>{
+        const link = event.target.closest('a[data-basket-preset]');
+        if (!link || Number(link.dataset.basketPreset)!==target) return;
+        if (order.valueAsNumber!==target) {
+            order.value = String(target);
+            refresh();
+        }
+        if (used()) {
+            event.preventDefault();
+            reset('Showing the full order.');
+        }
+    },options);
     // Handle deductions before the document router sees the full-order
     // link. The results themselves are replaced after every calculation.
     original.parentElement.addEventListener('click',event=>{

@@ -90,6 +90,202 @@ struct Sample {
     label: String,
 }
 
+#[derive(Clone, Copy)]
+struct RecentSale {
+    sold_date: chrono::NaiveDateTime,
+    world_id: i32,
+    price_per_item: i32,
+    quantity: i32,
+    hq: bool,
+}
+
+fn format_recent_samples(
+    sales: Vec<RecentSale>,
+    worlds: &ultros_api_types::world_helper::WorldHelper,
+) -> Vec<Sample> {
+    sales
+        .into_iter()
+        .map(|s| Sample {
+            timestamp: s.sold_date.and_utc().timestamp(),
+            hq: Some(s.hq),
+            price: s.price_per_item,
+            quartiles: None,
+            quantity: i64::from(s.quantity),
+            label: format!(
+                "{} UTC · {} · {} gil × {} · {}",
+                s.sold_date.format("%b %d %H:%M"),
+                world_name_by_id(worlds, s.world_id),
+                gil(s.price_per_item),
+                s.quantity,
+                quality(s.hq)
+            ),
+        })
+        .collect()
+}
+
+fn default_sort_asc(order: &str) -> bool {
+    !matches!(order, "quantity" | "recent")
+}
+
+fn sort_ascending(order: &str, dir: &str) -> bool {
+    match dir {
+        "asc" => true,
+        "desc" => false,
+        _ => default_sort_asc(order),
+    }
+}
+
+fn listings_sort_cmp(
+    a: &ultros_api_types::ActiveListing,
+    b: &ultros_api_types::ActiveListing,
+    order: &str,
+    ascending: bool,
+) -> std::cmp::Ordering {
+    let metric = |l: &ultros_api_types::ActiveListing| match order {
+        "quantity" => i64::from(l.quantity),
+        "total" => i64::from(l.quantity) * i64::from(l.price_per_unit),
+        "recent" => l.timestamp.and_utc().timestamp(),
+        _ => i64::from(l.price_per_unit),
+    };
+    let primary = if ascending {
+        metric(a).cmp(&metric(b))
+    } else {
+        metric(b).cmp(&metric(a))
+    };
+    primary.then_with(|| {
+        (a.price_per_unit, a.quantity, a.world_id, a.hq, a.id).cmp(&(
+            b.price_per_unit,
+            b.quantity,
+            b.world_id,
+            b.hq,
+            b.id,
+        ))
+    })
+}
+
+fn listing_sort_href(q: &Query, active_order: &str, active_asc: bool, key: &str) -> String {
+    let next_dir = if active_order == key {
+        if active_asc { "desc" } else { "asc" }
+    } else {
+        ""
+    };
+    format!(
+        "{}#listings",
+        q.url(&[("order", key), ("dir", next_dir), ("page", "")])
+    )
+}
+
+fn datacenter_name(worlds: &ultros_api_types::world_helper::WorldHelper, world_id: i32) -> &str {
+    worlds
+        .lookup_selector(ultros_api_types::world_helper::AnySelector::World(world_id))
+        .and_then(|world| worlds.get_datacenters(&world).into_iter().next())
+        .map(|dc| dc.name.as_str())
+        .unwrap_or("—")
+}
+
+fn section_skip_link(view: &str) -> Option<(&'static str, &'static str)> {
+    match view {
+        "basket" => Some(("#bulk-basket", "Skip to bulk basket")),
+        "sources" => Some(("#sources", "Skip to item sources")),
+        "verdicts" => Some(("#item-verdicts", "Skip to price verdicts")),
+        _ => None,
+    }
+}
+
+#[::topcoat::view::component]
+async fn worlds_table(
+    cx: &::topcoat::context::Cx,
+    worlds: &ultros_api_types::world_helper::WorldHelper,
+    q: &Query,
+    id: i32,
+    name: &str,
+    quality_filter: Option<bool>,
+    need: Option<i32>,
+    show_datacenter: bool,
+    stock_columns: [Option<(&str, usize)>; 2],
+    most_units: i64,
+    rows: &[(i32, WorldStock)],
+) -> ::topcoat::Result<impl ::topcoat::view::View> {
+    use ::topcoat::view::view;
+    Ok(view! {
+        <caption>"Available " if let Some(high)=quality_filter {(quality(high))" "} "stock on "(name.replace('-', " "))(if need.is_some(){" · lowest qualifying stack total first, before taxes. A dash means no single stack covers the target."}else{" · cheapest unit first, before taxes"})</caption>
+        <thead role="rowgroup"><tr role="row"><th role="columnheader">"World"</th>
+            if show_datacenter {<th role="columnheader">"Datacenter"</th>}
+            for (label,_) in stock_columns.into_iter().flatten() {<th role="columnheader">(label)</th>}
+            <th role="columnheader">"Cheapest stack"</th><th role="columnheader">"Listings"</th><th role="columnheader">"Units available"</th></tr></thead>
+        <tbody role="rowgroup">
+        for (world,s) in rows {
+            let world_name = world_name_by_id(worlds, *world);
+            <tr role="row"><th role="rowheader"><a (crate::topcoat::intent(cx, overview::world_href(q,&world_name,id)))>(world_name)</a></th>
+                if show_datacenter {<td role="cell" data-column="Datacenter">(datacenter_name(worlds, *world))</td>}
+                for (label,i) in stock_columns.into_iter().flatten() {
+                    <td role="cell" data-column=(label) class=(if s.lowest[i].is_some(){"tc-gil"}else{""})>(amount(s.lowest[i]))</td>
+                }
+                <td role="cell" data-column="Cheapest stack">if let Some((cost,qty,is_hq))=s.stack {<span class="tc-gil tc-price">(gil(cost))</span>" · "(qty)" "(quality(is_hq))}else{"—"}</td>
+                <td role="cell" data-column="Listings">(s.offers)</td>
+                <td role="cell" data-column="Units"><meter class="tc-stock" min="0" max=(most_units) value=(s.units) aria-label="Units listed"></meter>(gil(s.units))</td>
+            </tr>
+        }
+        </tbody>
+    })
+}
+
+#[::topcoat::view::component]
+async fn listings_table(
+    cx: &::topcoat::context::Cx,
+    worlds: &ultros_api_types::world_helper::WorldHelper,
+    q: &Query,
+    id: i32,
+    order: &str,
+    ascending: bool,
+    show_datacenter: bool,
+    rows: &[(
+        ultros_api_types::ActiveListing,
+        ultros_api_types::retainer::Retainer,
+    )],
+) -> ::topcoat::Result<impl ::topcoat::view::View> {
+    use ::topcoat::view::view;
+    Ok(view! {
+        <thead><tr><th>"World"</th><th>"Quality"</th>
+        for (key,label) in [("","Unit price"),("quantity","Qty"),("total","Total gil"),("recent","Listed · UTC")]{
+            let active = order == key;
+            let aria_sort = if active {
+                if ascending { "ascending" } else { "descending" }
+            } else {
+                "none"
+            };
+            let next_label = if active {
+                if ascending { "descending" } else { "ascending" }
+            } else if default_sort_asc(key) {
+                "ascending"
+            } else {
+                "descending"
+            };
+            if key=="recent"{<th>"Retainer"</th>}
+            <th scope="col" aria-sort=(aria_sort)>
+                <a aria-current=(active.to_string()) (crate::topcoat::intent(cx, listing_sort_href(q, order, ascending, key)))
+                    title=(format!("Sort by {label}, {next_label}"))>(label)
+                    if active {<span aria-hidden="true">(if ascending{" ↑"}else{" ↓"})</span>}
+                </a>
+            </th>
+        }
+        if show_datacenter {<th scope="col">"Datacenter"</th>}
+        </tr></thead>
+        <tbody>
+            for (l,r) in rows {
+                let listing_world = world_name_by_id(worlds, l.world_id);
+                <tr><th><a (crate::topcoat::intent(cx, overview::world_href(q,&listing_world,id)))>(listing_world)</a></th>
+                <td><span class="tc-grade" data-hq=(if l.hq{"true"}else{"false"})>(quality(l.hq))</span></td><td class="tc-price tc-gil">(gil(l.price_per_unit))</td><td>(l.quantity)</td>
+                <td class="tc-gil">(gil(i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
+                <td><a href=(format!("/retainers/listings/{}",l.retainer_id))>(&r.name)</a></td>
+                <td>(l.timestamp.format("%b %d %H:%M").to_string())</td>
+                if show_datacenter {<td data-column="Datacenter">(datacenter_name(worlds, l.world_id))</td>}
+                </tr>
+            }
+        </tbody>
+    })
+}
+
 #[derive(Default)]
 struct PlotData {
     samples: Vec<Sample>,
@@ -220,6 +416,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             "quality",
             "page",
             "order",
+            "dir",
             "market",
             "view",
             "period",
@@ -263,6 +460,11 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     if !matches!(order, "" | "quantity" | "total" | "recent") {
         return None;
     }
+    let dir = q.get("dir");
+    if !matches!(dir, "" | "asc" | "desc") {
+        return None;
+    }
+    let ascending = sort_ascending(order, dir);
     let id = id.parse::<i32>().ok()?;
     let db = xiv_gen_db::data();
     let entry = db.items.get(&ItemId(id))?;
@@ -349,13 +551,54 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         String::new()
     };
     let path = format!("/item/{name}/{id}");
-    let mut data = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        crate::web::read_item_market(&site.state.db, &site.state.world_cache, name, id),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let full = format!(
+        "{path}{}",
+        Query::default().url(&[
+            ("full", "1"),
+            ("exclude-worlds", q.get("exclude-worlds")),
+            ("compare-buy-from", q.get("compare-buy-from")),
+        ])
+    );
+    let region = worlds.get_region(selected);
+    let savings_scope = selected
+        .as_world()
+        .filter(|_| !partial)
+        .map(|world| overview::savings_zone(worlds, world, &site.zone));
+    // Fetch the listing book, cross-world zone prices, ClickHouse item stats,
+    // and independent source panel concurrently instead of serially.
+    let (market_result, zone_prices, stats_data, sources_html) = tokio::join!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::web::read_item_market(&site.state.db, &site.state.world_cache, name, id),
+        ),
+        async {
+            let zone_name = savings_scope?;
+            crate::web::agent::prices_for_items(site.state, zone_name, vec![id])
+                .await
+                .ok()
+        },
+        async {
+            // Bounded tightly so slow or unavailable ClickHouse never stalls the item page.
+            tokio::time::timeout(
+                std::time::Duration::from_millis(350),
+                site.state.market_client.item_stats_data(name, id),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+        },
+        async {
+            if view == "sources" {
+                sources::render(site, entry, name, &full).await
+            } else {
+                None
+            }
+        },
+    );
+    let mut data = market_result.ok()?.ok()?;
+    if view == "sources" && sources_html.is_none() {
+        return None;
+    }
     if hidden != 0 {
         data.listings
             .retain(|(listing, _)| !exclusions.contains(&listing.world_id));
@@ -412,32 +655,27 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         SalesCadence::NotEnoughData => "Not enough data",
     };
     let now = chrono::Utc::now().timestamp();
-    let recent = if !detailed && days.is_none() && refresh != Refresh::Book {
-        data.sales
-            .iter()
-            .rev()
-            .map(|s| Sample {
-                timestamp: s.sold_date.and_utc().timestamp(),
-                hq: Some(s.hq),
-                price: s.price_per_item,
-                quartiles: None,
-                quantity: i64::from(s.quantity),
-                label: format!(
-                    "{} UTC · {} · {} gil × {} · {}",
-                    s.sold_date.format("%b %d %H:%M"),
-                    site.world(s.world_id),
-                    gil(s.price_per_item),
-                    s.quantity,
-                    quality(s.hq)
-                ),
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // Defer 200-sale tooltip string formatting out of the initial TTFB path,
+    // and skip completely when recent sales won't be plotted (< 2 sales,
+    // detailed study, explicit period, or book-only refresh).
+    let recent_sales =
+        if !detailed && days.is_none() && refresh != Refresh::Book && data.sales.len() >= 2 {
+            data.sales
+                .iter()
+                .rev()
+                .map(|s| RecentSale {
+                    sold_date: s.sold_date,
+                    world_id: s.world_id,
+                    price_per_item: s.price_per_item,
+                    quantity: s.quantity,
+                    hq: s.hq,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     // A world comparison is a regular scoped item query. Only selecting the
     // tab widens it to the region, so the initial lookup stays world-sized.
-    let region = worlds.get_region(selected);
     let need = q
         .get("need")
         .parse::<i32>()
@@ -472,14 +710,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let page = q.page(count, PAGE);
     let offset = (page - 1) * PAGE;
     let path = path.as_str();
-    let full = format!(
-        "{path}{}",
-        Query::default().url(&[
-            ("full", "1"),
-            ("exclude-worlds", q.get("exclude-worlds")),
-            ("compare-buy-from", q.get("compare-buy-from")),
-        ])
-    );
     let full = full.as_str();
     let category = item_category_name(entry).unwrap_or("Item");
     let counts = overview::Counts {
@@ -527,54 +757,32 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         dc.map(|dc| (dc.name.as_str(), "Data center")),
         Some((region.name.as_str(), "Region")),
     ];
-    // Pure in-memory cross-world savings check on single-world views.
-    let dc_savings = if let (Some(current_world), Some(dc_ref)) = (selected.as_world(), dc)
-        && !partial
-    {
-        let local_best = match quality_filter {
-            Some(true) => snapshot.offers.floors[1].map(|o| (o.price, true)),
-            Some(false) => snapshot.offers.floors[0].map(|o| (o.price, false)),
-            None => snapshot.offers.floors[0]
-                .map(|o| (o.price, false))
-                .or_else(|| snapshot.offers.floors[1].map(|o| (o.price, true))),
-        };
-        if let Some((local_price, is_hq)) = local_best
-            && local_price > 0
-            && let Ok(dc_prices) =
-                crate::web::agent::prices_for_items(site.state, &dc_ref.name, vec![id]).await
-            && let Some(cheapest) = dc_prices
-                .map
-                .get(
-                    &ultros_api_types::cheapest_listings::CheapestListingMapKey {
-                        item_id: id,
-                        hq: is_hq,
-                    },
-                )
-                .filter(|c| c.price > 0 && c.price < local_price && c.world_id != current_world.id)
-        {
-            let other_world = site.world(cheapest.world_id);
-            let saved = local_price - cheapest.price;
-            let pct = (f64::from(saved) / f64::from(local_price) * 100.0).round() as i32;
-            (pct >= 5 || saved >= 1000).then_some((
-                dc_ref.name.as_str(),
-                other_world,
-                cheapest.price,
-                saved,
-                pct,
-                is_hq,
-            ))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let confidence = match (freshness, sales) {
-        ("stale", _) => ("low", "Low confidence"),
-        ("fresh", s) if s >= 20 => ("high", "High confidence"),
-        (_, s) if s >= 5 => ("medium", "Moderate confidence"),
-        _ => ("low", "Low confidence"),
-    };
+    // Cross-world savings check on single-world views against PRICE_ZONE
+    // (falling back to region), evaluating both NQ and HQ when unfiltered.
+    let cross_savings = selected
+        .as_world()
+        .zip(savings_scope)
+        .zip(zone_prices.as_ref())
+        .and_then(|((current_world, zone_name), prices)| {
+            overview::cross_world_savings(
+                zone_name,
+                current_world.id,
+                id,
+                snapshot.offers.floors,
+                quality_filter,
+                prices,
+                &exclusions,
+            )
+        })
+        .and_then(|saving| {
+            let other_world = site.world(saving.world_id);
+            if q.get("compare-buy-from").eq_ignore_ascii_case(&other_world) {
+                return None;
+            }
+            Some((saving, other_world))
+        });
+    let confidence =
+        overview::ConfidenceDisplay::resolve(stats_data.as_ref(), quality_filter, freshness, sales);
     use overview::{item_prices, item_sections};
     let controls = [("", "All"), ("nq", "NQ"), ("hq", "HQ")];
     use ::topcoat::{
@@ -614,7 +822,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             if !partial {
             <div class="tc-title">
                 <div class="tc-identity" data-long-name=((entry.name.chars().count()>16).to_string())>
-                    <img src=(format!("/static/itemicon/{id}?size=Large")) width="56" height="56" alt="">
+                    <img src=(format!("/static/itemicon/{id}?size=Large")) width="56" height="56" alt="" fetchpriority="high">
                     <div><small>
                         if entry.item_search_category > 0 {
                             <a (crate::topcoat::intent(cx, format!("/items/category/{}?world={name}", entry.item_search_category)))>(category)</a>
@@ -655,6 +863,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     if !q.get("compare-buy-from").is_empty() {<input type="hidden" name="compare-buy-from" value=(q.get("compare-buy-from"))>}
                     if let Some(target)=need {<input type="hidden" name="need" value=(target)>}
                     if !order.is_empty() {<input type="hidden" name="order" value=(order)>}
+                    if !dir.is_empty() {<input type="hidden" name="dir" value=(dir)>}
                     <button aria-label="Go to selected market">"Go"</button>
                 </form>
                 <nav class="tc-tabs tc-quality" aria-label="Filter by quality">
@@ -695,7 +904,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         </div>
                     }
                 </div>
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class="tc-confidence" data-level=(confidence.0)>(confidence.1)</span>" · "(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class=(if confidence.suspicious{"tc-confidence tc-loss"}else{"tc-confidence"}) data-level=(confidence.level) data-suspicious=(confidence.suspicious.to_string()) title=(&confidence.detail)>(&confidence.label)</span>" · "(&updated)</span>
                 if !watch.is_empty() {
                     <div class="tc-live" id="tc-watch" hidden="hidden" data-filter=(&watch) data-recent=(days.is_none().to_string())>
                         <span id="tc-live-status" role="status"></span>
@@ -705,51 +914,49 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             </div>
             <a class="tc-skip-source" href="#listings">"Skip to listings"</a>
             } else {
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class="tc-confidence" data-level=(confidence.0)>(confidence.1)</span>" · "(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class=(if confidence.suspicious{"tc-confidence tc-loss"}else{"tc-confidence"}) data-level=(confidence.level) data-suspicious=(confidence.suspicious.to_string()) title=(&confidence.detail)>(&confidence.label)</span>" · "(&updated)</span>
             }
             item_prices(snapshot:&snapshot,site:site,q:q)
-            if let Some((dc_name, other_world, cheap_price, saved, pct, is_hq)) = dc_savings {
+            if let Some((saving, other_world)) = cross_savings {
                 <div class="tc-savings-banner" role="status">
                     <span>
-                        "Cheapest " <span class="tc-grade" data-hq=(if is_hq{"true"}else{"false"})>(quality(is_hq))</span>
-                        " on " (dc_name) ": " <strong>(&other_world)</strong> " at "
-                        <strong class="tc-gil tc-price">(gil(cheap_price))</strong>
-                        " — " <span class="tc-gain">"save " (gil(saved)) " (" (pct) "%)"</span>
+                        "Cheapest " <span class="tc-grade" data-hq=(if saving.hq{"true"}else{"false"})>(quality(saving.hq))</span>
+                        " in " (saving.zone.replace('-', " ")) ": " <strong>(&other_world)</strong> " at "
+                        <strong class="tc-gil tc-price">(gil(saving.price))</strong>
+                        " — " <span class="tc-gain">"save " (gil(saving.saved)) " (" (saving.pct) "%)"</span>
                     </span>
-                    <a class="tc-view-button" (crate::topcoat::intent(cx, overview::world_href(q, &other_world, id)))>"View on "(&other_world)" →"</a>
+                    <span class="tc-actions">
+                        <a class="tc-view-button" (crate::topcoat::intent(cx, overview::flip_check_href(q, &other_world, saving.hq)))>"Check flip →"</a>
+                        <a (crate::topcoat::intent(cx, overview::world_href(q, &other_world, id)))>"View on "(&other_world)</a>
+                    </span>
                 </div>
             }
             if detailed {
                 item_sections(sections:&sections,q:q)
             }
         </section>
-    }.single().await.ok()?.render(cx);
-    let extra = match view {
-        "verdicts" => Some(verdicts::render(site, entry, name, &data, quality_filter, full).await?),
-        "basket" => Some(basket::render(site, path, name, id, need, &data.listings).await?),
-        "sources" => Some(sources::render(site, entry, name, full).await?),
-        _ => None,
+    };
+    let (content_res, extra_res) = tokio::join!(content.single(), async {
+        match view {
+            "verdicts" => {
+                Some(verdicts::render(site, entry, name, &data, quality_filter, full).await)
+            }
+            "basket" => Some(basket::render(site, path, name, id, need, &data.listings).await),
+            "sources" => Some(sources_html),
+            _ => None,
+        }
+    });
+    let content = content_res.ok()?.render(cx);
+    let extra = match extra_res {
+        Some(Some(html)) => Some(html),
+        Some(None) => return None,
+        None => None,
     };
     // Statistics and the other tabs need the entire book, but none needs
     // the order of listings outside the visible page.
     let visible_listings = if view == "listings" {
-        let key = |l: &ultros_api_types::ActiveListing| {
-            (
-                match order {
-                    "quantity" => -i64::from(l.quantity),
-                    "total" => i64::from(l.quantity) * i64::from(l.price_per_unit),
-                    "recent" => -l.timestamp.and_utc().timestamp(),
-                    _ => i64::from(l.price_per_unit),
-                },
-                l.price_per_unit,
-                l.quantity,
-                l.world_id,
-                l.hq,
-                l.id,
-            )
-        };
         crate::web::agent::analyzers::ranked_page(data.listings, offset, PAGE, |(a, _), (b, _)| {
-            key(a).cmp(&key(b))
+            listings_sort_cmp(a, b, order, ascending)
         })
         .0
     } else {
@@ -769,6 +976,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             .any(|s| large_price(s.price_per_item, s.quantity)),
         _ => false,
     };
+    let show_datacenter = selected.as_region().is_some();
     let mut secondary = view! {
         <section id="listings">
             if !detailed {
@@ -795,12 +1003,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     if need.is_some(){<a class="tc-clear-target" (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("need",""),("page","")]))))>"Clear target"</a>}
                 </form>
             }
-            if view=="basket" {
-                <a href=(format!("{full}#bulk-basket"))>"Open live basket →"</a>
-            } else if view=="sources" {
-                <a href="#sources" class="tc-skip-source">"Skip to item sources"</a>
-            } else if view=="verdicts" {
-                <a href="#item-verdicts" class="tc-skip-source">"Skip to price verdicts"</a>
+            if let Some((skip_href, skip_label)) = section_skip_link(view) {
+                <a href=(skip_href) class="tc-skip-source">(skip_label)</a>
             } else if count==0 {
                 <div class="tc-no-offers">
                     <p>"No matching records for "(name)" · "(if view=="sales"{"no recent sales"}else{"no available listings"})
@@ -815,22 +1019,19 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             } else {
                 <div class="tc-scroll"><table data-view=(view) data-large-prices=(large_amounts) role="table">
                     if view=="worlds" {
-                        <caption>"Available " if let Some(high)=quality_filter {(quality(high))" "} "stock on "(name.replace('-', " "))(if need.is_some(){" · lowest qualifying stack total first, before taxes. A dash means no single stack covers the target."}else{" · cheapest unit first, before taxes"})</caption>
-                        <thead role="rowgroup"><tr role="row"><th role="columnheader">"World"</th>
-                            for (label,_) in stock_columns.into_iter().flatten() {<th role="columnheader">(label)</th>}
-                            <th role="columnheader">"Cheapest stack"</th><th role="columnheader">"Listings"</th><th role="columnheader">"Units available"</th></tr></thead>
-                        <tbody role="rowgroup">
-                        for (world,s) in stock.iter().skip(offset).take(PAGE) {
-                            <tr role="row"><th role="rowheader"><a (crate::topcoat::intent(cx, overview::world_href(q,&site.world(*world),id)))>(site.world(*world))</a></th>
-                                for (label,i) in stock_columns.into_iter().flatten() {
-                                    <td role="cell" data-column=(label) class=(if s.lowest[i].is_some(){"tc-gil"}else{""})>(amount(s.lowest[i]))</td>
-                                }
-                                <td role="cell" data-column="Cheapest stack">if let Some((cost,qty,is_hq))=s.stack {<span class="tc-gil tc-price">(gil(cost))</span>" · "(qty)" "(quality(is_hq))}else{"—"}</td>
-                                <td role="cell" data-column="Listings">(s.offers)</td>
-                                <td role="cell" data-column="Units"><meter class="tc-stock" min="0" max=(most_units) value=(s.units) aria-label="Units listed"></meter>(gil(s.units))</td>
-                            </tr>
-                        }
-                        </tbody>
+                        let visible_stock = &stock[offset.min(stock.len())..(offset + PAGE).min(stock.len())];
+                        worlds_table(
+                            worlds:worlds,
+                            q:q,
+                            id:id,
+                            name:name,
+                            quality_filter:quality_filter,
+                            need:need,
+                            show_datacenter:show_datacenter,
+                            stock_columns:stock_columns,
+                            most_units:most_units,
+                            rows:visible_stock,
+                        )
                     } else if view=="sales" {
                         <thead><tr><th>"World"</th><th>"Quality"</th><th>"Unit price"</th><th>"Qty"</th><th>"Total gil"</th><th>"Buyer"</th><th>"Sold · UTC"</th></tr></thead>
                         <tbody>
@@ -847,27 +1048,15 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                             }
                         </tbody>
                     } else {
-                        <thead><tr><th>"World"</th><th>"Quality"</th>
-                        for (key,label,dir) in [("","Unit price","ascending"),("quantity","Qty","descending"),("total","Total gil","ascending"),("recent","Listed · UTC","descending")]{
-                            if key=="recent"{<th>"Retainer"</th>}
-                            <th scope="col" aria-sort=(if order==key{dir}else{"none"})>
-                                <a aria-current=((order==key).to_string()) (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("order",key),("page","")]))))
-                                    title=(format!("Sort by {label}, {dir}"))>(label)
-                                    if order==key {<span aria-hidden="true">(if dir=="ascending"{" ↑"}else{" ↓"})</span>}
-                                </a>
-                            </th>
-                        }
-                        </tr></thead>
-                        <tbody>
-                            for (l,r) in &visible_listings{
-                                let listing_world = site.world(l.world_id);
-                                <tr><th><a (crate::topcoat::intent(cx, overview::world_href(q,&listing_world,id)))>(listing_world)</a></th>
-                                <td><span class="tc-grade" data-hq=(if l.hq{"true"}else{"false"})>(quality(l.hq))</span></td><td class="tc-price tc-gil">(gil(l.price_per_unit))</td><td>(l.quantity)</td>
-                                <td class="tc-gil">(gil(i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
-                                <td><a href=(format!("/retainers/listings/{}",l.retainer_id))>(&r.name)</a></td>
-                                <td>(l.timestamp.format("%b %d %H:%M").to_string())</td></tr>
-                            }
-                        </tbody>
+                        listings_table(
+                            worlds:worlds,
+                            q:q,
+                            id:id,
+                            order:order,
+                            ascending:ascending,
+                            show_datacenter:show_datacenter,
+                            rows:&visible_listings,
+                        )
                     }
                 </table></div>
                 <nav aria-label="Market pages" class="tc-pager">
@@ -950,6 +1139,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     }
     let query = normalized;
     let api = site.api.clone();
+    let deferred_worlds = site.state.world_helper.clone();
     page.deferred = Some(
         async move {
             let summary = async {
@@ -971,7 +1161,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         main
                     }
                     None => Some(PlotData {
-                        samples: recent,
+                        samples: format_recent_samples(recent_sales, &deferred_worlds),
                         interval: None,
                     }),
                 };
@@ -1336,5 +1526,303 @@ mod tests {
                 }
             ]
         );
+    }
+
+    fn sample_worlds() -> ultros_api_types::world_helper::WorldHelper {
+        use ultros_api_types::world::{Datacenter, Region, World, WorldData};
+        ultros_api_types::world_helper::WorldHelper::new(WorldData {
+            regions: vec![Region {
+                id: 1,
+                name: "North-America".into(),
+                datacenters: vec![
+                    Datacenter {
+                        id: 10,
+                        name: "Aether".into(),
+                        region_id: 1,
+                        worlds: vec![World {
+                            id: 63,
+                            datacenter_id: 10,
+                            name: "Gilgamesh".into(),
+                        }],
+                    },
+                    Datacenter {
+                        id: 11,
+                        name: "Primal".into(),
+                        region_id: 1,
+                        worlds: vec![World {
+                            id: 78,
+                            datacenter_id: 11,
+                            name: "Behemoth".into(),
+                        }],
+                    },
+                ],
+            }],
+        })
+    }
+
+    fn sample_listing(
+        id: i64,
+        world_id: i32,
+        price: i32,
+        quantity: i32,
+        ts: i64,
+    ) -> (
+        ultros_api_types::ActiveListing,
+        ultros_api_types::retainer::Retainer,
+    ) {
+        (
+            ultros_api_types::ActiveListing {
+                id,
+                world_id,
+                item_id: 5057,
+                retainer_id: id as i32,
+                price_per_unit: price,
+                quantity,
+                hq: false,
+                timestamp: chrono::DateTime::from_timestamp(ts, 0).unwrap().naive_utc(),
+            },
+            ultros_api_types::retainer::Retainer {
+                id: id as i32,
+                world_id,
+                name: format!("Retainer{id}"),
+                retainer_city_id: 1,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn bidirectional_listings_sort_orders_rows_and_inverts_active_header() {
+        let worlds = sample_worlds();
+        let rows = [
+            sample_listing(1, 63, 200, 10, 1_700_000_100), // total 2000
+            sample_listing(2, 78, 100, 50, 1_700_000_300), // total 5000
+            sample_listing(3, 63, 300, 2, 1_700_000_200),  // total 600
+        ];
+
+        assert!(sort_ascending("", ""));
+        assert!(!sort_ascending("", "desc"));
+        assert!(!sort_ascending("quantity", ""));
+        assert!(sort_ascending("quantity", "asc"));
+        assert!(sort_ascending("total", ""));
+        assert!(!sort_ascending("total", "desc"));
+        assert!(!sort_ascending("recent", ""));
+        assert!(sort_ascending("recent", "asc"));
+
+        let ids_sorted = |order: &str, dir: &str| {
+            let asc = sort_ascending(order, dir);
+            let mut copy = rows.clone();
+            copy.sort_by(|(a, _), (b, _)| listings_sort_cmp(a, b, order, asc));
+            copy.into_iter().map(|(l, _)| l.id).collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids_sorted("", ""), vec![2, 1, 3]);
+        assert_eq!(ids_sorted("", "desc"), vec![3, 1, 2]);
+        assert_eq!(ids_sorted("quantity", ""), vec![2, 1, 3]);
+        assert_eq!(ids_sorted("quantity", "asc"), vec![3, 1, 2]);
+        assert_eq!(ids_sorted("total", ""), vec![3, 1, 2]);
+        assert_eq!(ids_sorted("total", "desc"), vec![2, 1, 3]);
+        assert_eq!(ids_sorted("recent", ""), vec![2, 3, 1]);
+        assert_eq!(ids_sorted("recent", "asc"), vec![1, 3, 2]);
+
+        use ::topcoat::{
+            context::Cx,
+            view::{ViewExt, view},
+        };
+        let cx = &Cx::new();
+
+        let worlds = &worlds;
+        let rows = rows.as_slice();
+        let q_default = Query::parse(&"/item/Gilgamesh/5057".parse().unwrap());
+        let q_default = &q_default;
+        let html_asc = view! {
+            listings_table(
+                worlds:worlds,
+                q:q_default,
+                id:5057,
+                order:"",
+                ascending:true,
+                show_datacenter:false,
+                rows:rows,
+            )
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(html_asc.contains("aria-sort=\"ascending\""), "{html_asc}");
+        assert!(html_asc.contains("dir=desc#listings"), "{html_asc}");
+        assert!(html_asc.contains(" ↑"), "{html_asc}");
+
+        let q_desc = Query::parse(&"/item/Gilgamesh/5057?dir=desc".parse().unwrap());
+        let q_desc = &q_desc;
+        let html_desc = view! {
+            listings_table(
+                worlds:worlds,
+                q:q_desc,
+                id:5057,
+                order:"",
+                ascending:false,
+                show_datacenter:false,
+                rows:rows,
+            )
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(
+            html_desc.contains("aria-sort=\"descending\""),
+            "{html_desc}"
+        );
+        assert!(html_desc.contains("dir=asc#listings"), "{html_desc}");
+        assert!(html_desc.contains(" ↓"), "{html_desc}");
+
+        // Switching to an inactive column clears dir so it starts in its natural direction.
+        assert_eq!(
+            listing_sort_href(q_desc, "", false, "quantity"),
+            "?order=quantity#listings"
+        );
+        assert_eq!(
+            listing_sort_href(q_default, "quantity", false, "quantity"),
+            "?order=quantity&dir=asc#listings"
+        );
+    }
+
+    #[tokio::test]
+    async fn region_scope_includes_datacenter_column_and_non_region_omits_it() {
+        let worlds = sample_worlds();
+        let rows = [
+            sample_listing(1, 63, 100, 5, 1_700_000_000),
+            sample_listing(2, 78, 120, 3, 1_700_000_000),
+        ];
+        let stock = world_stock(
+            rows.iter()
+                .map(|(l, _)| (l.world_id, l.hq, l.price_per_unit, l.quantity)),
+            None,
+        );
+        let q = Query::parse(&"/item/North-America/5057".parse().unwrap());
+        let cols = [Some(("NQ from", 0_usize)), None];
+
+        use ::topcoat::{
+            context::Cx,
+            view::{ViewExt, view},
+        };
+        let cx = &Cx::new();
+        let worlds = &worlds;
+        let rows = rows.as_slice();
+        let stock = stock.as_slice();
+        let q = &q;
+        let region_listings = view! {
+            listings_table(
+                worlds:worlds,
+                q:q,
+                id:5057,
+                order:"",
+                ascending:true,
+                show_datacenter:true,
+                rows:rows,
+            )
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(
+            region_listings.contains(">Datacenter</th>"),
+            "{region_listings}"
+        );
+        assert!(
+            region_listings.contains("data-column=\"Datacenter\">Aether</td>"),
+            "{region_listings}"
+        );
+        assert!(
+            region_listings.contains("data-column=\"Datacenter\">Primal</td>"),
+            "{region_listings}"
+        );
+
+        let dc_listings = view! {
+            listings_table(
+                worlds:worlds,
+                q:q,
+                id:5057,
+                order:"",
+                ascending:true,
+                show_datacenter:false,
+                rows:rows,
+            )
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(!dc_listings.contains("Datacenter"), "{dc_listings}");
+
+        let region_worlds = view! {
+            worlds_table(
+                worlds:worlds,
+                q:q,
+                id:5057,
+                name:"North-America",
+                quality_filter:None,
+                need:None,
+                show_datacenter:true,
+                stock_columns:cols,
+                most_units:5,
+                rows:stock,
+            )
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(
+            region_worlds.contains(">Datacenter</th>"),
+            "{region_worlds}"
+        );
+        assert!(
+            region_worlds.contains("data-column=\"Datacenter\">Aether</td>"),
+            "{region_worlds}"
+        );
+        assert!(
+            region_worlds.contains("data-column=\"Datacenter\">Primal</td>"),
+            "{region_worlds}"
+        );
+
+        let dc_worlds = view! {
+            worlds_table(
+                worlds:worlds,
+                q:q,
+                id:5057,
+                name:"Aether",
+                quality_filter:None,
+                need:None,
+                show_datacenter:false,
+                stock_columns:cols,
+                most_units:5,
+                rows:&stock[..1],
+            )
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(!dc_worlds.contains("Datacenter"), "{dc_worlds}");
+    }
+
+    #[test]
+    fn basket_view_uses_in_page_skip_anchor_not_classic_full_link() {
+        let (href, label) = section_skip_link("basket").expect("basket skip link");
+        assert_eq!(href, "#bulk-basket");
+        assert_eq!(label, "Skip to bulk basket");
+        assert!(!href.contains("full=1"));
+        assert_eq!(
+            section_skip_link("sources"),
+            Some(("#sources", "Skip to item sources"))
+        );
+        assert_eq!(
+            section_skip_link("verdicts"),
+            Some(("#item-verdicts", "Skip to price verdicts"))
+        );
+        assert_eq!(section_skip_link("listings"), None);
     }
 }
