@@ -1,6 +1,6 @@
 /* Only loaded when a world picker opens. The dialog lives in the shared
    shell, outside page-specific form styles and scroll containers. */
-html:has(#tc-place-dialog[open]) { overflow: hidden; }
+html:has(> body > .min-h-screen > .app-shell > #tc-place-dialog[open], > body > #tc-place-dialog[open], > body.app-shell > #tc-place-dialog[open]) { overflow: hidden; }
 #tc-place-dialog {
     --wp-hover: color-mix(in srgb, var(--tc-ink) 6%, transparent);
     --wp-edge: color-mix(in srgb, var(--tc-accent) 50%, var(--tc-line));
@@ -23,7 +23,10 @@ html:has(#tc-place-dialog[open]) { overflow: hidden; }
     overflow: auto;
 }
 #tc-place-dialog[open] { display: flex; flex-direction: column; }
-#tc-place-dialog::backdrop { background: rgb(3 6 16 / 66%); backdrop-filter: blur(3px); }
+#tc-place-dialog::backdrop { background: rgb(3 6 16 / 66%); }
+@media (min-width: 721px) and (prefers-reduced-transparency: no-preference) {
+    #tc-place-dialog::backdrop { backdrop-filter: blur(3px); }
+}
 #tc-place-dialog [hidden], #tc-place-dialog :empty:is(.wp-tools,.wp-all,.wp-tabs) { display: none; }
 #tc-place-dialog :is(button,input) {
     font: inherit;

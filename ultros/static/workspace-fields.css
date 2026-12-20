@@ -18,7 +18,7 @@
 #tc-column-filters label:first-of-type { flex: 2 1 10rem; }
 #tc-add-rule { align-items: end; gap: .5rem; margin: 0; }
 #tc-add-rule label { flex: 1 1 6.7rem; min-width: 0; }
-#tc-page #tc-add-rule label:has(input[type=datetime-local]) { flex: 1 1 16rem; }
+#tc-page #tc-add-rule > label:has(> input[type=datetime-local]) { flex: 1 1 16rem; }
 #tc-page #tc-add-rule input[type=datetime-local] { color-scheme: dark; }
 [data-theme=light] #tc-page #tc-add-rule input[type=datetime-local] { color-scheme: light; }
 #tc-research #tc-add-rule label:nth-of-type(2) { flex: 2.4 1 12.5rem; }
@@ -46,12 +46,14 @@
     #tc-page #tc-add-rule { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
     #tc-research #tc-add-rule label:nth-of-type(2) { grid-column: 1 / -1; grid-row: 1; }
     #tc-page #tc-add-rule button { grid-column: 1 / -1; }
-    #tc-page #tc-add-rule label:has(input[type=datetime-local]),
-    #tc-page #tc-column-filters #tc-add-rule label:has([name=op]) { grid-column: 1 / -1; }
+    #tc-page #tc-add-rule > label:has(> input[type=datetime-local]),
+    #tc-page #tc-column-filters #tc-add-rule > label:has(> [name=op]) { grid-column: 1 / -1; }
     #tc-page #tc-add-rule input[type=datetime-local] { font-size:1rem; }
-    #tc-column-filters #tc-add-rule label:first-of-type,
-    #tc-research #tc-add-rule:has([name=op]:disabled) label:nth-of-type(2) { grid-column: 1 / -1; }
-    #tc-page #tc-research #tc-add-rule:has([name=op]:disabled) button { grid-column: 2; }
+    #tc-column-filters #tc-add-rule > label:first-of-type { grid-column: 1 / -1; }
+    #tc-research #tc-add-rule:has(> label > [name=op]:disabled) {
+        & > label:nth-of-type(2) { grid-column: 1 / -1; }
+        & button { grid-column: 2; }
+    }
     #tc-page #tc-add-rule :is(input,select,button) { min-height: 2.65rem; }
 }
 
@@ -63,11 +65,12 @@
 #tc-trades [data-field] .tc-spark {
     display: block; width: min(7.5rem,100%); min-width: 0; color: inherit;
 }
-#tc-trades [data-field] a:has(.tc-spark) {
+#tc-trades [data-field] > a:has(> .tc-spark) {
     display: block; width: 7.5rem; max-width: 100%; margin-inline-start: auto;
     border-radius: .35rem;
+    &:hover { background: var(--tc-tint); }
+    @media (max-width: 880px) { margin-inline-start: 0; }
 }
-#tc-trades [data-field] a:has(.tc-spark):hover { background: var(--tc-tint); }
 #tc-results .tc-market-scope summary {
     width: fit-content; cursor: pointer; padding: .33rem 0; color: var(--tc-dim);
 }
@@ -85,13 +88,10 @@
 #tc-trades [data-field="market-listing-assessment"].tc-dim { color: var(--tc-dim); }
 #tc-trades [data-field^="market-"] { font-variant-numeric: tabular-nums; }
 @media (max-width: 880px) {
-    #tc-analysis #tc-column-filters #tc-add-rule:has([name=window]:not([type=hidden])) label:nth-of-type(2) {
-        grid-column: 1 / -1; grid-row: 1;
+    #tc-analysis #tc-column-filters #tc-add-rule:has(> label > select[name=window]) {
+        & > label:nth-of-type(2) { grid-column: 1 / -1; grid-row: 1; }
+        & > label:first-of-type { grid-column: auto; }
     }
-    #tc-analysis #tc-column-filters #tc-add-rule:has(select[name=window]) label:first-of-type {
-        grid-column: auto;
-    }
-    #tc-trades [data-field] a:has(.tc-spark) { margin-inline-start: 0; }
 }
 @media (max-width: 720px) {
     #tc-page #tc-results .tc-title { margin-block: .45rem .2rem; gap: .25rem .55rem; }
@@ -153,12 +153,14 @@
     #tc-trades .tc-result-actions { gap: .12rem; }
 }
 @media(max-width:470px) {
-    #tc-page:not(:has(#tc-dense:checked)) #tc-trades .tc-result-actions { gap: 0; }
-    #tc-page:not(:has(#tc-dense:checked)) #tc-trades .tc-result-actions a {
-        min-width: 44px; white-space: nowrap;
-    }
-    #tc-page:not(:has(#tc-dense:checked)) #tc-trades .tc-result-actions a span {
-        position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
+    #tc-results > .tc-title:not(:has(> .tc-exports > .tc-density > #tc-dense:checked)) ~ #tc-table-page #tc-trades {
+        & .tc-result-actions { gap: 0; }
+        & .tc-result-actions a {
+            min-width: 44px; white-space: nowrap;
+        }
+        & .tc-result-actions a span {
+            position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
+        }
     }
 }
 #tc-trades .tc-pinned > th {
@@ -315,15 +317,15 @@
     background: var(--tc-accent); border-color: var(--tc-link); box-shadow: inset 0 0 0 2px var(--tc-page);
 }
 @media (forced-colors: active) { #tc-market-choice .tc-area-grid input { appearance: auto; } }
-.tc-area-grid label:hover, .tc-area-grid label:has(:checked) { background: var(--tc-tint); color: var(--tc-ink); }
-.tc-area-grid label:has(:checked) { border-color: var(--tc-accent); }
-.tc-area-grid label:focus-within { outline: 2px solid var(--tc-accent); outline-offset: 2px; }
+.tc-area-grid > label:hover { background: var(--tc-tint); color: var(--tc-ink); }
+.tc-area-grid > label:has(> :checked) { background: var(--tc-tint); color: var(--tc-ink); border-color: var(--tc-accent); }
+.tc-area-grid > label:focus-within { outline: 2px solid var(--tc-accent); outline-offset: 2px; }
 .tc-data-centers {
     order: 1; flex-basis: 100%; display: grid; gap: .85rem;
     grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr));
     margin-top: .5rem;
 }
-.tc-area-grid label:has(input:not(:checked)) + .tc-data-centers { display: none; }
+.tc-area-grid > label:has(> input:not(:checked)) + .tc-data-centers { display: none; }
 .tc-data-centers section {
     border-radius: var(--tc-radius); overflow: hidden;
     display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
