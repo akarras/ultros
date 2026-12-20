@@ -164,12 +164,23 @@ const guestShellLabels = {
   ]
 };
 
+// Content-hashed build assets (/pkg/...) and pack-versioned game data
+// (/static/data/<ver>/..., /static/startup/<ver>/...) are immutable in release
+// (and `no-cache` in debug), so `default` lets the browser reuse its HTTP
+// cache instead of re-downloading ~5 MB on first preparation. Keep `reload`
+// for the unversioned world_data bootstrap JSON so each staged generation
+// refreshes world topology from the network.
+function guestFetchCacheMode(path) {
+  const url = new URL(path, self.location.origin);
+  return url.pathname === '/api/v1/world_data' ? 'reload' : 'default';
+}
+
 async function stageGuestOffline({ js, wasm, css, lang, paths, key }) {
   // Fetch without cookies even when preparation starts in a signed-in tab.
   // Do not publish the shell until every required resource has been saved.
   const responses = await Promise.all(paths.map(async path => {
     const response = await fetch(new Request(new URL(path, self.location.origin), {
-      credentials: 'omit', cache: 'reload',
+      credentials: 'omit', cache: guestFetchCacheMode(path),
     }));
     if (!response.ok || response.redirected) throw new Error('Offline resource unavailable');
     return [path, response];
@@ -279,6 +290,33 @@ self.addEventListener('message', event => {
     },
     () => event.ports?.[0]?.postMessage({ ready: false }),
   ));
+});
+
+// Static Routing API rules evaluated in order on browsers that support
+// `InstallEvent.addRoutes`. Only the narrow set of offline-capable guest list
+// navigations and explicitly staged public assets wake the fetch listener;
+// every other same-origin request (pages, Topcoat POSTs, /api/*, /ws/*,
+// /alerts/websocket, /auth/*, /login, /logout, /static/itemicon/*,
+// /static/workspace*, etc.) bypasses the worker thread directly to network.
+const STATIC_ROUTES = [
+  { condition: { urlPattern: '/list', requestMethod: 'GET', requestMode: 'navigate' }, source: 'fetch-event' },
+  { condition: { urlPattern: '/list/', requestMethod: 'GET', requestMode: 'navigate' }, source: 'fetch-event' },
+  { condition: { urlPattern: '/list/device/*', requestMethod: 'GET', requestMode: 'navigate' }, source: 'fetch-event' },
+  { condition: { urlPattern: '/pkg/*', requestMethod: 'GET' }, source: 'fetch-event' },
+  { condition: { urlPattern: '/static/data/*', requestMethod: 'GET' }, source: 'fetch-event' },
+  { condition: { urlPattern: '/static/startup/*', requestMethod: 'GET' }, source: 'fetch-event' },
+  { condition: { urlPattern: '/api/v1/world_data', requestMethod: 'GET' }, source: 'fetch-event' },
+  { condition: { urlPattern: '/*' }, source: 'network' },
+];
+
+self.addEventListener('install', event => {
+  if (typeof event.addRoutes !== 'function') return;
+  try {
+    const registration = event.addRoutes(STATIC_ROUTES);
+    if (registration && typeof registration.catch === 'function') {
+      event.waitUntil(registration.catch(() => {}));
+    }
+  } catch (_) {}
 });
 
 self.addEventListener('activate', event => {
