@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Snappier Topcoat pages",
+  "blurb": "In Topcoat, pages lay out faster when you return to them, scroll and resize more smoothly, and cache static files better so repeat visits load quicker.",
+  "link": "/",
+  "labs": true
+}
