@@ -26,37 +26,33 @@
 
 @font-face {
     font-family: Jaldi;
-    font-weight: regular;
-    src: url("/static/Jaldi-Regular.ttf");
+    font-weight: normal;
+    src: url("/static/Jaldi-Regular.ttf") format("truetype");
     font-display: swap;
 }
 
 @font-face {
     font-family: Jaldi-Bold;
     font-weight: bold;
-    src: url("/static/Jaldi-Bold.ttf");
+    src: url("/static/Jaldi-Bold.ttf") format("truetype");
     font-display: swap;
 }
 
 @font-face {
     font-family: Pacifico-Regular;
-    font-weight: regular;
-    src: url("/static/Pacifico-Regular.ttf");
+    font-weight: normal;
+    src: url("/static/Pacifico-Regular.ttf") format("truetype");
     font-display: swap;
 }
 
 @font-face {
     font-family: "xivicons";
-    src: url("/static/classjob-icons/src/FFXIVAppIcons.eot");
     src:
-        url("/static/classjob-icons/src/FFXIVAppIcons.eot?#iefix")
-            format("embedded-opentype"),
         url("/static/classjob-icons/src/FFXIVAppIcons.woff") format("woff"),
-        url("./FFXIVAppIcons.ttf") format("truetype"),
-        url("/static/classjob-icons/src/FFXIVAppIcons.svg#FFXIVAppIcons")
-            format("svg");
+        url("/static/classjob-icons/src/FFXIVAppIcons.ttf") format("truetype");
     font-weight: normal;
     font-style: normal;
+    font-display: swap;
 }
 
 [class*="xiv-"]:before {
