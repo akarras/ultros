@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Old analyzer bookmarks open with their filters intact",
+  "blurb": "In Topcoat, Classic Flip Finder, Recipe, Vendor and Venture bookmarks keep their filters and sort order, and switching back to Classic keeps your search, cost, level and quality filters.",
+  "link": "/flip-finder",
+  "labs": true
+}

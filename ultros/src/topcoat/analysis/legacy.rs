@@ -153,8 +153,10 @@ pub(super) fn classic_column(tool: &str, key: &str) -> Option<&'static str> {
     pairs(tool).iter().find(|(_, id)| *id == key).map(|p| p.0)
 }
 
-pub(super) fn classic_rules(tool: &str, q: &Query) -> Option<String> {
-    let rules: MetricFilters = serde_json::from_str(q.get("gf")).ok()?;
+pub(super) fn classic_filter_map(tool: &str, q: &Query) -> MetricFilters {
+    let Ok(rules) = serde_json::from_str::<MetricFilters>(q.get("gf")) else {
+        return MetricFilters::new();
+    };
     let mut out = MetricFilters::new();
     for (key, filter) in rules {
         let id = match (tool, key.as_str()) {
@@ -167,6 +169,12 @@ pub(super) fn classic_rules(tool: &str, q: &Query) -> Option<String> {
             out.insert(id.to_owned(), filter);
         }
     }
+    out
+}
+
+#[cfg(test)]
+fn classic_rules(tool: &str, q: &Query) -> Option<String> {
+    let out = classic_filter_map(tool, q);
     if out.is_empty() {
         return None;
     }
@@ -290,8 +298,9 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
     // where to buy with ?world=. Topcoat's own forms post the selling world
     // to /flip-finder without a path world, so a different ?world= beside
     // one can only be the classic buy filter.
+    let already_full = tool == "flip-finder" && flips::full(q);
     let buy_world = tool == "flip-finder"
-        && !flips::full(q)
+        && !already_full
         && path_world.is_some_and(|path| {
             let world = q.get("world");
             !world.is_empty() && !world.eq_ignore_ascii_case(path)
@@ -300,11 +309,17 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
         .iter()
         .any(|&k| q.0.contains_key(k))
         || q.get("metrics").is_empty() && !q.get("col-widths").is_empty();
+    let classic_bool = |key| matches!(q.get(key), "true" | "false");
     let classic = layout
         || tool == "trends"
             && ["min_sales", "min_price", "show_suspicious"]
                 .iter()
                 .any(|k| q.0.contains_key(*k))
+        || tool == "recipe-analyzer" && (q.0.contains_key("sold") || classic_bool("subcrafts"))
+        || matches!(tool, "recipe-analyzer" | "fc-crafting-analyzer") && classic_bool("on-hand")
+        || matches!(tool, "vendor-resale" | "venture-analyzer" | "flip-finder")
+            && classic_bool("tax")
+        || tool == "flip-finder" && classic_bool("cross")
         || [
             "v",
             "sort",
@@ -327,7 +342,7 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
     let classic = classic
         || buy_world
         || tool == "flip-finder"
-            && !flips::full(q)
+            && !already_full
             && [
                 "name",
                 "datacenter",
@@ -340,13 +355,20 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
                 "cross",
                 "revenue",
                 "tax",
+                "roi",
+                "category",
+                "last-sold",
             ]
             .iter()
             .any(|&key| q.0.contains_key(key));
     if !classic {
         return Some(());
     }
-    if !matches!(q.get("v"), "" | "1") || tool == "flip-finder" && q.0.contains_key("scan") {
+    if !matches!(q.get("v"), "" | "1")
+        || tool == "flip-finder"
+            && q.0.contains_key("scan")
+            && (!already_full || q.0.contains_key("v"))
+    {
         return None;
     }
     q.0.remove("v");
@@ -356,15 +378,18 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
         flag(q, "filter-outliers", "outliers", false)?;
         flag(q, "tax", "tax", false)?;
         flag(q, "show-suspicious", "suspicious", false)?;
-        // The classic analyzer reads ?world= before ?datacenter=.
-        if q.get("world").is_empty() {
-            q.0.remove("world");
-        } else {
-            q.0.remove("datacenter");
+        if !already_full {
+            // The classic analyzer reads ?world= before ?datacenter=.
+            if q.get("world").is_empty() {
+                q.0.remove("world");
+            } else {
+                q.0.remove("datacenter");
+            }
+            for (from, to) in [("world", "source"), ("datacenter", "source")] {
+                rename(q, from, to)?;
+            }
         }
         for (from, to) in [
-            ("world", "source"),
-            ("datacenter", "source"),
             ("name", "q"),
             ("next-sale", "next"),
             ("max-price", "max-cost"),
@@ -930,6 +955,244 @@ mod tests {
             "sell-scope=region&cols=listing-continent",
         ] {
             assert!(read("recipe-analyzer", raw).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn classic_urls_without_version_marker_translate_and_validate() {
+        type Case = (&'static str, &'static str, &'static [Pair]);
+        let cases: &[Case] = &[
+            // Flip Finder All-Trades params without v=1
+            ("flip-finder", "roi=50", &[("scan", "all"), ("roi", "50")]),
+            (
+                "flip-finder",
+                "category=48",
+                &[("scan", "all"), ("category", "48")],
+            ),
+            (
+                "flip-finder",
+                "last-sold=7d",
+                &[("scan", "all"), ("last-sold", "7d")],
+            ),
+            (
+                "flip-finder",
+                "roi=50&category=48&last-sold=7d",
+                &[
+                    ("scan", "all"),
+                    ("roi", "50"),
+                    ("category", "48"),
+                    ("last-sold", "7d"),
+                ],
+            ),
+            // Recipe Analyzer classic flags without v=1
+            (
+                "recipe-analyzer",
+                "sold=true",
+                &[("sold-only", "1"), ("sold", "")],
+            ),
+            (
+                "recipe-analyzer",
+                "sold=false",
+                &[("sold-only", "0"), ("sold", "")],
+            ),
+            ("recipe-analyzer", "subcrafts=true", &[("subcrafts", "1")]),
+            ("recipe-analyzer", "subcrafts=false", &[("subcrafts", "0")]),
+            ("recipe-analyzer", "on-hand=true", &[("on-hand", "1")]),
+            ("recipe-analyzer", "on-hand=false", &[("on-hand", "0")]),
+            (
+                "recipe-analyzer",
+                "sold=true&subcrafts=true&on-hand=true",
+                &[("sold-only", "1"), ("subcrafts", "1"), ("on-hand", "1")],
+            ),
+            // FC Crafting on-hand boolean without v=1
+            (
+                "fc-crafting-analyzer",
+                "on-hand=true",
+                &[
+                    ("on-hand", "1"),
+                    ("buy", "region"),
+                    ("partial", "1"),
+                    ("profit", ""),
+                ],
+            ),
+            (
+                "fc-crafting-analyzer",
+                "on-hand=false",
+                &[
+                    ("on-hand", "0"),
+                    ("buy", "region"),
+                    ("partial", "1"),
+                    ("profit", ""),
+                ],
+            ),
+            // Vendor Resale & Venture Analyzer tax boolean without v=1
+            (
+                "vendor-resale",
+                "tax=true",
+                &[
+                    ("tax", "1"),
+                    ("rank", "roi"),
+                    ("suspicious", "1"),
+                    ("profit", ""),
+                ],
+            ),
+            (
+                "vendor-resale",
+                "tax=false",
+                &[
+                    ("tax", "0"),
+                    ("rank", "roi"),
+                    ("suspicious", "1"),
+                    ("profit", ""),
+                ],
+            ),
+            (
+                "venture-analyzer",
+                "tax=true",
+                &[
+                    ("tax", "1"),
+                    ("sell-scope", "region"),
+                    ("reward", "any"),
+                    ("suspicious", "1"),
+                ],
+            ),
+            (
+                "venture-analyzer",
+                "tax=false",
+                &[
+                    ("tax", "0"),
+                    ("sell-scope", "region"),
+                    ("reward", "any"),
+                    ("suspicious", "1"),
+                ],
+            ),
+            // Flip Finder scan=all combined with classic layout or sort params
+            (
+                "flip-finder",
+                "scan=all&sort=profit-per-day",
+                &[("scan", "all"), ("rank", "profit_per_day"), ("sort", "")],
+            ),
+            (
+                "flip-finder",
+                "scan=all&cols=roi,world,sale_estimate",
+                &[
+                    ("scan", "all"),
+                    ("metrics", "quality,profit,roi,cost,price,source"),
+                    ("cols", ""),
+                ],
+            ),
+            (
+                "flip-finder",
+                "scan=all&hide-cols=drift&col-widths=buy_price.140",
+                &[("scan", "all"), ("col-widths", "cost.140")],
+            ),
+            (
+                "flip-finder",
+                "scan=all&world=Gilgamesh&sort=buy-price&cols=roi,world",
+                &[
+                    ("scan", "all"),
+                    ("world", "Gilgamesh"),
+                    ("source", ""),
+                    ("rank", "cost"),
+                    ("metrics", "quality,profit,roi,cost,source"),
+                ],
+            ),
+            (
+                "flip-finder",
+                "scan=all&world=Gilgamesh&source=Cactuar&sort=last-sold",
+                &[
+                    ("scan", "all"),
+                    ("world", "Gilgamesh"),
+                    ("source", "Cactuar"),
+                    ("rank", "sold"),
+                ],
+            ),
+            (
+                "flip-finder",
+                "scan=all&tax=false&cross=true",
+                &[("scan", "all"), ("tax", "0"), ("cross", "1")],
+            ),
+        ];
+
+        for &(tool, input, expected) in cases {
+            let mut q = Query::parse(&format!("/?{input}").parse().unwrap());
+            assert!(
+                translate(tool, &mut q, Some("Gilgamesh")).is_some(),
+                "translate failed for {tool}?{input}"
+            );
+            assert!(
+                supports(tool, &q),
+                "supports failed for {tool}?{input} -> {:?}",
+                q.0
+            );
+            for &(key, want) in expected {
+                assert_eq!(q.get(key), want, "{tool}?{input}: key {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_topcoat_flags_stay_untouched_and_ambiguous_mixes_decline() {
+        // Native Topcoat 0/1 flags and Quick Picks sold bucket must not trigger classic defaults.
+        let quick = read("flip-finder", "sold=Day").unwrap();
+        assert_eq!(quick.get("scan"), "");
+        assert_eq!(quick.get("sold"), "Day");
+
+        let recipe_gf = form_urlencoded::Serializer::new(String::new())
+            .append_pair("subcrafts", "1")
+            .append_pair("on-hand", "1")
+            .append_pair("gf", r#"{"daily_sales":{"op":"range","value":"2,"}}"#)
+            .finish();
+        let recipe = read("recipe-analyzer", &recipe_gf).unwrap();
+        assert_eq!(recipe.get("subcrafts"), "1");
+        assert_eq!(recipe.get("on-hand"), "1");
+
+        let fc = read("fc-crafting-analyzer", "on-hand=1").unwrap();
+        assert_eq!(fc.get("buy"), "");
+        assert_eq!(fc.get("partial"), "");
+
+        let resale = read("vendor-resale", "tax=0").unwrap();
+        assert_eq!(resale.get("suspicious"), "");
+        assert!(!resale.0.contains_key("profit"));
+
+        let venture = read("venture-analyzer", "tax=1").unwrap();
+        assert_eq!(venture.get("sell-scope"), "");
+        assert_eq!(venture.get("reward"), "");
+        assert_eq!(venture.get("suspicious"), "");
+
+        // Conflicting, ambiguous, or invalid inputs must still decline conversion.
+        for (tool, raw) in [
+            ("flip-finder", "v=1&scan=all"),
+            ("flip-finder", "v=1&scan=all&world=Leviathan"),
+            ("flip-finder", "v=1&scan=all&cols=roi"),
+            ("flip-finder", "scan=quick&sort=profit"),
+            ("flip-finder", "scan=all&sort=profit&rank=roi"),
+            ("flip-finder", "scan=all&cols=roi&metrics=profit"),
+            ("flip-finder", "scan=all&cols=roi,unknown"),
+            ("flip-finder", "scan=all&sort=unknown"),
+            ("flip-finder", "scan=all&name=ore&q=ingot"),
+            ("flip-finder", "scan=all&max-price=100&max-cost=200"),
+            ("flip-finder", "scan=all&next-sale=1d&next=2d"),
+            ("flip-finder", "scan=all&filter-outliers=true&outliers=0"),
+            ("flip-finder", "scan=all&datacenter=Aether&sort=profit"),
+            ("flip-finder", "roi=-5"),
+            ("flip-finder", "last-sold=bogus"),
+            ("flip-finder", "category=999999"),
+            ("recipe-analyzer", "sold=true&sold-only=0"),
+            ("recipe-analyzer", "sold=true&sold-only=1"),
+            ("recipe-analyzer", "sold=maybe"),
+            ("recipe-analyzer", "subcrafts=maybe"),
+            ("recipe-analyzer", "on-hand=maybe"),
+            ("recipe-analyzer", "subcrafts=true&sort=velocity&rank=price"),
+            ("recipe-analyzer", "tax=true"),
+            ("fc-crafting-analyzer", "on-hand=maybe"),
+            ("vendor-resale", "tax=maybe"),
+            ("venture-analyzer", "tax=maybe"),
+        ] {
+            assert!(
+                read(tool, raw).is_none(),
+                "expected decline for {tool}?{raw}"
+            );
         }
     }
 }
