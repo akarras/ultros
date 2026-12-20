@@ -452,4 +452,49 @@ mod tests {
             "unexpected ads.txt body: {text:?}"
         );
     }
+
+    #[test]
+    fn embedded_static_dir_excludes_purged_assets_and_keeps_required_ones() {
+        for dead in [
+            "images/flower_1.png",
+            "images/flower_2.png",
+            "images/flower_3.png",
+            "images/flower_4.png",
+            "images/flower_1.webp",
+            "images/flower_2.webp",
+            "images/flower_3.webp",
+            "images/flower_4.webp",
+            "classjob-icons/src/FFXIVAppIcons.eot",
+            "classjob-icons/src/FFXIVAppIcons.otf",
+            "classjob-icons/src/FFXIVAppIcons.svg",
+            "classjob-icons/src/converter.php",
+            "classjob-icons/src/index.html",
+            "classjob-icons/src/svg_rip.js",
+            "classjob-icons/src/template.html",
+            "classjob-icons/src/xivicon.html",
+            "classjob-icons/src/xivicon.json",
+        ] {
+            assert!(
+                STATIC_DIR.get_file(dead).is_none(),
+                "dead static asset should not be embedded: {dead}"
+            );
+        }
+
+        for required in [
+            "images/gil.png",
+            "images/gil.webp",
+            "Jaldi-Regular.ttf",
+            "Jaldi-Bold.ttf",
+            "Pacifico-Regular.ttf",
+            "classjob-icons/LICENSE",
+            "classjob-icons/src/FFXIVAppIcons.woff",
+            "classjob-icons/src/FFXIVAppIcons.ttf",
+            "classjob-icons/src/xivicon.css",
+        ] {
+            assert!(
+                STATIC_DIR.get_file(required).is_some(),
+                "required static asset missing from embedded dir: {required}"
+            );
+        }
+    }
 }
