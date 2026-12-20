@@ -10,11 +10,42 @@
 //! search was wrong for a long time precisely because the indexer re-derived
 //! the page's logic instead of calling it.
 
+use std::sync::{Arc, LazyLock, RwLock};
 use xiv_gen::{
     ClassJobCategoryId, Data, ENpcResidentId, ItemId, ItemUiCategoryId, LeveRewardItemGroupId,
     LeveRewardItemId, MapId, NpcPlacement, PlaceNameId, RetainerTaskId, RetainerTaskNormalId,
     TerritoryTypeId,
 };
+
+pub(crate) type CachedSliceByData<T> = LazyLock<RwLock<Vec<(usize, Arc<[T]>)>>>;
+
+/// Fetch or build a derived slice for a leaked `&'static Data` pack.
+///
+/// Keying by address is sound because `'static` references point to immutable
+/// data that lives for the rest of the process and can never be reused by
+/// another allocation, while preserving independent entries per locale pack.
+pub(crate) fn cached_slice_for_data<T: Send + Sync + 'static>(
+    cache: &CachedSliceByData<T>,
+    data: &'static Data,
+    compute: fn(&Data) -> Vec<T>,
+) -> Arc<[T]> {
+    let key = std::ptr::from_ref(data).addr();
+    if let Some((_, existing)) = cache
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Arc::clone(existing);
+    }
+    let built: Arc<[T]> = compute(data).into();
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = guard.iter().find(|(k, _)| *k == key) {
+        return Arc::clone(existing);
+    }
+    guard.push((key, Arc::clone(&built)));
+    built
+}
 
 /// Probability-weighted value of the item rewards for one leve. The page
 /// and API choose their own price signals and final rounding. Each group
@@ -82,15 +113,9 @@ pub const CURRENCY_UI_CATEGORIES: [ItemUiCategoryId; 3] = [
     ItemUiCategoryId(63),
 ];
 
-/// Items the special shops take as payment for something marketable — the
-/// set the Currency Exchange landing page lists.
-///
-/// Walks every special-shop row, keeps rows whose *received* item is
-/// marketable, and collects the *cost* items of those rows (three cost slots
-/// per row). `SpecialShop.item` is the received item, not the cost — reading
-/// it here is how the search index once listed received items as currencies
-/// and never found "Wolf Mark".
-pub fn exchange_currencies(data: &Data) -> Vec<ItemId> {
+static EXCHANGE_CURRENCIES: CachedSliceByData<ItemId> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn compute_exchange_currencies(data: &Data) -> Vec<ItemId> {
     let marketable = |id: u16| {
         id != 0
             && data
@@ -135,6 +160,18 @@ pub fn exchange_currencies(data: &Data) -> Vec<ItemId> {
     currencies
 }
 
+/// Items the special shops take as payment for something marketable — the
+/// set the Currency Exchange landing page lists.
+///
+/// Walks every special-shop row, keeps rows whose *received* item is
+/// marketable, and collects the *cost* items of those rows (three cost slots
+/// per row). `SpecialShop.item` is the received item, not the cost — reading
+/// it here is how the search index once listed received items as currencies
+/// and never found "Wolf Mark".
+pub fn exchange_currencies(data: &'static Data) -> Vec<ItemId> {
+    cached_slice_for_data(&EXCHANGE_CURRENCIES, data, compute_exchange_currencies).to_vec()
+}
+
 mod scrip;
 
 pub use scrip::{ScripTurnIn, ScripType, scrip_turn_ins};
@@ -161,10 +198,10 @@ pub struct VentureReward {
     pub class_job_category: ClassJobCategoryId,
 }
 
-/// Every fixed-reward venture, sorted by task id so callers and SSR agree on
-/// order. Random ventures (quick explorations) have no fixed item and are
-/// skipped, as are placeholder rows with no item or quantity.
-pub fn venture_rewards(data: &Data) -> Vec<VentureReward> {
+static VENTURE_REWARDS: CachedSliceByData<VentureReward> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn compute_venture_rewards(data: &Data) -> Vec<VentureReward> {
     let mut rewards: Vec<VentureReward> = data
         .retainer_tasks
         .iter()
@@ -188,6 +225,13 @@ pub fn venture_rewards(data: &Data) -> Vec<VentureReward> {
         .collect();
     rewards.sort_by_key(|r| r.task.0);
     rewards
+}
+
+/// Every fixed-reward venture, sorted by task id so callers and SSR agree on
+/// order. Random ventures (quick explorations) have no fixed item and are
+/// skipped, as are placeholder rows with no item or quantity.
+pub fn venture_rewards(data: &'static Data) -> Vec<VentureReward> {
+    cached_slice_for_data(&VENTURE_REWARDS, data, compute_venture_rewards).to_vec()
 }
 
 /// Every NPC `/npc/:id` has a page for — a gil shop, an exchange (special
@@ -350,5 +394,39 @@ mod tests {
         sorted.dedup();
         assert_eq!(npcs, sorted);
         assert!(npcs.iter().any(|id| !npc_zone(data(), *id).is_empty()));
+    }
+
+    #[test]
+    fn cached_exchange_currencies_and_venture_rewards_match_uncached_across_locales() {
+        for lang in [
+            xiv_gen::Language::En,
+            xiv_gen::Language::Ja,
+            xiv_gen::Language::De,
+        ] {
+            let locale_data = xiv_gen_db::data_for(lang);
+            let expected_currencies = compute_exchange_currencies(locale_data);
+            assert_eq!(
+                exchange_currencies(locale_data),
+                expected_currencies,
+                "first currencies call mismatch for {lang:?}"
+            );
+            assert_eq!(
+                exchange_currencies(locale_data),
+                expected_currencies,
+                "cached currencies call mismatch for {lang:?}"
+            );
+
+            let expected_ventures = compute_venture_rewards(locale_data);
+            assert_eq!(
+                venture_rewards(locale_data),
+                expected_ventures,
+                "first ventures call mismatch for {lang:?}"
+            );
+            assert_eq!(
+                venture_rewards(locale_data),
+                expected_ventures,
+                "cached ventures call mismatch for {lang:?}"
+            );
+        }
     }
 }

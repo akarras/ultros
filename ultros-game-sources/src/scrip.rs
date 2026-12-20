@@ -1,6 +1,7 @@
 //! Collectables turn-ins and the scrip each one pays.
 
 use std::collections::HashSet;
+use std::sync::{LazyLock, RwLock};
 
 use xiv_gen::CollectablesShopRewardScripId;
 
@@ -152,15 +153,10 @@ fn material_exchange_groups(data: &xiv_gen::Data) -> HashSet<i32> {
     exchange_only
 }
 
-/// Every distinct turn-in reward before filtering and pricing. More than one
-/// shop group can contain the exact same item, currency and amount. Only
-/// collapse those identical offers so different rewards remain discoverable.
-///
-/// Material-exchange trades are dropped here: they populate the same
-/// `CollectablesShopRewardScrip.Currency` column the real turn-ins do, so
-/// reading that column alone lists every one of them as a scrip source paying a
-/// scrip it never awards.
-pub fn scrip_turn_ins(data: &xiv_gen::Data) -> Vec<ScripTurnIn> {
+static SCRIP_TURN_INS: crate::CachedSliceByData<ScripTurnIn> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn compute_scrip_turn_ins(data: &xiv_gen::Data) -> Vec<ScripTurnIn> {
     let exchange_only = material_exchange_groups(data);
     let mut turn_ins = Vec::new();
     let mut seen = HashSet::new();
@@ -197,6 +193,18 @@ pub fn scrip_turn_ins(data: &xiv_gen::Data) -> Vec<ScripTurnIn> {
     }
 
     turn_ins
+}
+
+/// Every distinct turn-in reward before filtering and pricing. More than one
+/// shop group can contain the exact same item, currency and amount. Only
+/// collapse those identical offers so different rewards remain discoverable.
+///
+/// Material-exchange trades are dropped here: they populate the same
+/// `CollectablesShopRewardScrip.Currency` column the real turn-ins do, so
+/// reading that column alone lists every one of them as a scrip source paying a
+/// scrip it never awards.
+pub fn scrip_turn_ins(data: &'static xiv_gen::Data) -> Vec<ScripTurnIn> {
+    crate::cached_slice_for_data(&SCRIP_TURN_INS, data, compute_scrip_turn_ins).to_vec()
 }
 
 #[cfg(test)]
@@ -363,5 +371,27 @@ mod tests {
             offenders.len(),
             &offenders[..offenders.len().min(8)]
         );
+    }
+
+    #[test]
+    fn cached_scrip_turn_ins_match_uncached_across_locales() {
+        for lang in [
+            xiv_gen::Language::En,
+            xiv_gen::Language::Ja,
+            xiv_gen::Language::De,
+        ] {
+            let data = xiv_gen_db::data_for(lang);
+            let expected = compute_scrip_turn_ins(data);
+            assert_eq!(
+                scrip_turn_ins(data),
+                expected,
+                "first scrip_turn_ins call mismatch for {lang:?}"
+            );
+            assert_eq!(
+                scrip_turn_ins(data),
+                expected,
+                "cached scrip_turn_ins call mismatch for {lang:?}"
+            );
+        }
     }
 }
