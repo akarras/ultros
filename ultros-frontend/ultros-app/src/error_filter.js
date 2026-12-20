@@ -714,18 +714,26 @@
     return false;
   }
 
+  // The trap's value in each engine: V8 "unreachable", SpiderMonkey
+  // "unreachable executed", JavaScriptCore "Unreachable code should not be
+  // executed" plus, on iOS, an "(evaluating '<glue call>')" suffix naming the
+  // wasm-bindgen export it was in. Anchored so other RuntimeError values,
+  // e.g. "table index is out of bounds", and the symbolicated
+  // "unreachable in <site>" form never match.
+  var BARE_TRAP_VALUE_RE =
+    /^(?:unreachable(?: executed)?|Unreachable code should not be executed(?: \(evaluating '[^']*'\))?)$/;
+
   // The unhandled wasm trap at window.onerror: no rust_panic context, value
-  // exactly "unreachable" (V8's wording — the population rule 3 targets is
-  // Chrome). Matched exactly so other RuntimeError values, e.g. "table index
-  // is out of bounds", are untouched. Must be read BEFORE symbolication, which
-  // rewrites the value to "unreachable in <site>".
+  // in BARE_TRAP_VALUE_RE. Must be read BEFORE symbolication, which rewrites
+  // the value to "<trap> in <site>".
   function isBareWasmTrap(event) {
     var ex = firstException(event);
     var ctx = event && event.contexts && event.contexts.rust_panic;
     return !!(
       ex &&
       ex.type === "RuntimeError" &&
-      ex.value === "unreachable" &&
+      typeof ex.value === "string" &&
+      BARE_TRAP_VALUE_RE.test(ex.value) &&
       !ctx
     );
   }
@@ -740,7 +748,10 @@
   // tachys::view::RenderHtml>::hydrate_async::{closure#0}::inner_1`.
   var TACHYS_HYDRATION_FRAME_RE =
     /tachys::hydration::|^<*tachys::.*::hydrate(?:_async)?\b/;
-  var WASM_FRAME_FILE_RE = /\.wasm:wasm-function\[\d+\]/;
+  // `…/ultros.wasm:wasm-function[N]:0x…` (V8, SpiderMonkey) or JSC's bare
+  // `wasm-function[N]`, which wasm_symbolicate.js resolves against the page's
+  // own module.
+  var WASM_FRAME_FILE_RE = /\.wasm:wasm-function\[\d+\]|^wasm-function\[\d+\]$/;
   var TRAP_CLASSIFY_DEPTH = 3;
 
   // Classify a SYMBOLICATED trap: is it the tachys hydration panic?

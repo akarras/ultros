@@ -89,10 +89,16 @@ function doc({ fontCount = 0, htmlClass = "" } = {}) {
 
 // A fake browser window carrying both scripts and the beforeSend under test.
 // `mapStatus` null = the map fetch fails at the network layer.
-function load({ ua, document, mapStatus = 200, withSymbolicator = true }) {
+// `resources` are the Resource Timing entry names the page recorded — where
+// the symbolicator finds the module for Safari's URL-less wasm frames.
+function load({ ua, document, mapStatus = 200, withSymbolicator = true, resources = [] }) {
   const fetches = [];
   const win = {
     document,
+    performance: {
+      getEntriesByType: (type) =>
+        type === "resource" ? resources.map((name) => ({ name })) : [],
+    },
     AbortController: class {
       constructor() {
         this.signal = {};
@@ -319,4 +325,82 @@ test("a non-trap event that the sync filter drops never fetches the map", async 
   };
   assert.strictEqual(await outcome(env, empty), "dropped");
   assert.deepStrictEqual(env.fetches, []);
+});
+
+// ── JavaScriptCore (Safari, every iOS browser) ──
+//
+// JSC words the trap "Unreachable code should not be executed", on iOS with
+// an "(evaluating '<glue call>')" suffix, and lists wasm frames as a bare
+// `wasm-function[N]` with no module URL. GlitchTip #8331 (iOS Safari 27.2,
+// `/?lang=ja`, prod 44893b8) arrived exactly so: one frame,
+// `wasm-function[28204]`, unsymbolicated — that release's map names it
+// `<tachys::hydration::Cursor>::next_placeholder`. Neither the symbolicator
+// nor rule 3 recognized the shape, so every Safari panic reached GlitchTip
+// nameless and ungrouped, and injected-DOM Safari hydration traps leaked.
+
+const SAFARI_IOS =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1";
+const JSC_VALUE =
+  "Unreachable code should not be executed (evaluating '_.wasm_bindgen_4cde23c29e20e7a2___convert__closures_____invoke___wasm_bindgen_4cde23c29e20e7a2___JsValue__core_98c5e7252074d1c9___result__Result_____wasm_bindgen_4cde23c29e20e7a2___JsError___true_(e,n,t)')";
+
+function safariTrap(topDownIndices) {
+  const frames = topDownIndices
+    .slice()
+    .reverse()
+    .map((i) => ({
+      filename: `wasm-function[${i}]`,
+      abs_path: `wasm-function[${i}]`,
+      function: "?",
+    }));
+  return {
+    exception: {
+      values: [{ type: "RuntimeError", value: JSC_VALUE, stacktrace: { frames } }],
+    },
+    breadcrumbs: { values: [{ category: "console", message: "app run!" }] },
+    tags: {},
+  };
+}
+
+test("#8331: a clean Safari trap is symbolicated against the page's module and named", async () => {
+  const env = load({ ua: SAFARI_IOS, document: doc(), resources: [MODULE] });
+  const ev = safariTrap([21, 20, 23]);
+  const out = await Promise.resolve(env.beforeSend(ev, {}));
+  assert.ok(out, "a clean-browser app panic is sent");
+  assert.deepStrictEqual(env.fetches, [MAP_URL]);
+  const fns = out.exception.values[0].stacktrace.frames.map((f) => f.function);
+  assert.deepStrictEqual(fns, [
+    "leptos::hydration::hydrate_body",
+    "ultros_app::routes::recipe_analyzer::RecipeAnalyzer::{closure#3}",
+    "core::option::unwrap_failed",
+  ]);
+  assert.strictEqual(
+    out.exception.values[0].value,
+    `${JSC_VALUE} in ultros_app::routes::recipe_analyzer::RecipeAnalyzer::{closure#3}`,
+  );
+  assert.deepStrictEqual(out.fingerprint, [
+    "rust-wasm-trap",
+    "core::option::unwrap_failed",
+    "ultros_app::routes::recipe_analyzer::RecipeAnalyzer::{closure#3}",
+    "leptos::hydration::hydrate_body",
+  ]);
+});
+
+test("Safari + <font> overlay: the tachys hydration trap is DROPPED", async () => {
+  const env = load({ ua: SAFARI_IOS, document: doc({ fontCount: 2 }), resources: [MODULE] });
+  assert.strictEqual(await outcome(env, safariTrap([11, 14, 23])), "dropped");
+});
+
+test("Safari + <font> overlay: an app panic is SENT", async () => {
+  const env = load({ ua: SAFARI_IOS, document: doc({ fontCount: 2 }), resources: [MODULE] });
+  assert.strictEqual(await outcome(env, safariTrap([21, 20, 23])), "sent");
+});
+
+test("Safari with no recorded pkg module leaves bare frames alone and fetches nothing", async () => {
+  const env = load({ ua: SAFARI_IOS, document: doc(), resources: [] });
+  const ev = safariTrap([21, 20]);
+  const out = await Promise.resolve(env.beforeSend(ev, {}));
+  assert.ok(out);
+  assert.deepStrictEqual(env.fetches, []);
+  assert.strictEqual(out.exception.values[0].value, JSC_VALUE);
+  assert.ok(out.exception.values[0].stacktrace.frames.every((f) => f.function === "?"));
 });

@@ -8,7 +8,9 @@
 // module, `ultros.wasm`; `cargo leptos build --split` would add a chunk per
 // lazy route (that pilot was reverted in #1588). Function indices are
 // per-module either way, so each frame is resolved against the map of the
-// module its own filename names, never a shared one. GlitchTip cannot
+// module its own filename names, never a shared one. (Safari's frames name
+// no module at all; those resolve against the single module the page loaded,
+// and are left alone if it loaded several.) GlitchTip cannot
 // symbolicate wasm itself, so this hook does the lookup in the browser:
 // fetch the map, fill `frame.function`, mark our own crates `in_app`, and
 // trim the panic machinery off the top so the first frame is the site.
@@ -36,6 +38,13 @@
   // release so a tab that outlived a deploy can never fetch the wrong map,
   // and scoped to `/pkg/<hash>/` so a third-party wasm is never fetched for.
   var WASM_FRAME = /^(.*\/pkg\/[^/]+\/[^/:]+\.wasm):wasm-function\[(\d+)\]/;
+  // JavaScriptCore (Safari, every iOS browser) names a wasm frame
+  // `wasm-function[N]@[wasm code]` with no module URL, so Sentry's frame is a
+  // bare `wasm-function[N]`. Such a frame is resolved against the one module
+  // the page itself loaded (see pageModule) — never guessed from the release.
+  var BARE_WASM_FRAME = /^wasm-function\[(\d+)\]$/;
+  // A pkg-dir wasm module URL as Resource Timing records it.
+  var PKG_MODULE = /^[^?#]*\/pkg\/[^/]+\/[^/?#]+\.wasm(?=$|[?#])/;
   // Our crates, whether the name is a plain path (`ultros_app::x::f`) or a
   // trait impl (`<ultros_app::x::T as Trait>::f`, sometimes `<<…`).
   var IN_APP = /^<*(ultros|xiv_gen)/;
@@ -100,14 +109,41 @@
     return moduleUrl.replace(/\.wasm$/, ".symbols");
   }
 
-  function isWasmFrame(frame) {
+  // The pkg-dir wasm module this page fetched, from Resource Timing. Only
+  // when exactly one distinct module was loaded: with several (a split
+  // build) a bare frame's index could belong to any of them, so it is left
+  // alone. Not memoized — a later chunk load must make it ambiguous.
+  function pageModule() {
+    try {
+      var perf = window.performance;
+      if (!perf || typeof perf.getEntriesByType !== "function") return null;
+      var entries = perf.getEntriesByType("resource") || [];
+      var found = null;
+      for (var i = 0; i < entries.length; i++) {
+        var name = entries[i] && entries[i].name;
+        if (typeof name !== "string") continue;
+        var m = PKG_MODULE.exec(name);
+        if (!m) continue;
+        if (found && found !== m[0]) return null;
+        found = m[0];
+      }
+      return found;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // `module` is pageModule(), looked up once per event by the caller.
+  function isWasmFrame(frame, module) {
     var target = frame && (frame.abs_path || frame.filename);
     if (typeof target !== "string") return null;
-    var m = WASM_FRAME.exec(target);
-    if (!m) return null;
     var fn = frame.function;
     if (typeof fn === "string" && fn !== "" && fn !== "?") return null;
-    return { url: m[1], index: m[2] };
+    var m = WASM_FRAME.exec(target);
+    if (m) return { url: m[1], index: m[2] };
+    var b = BARE_WASM_FRAME.exec(target);
+    if (b && module) return { url: module, index: b[1] };
+    return null;
   }
 
   function stacktraces(event) {
@@ -165,14 +201,14 @@
   // `names` is {module url: {index: name}} — a frame is only ever resolved
   // against the map of the module it names, because indices are per-module.
   // Returns how many frames were resolved.
-  function apply(frames, names) {
+  function apply(frames, names, module) {
     var resolved = 0;
     for (var i = 0; i < frames.length; i++) {
-      var w = isWasmFrame(frames[i]);
+      var w = isWasmFrame(frames[i], module);
       if (!w) continue;
-      var module = names[w.url];
-      if (!module) continue;
-      var name = module[w.index];
+      var map = names[w.url];
+      if (!map) continue;
+      var name = map[w.index];
       if (typeof name !== "string") continue;
       frames[i].function = name;
       frames[i].in_app = IN_APP.test(name);
@@ -242,12 +278,13 @@
   window.__ultrosSymbolicateEvent = function (event) {
     try {
       var traces = stacktraces(event);
+      var module = pageModule();
       // module URL -> set of function indices wanted from THAT module.
       var wanted = {};
       var urls = [];
       for (var t = 0; t < traces.length; t++) {
         for (var i = 0; i < traces[t].length; i++) {
-          var w = isWasmFrame(traces[t][i]);
+          var w = isWasmFrame(traces[t][i], module);
           if (!w) continue;
           if (!wanted[w.url]) {
             wanted[w.url] = {};
@@ -282,7 +319,7 @@
             }
             var resolved = 0;
             for (var t = 0; t < traces.length; t++) {
-              resolved += apply(traces[t], names);
+              resolved += apply(traces[t], names, module);
             }
             if (resolved && isTrap(event)) labelTrap(event);
           } catch (_) {}

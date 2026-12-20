@@ -103,10 +103,15 @@ function panicEvent() {
 // Builds a window whose fetch replies per `script(url)`: a string is a 200
 // body, a number is a non-OK status, an Error rejects, and "hang" never
 // settles (so the abort timeout fires).
-function loadSymbolicator(script) {
+// `resources` are the page's Resource Timing entry names (see pageModule).
+function loadSymbolicator(script, resources = []) {
   const calls = [];
   const timers = [];
   const win = {
+    performance: {
+      getEntriesByType: (type) =>
+        type === "resource" ? resources.map((name) => ({ name })) : [],
+    },
     fetch(url, opts) {
       calls.push(url);
       const reply = script(url);
@@ -579,4 +584,64 @@ test("a non-pkg wasm module is ignored", async () => {
   const out = await symbolicate(ev);
   assert.strictEqual(calls.length, 0);
   assert.strictEqual(out.fingerprint, undefined);
+});
+
+// JavaScriptCore lists wasm frames as a bare `wasm-function[N]` (GlitchTip
+// #8331). They resolve against the module the page loaded, and only when that
+// module is unambiguous.
+function bareTrap(indices) {
+  return {
+    exception: {
+      values: [
+        {
+          type: "RuntimeError",
+          value: "Unreachable code should not be executed",
+          stacktrace: {
+            frames: indices.map((i) => ({
+              filename: `wasm-function[${i}]`,
+              abs_path: `wasm-function[${i}]`,
+              function: "?",
+            })),
+          },
+        },
+      ],
+    },
+  };
+}
+
+test("bare JSC frames resolve against the page's one pkg module", async () => {
+  const { symbolicate, calls } = loadSymbolicator(() => SYMBOLS, [
+    "https://ultros.app/static/startup/c68538456060f8a5/ja.rkyv",
+    `${WASM}?v=1`,
+    "https://ultros.app/pkg/9b93be1/ultros.js",
+  ]);
+  const out = await symbolicate(bareTrap([43, 42]));
+  assert.deepStrictEqual(calls, ["https://ultros.app/pkg/9b93be1/ultros.symbols"]);
+  assert.deepStrictEqual(
+    frames(out).map((f) => f.function),
+    ["leptos::callback::Callback::run", "ultros_app::routes::item_view::ItemView::{{closure}}"],
+  );
+  assert.strictEqual(
+    out.exception.values[0].value,
+    "Unreachable code should not be executed in ultros_app::routes::item_view::ItemView::{{closure}}",
+  );
+});
+
+test("bare JSC frames are left alone when the page loaded several pkg modules", async () => {
+  const { symbolicate, calls } = loadSymbolicator(() => SYMBOLS, [
+    WASM,
+    "https://ultros.app/pkg/9b93be1/chunk_a.wasm",
+  ]);
+  const out = await symbolicate(bareTrap([43, 42]));
+  assert.deepStrictEqual(calls, []);
+  assert.ok(frames(out).every((f) => f.function === "?"));
+});
+
+test("bare JSC frames ignore a third-party wasm outside the pkg dir", async () => {
+  const { symbolicate, calls } = loadSymbolicator(() => SYMBOLS, [
+    "https://cdn.example.com/widget.wasm",
+  ]);
+  const out = await symbolicate(bareTrap([42]));
+  assert.deepStrictEqual(calls, []);
+  assert.strictEqual(frames(out)[0].function, "?");
 });
