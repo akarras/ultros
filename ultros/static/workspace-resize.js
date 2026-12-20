@@ -29,12 +29,17 @@ export function resize(form, wrap, {one,all,el}) {
     bar.append(hint,live,cancel,apply);
     const life=new AbortController();
     const opts={signal:life.signal};
-    let drag,frame;
+    let drag,frame,autoFrame=0,scrollFrame=0,rootFont=16;
     const px=n=>Math.max(60,Math.min(800,Math.round(n)));
     function name(c){
-        const now=Number(c.value)||px(c.header.getBoundingClientRect().width);
+        const numeric=Number(c.value);
+        const now=numeric||px(c.width);
         const pinned=c.key==='item' && density?.checked;
-        const shown=pinned && Math.round(c.header.getBoundingClientRect().width);
+        // Mirrors CSS clamp(10rem, var(--tc-item-min, 21rem), 43vw) so drag
+        // frames never force a synchronous layout read after mutating styles.
+        const shown=pinned && (numeric
+            ? Math.round(Math.max(10*rootFont,Math.min(numeric,innerWidth*0.43)))
+            : Math.round(c.width));
         const capped=c.value && shown && shown<now-1;
         c.grip.setAttribute('aria-valuenow',String(now));
         const label=!c.value?'Auto':capped?now+' px · '+shown+' px here':now+' px minimum';
@@ -47,6 +52,15 @@ export function resize(form, wrap, {one,all,el}) {
         c.header.style.minWidth=size;
         if(c.key==='item')wrap.style.setProperty('--tc-item-min',size);
         live.textContent=name(c);
+        if(!value){
+            cancelAnimationFrame(autoFrame);
+            autoFrame=requestAnimationFrame(()=>{
+                autoFrame=0;
+                if(life.signal.aborted || c.value)return;
+                c.width=c.header.getBoundingClientRect().width;
+                c.grip.setAttribute('aria-valuenow',String(px(c.width)));
+            });
+        }
     }
     function release(){
         if(!drag)return;
@@ -58,6 +72,8 @@ export function resize(form, wrap, {one,all,el}) {
     function finish(save=false,focus=true){
         if(life.signal.aborted)return;
         release();
+        cancelAnimationFrame(autoFrame);
+        cancelAnimationFrame(scrollFrame);
         life.abort();
         observer.disconnect();
         bar.remove();
@@ -87,12 +103,14 @@ export function resize(form, wrap, {one,all,el}) {
     wrap.before(bar);
     wrap.classList.add('tc-resizing');
     // Batch layout reads before mutating headers to avoid O(N) forced reflows.
+    rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const measured = columns.map(c => ({
         c,
         isStatic: getComputedStyle(c.header).position === 'static',
         width: c.header.getBoundingClientRect().width,
     }));
     for(const {c, isStatic, width} of measured){
+        c.width = width;
         const {grip,header}=c;
         if(isStatic)header.classList.add('tc-grip-relative');
         grip.setAttribute('role','slider');
@@ -116,7 +134,7 @@ export function resize(form, wrap, {one,all,el}) {
         grip.onkeydown=event=>{
             const step=event.shiftKey?1:8;
             const key=event.key;
-            const current=Number(c.value)||header.getBoundingClientRect().width;
+            const current=Number(c.value)||(c.width=header.getBoundingClientRect().width);
             const next={
                 ArrowLeft:current-step,ArrowRight:current+step,ArrowDown:current-step,ArrowUp:current+step,
                 PageUp:current+50,PageDown:current-50,Home:60,End:800,Delete:null,Backspace:null,
@@ -130,9 +148,11 @@ export function resize(form, wrap, {one,all,el}) {
         grip.onpointerdown=event=>{
             if(drag || event.button!==0 || !event.isPrimary)return;
             event.preventDefault();
+            const start=header.getBoundingClientRect().width;
+            c.width=start;
             grip.focus({preventScroll:true});
             grip.setPointerCapture(event.pointerId);
-            drag={c,id:event.pointerId,x:event.clientX,start:header.getBoundingClientRect().width,before:c.value};
+            drag={c,id:event.pointerId,x:event.clientX,start,before:c.value};
         };
         function move(event){
             if(drag?.id!==event.pointerId || drag.c!==c)return;
@@ -166,6 +186,10 @@ export function resize(form, wrap, {one,all,el}) {
     // Open on a complete first value column, even if the pinned name was
     // already visible above a partially scrolled result.
     wrap.scrollLeft=0;
-    const rect=bar.getBoundingClientRect();
-    if(rect.top<0 || rect.bottom+240>innerHeight)bar.scrollIntoView({block:'start'});
+    scrollFrame=requestAnimationFrame(()=>{
+        scrollFrame=0;
+        if(life.signal.aborted)return;
+        const rect=bar.getBoundingClientRect();
+        if(rect.top<0 || rect.bottom+240>innerHeight)bar.scrollIntoView({block:'start'});
+    });
 }

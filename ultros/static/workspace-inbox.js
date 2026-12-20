@@ -37,150 +37,265 @@ function itemDraft({one,all,signal}){
     sync();
 }
 
-export function notifications(ctx) {
-    const {one,all,el,link,viewer,read,revision}=ctx;
-    const page=one('#tc-alerts');
-    const account=!!viewer;
-    let socket,timer,stopped=false,suspended=false,delay=1000,serverUnread=Number(page?.dataset.unread)||0;
-    let sequence=0,subscription,checkCount;
-    const badges=all('[data-badge]');
-    const nav=one('.side-nav-item[href="/alerts"]');
-    if(nav && !one('.tc-unread', nav)){
-        const badge=el('span','','tc-unread');
-        nav.append(badge);
-        badges.push(badge);
-    }
-    function counts(){
-        const local=read(historyKey);
-        const unread=serverUnread+(Array.isArray(local)?local.filter(i=>i&&!i.read).length:0);
-        for(const badge of badges){
-            badge.textContent=unread?(unread>99?'99+':String(unread)):'';
-            if(unread)badge.setAttribute('aria-label',unread+' unread notifications');
-            else badge.removeAttribute('aria-label');
+// Document-lifetime inbox state so Topcoat soft navigations keep the live
+// WebSocket and cached unread count intact instead of closing/re-POSTing
+// on every page transition. Page-specific #tc-alerts handlers still bind
+// to each navigation's contentScope signal.
+let activeSession = null;
+
+function createSession(ctx) {
+    const viewerKey = String(ctx.viewer || '');
+    const account = !!ctx.viewer;
+    const lifecycle = new AbortController();
+    const docSignal = lifecycle.signal;
+    let socket, timer, stopped = false, suspended = false, delay = 1000;
+    let serverUnread = Number(ctx.one('#tc-alerts')?.dataset.unread) || 0;
+    let sequence = 0, subscription, checkCount;
+    let current = ctx;
+    let guestBgLoaded = false;
+
+    function ensureNavBadge() {
+        const nav = current.one('.side-nav-item[href="/alerts"]');
+        if (nav && !current.one('.tc-unread', nav)) {
+            const badge = current.el('span', '', 'tc-unread');
+            badge.dataset.badge = 'true';
+            nav.append(badge);
         }
     }
-    counts();
-    function announce(title,body){
-        if(document.hidden && window.Notification?.permission==='granted'){
-            try{new Notification(title,{body});}catch{ /* mobile requires push */ }
+    function counts() {
+        ensureNavBadge();
+        const badges = current.all('[data-badge]');
+        const local = current.read(historyKey);
+        const unread = serverUnread + (Array.isArray(local) ? local.filter(i => i && !i.read).length : 0);
+        const text = unread ? (unread > 99 ? '99+' : String(unread)) : '';
+        for (const badge of badges) {
+            if (badge.textContent !== text) badge.textContent = text;
+            if (unread) {
+                const label = unread + ' unread notifications';
+                if (badge.getAttribute('aria-label') !== label) badge.setAttribute('aria-label', label);
+            } else if (badge.hasAttribute('aria-label')) {
+                badge.removeAttribute('aria-label');
+            }
         }
-        if(page){
-            const message=one('#tc-alert-message');
-            message.replaceChildren(title+' ',link('/alerts?tab=inbox','View inbox'));
-        }else if(!document.hidden){
-            const notice=one('#tc-toast')||el('div','','tc-notice');
-            notice.id='tc-toast';
-            notice.role='status';
-            notice.replaceChildren(link('/alerts?tab=inbox',title));
-            if(!notice.isConnected)one('#ultros-workspace').append(notice);
+    }
+    function announce(title, body) {
+        if (document.hidden && window.Notification?.permission === 'granted') {
+            try { new Notification(title, {body}); } catch { /* mobile requires push */ }
+        }
+        const page = current.one('#tc-alerts');
+        if (page) {
+            const message = current.one('#tc-alert-message');
+            message?.replaceChildren(title + ' ', current.link('/alerts?tab=inbox', 'View inbox'));
+        } else if (!document.hidden) {
+            const notice = current.one('#tc-toast') || current.el('div', '', 'tc-notice');
+            notice.id = 'tc-toast';
+            notice.role = 'status';
+            notice.replaceChildren(current.link('/alerts?tab=inbox', title));
+            if (!notice.isConnected) current.one('#ultros-workspace')?.append(notice);
             clearTimeout(notice.expiry);
-            notice.expiry=setTimeout(()=>{if(!notice.matches(':focus-within'))notice.remove();},8000);
+            notice.expiry = setTimeout(() => { if (!notice.matches(':focus-within')) notice.remove(); }, 8000);
         }
     }
-    function disconnect(){
+    function disconnect() {
         clearTimeout(timer);
-        const previous=socket;
-        socket=null;
+        timer = null;
+        const previous = socket;
+        socket = null;
         previous?.close();
     }
-    function retry(){
+    function teardown(clearActive = true) {
+        stopped = true;
+        ++sequence;
+        clearTimeout(checkCount);
+        checkCount = null;
         disconnect();
-        if(stopped||suspended||!navigator.onLine)return;
-        timer=setTimeout(account?refresh:connect,delay);
-        delay=Math.min(delay*2,60000);
+        lifecycle.abort();
+        if (clearActive && activeSession === session) activeSession = null;
     }
-    function connect(){
-        if(stopped||suspended||socket||!subscription||!navigator.onLine)return;
-        const url=new URL('/api/v1/realtime/events',location.href);
-        url.protocol=location.protocol==='https:'?'wss:':'ws:';
-        try{socket=new WebSocket(url);}catch{retry();return;}
-        const channel=socket;
-        timer=setTimeout(retry,15000);
-        channel.onopen=()=>{if(socket===channel)channel.send(JSON.stringify(subscription.message));};
-        channel.onclose=()=>{if(socket===channel)retry();};
-        channel.onmessage=({data})=>{
-            if(socket!==channel)return;
+    function retry() {
+        disconnect();
+        if (stopped || suspended || !navigator.onLine) return;
+        timer = setTimeout(account ? refresh : connect, delay);
+        delay = Math.min(delay * 2, 60000);
+    }
+    function connect() {
+        if (stopped || suspended || socket || !subscription || !navigator.onLine) return;
+        const url = new URL('/api/v1/realtime/events', location.href);
+        url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        try { socket = new WebSocket(url); } catch { retry(); return; }
+        const channel = socket;
+        timer = setTimeout(retry, 15000);
+        channel.onopen = () => { if (socket === channel) channel.send(JSON.stringify(subscription.message)); };
+        channel.onclose = () => { if (socket === channel) retry(); };
+        channel.onmessage = ({data}) => {
+            if (socket !== channel) return;
             let payload;
-            try{payload=JSON.parse(data);}catch{return;}
-            if(payload.Subscribed){
+            try { payload = JSON.parse(data); } catch { return; }
+            if (payload.Subscribed) {
                 clearTimeout(timer);
-                delay=1000;
+                delay = 1000;
             }
-            const event=payload.SubscriptionEvent?.event;
-            if(payload.Error||event?.Error){retry();return;}
-            if(payload.Stale||event?.Stale){retry();return;}
-            if(event)subscription.receive(event);
+            const event = payload.SubscriptionEvent?.event;
+            if (payload.Error || event?.Error) { retry(); return; }
+            if (payload.Stale || event?.Stale) { retry(); return; }
+            if (event) subscription.receive(event);
         };
     }
-    function subscribe(message,receive){
+    function subscribe(message, receive) {
         disconnect();
-        subscription=message?{message,receive}:null;
+        subscription = message ? {message, receive} : null;
         connect();
     }
-    function accountEvent({Notification:row}){
-        if(!row)return;
-        announce(row.title||'New Ultros notification',row.body||'');
+    function accountEvent({Notification: row}) {
+        if (!row) return;
+        announce(row.title || 'New Ultros notification', row.body || '');
         clearTimeout(checkCount);
-        checkCount=setTimeout(refresh,350);
+        checkCount = setTimeout(refresh, 350);
     }
-    async function refresh(){
-        if(!account||stopped||suspended)return;
-        const current=++sequence;
-        try{
-            const {notificationCount}=await ctx.state();
-            const [count,active]=await notificationCount(viewer);
-            if(current!==sequence||stopped||suspended)return;
-            if(count==='changed'){
-                stopped=true;
-                disconnect();
-                serverUnread=0;
+    async function refresh() {
+        if (!account || stopped || suspended) return;
+        const seq = ++sequence;
+        try {
+            const {notificationCount} = await current.state();
+            const [count, active] = await notificationCount(current.viewer);
+            if (seq !== sequence || stopped || suspended) return;
+            if (count === 'changed') {
+                teardown(false);
+                serverUnread = 0;
                 counts();
-                if(page)one('#tc-alert-message').textContent='Account changed. Refresh before continuing.';
+                if (current.one('#tc-alerts')) {
+                    const msg = current.one('#tc-alert-message');
+                    if (msg) msg.textContent = 'Account changed. Refresh before continuing.';
+                }
                 return;
             }
-            if(count==='retry')throw new Error();
-            serverUnread=Number(count);
+            if (count === 'retry') throw new Error();
+            serverUnread = Number(count);
             counts();
-            if(active&&!socket){
-                subscribe({SubscribeNotifications:{subscription_id:1,expected_user_id:viewer}},accountEvent);
-            }else if(!active)disconnect();
-        }catch(error){if(current===sequence&&error.name!=='AbortError'&&!socket)retry();}
+            if (active && !socket) {
+                subscribe({SubscribeNotifications: {subscription_id: 1, expected_user_id: current.viewer}}, accountEvent);
+            } else if (!active) disconnect();
+        } catch (error) {
+            if (seq === sequence && error?.name !== 'AbortError' && !socket) retry();
+        }
     }
-    const services={...ctx,page,counts,announce,subscribe,guestKey,historyKey};
-    if(page)itemDraft(ctx);
-    if(account)void refresh();
-    if(page&&account)import('./workspace-alerts.js'+revision).then(({enable})=>enable(services)).catch(()=>{});
-    if((page&&!account)||read(guestKey)?.length||read(historyKey)?.length){
-        import('./workspace-guest-alerts.js'+revision).then(({enable})=>enable(services)).catch(()=>{
-            if(page)one('#tc-alert-message').textContent='Couldn’t load browser alerts. Your saved data has not been changed.';
-        });
-    }
-    function resume(){
-        if(account)void refresh();
+    function resume() {
+        if (stopped || suspended) return;
+        if (account) void refresh();
         else connect();
     }
     // Keep listening for alerts in a hidden tab until the browser freezes it.
     // Waking must never undo an account-change stop.
-    function suspend(){
-        if(suspended)return;
-        suspended=true;
+    function suspend() {
+        if (suspended) return;
+        suspended = true;
         ++sequence;
         clearTimeout(checkCount);
         disconnect();
     }
-    function wake(){
-        if(!suspended)return;
-        suspended=false;
+    function wake() {
+        if (!suspended || stopped) return;
+        suspended = false;
         resume();
     }
-    const {signal} = ctx;
-    signal?.addEventListener('abort',suspend,{once:true});
-    addEventListener('pagehide',suspend, {signal});
-    addEventListener('pageshow',wake, {signal});
-    document.addEventListener('freeze',suspend, {signal});
-    document.addEventListener('resume',wake, {signal});
-    addEventListener('online',resume, {signal});
-    addEventListener('offline',disconnect, {signal});
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume();}, {signal});
-    addEventListener('storage',e=>{if(e.key===historyKey||!e.key)counts();}, {signal});
+    addEventListener('pagehide', e => {
+        if (e?.persisted) suspend();
+        else teardown(true);
+    }, {signal: docSignal});
+    addEventListener('pageshow', wake, {signal: docSignal});
+    document.addEventListener('freeze', suspend, {signal: docSignal});
+    document.addEventListener('resume', wake, {signal: docSignal});
+    addEventListener('online', resume, {signal: docSignal});
+    addEventListener('offline', disconnect, {signal: docSignal});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); }, {signal: docSignal});
+    addEventListener('storage', e => { if (e.key === historyKey || !e.key) counts(); }, {signal: docSignal});
+
+    const session = {
+        viewerKey,
+        account,
+        counts,
+        announce,
+        subscribe,
+        teardown,
+        isStopped: () => stopped,
+        update(nextCtx) {
+            current = nextCtx;
+            const page = nextCtx.one('#tc-alerts');
+            if (page?.dataset.unread != null) {
+                serverUnread = Number(page.dataset.unread) || 0;
+            }
+            counts();
+        },
+        ensureGuestBackground(nextCtx) {
+            if (guestBgLoaded || account) return;
+            if (!nextCtx.read(guestKey)?.length && !nextCtx.read(historyKey)?.length) return;
+            guestBgLoaded = true;
+            const bgServices = {
+                ...nextCtx,
+                page: null,
+                signal: docSignal,
+                counts,
+                announce,
+                subscribe,
+                guestKey,
+                historyKey,
+            };
+            import('./workspace-guest-alerts.js' + nextCtx.revision)
+                .then(({enable}) => !docSignal.aborted && enable(bgServices))
+                .catch(() => { guestBgLoaded = false; });
+        },
+    };
+    counts();
+    if (account) void refresh();
+    return session;
+}
+
+export function notifications(ctx) {
+    const {one, viewer, read, revision, signal} = ctx;
+    const page = one('#tc-alerts');
+    const viewerKey = String(viewer || '');
+    if (activeSession && activeSession.viewerKey !== viewerKey) {
+        activeSession.teardown(true);
+    }
+    if (!activeSession) {
+        activeSession = createSession(ctx);
+    } else {
+        activeSession.update(ctx);
+    }
+    if (activeSession.isStopped()) {
+        if (page) {
+            const msg = one('#tc-alert-message');
+            if (msg) msg.textContent = 'Account changed. Refresh before continuing.';
+        }
+        return;
+    }
+    const pageServices = {
+        ...ctx,
+        page,
+        counts: activeSession.counts,
+        announce: activeSession.announce,
+        subscribe: activeSession.subscribe,
+        guestKey,
+        historyKey,
+    };
+    if (page) {
+        itemDraft(ctx);
+        if (activeSession.account) {
+            import('./workspace-alerts.js' + revision)
+                .then(({enable}) => !signal?.aborted && enable(pageServices))
+                .catch(() => {});
+        }
+        if (!activeSession.account || read(guestKey)?.length || read(historyKey)?.length) {
+            import('./workspace-guest-alerts.js' + revision)
+                .then(({enable}) => !signal?.aborted && enable(pageServices))
+                .catch(() => {
+                    if (!signal?.aborted) {
+                        const msg = one('#tc-alert-message');
+                        if (msg) msg.textContent = 'Couldn’t load browser alerts. Your saved data has not been changed.';
+                    }
+                });
+        }
+    } else {
+        activeSession.ensureGuestBackground(ctx);
+    }
 }
