@@ -68,11 +68,12 @@ jobs:
             - name: Install Node.js
               uses: actions/setup-node@v4
               with:
-                  node-version: "22"
+                  node-version: "24"
 
             - name: Run JavaScript regression tests
               # These use node:test and local fixtures; no browser, app server,
               # package installation, credentials or external services needed.
+              # Node 24+: guest-offline.test.cjs uses the global URLPattern.
               run: node --test integration/*.test.cjs
 
             # Only main writes the cache (see the restore step above). Runs on

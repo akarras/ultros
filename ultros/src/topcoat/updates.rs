@@ -106,7 +106,9 @@ pub(super) async fn sales(cx: &Cx, market: String) -> Result<impl View> {
     let html = if market.is_empty() {
         None
     } else {
-        Box::pin(home::recent(context::<WebState>(cx), &market)).await
+        let signed_in =
+            ::topcoat::context::try_context::<Option<u64>>(cx).is_some_and(Option::is_some);
+        Box::pin(home::recent(context::<WebState>(cx), &market, signed_in)).await
     };
     Ok(view! { if !market.is_empty(){snapshot(html:html,denied:false)} })
 }

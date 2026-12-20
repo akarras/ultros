@@ -405,3 +405,126 @@ test('a partially evicted editor does not claim to be available and is repaired 
   next.offline();
   assert.match(await (await next.request('/list')).text(),/data-offline-editor/);
 });
+
+test('staging reuses HTTP cache for revisioned assets and reloads unversioned world_data', async () => {
+  const f = fixture();
+  f.manifest.assets.push('/static/startup/123/en.rkyv');
+  assert.equal((await f.prepare()).ready, true);
+  assert.ok(f.fetched.length >= 6);
+  for (const request of f.fetched) {
+    const pathname = new URL(request.url).pathname;
+    assert.equal(request.credentials, 'omit', pathname);
+    if (pathname === '/api/v1/world_data') {
+      assert.equal(request.cache, 'reload', 'unversioned world_data must revalidate');
+    } else {
+      assert.equal(request.cache, 'default', `${pathname} should use HTTP cache`);
+    }
+  }
+});
+
+function resolveStaticRoute(rules, { path, method = 'GET', mode = 'cors' }) {
+  const target = new URL(path, 'https://ultros.test').href;
+  const base = 'https://ultros.test/service-worker.js';
+  for (const rule of rules) {
+    const c = rule.condition || {};
+    if (c.requestMethod && c.requestMethod !== method) continue;
+    if (c.requestMode && c.requestMode !== mode) continue;
+    if (c.urlPattern) {
+      const pattern = new URLPattern(c.urlPattern, base);
+      if (!pattern.test(target)) continue;
+    }
+    return rule.source;
+  }
+  return 'fetch-event';
+}
+
+test('install registers Static Routing API rules that bypass network-only paths without breaking offline routes', async () => {
+  const f = fixture();
+  assert.equal(typeof f.listeners.install, 'function');
+  let registered;
+  let waited;
+  f.listeners.install({
+    addRoutes: async rules => { registered = rules; },
+    waitUntil: promise => { waited = promise; },
+  });
+  await waited;
+  assert.ok(Array.isArray(registered) && registered.length > 0);
+
+  // Routes intercepted by the offline fetch handler MUST keep 'fetch-event'.
+  for (const req of [
+    { path: '/list', method: 'GET', mode: 'navigate' },
+    { path: '/list?full=1', method: 'GET', mode: 'navigate' },
+    { path: '/list/', method: 'GET', mode: 'navigate' },
+    { path: '/list/device/device%3Aabc', method: 'GET', mode: 'navigate' },
+    { path: '/list/device/device:abc?full=1', method: 'GET', mode: 'navigate' },
+    { path: '/pkg/f4b41bf1/ultros_bg.wasm', method: 'GET', mode: 'cors' },
+    { path: '/pkg/1bad1dea/device/editor.js', method: 'GET', mode: 'cors' },
+    { path: '/static/data/123/en.rkyv', method: 'GET', mode: 'cors' },
+    { path: '/static/startup/123/en.rkyv', method: 'GET', mode: 'cors' },
+    { path: '/api/v1/world_data', method: 'GET', mode: 'cors' },
+  ]) {
+    assert.equal(
+      resolveStaticRoute(registered, req),
+      'fetch-event',
+      `expected fetch-event for ${req.method} ${req.mode} ${req.path}`,
+    );
+  }
+
+  // Pass-through paths MUST bypass the SW thread directly to 'network'.
+  for (const req of [
+    { path: '/', method: 'GET', mode: 'navigate' },
+    { path: '/items?world=Gilgamesh', method: 'GET', mode: 'navigate' },
+    { path: '/item/Gilgamesh/5057', method: 'GET', mode: 'navigate' },
+    { path: '/flip-finder/Gilgamesh', method: 'GET', mode: 'navigate' },
+    { path: '/list/123', method: 'GET', mode: 'navigate' },
+    { path: '/list', method: 'GET', mode: 'cors' },
+    { path: '/items', method: 'POST', mode: 'cors' },
+    { path: '/api/v1/world_data', method: 'POST', mode: 'cors' },
+    { path: '/api/v1/search?q=iron', method: 'GET', mode: 'cors' },
+    { path: '/api/v1/current_user', method: 'GET', mode: 'cors' },
+    { path: '/api/v1/list/123', method: 'GET', mode: 'cors' },
+    { path: '/ws/live', method: 'GET', mode: 'cors' },
+    { path: '/alerts/websocket', method: 'GET', mode: 'cors' },
+    { path: '/auth/discord', method: 'GET', mode: 'navigate' },
+    { path: '/login', method: 'GET', mode: 'navigate' },
+    { path: '/logout', method: 'GET', mode: 'navigate' },
+    { path: '/static/itemicon/5057?size=Small', method: 'GET', mode: 'no-cors' },
+    { path: '/static/workspace.js?v=abc123', method: 'GET', mode: 'cors' },
+    { path: '/static/workspace-icons.svg?v=abc123', method: 'GET', mode: 'no-cors' },
+    { path: '/static/map/1.webp', method: 'GET', mode: 'no-cors' },
+    { path: '/market-beta/preferences', method: 'POST', mode: 'cors' },
+  ]) {
+    assert.equal(
+      resolveStaticRoute(registered, req),
+      'network',
+      `expected network bypass for ${req.method} ${req.mode} ${req.path}`,
+    );
+  }
+});
+
+test('install degrades safely when event.addRoutes is unsupported, throws, or rejects', async () => {
+  const f = fixture();
+  let waited = false;
+  // Unsupported browser: no addRoutes property on InstallEvent.
+  assert.doesNotThrow(() => {
+    f.listeners.install({ waitUntil: () => { waited = true; } });
+  });
+  assert.equal(waited, false);
+
+  // Synchronous throw from addRoutes must not fail install.
+  assert.doesNotThrow(() => {
+    f.listeners.install({
+      addRoutes: () => { throw new TypeError('unsupported rule'); },
+      waitUntil: () => { waited = true; },
+    });
+  });
+
+  // Asynchronous rejection from addRoutes must be swallowed so install succeeds.
+  let pending;
+  f.listeners.install({
+    addRoutes: () => Promise.reject(new TypeError('rejected rule')),
+    waitUntil: promise => { pending = promise; },
+  });
+  assert.ok(pending, 'waitUntil should track async addRoutes');
+  await assert.doesNotReject(pending);
+});
