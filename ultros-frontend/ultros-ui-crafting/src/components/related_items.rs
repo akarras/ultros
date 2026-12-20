@@ -3,7 +3,7 @@ use itertools::Itertools;
 /// Related items links items that are related to the current set
 use leptos::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use ultros_api_types::{cheapest_listings::CheapestListingMapKey, icon_size::IconSize};
 use xiv_gen::{
     GilShopId, Item, ItemId, Leve, LeveRewardItem, LeveRewardItemGroup, Recipe, SpecialShop,
@@ -40,13 +40,40 @@ pub fn is_shard_item(item_id: ItemId) -> bool {
         .unwrap_or(false)
 }
 
-/// Every id `is_shard_item` matches, sorted for `binary_search`. For hot
-/// loops: `is_shard_item` pays `tracked_data()`'s context lookup and
-/// `DataRevision` subscription on every call, which recipe pricing made
-/// once per ingredient of every recipe and sub-recipe. This reads the data
-/// once (still tracked, so a locale swap re-runs the caller).
-pub fn shard_item_ids() -> Vec<i32> {
-    let mut ids: Vec<i32> = tracked_data()
+type CachedByData<T> = LazyLock<RwLock<Vec<(usize, Arc<T>)>>>;
+
+/// Fetch or build a derived index for a leaked `&'static xiv_gen::Data` pack.
+///
+/// Keying by address is sound because `'static` references point to immutable
+/// data that lives for the rest of the process and can never be reused by
+/// another allocation, while keeping separate entries per locale pack.
+fn get_or_build_index<T>(
+    cache: &CachedByData<T>,
+    data: &'static xiv_gen::Data,
+    build: fn(&'static xiv_gen::Data) -> T,
+) -> Arc<T> {
+    let key = std::ptr::from_ref(data).addr();
+    if let Some((_, existing)) = cache
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Arc::clone(existing);
+    }
+    let built = Arc::new(build(data));
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = guard.iter().find(|(k, _)| *k == key) {
+        return Arc::clone(existing);
+    }
+    guard.push((key, Arc::clone(&built)));
+    built
+}
+
+static SHARD_ITEM_IDS: CachedByData<Vec<i32>> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn build_shard_item_ids(data: &'static xiv_gen::Data) -> Vec<i32> {
+    let mut ids: Vec<i32> = data
         .items
         .iter()
         .filter(|(_, item)| item.item_search_category == CRYSTAL_SEARCH_CATEGORY)
@@ -56,53 +83,124 @@ pub fn shard_item_ids() -> Vec<i32> {
     ids
 }
 
-/// Matches against items that start with the same prefix
-/// "Diadochos" -> "Diadochos Helmet" etc
-fn prefix_item_iterator<'a>(
-    data: &'a xiv_gen::Data,
-    item: &'a Item,
-) -> impl Iterator<Item = &'a Item> {
-    let items = &data.items;
-    let prefix = item.name.split_once(' ').map(|(prefix, _)| prefix);
-    items.values().filter(move |f| {
-        if let Some(prefix) = prefix {
-            f.name.starts_with(prefix)
-                && f.item_search_category != 0
-                && f.level_item == item.level_item
-        } else {
-            false
-        }
-    })
+/// Every id `is_shard_item` matches, sorted for `binary_search`. For hot
+/// loops: `is_shard_item` pays `tracked_data()`'s context lookup and
+/// `DataRevision` subscription on every call, which recipe pricing made
+/// once per ingredient of every recipe and sub-recipe. This reads the data
+/// once (still tracked, so a locale swap re-runs the caller).
+pub fn shard_item_ids() -> Vec<i32> {
+    get_or_build_index(&SHARD_ITEM_IDS, tracked_data(), build_shard_item_ids)
+        .as_ref()
+        .clone()
 }
 
-fn suffix_item_iterator<'a>(
-    data: &'a xiv_gen::Data,
-    item: &'a Item,
-) -> impl Iterator<Item = &'a Item> {
-    let items = &data.items;
-    let suffix = item.name.rsplit_once(' ').map(|(_, suffix)| suffix);
-    items.values().filter(move |f| {
-        if let Some(suffix) = suffix {
-            f.name.ends_with(suffix)
-                && f.item_search_category != 0
-                && f.level_item == item.level_item
-        } else {
-            false
-        }
-    })
+/// Precomputed indexes for `related_item_ids`, replacing three full scans of
+/// `data.items` per request with O(1) bucket lookups and O(log B + K) prefix /
+/// suffix range scans over marketable items at the same `level_item`.
+struct RelatedItemsIndex {
+    by_ilvl_and_job: HashMap<(i32, i32), Vec<ItemId>>,
+    by_ilvl_prefix: HashMap<i32, Vec<(&'static str, ItemId)>>,
+    by_ilvl_suffix: HashMap<i32, Vec<(&'static str, ItemId)>>,
 }
 
-/// This iterator will attempt to find related items using the classjobcategory && ilvl
-fn item_set_iter<'a>(data: &'a xiv_gen::Data, item: &'a Item) -> impl Iterator<Item = &'a Item> {
-    let items = &data.items;
-    items.values().filter(|i| {
-        item.class_job_category != 0
-            && item.class_job_category == i.class_job_category
-            && item.level_item == i.level_item
-            && i.key_id != item.key_id
+impl RelatedItemsIndex {
+    fn build(data: &'static xiv_gen::Data) -> Self {
+        let mut by_ilvl_and_job: HashMap<(i32, i32), Vec<ItemId>> = HashMap::new();
+        let mut by_ilvl_prefix: HashMap<i32, Vec<(&'static str, ItemId)>> = HashMap::new();
+        let mut by_ilvl_suffix: HashMap<i32, Vec<(&'static str, ItemId)>> = HashMap::new();
+
+        for item in data.items.values() {
+            if item.item_search_category <= 0 {
+                continue;
+            }
+            if item.class_job_category != 0 {
+                by_ilvl_and_job
+                    .entry((item.level_item, item.class_job_category))
+                    .or_default()
+                    .push(item.key_id);
+            }
+            let entry = (item.name.as_str(), item.key_id);
+            by_ilvl_prefix
+                .entry(item.level_item)
+                .or_default()
+                .push(entry);
+            by_ilvl_suffix
+                .entry(item.level_item)
+                .or_default()
+                .push(entry);
+        }
+
+        for bucket in by_ilvl_prefix.values_mut() {
+            bucket.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.0.cmp(&b.1.0)));
+        }
+        for bucket in by_ilvl_suffix.values_mut() {
+            bucket.sort_unstable_by(|a, b| {
+                a.0.as_bytes()
+                    .iter()
+                    .rev()
+                    .cmp(b.0.as_bytes().iter().rev())
+                    .then_with(|| a.1.0.cmp(&b.1.0))
+            });
+        }
+
+        Self {
+            by_ilvl_and_job,
+            by_ilvl_prefix,
+            by_ilvl_suffix,
+        }
+    }
+
+    fn related_ids(&self, item: &Item) -> Vec<ItemId> {
+        let mut ids = Vec::new();
+
+        if item.class_job_category != 0
             && item.item_search_category > 0
-    })
+            && let Some(matches) = self
+                .by_ilvl_and_job
+                .get(&(item.level_item, item.class_job_category))
+        {
+            ids.extend(matches.iter().copied().filter(|&id| id.0 != item.key_id.0));
+        }
+
+        if let Some((prefix, _)) = item.name.split_once(' ')
+            && let Some(bucket) = self.by_ilvl_prefix.get(&item.level_item)
+        {
+            let start = bucket.partition_point(|(name, _)| *name < prefix);
+            for &(name, id) in &bucket[start..] {
+                if !name.starts_with(prefix) {
+                    break;
+                }
+                if id.0 != item.key_id.0 {
+                    ids.push(id);
+                }
+            }
+        }
+
+        if let Some((_, suffix)) = item.name.rsplit_once(' ')
+            && let Some(bucket) = self.by_ilvl_suffix.get(&item.level_item)
+        {
+            let suffix_bytes = suffix.as_bytes();
+            let start = bucket.partition_point(|(name, _)| {
+                name.as_bytes().iter().rev().lt(suffix_bytes.iter().rev())
+            });
+            for &(name, id) in &bucket[start..] {
+                if !name.ends_with(suffix) {
+                    break;
+                }
+                if id.0 != item.key_id.0 {
+                    ids.push(id);
+                }
+            }
+        }
+
+        ids.sort_unstable_by_key(|id| id.0);
+        ids.dedup();
+        ids
+    }
 }
+
+static RELATED_ITEMS_INDEX: CachedByData<RelatedItemsIndex> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
 
 /// The item ids shown in the "related items" grid on the item page, in render
 /// order.
@@ -123,32 +221,61 @@ fn item_set_iter<'a>(data: &'a xiv_gen::Data, item: &'a Item) -> impl Iterator<I
 /// `RelatedItems` therefore defers this grid to after hydration; see the
 /// `hydrated` gate there. `related_items_are_locale_dependent` pins the
 /// invariant that makes that gate load-bearing.
-pub fn related_item_ids(data: &xiv_gen::Data, item_id: ItemId) -> Vec<ItemId> {
+pub fn related_item_ids(data: &'static xiv_gen::Data, item_id: ItemId) -> Vec<ItemId> {
     let Some(item) = data.items.get(&item_id) else {
         return Vec::new();
     };
-    item_set_iter(data, item)
-        .chain(prefix_item_iterator(data, item))
-        .chain(suffix_item_iterator(data, item))
-        .sorted_by_key(|i| i.key_id.0)
-        .unique_by(|i| i.key_id)
-        .filter(|i| i.item_search_category > 0)
-        .filter(|i| i.key_id.0 != item.key_id.0)
-        .map(|i| i.key_id)
-        .collect()
+    let index = get_or_build_index(&RELATED_ITEMS_INDEX, data, RelatedItemsIndex::build);
+    index.related_ids(item)
 }
+
+struct RecipeTreeIndex {
+    by_involved_item: HashMap<i32, Vec<&'static Recipe>>,
+    craftable_count: HashMap<i32, usize>,
+}
+
+impl RecipeTreeIndex {
+    fn build(data: &'static xiv_gen::Data) -> Self {
+        let mut by_involved_item: HashMap<i32, Vec<&'static Recipe>> = HashMap::new();
+        let mut craftable_count: HashMap<i32, usize> = HashMap::new();
+        let mut involved = Vec::with_capacity(9);
+
+        for recipe in data.recipes.values() {
+            *craftable_count.entry(recipe.item_result).or_default() += 1;
+            involved.clear();
+            involved.push(recipe.item_result);
+            for (ing_id, _amount) in IngredientsIter::new(recipe) {
+                if !involved.contains(&ing_id.0) {
+                    involved.push(ing_id.0);
+                }
+            }
+            for &id in &involved {
+                by_involved_item.entry(id).or_default().push(recipe);
+            }
+        }
+
+        for recipes in by_involved_item.values_mut() {
+            recipes.sort_unstable_by_key(|r| r.key_id.0);
+        }
+
+        Self {
+            by_involved_item,
+            craftable_count,
+        }
+    }
+}
+
+static RECIPE_TREE_INDEX: CachedByData<RecipeTreeIndex> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 /// This iterator will traverse the recipe tree for items that are related to using this item for crafting
 pub fn recipe_tree_iter(item_id: ItemId) -> impl Iterator<Item = &'static Recipe> {
-    let recipes = &tracked_data().recipes;
-    // our item id could be in item_result, or item_ingredient
-    recipes
-        .values()
-        .filter(move |filter| {
-            ItemId(filter.item_result) == item_id
-                || IngredientsIter::new(filter).any(|(i, _amount)| i.0 == item_id.0)
-        })
-        .sorted_by_key(|r| r.key_id.0)
+    let index = get_or_build_index(&RECIPE_TREE_INDEX, tracked_data(), RecipeTreeIndex::build);
+    index
+        .by_involved_item
+        .get(&item_id.0)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
 }
 
 #[component]
@@ -541,11 +668,63 @@ fn Recipe(recipe: &'static Recipe, item_id: ItemId) -> impl IntoView {
 
 /// One NPC that offers one shop stocking the item, with how reachable that
 /// particular row is.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VendorSource {
     pub shop: GilShopId,
     pub npc: &'static xiv_gen::ENpcResident,
     pub availability: VendorAvailability,
+}
+
+type VendorSourcesMap = HashMap<i32, Vec<VendorSource>>;
+static VENDOR_SOURCES_INDEX: CachedByData<VendorSourcesMap> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn build_vendor_sources_index(data: &'static xiv_gen::Data) -> VendorSourcesMap {
+    let mut by_item: VendorSourcesMap = HashMap::new();
+    let mut seen_in_shop: HashSet<i32> = HashSet::new();
+
+    for (shop_id, items) in &data.gil_shop_items {
+        let Some(shop) = data.gil_shops.get(shop_id) else {
+            continue;
+        };
+        let Some(npcs) = data.gil_shop_npcs.get(&shop.key_id) else {
+            continue;
+        };
+        let residents: Vec<&'static xiv_gen::ENpcResident> = npcs
+            .iter()
+            .filter_map(|npc| data.e_npc_residents.get(npc))
+            .collect();
+        if residents.is_empty() {
+            continue;
+        }
+        seen_in_shop.clear();
+        for row in items {
+            if !seen_in_shop.insert(row.item) {
+                continue;
+            }
+            if !data.items.contains_key(&ItemId(row.item)) {
+                continue;
+            }
+            let entry = by_item.entry(row.item).or_default();
+            for &resident in &residents {
+                entry.push(VendorSource {
+                    shop: shop.key_id,
+                    npc: resident,
+                    availability: row.availability,
+                });
+            }
+        }
+    }
+
+    // Rows are gathered across several shops, so their order is the walk's,
+    // not any one table's. Without a stable sort the SSR server and the
+    // hydrating wasm client can emit the vendor rows in different orders,
+    // desyncing the DOM and tripping tachys' hydration walker (#6831).
+    for sources in by_item.values_mut() {
+        sources.sort_unstable_by_key(|s| (s.npc.key_id.0, s.shop.0));
+    }
+
+    by_item
 }
 
 /// Resolved shop/NPC pairs, shared by the source panel and its navigation count.
@@ -564,36 +743,8 @@ fn vendor_sources_for_item(item_id: i32) -> Vec<VendorSource> {
 
 /// Resolve shops using the caller's localized pack, without requiring a UI context.
 pub fn vendor_sources_in(data: &'static xiv_gen::Data, item_id: i32) -> Vec<VendorSource> {
-    if !data.items.contains_key(&ItemId(item_id)) {
-        return Vec::new();
-    }
-    let mut sources: Vec<_> = data
-        .gil_shop_items
-        .iter()
-        .filter_map(|(shop_id, items)| {
-            let row = items.iter().find(|item| item.item == item_id)?;
-            Some((data.gil_shops.get(shop_id)?, row.availability))
-        })
-        .flat_map(|(shop, availability)| {
-            data.gil_shop_npcs
-                .get(&shop.key_id)
-                .into_iter()
-                .flatten()
-                .filter_map(move |npc| {
-                    data.e_npc_residents.get(npc).map(|resident| VendorSource {
-                        shop: shop.key_id,
-                        npc: resident,
-                        availability,
-                    })
-                })
-        })
-        .collect();
-    // Rows are gathered across several shops, so their order is the walk's,
-    // not any one table's. Without a stable sort the SSR server and the
-    // hydrating wasm client can emit the vendor rows in different orders,
-    // desyncing the DOM and tripping tachys' hydration walker (#6831).
-    sources.sort_unstable_by_key(|s| (s.npc.key_id.0, s.shop.0));
-    sources
+    let index = get_or_build_index(&VENDOR_SOURCES_INDEX, data, build_vendor_sources_index);
+    index.get(&item_id).cloned().unwrap_or_default()
 }
 
 /// Why a vendor row may not be purchasable, or nothing when it plainly is.
@@ -752,6 +903,36 @@ fn get_trade_costs(shop: &SpecialShop, item_id: i32) -> Vec<TradeCosts> {
         .collect()
 }
 
+type ExchangeShopsMap = HashMap<i32, Vec<&'static SpecialShop>>;
+static EXCHANGE_SHOPS_INDEX: CachedByData<ExchangeShopsMap> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn build_exchange_shops_index(data: &'static xiv_gen::Data) -> ExchangeShopsMap {
+    let mut by_item: ExchangeShopsMap = HashMap::new();
+    let mut seen_in_shop: HashSet<i32> = HashSet::new();
+
+    for shop in data.special_shops.values() {
+        seen_in_shop.clear();
+        for &raw_id in shop.item_receive_0.iter().chain(shop.item_receive_1.iter()) {
+            let id = i32::from(raw_id);
+            if seen_in_shop.insert(id) {
+                by_item.entry(id).or_default().push(shop);
+            }
+        }
+    }
+
+    for shops in by_item.values_mut() {
+        shops.sort_unstable_by_key(|shop| shop.key_id.0);
+    }
+
+    by_item
+}
+
+fn exchange_shops_in(data: &'static xiv_gen::Data, item_id: i32) -> Vec<&'static SpecialShop> {
+    let index = get_or_build_index(&EXCHANGE_SHOPS_INDEX, data, build_exchange_shops_index);
+    index.get(&item_id).cloned().unwrap_or_default()
+}
+
 /// Collect the special shops that trade for `item_id`, in a stable,
 /// `key_id`-ascending order.
 ///
@@ -761,6 +942,7 @@ fn get_trade_costs(shop: &SpecialShop, item_id: i32) -> Vec<TradeCosts> {
 /// hydration walker trips (`failed_to_cast_element`) — the #6831 crash.
 /// `special_shops` is an `IdMap` and so already iterates in `key_id` order;
 /// sorting states the requirement at the boundary that has to hold it.
+#[cfg(test)]
 fn exchange_shops_for_item(
     special_shops: &xiv_gen::IdMap<xiv_gen::SpecialShopId, SpecialShop>,
     item_id: i32,
@@ -778,7 +960,7 @@ fn ExchangeSources(#[prop(into)] item_id: Signal<i32>) -> impl IntoView {
     let data = tracked_data();
     let exchanges = Memo::new(move |_| {
         let item_id = item_id();
-        exchange_shops_for_item(&data.special_shops, item_id)
+        exchange_shops_in(data, item_id)
     });
     let trade_count = Memo::new(move |_| {
         exchanges.with(|shops| {
@@ -895,21 +1077,73 @@ pub fn leve_rewards_item(
     false
 }
 
+type LeveSourcesMap = HashMap<i32, Vec<&'static Leve>>;
+static LEVE_SOURCES_INDEX: CachedByData<LeveSourcesMap> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn build_leve_sources_index(data: &'static xiv_gen::Data) -> LeveSourcesMap {
+    let mut by_item: LeveSourcesMap = HashMap::new();
+    let mut seen_in_leve: HashSet<i32> = HashSet::new();
+
+    for leve in data.leves.values() {
+        let Some(reward) = data
+            .leve_reward_items
+            .get(&xiv_gen::LeveRewardItemId(leve.leve_reward_item))
+        else {
+            continue;
+        };
+        let group_ids: [u16; 8] = [
+            reward.leve_reward_item_group_0,
+            reward.leve_reward_item_group_1,
+            reward.leve_reward_item_group_2,
+            reward.leve_reward_item_group_3,
+            reward.leve_reward_item_group_4,
+            reward.leve_reward_item_group_5,
+            reward.leve_reward_item_group_6,
+            reward.leve_reward_item_group_7,
+        ];
+        seen_in_leve.clear();
+        for group_id in group_ids {
+            let Some(group) = data
+                .leve_reward_item_groups
+                .get(&xiv_gen::LeveRewardItemGroupId(i32::from(group_id)))
+            else {
+                continue;
+            };
+            let items: [u16; 9] = [
+                group.item_0,
+                group.item_1,
+                group.item_2,
+                group.item_3,
+                group.item_4,
+                group.item_5,
+                group.item_6,
+                group.item_7,
+                group.item_8,
+            ];
+            for raw_id in items {
+                let id = i32::from(raw_id);
+                if seen_in_leve.insert(id) {
+                    by_item.entry(id).or_default().push(leve);
+                }
+            }
+        }
+    }
+
+    // Keep SSR and hydration order identical despite randomized HashMaps.
+    for leves in by_item.values_mut() {
+        leves.sort_unstable_by_key(|leve| leve.key_id.0);
+    }
+
+    by_item
+}
+
+fn leve_sources_in(data: &'static xiv_gen::Data, item_id: i32) -> Vec<&'static Leve> {
+    let index = get_or_build_index(&LEVE_SOURCES_INDEX, data, build_leve_sources_index);
+    index.get(&item_id).cloned().unwrap_or_default()
+}
+
 fn leve_sources_for_item(item_id: i32) -> Vec<&'static Leve> {
-    let data = tracked_data();
-    data.leves
-        .values()
-        .filter(|leve| {
-            leve_rewards_item(
-                leve,
-                item_id,
-                &data.leve_reward_items,
-                &data.leve_reward_item_groups,
-            )
-        })
-        // Keep SSR and hydration order identical despite randomized HashMaps.
-        .sorted_by_key(|leve| leve.key_id.0)
-        .collect()
+    leve_sources_in(tracked_data(), item_id)
 }
 
 /// Counts describe available recipes, trade options, reward leves, and vendor
@@ -927,19 +1161,20 @@ pub fn item_source_counts(item_id: i32) -> ItemSourceCounts {
     if item_id <= 0 || !data.items.contains_key(&ItemId(item_id)) {
         return ItemSourceCounts::default();
     }
+    let recipe_index = get_or_build_index(&RECIPE_TREE_INDEX, data, RecipeTreeIndex::build);
     ItemSourceCounts {
         // recipe_tree_iter also matches ingredients: those are not acquisition sources.
-        craftable: data
-            .recipes
-            .values()
-            .filter(|r| r.item_result == item_id)
-            .count(),
-        exchange: exchange_shops_for_item(&data.special_shops, item_id)
+        craftable: recipe_index
+            .craftable_count
+            .get(&item_id)
+            .copied()
+            .unwrap_or(0),
+        exchange: exchange_shops_in(data, item_id)
             .iter()
             .map(|shop| get_trade_costs(shop, item_id).len())
             .sum(),
-        levequest: leve_sources_for_item(item_id).len(),
-        vendor: vendor_sources_for_item(item_id).len(),
+        levequest: leve_sources_in(data, item_id).len(),
+        vendor: vendor_sources_in(data, item_id).len(),
     }
 }
 
@@ -1630,5 +1865,210 @@ mod tests {
         // Ascending key_id order regardless of insertion order — the
         // deterministic sequence both SSR and CSR must produce.
         assert_eq!(ids, vec![1, 2, 4, 7, 9]);
+    }
+
+    fn related_item_ids_brute_force(data: &xiv_gen::Data, item_id: ItemId) -> Vec<ItemId> {
+        let Some(item) = data.items.get(&item_id) else {
+            return Vec::new();
+        };
+        let prefix = item.name.split_once(' ').map(|(p, _)| p);
+        let suffix = item.name.rsplit_once(' ').map(|(_, s)| s);
+
+        let item_set = data.items.values().filter(|i| {
+            item.class_job_category != 0
+                && item.class_job_category == i.class_job_category
+                && item.level_item == i.level_item
+                && i.key_id != item.key_id
+                && item.item_search_category > 0
+        });
+        let prefix_iter = data.items.values().filter(move |f| {
+            prefix.is_some_and(|p| {
+                f.name.starts_with(p)
+                    && f.item_search_category != 0
+                    && f.level_item == item.level_item
+            })
+        });
+        let suffix_iter = data.items.values().filter(move |f| {
+            suffix.is_some_and(|s| {
+                f.name.ends_with(s)
+                    && f.item_search_category != 0
+                    && f.level_item == item.level_item
+            })
+        });
+
+        item_set
+            .chain(prefix_iter)
+            .chain(suffix_iter)
+            .sorted_by_key(|i| i.key_id.0)
+            .unique_by(|i| i.key_id)
+            .filter(|i| i.item_search_category > 0)
+            .filter(|i| i.key_id.0 != item.key_id.0)
+            .map(|i| i.key_id)
+            .collect()
+    }
+
+    fn vendor_sources_brute_force(data: &'static xiv_gen::Data, item_id: i32) -> Vec<VendorSource> {
+        if !data.items.contains_key(&ItemId(item_id)) {
+            return Vec::new();
+        }
+        let mut sources: Vec<_> = data
+            .gil_shop_items
+            .iter()
+            .filter_map(|(shop_id, items)| {
+                let row = items.iter().find(|item| item.item == item_id)?;
+                Some((data.gil_shops.get(shop_id)?, row.availability))
+            })
+            .flat_map(|(shop, availability)| {
+                data.gil_shop_npcs
+                    .get(&shop.key_id)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |npc| {
+                        data.e_npc_residents.get(npc).map(|resident| VendorSource {
+                            shop: shop.key_id,
+                            npc: resident,
+                            availability,
+                        })
+                    })
+            })
+            .collect();
+        sources.sort_unstable_by_key(|s| (s.npc.key_id.0, s.shop.0));
+        sources
+    }
+
+    #[test]
+    fn indexed_related_items_match_brute_force_across_locales() {
+        for lang in [
+            xiv_gen::Language::En,
+            xiv_gen::Language::Ja,
+            xiv_gen::Language::De,
+        ] {
+            let data = xiv_gen_db::data_for(lang);
+            // Sample marketable items (gear + materials + level_item == 1) and
+            // non-marketable items, plus missing/invalid ids.
+            let mut ids: Vec<ItemId> = data
+                .items
+                .values()
+                .sorted_by_key(|i| i.key_id.0)
+                .step_by(211)
+                .map(|i| i.key_id)
+                .collect();
+            ids.extend([ItemId(-1), ItemId(0), ItemId(i32::MAX)]);
+            // Include single-word and multi-word items with ilvl == 1.
+            ids.extend(
+                data.items
+                    .values()
+                    .filter(|i| i.level_item == 1 && !i.name.contains(' '))
+                    .take(10)
+                    .map(|i| i.key_id),
+            );
+            for id in ids {
+                assert_eq!(
+                    related_item_ids(data, id),
+                    related_item_ids_brute_force(data, id),
+                    "mismatch for {lang:?} item {}",
+                    id.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_vendor_sources_match_brute_force_across_locales() {
+        for lang in [xiv_gen::Language::En, xiv_gen::Language::Tc] {
+            let data = xiv_gen_db::data_for(lang);
+            let mut ids: Vec<i32> = data
+                .gil_shop_items
+                .values()
+                .flatten()
+                .map(|row| row.item)
+                .sorted()
+                .dedup()
+                .step_by(41)
+                .collect();
+            ids.extend([-1, 0, 2967, 5364, i32::MAX]);
+            for id in ids {
+                assert_eq!(
+                    vendor_sources_in(data, id),
+                    vendor_sources_brute_force(data, id),
+                    "vendor source mismatch for {lang:?} item {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_recipes_exchanges_and_leves_match_brute_force() {
+        let data = tracked_data();
+        let ids: Vec<i32> = data
+            .recipes
+            .values()
+            .map(|r| r.item_result)
+            .chain(
+                data.special_shops
+                    .values()
+                    .flat_map(|s| s.item_receive_0.iter().copied().map(i32::from)),
+            )
+            .chain(
+                data.leve_reward_item_groups
+                    .values()
+                    .map(|g| i32::from(g.item_0)),
+            )
+            .filter(|&id| id > 0)
+            .sorted()
+            .dedup()
+            .step_by(97)
+            .take(60)
+            .collect();
+
+        for id in ids {
+            let expected_recipes: Vec<i32> = data
+                .recipes
+                .values()
+                .filter(|r| {
+                    r.item_result == id || IngredientsIter::new(r).any(|(ing, _)| ing.0 == id)
+                })
+                .sorted_by_key(|r| r.key_id.0)
+                .map(|r| r.key_id.0)
+                .collect();
+            let got_recipes: Vec<i32> = recipe_tree_iter(ItemId(id)).map(|r| r.key_id.0).collect();
+            assert_eq!(
+                got_recipes, expected_recipes,
+                "recipe tree mismatch for {id}"
+            );
+
+            let expected_exchanges: Vec<i32> = exchange_shops_for_item(&data.special_shops, id)
+                .into_iter()
+                .map(|s| s.key_id.0)
+                .collect();
+            let got_exchanges: Vec<i32> = exchange_shops_in(data, id)
+                .into_iter()
+                .map(|s| s.key_id.0)
+                .collect();
+            assert_eq!(
+                got_exchanges, expected_exchanges,
+                "exchange mismatch for {id}"
+            );
+
+            let expected_leves: Vec<i32> = data
+                .leves
+                .values()
+                .filter(|leve| {
+                    leve_rewards_item(
+                        leve,
+                        id,
+                        &data.leve_reward_items,
+                        &data.leve_reward_item_groups,
+                    )
+                })
+                .sorted_by_key(|l| l.key_id.0)
+                .map(|l| l.key_id.0)
+                .collect();
+            let got_leves: Vec<i32> = leve_sources_in(data, id)
+                .into_iter()
+                .map(|l| l.key_id.0)
+                .collect();
+            assert_eq!(got_leves, expected_leves, "leve mismatch for {id}");
+        }
     }
 }

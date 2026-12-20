@@ -6,7 +6,8 @@
 //! and the zone names via `PlaceName`. No market data, so the page is
 //! rendered from an SSR resource; missing startup residents load on navigation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
@@ -25,29 +26,124 @@ use ultros_ui_game::components::npc_locations::{placement_label, placement_text}
 use ultros_ui_game::components::small_item_display::SmallItemDisplay;
 use ultros_ui_game::components::zone_map::{MapPin, ZoneMap};
 
-/// The gil shops `npc` offers, in shop-id order, each with its rows.
-pub fn shops_for_npc(
-    data: &'static xiv_gen::Data,
-    npc: ENpcResidentId,
-) -> Vec<(&'static xiv_gen::GilShop, &'static [xiv_gen::GilShopItem])> {
-    let mut shops: Vec<_> = data
-        .gil_shop_npcs
-        .iter()
-        .filter(|(_, npcs)| npcs.contains(&npc))
-        .filter_map(|(shop_id, _)| {
-            let shop = data.gil_shops.get(shop_id)?;
+type NpcGilShops = Vec<(&'static xiv_gen::GilShop, &'static [xiv_gen::GilShopItem])>;
+
+/// Reverse indexes from `ENpcResidentId` to the shops/exchanges/collectables
+/// that NPC offers, built once per `&'static xiv_gen::Data` locale pack.
+struct NpcShopIndex {
+    gil_shops: HashMap<ENpcResidentId, NpcGilShops>,
+    exchanges: HashMap<ENpcResidentId, Vec<&'static xiv_gen::SpecialShop>>,
+    collectables: HashMap<ENpcResidentId, Arc<Vec<CollectableGroup>>>,
+}
+
+impl NpcShopIndex {
+    fn build(data: &'static xiv_gen::Data) -> Self {
+        let mut gil_shops: HashMap<ENpcResidentId, NpcGilShops> = HashMap::new();
+        for (shop_id, npcs) in &data.gil_shop_npcs {
+            let Some(shop) = data.gil_shops.get(shop_id) else {
+                continue;
+            };
             let rows = data
                 .gil_shop_items
                 .get(shop_id)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            Some((shop, rows))
-        })
-        .collect();
-    // `gil_shop_npcs` is a HashMap; sort so SSR and hydration agree.
-    shops.sort_by_key(|(shop, _)| shop.key_id.0);
-    shops.dedup_by_key(|(shop, _)| shop.key_id.0);
-    shops
+            for &npc in npcs {
+                gil_shops.entry(npc).or_default().push((shop, rows));
+            }
+        }
+        // `gil_shop_npcs` iteration order is not tied to NPC order; sort so SSR and hydration agree.
+        for shops in gil_shops.values_mut() {
+            shops.sort_by_key(|(shop, _)| shop.key_id.0);
+            shops.dedup_by_key(|(shop, _)| shop.key_id.0);
+        }
+
+        let mut exchanges: HashMap<ENpcResidentId, Vec<&'static xiv_gen::SpecialShop>> =
+            HashMap::new();
+        for (shop_id, npcs) in &data.special_shop_npcs {
+            let Some(shop) = data.special_shops.get(shop_id) else {
+                continue;
+            };
+            if shop.entries().next().is_none() {
+                continue;
+            }
+            for &npc in npcs {
+                exchanges.entry(npc).or_default().push(shop);
+            }
+        }
+        for shops in exchanges.values_mut() {
+            shops.sort_by_key(|shop| shop.key_id.0);
+            shops.dedup_by_key(|shop| shop.key_id.0);
+        }
+
+        let mut collectables_shops_by_npc: HashMap<
+            ENpcResidentId,
+            Vec<&'static xiv_gen::CollectablesShop>,
+        > = HashMap::new();
+        for (shop_id, npcs) in &data.collectables_shop_npcs {
+            let Some(shop) = data.collectables_shops.get(shop_id) else {
+                continue;
+            };
+            for &npc in npcs {
+                collectables_shops_by_npc.entry(npc).or_default().push(shop);
+            }
+        }
+
+        let mut collectables: HashMap<ENpcResidentId, Arc<Vec<CollectableGroup>>> = HashMap::new();
+        // Collectable Appraisers across cities share the exact same shop set; deduplicate
+        // the built group lists so they share one `Arc<Vec<CollectableGroup>>`.
+        let mut groups_by_shop_set: HashMap<Vec<i32>, Arc<Vec<CollectableGroup>>> = HashMap::new();
+        for (npc, mut shops) in collectables_shops_by_npc {
+            shops.sort_by_key(|shop| shop.key_id.0);
+            shops.dedup_by_key(|shop| shop.key_id.0);
+            let key: Vec<i32> = shops.iter().map(|s| s.key_id.0).collect();
+            let groups = groups_by_shop_set
+                .entry(key)
+                .or_insert_with(|| Arc::new(build_collectable_groups(data, &shops)));
+            collectables.insert(npc, Arc::clone(groups));
+        }
+
+        Self {
+            gil_shops,
+            exchanges,
+            collectables,
+        }
+    }
+}
+
+type CachedByData<T> = LazyLock<RwLock<Vec<(usize, Arc<T>)>>>;
+
+static NPC_SHOP_INDEXES: CachedByData<NpcShopIndex> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn npc_shop_index(data: &'static xiv_gen::Data) -> Arc<NpcShopIndex> {
+    let key = std::ptr::from_ref(data).addr();
+    if let Some((_, index)) = NPC_SHOP_INDEXES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Arc::clone(index);
+    }
+    let built = Arc::new(NpcShopIndex::build(data));
+    let mut guard = NPC_SHOP_INDEXES.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = guard.iter().find(|(k, _)| *k == key) {
+        return Arc::clone(existing);
+    }
+    guard.push((key, Arc::clone(&built)));
+    built
+}
+
+/// The gil shops `npc` offers, in shop-id order, each with its rows.
+pub fn shops_for_npc(
+    data: &'static xiv_gen::Data,
+    npc: ENpcResidentId,
+) -> Vec<(&'static xiv_gen::GilShop, &'static [xiv_gen::GilShopItem])> {
+    npc_shop_index(data)
+        .gil_shops
+        .get(&npc)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Placements grouped by map, in map-id order, permanent spots first.
@@ -80,16 +176,11 @@ pub fn exchanges_for_npc(
     data: &'static xiv_gen::Data,
     npc: ENpcResidentId,
 ) -> Vec<&'static xiv_gen::SpecialShop> {
-    let mut shops: Vec<_> = data
-        .special_shop_npcs
-        .iter()
-        .filter(|(_, npcs)| npcs.contains(&npc))
-        .filter_map(|(shop_id, _)| data.special_shops.get(shop_id))
-        .filter(|shop| shop.entries().next().is_some())
-        .collect();
-    // `special_shop_npcs` is a HashMap; sort so SSR and hydration agree.
-    shops.sort_by_key(|shop| shop.key_id.0);
-    shops
+    npc_shop_index(data)
+        .exchanges
+        .get(&npc)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// One group of collectable turn-ins on an NPC page: everything a counter
@@ -108,24 +199,13 @@ pub struct CollectableGroup {
     pub items: Vec<(ItemId, u32)>,
 }
 
-/// The collectable turn-ins `npc` accepts, grouped by reward. Scrip counters
-/// merge into one group per scrip whatever shop row they came from; each
-/// material exchange is its own group, in shop-id order after the scrips.
-pub fn collectables_for_npc(
-    data: &'static xiv_gen::Data,
-    npc: ENpcResidentId,
+fn build_collectable_groups(
+    data: &xiv_gen::Data,
+    shops: &[&xiv_gen::CollectablesShop],
 ) -> Vec<CollectableGroup> {
-    let mut shops: Vec<_> = data
-        .collectables_shop_npcs
-        .iter()
-        .filter(|(_, npcs)| npcs.contains(&npc))
-        .filter_map(|(shop_id, _)| data.collectables_shops.get(shop_id))
-        .collect();
-    shops.sort_by_key(|shop| shop.key_id.0);
-
     let mut by_scrip: BTreeMap<i32, Vec<(ItemId, u32)>> = BTreeMap::new();
     let mut exchanges = Vec::new();
-    for shop in shops {
+    for &shop in shops {
         let mut intake = Vec::new();
         for group in shop.shop_items.iter().filter(|g| **g != 0) {
             let Some(rows) = data
@@ -182,6 +262,20 @@ pub fn collectables_for_npc(
         .collect();
     groups.extend(exchanges);
     groups
+}
+
+/// The collectable turn-ins `npc` accepts, grouped by reward. Scrip counters
+/// merge into one group per scrip whatever shop row they came from; each
+/// material exchange is its own group, in shop-id order after the scrips.
+pub fn collectables_for_npc(
+    data: &'static xiv_gen::Data,
+    npc: ENpcResidentId,
+) -> Vec<CollectableGroup> {
+    npc_shop_index(data)
+        .collectables
+        .get(&npc)
+        .map(|groups| (**groups).clone())
+        .unwrap_or_default()
 }
 
 /// `CollectablesShop.RewardType` of the counters that pay scrip.
@@ -704,5 +798,117 @@ mod tests {
             ..shop
         };
         assert_eq!(shop_title(&shop, "Shop"), "Purchase Arms");
+    }
+
+    fn shops_for_npc_brute_force(
+        data: &'static xiv_gen::Data,
+        npc: ENpcResidentId,
+    ) -> Vec<(&'static xiv_gen::GilShop, &'static [xiv_gen::GilShopItem])> {
+        let mut shops: Vec<_> = data
+            .gil_shop_npcs
+            .iter()
+            .filter(|(_, npcs)| npcs.contains(&npc))
+            .filter_map(|(shop_id, _)| {
+                let shop = data.gil_shops.get(shop_id)?;
+                let rows = data
+                    .gil_shop_items
+                    .get(shop_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                Some((shop, rows))
+            })
+            .collect();
+        shops.sort_by_key(|(shop, _)| shop.key_id.0);
+        shops.dedup_by_key(|(shop, _)| shop.key_id.0);
+        shops
+    }
+
+    fn exchanges_for_npc_brute_force(
+        data: &'static xiv_gen::Data,
+        npc: ENpcResidentId,
+    ) -> Vec<&'static xiv_gen::SpecialShop> {
+        let mut shops: Vec<_> = data
+            .special_shop_npcs
+            .iter()
+            .filter(|(_, npcs)| npcs.contains(&npc))
+            .filter_map(|(shop_id, _)| data.special_shops.get(shop_id))
+            .filter(|shop| shop.entries().next().is_some())
+            .collect();
+        shops.sort_by_key(|shop| shop.key_id.0);
+        shops
+    }
+
+    fn collectables_for_npc_brute_force(
+        data: &'static xiv_gen::Data,
+        npc: ENpcResidentId,
+    ) -> Vec<CollectableGroup> {
+        let mut shops: Vec<_> = data
+            .collectables_shop_npcs
+            .iter()
+            .filter(|(_, npcs)| npcs.contains(&npc))
+            .filter_map(|(shop_id, _)| data.collectables_shops.get(shop_id))
+            .collect();
+        shops.sort_by_key(|shop| shop.key_id.0);
+        build_collectable_groups(data, &shops)
+    }
+
+    #[test]
+    fn indexed_npc_lookups_match_brute_force_across_locales() {
+        for lang in [xiv_gen::Language::En, xiv_gen::Language::Ja] {
+            let data = xiv_gen_db::data_for(lang);
+            let mut npcs = vec![
+                ENpcResidentId(0),
+                ENpcResidentId(1000101),
+                ENpcResidentId(1000216),
+                ENpcResidentId(1001616),
+                ENpcResidentId(1001617),
+                ENpcResidentId(1027566),
+                ENpcResidentId(i32::MAX),
+            ];
+            let mut sampled: Vec<ENpcResidentId> = data
+                .gil_shop_npcs
+                .values()
+                .chain(data.special_shop_npcs.values())
+                .chain(data.collectables_shop_npcs.values())
+                .flatten()
+                .copied()
+                .collect();
+            sampled.sort_by_key(|id| id.0);
+            sampled.dedup();
+            npcs.extend(sampled.into_iter().step_by(37));
+
+            for npc in npcs {
+                let got_shops = shops_for_npc(data, npc);
+                let exp_shops = shops_for_npc_brute_force(data, npc);
+                assert_eq!(
+                    got_shops.len(),
+                    exp_shops.len(),
+                    "{lang:?} {npc:?} gil shops"
+                );
+                for ((g_shop, g_rows), (e_shop, e_rows)) in got_shops.iter().zip(exp_shops.iter()) {
+                    assert_eq!(g_shop.key_id, e_shop.key_id);
+                    assert_eq!(g_rows, e_rows);
+                }
+
+                let got_exchanges: Vec<i32> = exchanges_for_npc(data, npc)
+                    .into_iter()
+                    .map(|s| s.key_id.0)
+                    .collect();
+                let exp_exchanges: Vec<i32> = exchanges_for_npc_brute_force(data, npc)
+                    .into_iter()
+                    .map(|s| s.key_id.0)
+                    .collect();
+                assert_eq!(
+                    got_exchanges, exp_exchanges,
+                    "{lang:?} {npc:?} special shops"
+                );
+
+                assert_eq!(
+                    collectables_for_npc(data, npc),
+                    collectables_for_npc_brute_force(data, npc),
+                    "{lang:?} {npc:?} collectables"
+                );
+            }
+        }
     }
 }

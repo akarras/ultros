@@ -5,7 +5,8 @@
 //! world.
 
 use crate::components::app_link::AppLink;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
@@ -279,26 +280,144 @@ where
     groups.into_iter().next()
 }
 
-/// Use the same grouping for the sitemap and server-rendered gear browser.
-pub fn marketable_job_sets(data: &xiv_gen::Data, job: &str) -> Option<(String, Vec<JobSetGroup>)> {
-    use crate::routes::item_explorer::{collect_job_items_sorted, resolve_jobset_param};
-    let abbr = resolve_jobset_param(data, job)?;
-    let projections = collect_job_items_sorted(data, &abbr, true)
-        .into_iter()
-        .filter(|(_, item)| item.level_item > 0)
-        .map(|(id, item)| GroupableItem {
-            id: *id,
-            name: item.name.clone(),
-            ilvl: item.level_item,
-            level_equip: item.level_equip,
-        })
+struct JobSetIndex {
+    items_by_category: HashMap<ClassJobCategoryId, Vec<(ItemId, &'static xiv_gen::Item)>>,
+    sets_by_job: RwLock<HashMap<String, Arc<[JobSetGroup]>>>,
+}
+
+impl JobSetIndex {
+    fn build(data: &'static xiv_gen::Data) -> Self {
+        let mut items_by_category: HashMap<
+            ClassJobCategoryId,
+            Vec<(ItemId, &'static xiv_gen::Item)>,
+        > = HashMap::new();
+        for (id, item) in &data.items {
+            if item.item_search_category > 0 && item.level_item > 0 {
+                items_by_category
+                    .entry(ClassJobCategoryId(item.class_job_category))
+                    .or_default()
+                    .push((*id, item));
+            }
+        }
+        Self {
+            items_by_category,
+            sets_by_job: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn sets_for_canonical_job(
+        &self,
+        data: &'static xiv_gen::Data,
+        abbr: &str,
+    ) -> Arc<[JobSetGroup]> {
+        if let Some(groups) = self
+            .sets_by_job
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(abbr)
+        {
+            return Arc::clone(groups);
+        }
+
+        let mut items: Vec<(ItemId, &'static xiv_gen::Item)> = Vec::new();
+        for (cat_id, cat) in &data.class_job_categorys {
+            if job_category_lookup(cat, abbr)
+                && let Some(cat_items) = self.items_by_category.get(cat_id)
+            {
+                items.extend_from_slice(cat_items);
+            }
+        }
+        items.sort_by_key(|(id, _)| id.0);
+        let projections = items
+            .into_iter()
+            .map(|(id, item)| GroupableItem {
+                id,
+                name: item.name.clone(),
+                ilvl: item.level_item,
+                level_equip: item.level_equip,
+            })
+            .collect();
+        let built: Arc<[JobSetGroup]> = group_into_sets(projections).0.into();
+
+        let mut guard = self.sets_by_job.write().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(guard.entry(abbr.to_string()).or_insert(built))
+    }
+}
+
+type CachedByData<T> = LazyLock<RwLock<Vec<(usize, Arc<T>)>>>;
+
+static JOB_SET_INDEXES: CachedByData<JobSetIndex> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn job_set_index(data: &'static xiv_gen::Data) -> Arc<JobSetIndex> {
+    let key = std::ptr::from_ref(data).addr();
+    if let Some((_, index)) = JOB_SET_INDEXES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Arc::clone(index);
+    }
+    let built = Arc::new(JobSetIndex::build(data));
+    let mut guard = JOB_SET_INDEXES.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = guard.iter().find(|(k, _)| *k == key) {
+        return Arc::clone(existing);
+    }
+    guard.push((key, Arc::clone(&built)));
+    built
+}
+
+fn marketable_job_sets_for_canonical(
+    data: &'static xiv_gen::Data,
+    abbr: &str,
+) -> Arc<[JobSetGroup]> {
+    job_set_index(data).sets_for_canonical_job(data, abbr)
+}
+
+fn find_cached_set_for_job(
+    data: &'static xiv_gen::Data,
+    abbr: &str,
+    target_ilvl: i32,
+) -> Option<JobSetGroup> {
+    if target_ilvl > 0 {
+        let mut group = marketable_job_sets_for_canonical(data, abbr)
+            .iter()
+            .find(|g| g.ilvl == target_ilvl)?
+            .clone();
+        group.items.sort_by(|a, b| {
+            a.ilvl
+                .cmp(&b.ilvl)
+                .then(a.name.cmp(&b.name))
+                .then(a.id.0.cmp(&b.id.0))
+        });
+        return Some(group);
+    }
+    let job_categories: HashSet<_> = data
+        .class_job_categorys
+        .iter()
+        .filter(|(_id, c)| job_category_lookup(c, abbr))
+        .map(|(id, _)| *id)
         .collect();
-    Some((abbr, group_into_sets(projections).0))
+    find_set_for_job(
+        data.items.values(),
+        |item| job_categories.contains(&ClassJobCategoryId(item.class_job_category)),
+        target_ilvl,
+    )
+}
+
+/// Use the same grouping for the sitemap and server-rendered gear browser.
+pub fn marketable_job_sets(
+    data: &'static xiv_gen::Data,
+    job: &str,
+) -> Option<(String, Vec<JobSetGroup>)> {
+    let abbr = resolve_jobset_param(data, job)?;
+    let groups = marketable_job_sets_for_canonical(data, &abbr);
+    Some((abbr, groups.to_vec()))
 }
 
 /// Every `/items/jobset/{ACRONYM}/set/{ilvl}` path that resolves to a non-empty
 /// marketable gear set, sorted deterministically for sitemap generation.
-pub fn job_set_sitemap_paths(data: &xiv_gen::Data) -> Vec<String> {
+pub fn job_set_sitemap_paths(data: &'static xiv_gen::Data) -> Vec<String> {
     use crate::routes::item_explorer::canonical_job_acronym;
     let mut acronyms: Vec<&'static str> = data
         .class_jobs
@@ -390,7 +509,67 @@ pub fn materials_for_targets(
     entries
 }
 
-pub fn aggregate_set_targets(
+type LowestRecipeByOutput = HashMap<i32, i32>;
+static LOWEST_RECIPE_BY_OUTPUT: CachedByData<LowestRecipeByOutput> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn build_lowest_recipe_by_output(
+    recipes: &xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
+) -> LowestRecipeByOutput {
+    let mut by_item: LowestRecipeByOutput = HashMap::new();
+    for recipe in recipes.values() {
+        if recipe.item_result <= 0 {
+            continue;
+        }
+        by_item
+            .entry(recipe.item_result)
+            .and_modify(|existing| {
+                if recipe.key_id.0 < *existing {
+                    *existing = recipe.key_id.0;
+                }
+            })
+            .or_insert(recipe.key_id.0);
+    }
+    by_item
+}
+
+fn lowest_recipe_by_output(
+    recipes: &'static xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
+) -> Arc<LowestRecipeByOutput> {
+    let key = std::ptr::from_ref(recipes).addr();
+    if let Some((_, index)) = LOWEST_RECIPE_BY_OUTPUT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Arc::clone(index);
+    }
+    let built = Arc::new(build_lowest_recipe_by_output(recipes));
+    let mut guard = LOWEST_RECIPE_BY_OUTPUT
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = guard.iter().find(|(k, _)| *k == key) {
+        return Arc::clone(existing);
+    }
+    guard.push((key, Arc::clone(&built)));
+    built
+}
+
+fn aggregate_set_targets_from_index(
+    set: &JobSetGroup,
+    by_item: &LowestRecipeByOutput,
+) -> Vec<(i32, i32)> {
+    let mut targets: BTreeMap<i32, i32> = BTreeMap::new();
+    for piece in &set.items {
+        if let Some(&recipe_id) = by_item.get(&piece.id.0) {
+            *targets.entry(recipe_id).or_insert(0) += 1;
+        }
+    }
+    targets.into_iter().collect()
+}
+
+fn aggregate_set_targets_linear(
     set: &JobSetGroup,
     recipes: &xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
 ) -> Vec<(i32, i32)> {
@@ -416,6 +595,40 @@ pub fn aggregate_set_targets(
         }
     }
     targets.into_iter().collect()
+}
+
+fn aggregate_set_targets_cached(
+    set: &JobSetGroup,
+    recipes: &'static xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
+) -> Vec<(i32, i32)> {
+    let index = lowest_recipe_by_output(recipes);
+    aggregate_set_targets_from_index(set, &index)
+}
+
+pub fn aggregate_set_targets(
+    set: &JobSetGroup,
+    recipes: &xiv_gen::IdMap<xiv_gen::RecipeId, xiv_gen::Recipe>,
+) -> Vec<(i32, i32)> {
+    // Only `&'static` recipe maps are ever inserted into `LOWEST_RECIPE_BY_OUTPUT`,
+    // so an address hit here is guaranteed to refer to that exact immutable map.
+    let key = std::ptr::from_ref(recipes).addr();
+    if let Some((_, index)) = LOWEST_RECIPE_BY_OUTPUT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        let index = Arc::clone(index);
+        return aggregate_set_targets_from_index(set, &index);
+    }
+    #[cfg(feature = "ssr")]
+    {
+        let default_recipes = &xiv_gen_db::data().recipes;
+        if std::ptr::eq(recipes, default_recipes) {
+            return aggregate_set_targets_cached(set, default_recipes);
+        }
+    }
+    aggregate_set_targets_linear(set, recipes)
 }
 
 /// Compact row used by both the main materials grid and the shards
@@ -482,22 +695,12 @@ pub fn JobSetDetail() -> impl IntoView {
 
     let group = Memo::new(move |_| {
         let abbr = canonical_abbr.get()?;
-        let job_categories: HashSet<_> = data
-            .class_job_categorys
-            .iter()
-            .filter(|(_id, c)| job_category_lookup(c, &abbr))
-            .map(|(id, _)| *id)
-            .collect();
-
-        find_set_for_job(
-            data.items.values(),
-            |item| job_categories.contains(&ClassJobCategoryId(item.class_job_category)),
-            target_ilvl.get(),
-        )
+        find_cached_set_for_job(data, &abbr, target_ilvl.get())
     });
 
     let materials = Memo::new(move |_| {
         let g = group.get()?;
+        let _ = lowest_recipe_by_output(&data.recipes);
         Some(aggregate_materials(&g, &data.recipes, &data.items))
     });
 
@@ -556,7 +759,7 @@ pub fn JobSetDetail() -> impl IntoView {
     let set_craft_targets: Signal<Vec<(i32, i32)>> = Signal::derive(move || {
         group
             .get()
-            .map(|g| aggregate_set_targets(&g, &data.recipes))
+            .map(|g| aggregate_set_targets_cached(&g, &data.recipes))
             .unwrap_or_default()
     });
     let material_entries: Signal<Vec<(ItemId, i32)>> = Signal::derive(move || {
@@ -907,7 +1110,6 @@ pub fn JobSetDetail() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use ultros_api_types::cheapest_listings::{
         CheapestListingData, CheapestListingMapKey, CheapestListingsMap,
     };
@@ -1354,5 +1556,92 @@ mod tests {
         let materials = vec![material(100, 2, false), material(101, 5, false)];
         let prices = map_with(&[]);
         assert_eq!(materials_total(&materials, &prices, false), None);
+    }
+
+    fn marketable_job_sets_brute_force(
+        data: &xiv_gen::Data,
+        job: &str,
+    ) -> Option<(String, Vec<JobSetGroup>)> {
+        use crate::routes::item_explorer::{collect_job_items_sorted, resolve_jobset_param};
+        let abbr = resolve_jobset_param(data, job)?;
+        let projections = collect_job_items_sorted(data, &abbr, true)
+            .into_iter()
+            .filter(|(_, item)| item.level_item > 0)
+            .map(|(id, item)| GroupableItem {
+                id: *id,
+                name: item.name.clone(),
+                ilvl: item.level_item,
+                level_equip: item.level_equip,
+            })
+            .collect();
+        Some((abbr, group_into_sets(projections).0))
+    }
+
+    #[test]
+    fn indexed_marketable_job_sets_match_brute_force_across_jobs_and_locales() {
+        for lang in [
+            xiv_gen::Language::En,
+            xiv_gen::Language::Ja,
+            xiv_gen::Language::De,
+        ] {
+            let data = xiv_gen_db::data_for(lang);
+            for job in [
+                "PLD", "SAM", "WHM", "BLM", "CRP", "MIN", "VPR", "PCT", "NOTAJOB",
+            ] {
+                let expected = marketable_job_sets_brute_force(data, job);
+                let first = marketable_job_sets(data, job);
+                let second = marketable_job_sets(data, job);
+                assert_eq!(first, expected, "first call mismatch for {lang:?} {job}");
+                assert_eq!(second, expected, "cached call mismatch for {lang:?} {job}");
+            }
+        }
+    }
+
+    #[test]
+    fn cached_find_set_matches_brute_force_find_set_for_job() {
+        let data = xiv_gen_db::data();
+        for abbr in ["PLD", "SAM", "WHM", "CRP"] {
+            let job_categories: HashSet<_> = data
+                .class_job_categorys
+                .iter()
+                .filter(|(_id, c)| job_category_lookup(c, abbr))
+                .map(|(id, _)| *id)
+                .collect();
+            let (_, groups) = marketable_job_sets(data, abbr).expect("valid job");
+            let mut ilvls: Vec<i32> = groups.iter().map(|g| g.ilvl).take(12).collect();
+            ilvls.extend([0, 9999]);
+            for ilvl in ilvls {
+                let expected = find_set_for_job(
+                    data.items.values(),
+                    |item| job_categories.contains(&ClassJobCategoryId(item.class_job_category)),
+                    ilvl,
+                );
+                let got = find_cached_set_for_job(data, abbr, ilvl);
+                assert_eq!(got, expected, "set mismatch for {abbr} ilvl {ilvl}");
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_aggregate_set_targets_matches_linear_scan() {
+        let data = xiv_gen_db::data();
+        for abbr in ["PLD", "SAM", "WHM", "CRP"] {
+            let (_, groups) = marketable_job_sets(data, abbr).expect("valid job");
+            for group in groups.iter().take(15) {
+                let expected = aggregate_set_targets_linear(group, &data.recipes);
+                assert_eq!(
+                    aggregate_set_targets(group, &data.recipes),
+                    expected,
+                    "aggregate_set_targets mismatch for {abbr} ilvl {}",
+                    group.ilvl
+                );
+                assert_eq!(
+                    aggregate_set_targets_cached(group, &data.recipes),
+                    expected,
+                    "aggregate_set_targets_cached mismatch for {abbr} ilvl {}",
+                    group.ilvl
+                );
+            }
+        }
     }
 }
