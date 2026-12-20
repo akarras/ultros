@@ -20,7 +20,10 @@
     box-shadow: 0 1.25rem 4rem rgb(0 0 0 / 45%);
     overflow-y: auto;
 }
-:is(#tc-item-details,#tc-real-prices)::backdrop { background: var(--tc-backdrop); backdrop-filter: blur(3px); }
+:is(#tc-item-details,#tc-real-prices)::backdrop { background: var(--tc-backdrop); }
+@media (min-width: 721px) and (prefers-reduced-transparency: no-preference) {
+    :is(#tc-item-details,#tc-real-prices)::backdrop { backdrop-filter: blur(3px); }
+}
 #tc-page :is(#tc-item-details,#tc-real-prices) .tc-title {
     position: sticky; z-index: 1; top: 0; margin: 0 0 .8rem;
     padding: .8rem 0; display: grid; grid-template-columns: auto minmax(0,1fr) auto;
@@ -49,7 +52,7 @@
 @media (max-width: 880px), (pointer: coarse) {
     #tc-page .tc-detail-toggle, :is(#tc-item-details,#tc-real-prices) button, #tc-item-details summary, :is(#tc-item-details,#tc-real-prices) a { min-height: 2.75rem; }
     #tc-item-details summary { padding-block: .7rem; }
-    #tc-item-details tbody th:has(summary) { padding-block: 0; }
+    #tc-item-details tbody th:has(> details) { padding-block: 0; }
     #tc-item-details tbody td { vertical-align: middle; }
     #tc-page :is(#tc-item-details,#tc-real-prices) { padding-inline: .7rem; }
     #tc-page :is(#tc-item-details,#tc-real-prices) .tc-title { gap: .45rem; }
@@ -85,7 +88,7 @@
     cursor: pointer;
 }
 #tc-page .tc-item-heading .tc-copy:hover { text-decoration: underline; }
-.tc-charts > section { padding-block: .45rem; }
+.tc-charts > section { padding-block: .45rem; contain: layout style; }
 .tc-charts .tc-title { min-height: 2.25rem; margin: 0; }
 .tc-charts section + section .tc-depth { min-height: 1.9rem; }
 .tc-charts .tc-plot { height: 7.35rem; }
@@ -96,15 +99,17 @@
    current label without measuring every region, data center and world. */
 #tc-against { field-sizing: content; }
 @container tc-history (min-width: 38rem) {
-    .tc-charts #market-history:not(:has(.tc-compare a)) .tc-title { float: left; gap: .7rem; }
-    .tc-charts .tc-compare:not(:has(a)) { float: right; min-height: 2.25rem; align-items: center; }
-    .tc-charts .tc-compare:not(:has(a)) select { width: 8.6rem; }
-    .tc-charts .tc-compare:not(:has(a)) label {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
+    .tc-charts #market-history:not(:has(> .tc-compare > a)) .tc-title { float: left; gap: .7rem; }
+    .tc-charts .tc-compare:not(:has(> a)) {
+        float: right; min-height: 2.25rem; align-items: center;
+        & select { width: 8.6rem; }
+        & label {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
     }
 }
 
@@ -119,7 +124,7 @@
 }
 #tc-page > [data-history="summary"] { order: -2; }
 #tc-page > [data-history="chart"] { order: -1; }
-#tc-page:has(> [data-history="chart"]) > .tc-chart-loading { display: none; }
+#tc-page > .tc-chart-loading:has(~ [data-history="chart"]) { display: none; }
 #tc-page > .tc-chart-loading {
     --plot: 16.5rem;
     --depth: 0rem;
@@ -129,58 +134,60 @@
     min-height: calc(var(--plot) + var(--depth) + var(--detail) + var(--trade));
     box-sizing: border-box;
 }
-#tc-page:has(#overview[data-chart="compare"]) > .tc-chart-loading { --detail: 6rem; }
-#tc-page:has(#overview[data-chart="sparse"]) > .tc-chart-loading { --detail: -3.5rem; }
-#tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 13rem; }
+#tc-page > .tc-primary:has(> #overview[data-chart="compare"]) + .tc-chart-loading { --detail: 6rem; }
+#tc-page > .tc-primary:has(> #overview[data-chart="sparse"]) + .tc-chart-loading {
+    --detail: -3.5rem;
+    @container tc-stream (width < 22rem) { --detail: -8rem; }
+}
+#tc-page > .tc-primary:has(> #overview[data-trade="true"]) + .tc-chart-loading {
+    --trade: 13rem;
+    @media (max-width: 720px) { --trade: 19rem; }
+    @container tc-stream (36rem < width < 44rem) { --trade: 16rem; }
+    @container tc-stream (width < 28rem) { --trade: 22rem; }
+}
 @container tc-stream (width < 60rem) {
     #tc-page > .tc-chart-loading { --plot: 20rem; }
 }
 @container tc-stream (width < 54rem) {
     #tc-page > .tc-chart-loading { --plot: 25rem; }
-    #tc-page:has(#overview[data-chart="recent"]) > .tc-chart-loading { --plot: 3.25rem; }
 }
 @media (max-width: 850px) {
     /* Depth stacks below the graph here. A tier uses 1.9rem, up to six.
        An empty book displays a fixed-height explanation. */
     #tc-page > .tc-chart-loading { --plot: 20.5rem; --depth: 15.65rem; }
-    #tc-page:has(#overview[data-tiers="0"]) > .tc-chart-loading { --depth: 12rem; }
-    #tc-page:has(#overview[data-tiers="1"],#overview[data-tiers="2"]) > .tc-chart-loading { --depth: 8rem; }
-    #tc-page:has(#overview[data-tiers="3"],#overview[data-tiers="4"]) > .tc-chart-loading { --depth: 11.75rem; }
-    #tc-page:has(#overview[data-chart="recent"]) > .tc-chart-loading { --depth: 0rem; }
+    #tc-page > .tc-primary:has(> #overview[data-tiers="0"]) + .tc-chart-loading { --depth: 12rem; }
+    #tc-page > .tc-primary:has(> #overview[data-tiers="1"], > #overview[data-tiers="2"]) + .tc-chart-loading { --depth: 8rem; }
+    #tc-page > .tc-primary:has(> #overview[data-tiers="3"], > #overview[data-tiers="4"]) + .tc-chart-loading { --depth: 11.75rem; }
+}
+#tc-page > .tc-primary:has(> #overview[data-chart="recent"]) + .tc-chart-loading {
+    @container tc-stream (width < 54rem) { --plot: 3.25rem; }
+    @media (max-width: 850px) { --depth: 0rem; }
 }
 @media (max-width: 720px) {
     #tc-page > .tc-chart-loading { --plot: 25rem; }
-    #tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 19rem; }
-}
-@container tc-stream (36rem < width < 44rem) {
-    #tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 16rem; }
 }
 @container tc-stream (width < 28rem) {
     #tc-page > .tc-chart-loading { --plot: 28.9rem; }
-    #tc-page:has(#overview[data-trade="true"]) > .tc-chart-loading { --trade: 22rem; }
 }
 @container tc-stream (width < 22rem) {
     #tc-page > .tc-chart-loading { --plot: 34rem; }
-    #tc-page:has(#overview[data-chart="sparse"]) > .tc-chart-loading { --detail: -8rem; }
 }
 /* Allow for the study toolbar wrapping below 32rem of usable space. */
-#tc-page:has(#overview[data-chart^="study"]) > .tc-chart-loading {
+#tc-page > .tc-primary:has(> #overview[data-chart^="study"]) + .tc-chart-loading {
     --plot: clamp(44rem, 23rem + 47cqi, 54rem);
     --depth: 0rem;
-}
-@container tc-stream (width < 33.5rem) {
-    #tc-page:has(#overview[data-chart^="study"]) > .tc-chart-loading { --plot: 54rem; }
+    @container tc-stream (width < 33.5rem) { --plot: 54rem; }
 }
 /* Grid plots grow with the available width. Reserve part of the second
    plot when columns stack, as an empty comparison can still leave one. */
-#tc-page:has(#overview[data-chart="study-grid"]) > .tc-chart-loading {
+#tc-page > .tc-primary:has(> #overview[data-chart="study-grid"]) + .tc-chart-loading {
     --detail: clamp(-3rem, 52cqi - 16rem, 10rem);
 }
 @container tc-stream (width < 31.5rem) {
-    #tc-page:has(#overview[data-chart="study-grid-compare"]) > .tc-chart-loading { --detail: calc(45cqi - 4rem); }
+    #tc-page > .tc-primary:has(> #overview[data-chart="study-grid-compare"]) + .tc-chart-loading { --detail: calc(45cqi - 4rem); }
 }
 @container tc-stream (width >= 44rem) {
-    #tc-page:has(#overview[data-chart$="-compare"]) > .tc-chart-loading { --detail: 5.5rem; }
+    #tc-page > .tc-primary:has(> #overview[data-chart$="-compare"]) + .tc-chart-loading { --detail: 5.5rem; }
 }
 
 /* A sidebar or ad rail can leave a desktop as narrow as a tablet. */
@@ -215,7 +222,7 @@
 #tc-chart-fold > summary span { margin-inline-end: auto; }
 #tc-chart-fold > summary small { display: block; font-size: var(--tc-label); color: var(--tc-dim); font-weight: 400; }
 #tc-chart-fold > summary svg { width: min(42%, 12rem); height: 2rem; color: var(--tc-accent); overflow: visible; }
-#tc-chart-fold:not(:has(.tc-plot)) > summary svg { display: none; }
+#tc-chart-fold:not(:has(> .tc-charts > #market-history > #tc-market-series > .tc-plot)) > summary svg { display: none; }
 #tc-chart-fold > summary .tc-thumb-alt { color: var(--tc-gold); stroke-dasharray: 5 4; }
 @supports selector(details::details-content) {
     @container tc-fold (min-width: 54rem) {
@@ -293,9 +300,9 @@
     #overview .tc-market-bar .tc-controls select { width: 100%; }
 }
 #overview .tc-market-bar .tc-place select { border-radius: 7px; }
-#overview .tc-market-bar form:has(.tc-place) button { display: none; }
+#overview .tc-market-bar form:has(> label > .tc-place) > button { display: none; }
 .tc-nearby { display: contents; }
-#overview .tc-omit:has(details[open]) { flex: 1 0 100%; order: 2; grid-column: 1/-1; }
+#overview .tc-omit:has(> details[open]) { flex: 1 0 100%; order: 2; grid-column: 1/-1; }
 .tc-scopes {
     display: flex;
     flex-wrap: wrap;
@@ -325,7 +332,7 @@
     background: var(--tc-panel);
 }
 /* A live update can add a legacy HQ listing without replacing the toolbar. */
-#overview:not(:has(.tc-floor[data-quality=HQ])) .tc-quality [data-filter-quality=hq]:not(:focus) { display: none; }
+#overview:not(:has(> .tc-stats > .tc-floor[data-quality=HQ])) .tc-quality [data-filter-quality=hq]:not(:focus) { display: none; }
 #overview .tc-stats .tc-floor[data-match=true] {
     --quality: var(--tc-gold);
     background: linear-gradient(105deg,color-mix(in srgb,var(--quality) 9%,var(--tc-panel)),var(--tc-panel));
@@ -370,30 +377,38 @@
     border-color: color-mix(in srgb, var(--tc-accent) 42%, var(--tc-line));
     text-decoration: none;
 }
-#overview .tc-stats > div:has(dd > a, .tc-check-price):is(:hover,:focus-within) {
+#overview .tc-stats > div:has(> dd > a, > dd > .tc-check-price):is(:hover,:focus-within) {
     background: var(--tc-tint);
     outline: 1.5px solid color-mix(in srgb, var(--tc-accent) 60%, var(--tc-line));
     outline-offset: -1.5px;
 }
-#overview .tc-stats > div:has(dd > a) dt {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: .35rem;
+#overview .tc-stats > div:has(> dd > a) {
+    & > dt {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .35rem;
+    }
+    /* Inline SVG mask avoids loading a fallback symbol font on cold paint. */
+    & > dt::after {
+        content: "";
+        display: inline-block;
+        flex: none;
+        width: .78em;
+        height: .78em;
+        color: var(--tc-link);
+        background-color: currentColor;
+        opacity: .5;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5 8.5 3.5M4.5 3.5h4v4'/%3E%3C/svg%3E") center / contain no-repeat;
+    }
+    &:is(:hover,:focus-within) > dt::after { opacity: 1; }
 }
-#overview .tc-stats > div:has(dd > a) dt::after {
-    content: "↗" / "";
-    font-size: .78em;
-    color: var(--tc-link);
-    opacity: .5;
-}
-#overview .tc-stats > div:has(dd > a):is(:hover,:focus-within) dt::after { opacity: 1; }
 #overview .tc-stats > div:hover dd > a, #overview .tc-check-price:hover { text-decoration: none; }
 #overview .tc-stats dd > a:focus-visible { outline-offset: 0; }
 #overview .tc-stats dd.tc-gil { white-space: nowrap; }
 #listings, #history, #overview { scroll-margin-top: .4rem; }
 .tc-book-heading { display: none; }
-#listings:target .tc-book-heading, #listings:has(#history:target) .tc-book-heading {
+#listings:target > .tc-book-heading, #listings:has(> #history:target) > .tc-book-heading {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -413,7 +428,7 @@
     border-radius: .3rem;
     line-height: 1.34;
 }
-.tc-no-offers { background: var(--tc-panel); border-radius: var(--tc-radius); padding: .8rem; }
+.tc-no-offers { background: var(--tc-panel); border-radius: var(--tc-radius); padding: .8rem; contain: layout style; }
 .tc-no-offers .tc-links { margin-bottom: 0; }
 #listings thead th a { text-decoration: underline; text-underline-offset: .22em; text-decoration-color: var(--tc-line); }
 #listings thead th a:is(:hover,[aria-current=true]) { text-decoration-color: currentColor; color: var(--tc-ink); }
@@ -435,13 +450,13 @@
 @container tc-book (34rem < width <= 54rem) {
     #overview .tc-stats:has(> div:nth-child(5):last-child) {
         grid-template-columns: repeat(6,minmax(0,1fr));
+        & > div { grid-column: span 2; }
+        & > div:nth-last-child(-n+2) { grid-column: span 3; }
     }
-    #overview .tc-stats:has(> div:nth-child(5):last-child) > div { grid-column: span 2; }
-    #overview .tc-stats:has(> div:nth-child(5):last-child) > div:nth-last-child(-n+2) { grid-column: span 3; }
 }
 @container tc-book (max-width: 54rem) {
     #overview .tc-stats { grid-template-columns: repeat(3,minmax(0,1fr)); }
-    #overview .tc-stats:not(:has(.tc-vendor-offer)):not(:has([data-quality=HQ])) {
+    #overview .tc-stats:not(:has(> .tc-vendor-offer, > [data-quality=HQ])) {
         grid-template-columns: repeat(4,minmax(0,1fr));
     }
     #overview .tc-market-bar #tc-updated { order: 1; flex: 1 1 100%; margin-inline-start: 0; }
@@ -498,7 +513,7 @@
     /* Keep the picker beside the fixed-size quality control. Three
        variable-width shortcuts would clip long world names. */
     #overview .tc-quality { grid-area: 1 / 2 / 2 / -1; min-width: max-content; justify-self: end; padding: .1rem; }
-    #overview .tc-nearby:not(:has(details[open])) {
+    #overview .tc-nearby:not(:has(> .tc-omit > details[open])) {
         grid-area: 2 / 1 / 3 / 3;
         display: flex;
         align-items: center;
@@ -508,12 +523,12 @@
     }
     #overview .tc-scopes { grid-area: 2 / 1 / 3 / 3; font-size: var(--tc-label); gap: .15rem .22rem; }
     #overview .tc-live { grid-area: 2 / 3; justify-self: end; }
-    #overview .tc-live:has(#tc-live-status:not(:empty)) { grid-column: 1/-1; grid-row: auto; }
+    #overview .tc-live:has(> #tc-live-status:not(:empty)) { grid-column: 1/-1; grid-row: auto; }
     #overview .tc-market-bar #tc-updated { grid-column: 1/-1; }
     #tc-page .tc-omit summary { padding: 0; }
     #overview .tc-scopes a { min-height: 2.75rem; padding-inline: .32rem; }
     #overview .tc-stats { margin-top: .3rem; }
-    #overview .tc-stats, #overview .tc-stats:not(:has(.tc-vendor-offer)):not(:has([data-quality=HQ])) {
+    #overview .tc-stats, #overview .tc-stats:not(:has(> .tc-vendor-offer, > [data-quality=HQ])) {
         grid-template-columns: repeat(2,minmax(0,1fr));
     }
     #overview .tc-stats > div {
@@ -531,7 +546,7 @@
     #tc-page #history { justify-content: space-between; gap: .08rem; padding-block: .15rem; }
     #history .tc-compare-worlds { text-transform: capitalize; }
     #history .tc-compare-worlds span { display: none; }
-    #history:has(summary[data-selected=true]) .tc-tab-count { display: none; }
+    #history:has(> details > summary[data-selected=true]) .tc-tab-count { display: none; }
     #overview .tc-stats .tc-mark-price::after { display: none; }
     #listings .tc-stack-search {
         display: grid;
@@ -558,7 +573,7 @@
     #overview [data-long-name=false] h1 { font-size: 1.16rem; text-wrap: balance; }
     #overview .tc-market-bar select { font-size: var(--tc-body); padding-inline-start: .25rem; }
     #overview .tc-market-bar .tc-controls button { min-width: 2.1rem; padding-inline: .32rem; }
-    #overview .tc-market-bar:not(:has(.tc-place)) .tc-quality a { padding-inline: .45rem; }
+    #overview .tc-market-bar > form:not(:has(> label > .tc-place)) + .tc-quality a { padding-inline: .45rem; }
     #overview .tc-actions a { font-size: var(--tc-label); }
     #overview .tc-scopes { font-size: var(--tc-caption); }
 }

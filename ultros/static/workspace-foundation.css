@@ -66,6 +66,7 @@
             animation-duration: .01ms !important;
             animation-iteration-count: 1 !important;
             transition-duration: .01ms !important;
+            transition-property: none !important;
             scroll-behavior: auto !important;
         }
     }
@@ -247,6 +248,7 @@
     z-index: 30;
 }
 .app-shell-content { grid-area: main; min-width: 0; padding: 1rem; }
+.site-footer { content-visibility: auto; contain-intrinsic-size: auto 22rem; }
 .skip-content {
     position: fixed;
     top: 1rem;
@@ -373,8 +375,10 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
         z-index: 45;
         padding: .3rem .15rem calc(.3rem + env(safe-area-inset-bottom));
         border-top: 1px solid var(--color-outline);
-        background: color-mix(in srgb, var(--color-background) 92%, transparent);
-        backdrop-filter: blur(20px);
+        background: color-mix(in srgb, var(--color-background) 97%, transparent);
+    }
+    @media (prefers-reduced-transparency: reduce) {
+        .mobile-bar { background: var(--color-background); }
     }
     .mobile-bar-slot {
         flex: 1;
@@ -417,7 +421,7 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
     .ad-banner-ins { width: 728px; height: 90px; }
 }
 @media (1024px <= width < 1536px) {
-    .app-shell:not(.app-shell-plugin) > .app-bottom-anchor-ad:where(:not(:has(.ad.hidden))) {
+    .app-shell:not(.app-shell-plugin) > .app-bottom-anchor-ad:where(:not(:has(> .app-bottom-anchor-inner > .ad.hidden))) {
         display: flex;
         justify-content: center;
         position: fixed;
@@ -425,12 +429,17 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
         z-index: 25;
         padding: .375rem 2.25rem .5rem;
         border-top: 1px solid var(--color-outline);
-        background: color-mix(in srgb, var(--color-background-panel) 94%, transparent);
-        backdrop-filter: blur(8px);
+        background: color-mix(in srgb, var(--color-background-panel) 97%, transparent);
     }
-    body:has(.app-shell > .app-bottom-anchor-ad .ad:not(.hidden)) { --laptop-anchor-clearance: 7.75rem; }
-    .app-shell-content { padding-bottom: calc(1rem + var(--laptop-anchor-clearance, 0px)); }
-    .site-footer { padding-bottom: var(--laptop-anchor-clearance, 0px); }
+    @media (prefers-reduced-transparency: reduce) {
+        .app-shell:not(.app-shell-plugin) > .app-bottom-anchor-ad { background: var(--color-background-panel); }
+    }
+    .app-shell:not(.app-shell-plugin) > .app-shell-content:where(:has(~ .app-bottom-anchor-ad > .app-bottom-anchor-inner > .ad:not(.hidden))) {
+        padding-bottom: 8.75rem;
+    }
+    .min-h-screen:where(:has(> .app-shell:not(.app-shell-plugin) > .app-bottom-anchor-ad > .app-bottom-anchor-inner > .ad:not(.hidden))) + .site-footer {
+        padding-bottom: 7.75rem;
+    }
 }
 @media (1352px <= width < 1536px) {
     .app-shell.app-shell-collapsed:not(.app-shell-plugin) {
@@ -440,7 +449,8 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
     .app-shell-collapsed > .app-shell-ad-rail { display: block; }
     .app-shell.app-shell-collapsed:not(.app-shell-plugin) > .app-bottom-anchor-ad,
     .app-shell-collapsed .app-inline-ad { display: none; }
-    body:has(.app-shell.app-shell-collapsed > .app-bottom-anchor-ad) { --laptop-anchor-clearance: 0px; }
+    .app-shell.app-shell-collapsed:not(.app-shell-plugin) > .app-shell-content { padding-bottom: 1rem; }
+    .min-h-screen:has(> .app-shell.app-shell-collapsed) + .site-footer { padding-bottom: 0; }
 }
 @media (min-width: 1536px) {
     .app-shell:not(.app-shell-plugin) {

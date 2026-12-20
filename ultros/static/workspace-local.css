@@ -82,11 +82,11 @@
 #dl-project [role=status]:not(:empty) { flex-basis: 100%; }
 #dl-project .dl-recommendation { border-top: 1px solid var(--tc-line); padding-block: .6rem; }
 #dl-project .dl-group > summary { font-size: var(--tc-body); padding: .8rem 0; }
-#dl-project .dl-step { border-top: 1px solid var(--tc-line); padding: .6rem 0; display: flex; gap: .6rem 1rem; flex-wrap: wrap; align-items: center; }
+#dl-project .dl-step { border-top: 1px solid var(--tc-line); padding: .6rem 0; display: flex; gap: .6rem 1rem; flex-wrap: wrap; align-items: center; contain: layout style; }
 #dl-project .dl-step > div:first-child { flex: 1 1 11rem; min-width: 0; overflow-wrap: anywhere; }
 #dl-project .dl-step > div a { font-weight: 650; }
 #dl-project .dl-step .dl-icon { float: left; margin: .15rem .7rem .35rem 0; border-radius: .3rem; }
-#dl-project .dl-step > div:has(.dl-icon) { padding-left: 2.8rem; }
+#dl-project .dl-step > div:has(> .dl-icon) { padding-left: 2.8rem; }
 #dl-project .dl-step > div .dl-icon { margin-left: -2.8rem; }
 #dl-project .dl-step details button { background: var(--tc-panel); }
 #dl-project .dl-step:focus-within { background-color: var(--tc-panel); }
@@ -166,6 +166,7 @@
 .tc-directory-rows li {
     padding:.5rem .9rem; display:flex; flex-wrap:wrap; gap:.25rem .7rem;
     align-items:center; justify-content:space-between;
+    contain:layout style;
 }
 .tc-directory-rows li+li { border-top:1px solid var(--tc-line); }
 .tc-directory-rows li:nth-child(odd) { background:var(--tc-panel); }

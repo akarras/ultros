@@ -11,6 +11,8 @@
     background: var(--tc-panel);
     border: 1px solid var(--tc-line);
     border-radius: var(--tc-radius);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 10rem;
 }
 .tc-reward-title, .tc-cost-item { display: flex; align-items: start; gap: .55rem; justify-content: space-between; }
 .tc-reward-title { margin-bottom: .5rem; }
