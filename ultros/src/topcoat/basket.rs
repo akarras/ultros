@@ -7,17 +7,36 @@ use ultros_api_types::{ActiveListing, retainer::Retainer};
 use ultros_calc::bulk_basket::{BulkBaskets, bulk_baskets};
 
 const PER_PAGE: usize = 32;
+const PRESETS: [i32; 4] = [10, 50, 99, 999];
 
-pub(super) async fn render(
-    site: &Site<'_>,
+fn preset_href(path: &str, q: &Query, preset: i32) -> String {
+    let mut link = Query::default();
+    for key in [
+        "quality",
+        "period",
+        "against",
+        "exclude-worlds",
+        "compare-buy-from",
+    ] {
+        let value = q.get(key);
+        if !value.is_empty() {
+            link.0.insert(key.into(), value.into());
+        }
+    }
+    format!(
+        "{path}{}#bulk-basket",
+        link.url(&[("view", "basket"), ("need", &preset.to_string())])
+    )
+}
+
+async fn render_head(
     path: &str,
     market: &str,
     item_id: i32,
     need: Option<i32>,
-    listings: &[(ActiveListing, Retainer)],
+    q: &Query,
 ) -> Option<String> {
-    let q = &site.query;
-    let head = markup! {
+    Some(markup! {
         <section id="bulk-basket" aria-label="Whole-stack planner">
             <div class="tc-title">
                 <div><small>(market)" · "(match q.get("quality"){"hq"=>"HQ only","nq"=>"NQ only",_=>"Any quality"})</small>
@@ -32,6 +51,13 @@ pub(super) async fn render(
                     }
                     <label>"Units needed"<input type="number" name="need" min="1" max="9999" required="required" placeholder="1–9,999" value=(need.map(|n|n.to_string()).unwrap_or_default())></label>
                     <button>"Find stacks"</button>
+                    <nav class="tc-tabs tc-basket-presets" aria-label="Quick quantities">
+                        for preset in PRESETS {
+                            <a data-topcoat-link="never" data-basket-preset=(preset)
+                                href=(preset_href(path, q, preset))
+                                aria-current=((need == Some(preset)).to_string())>(preset)</a>
+                        }
+                    </nav>
                 </form>
             </div>
             <p class="tc-dim">"Buy whole stacks, including any extra units. Choose a data center or region above to compare worlds. Totals exclude tax and travel."</p>
@@ -56,7 +82,19 @@ pub(super) async fn render(
                 </div>
             }
         </section>
-    };
+    })
+}
+
+pub(super) async fn render(
+    site: &Site<'_>,
+    path: &str,
+    market: &str,
+    item_id: i32,
+    need: Option<i32>,
+    listings: &[(ActiveListing, Retainer)],
+) -> Option<String> {
+    let q = &site.query;
+    let head = render_head(path, market, item_id, need, q).await?;
     let Some(need) = need else { return Some(head) };
     let body = plan(site.state, q, need, listings).await?;
     Some(format!("{head}<div id=\"tc-basket-results\">{body}</div>"))
@@ -138,20 +176,31 @@ async fn plan(
     need: i32,
     listings: &[(ActiveListing, Retainer)],
 ) -> Option<String> {
-    let world_name = |id| world_name_by_id(&state.world_helper, id);
     let Ok(permit) = shared_heavy_semaphore().clone().try_acquire_owned() else {
         return Some("<p class=\"tc-note\">The planner is busy. Try again shortly.</p>".to_owned());
     };
     let offers: Vec<_> = listings.iter().map(|(l, _)| l.clone()).collect();
-    let BulkBaskets {
-        worlds,
-        cross_world,
-    } = tokio::task::spawn_blocking(move || {
+    let baskets = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         bulk_baskets(i64::from(need), &offers)
     })
     .await
     .ok()?;
+    render_plan(&state.world_helper, q, need, listings, baskets).await
+}
+
+async fn render_plan(
+    world_helper: &ultros_api_types::world_helper::WorldHelper,
+    q: &Query,
+    need: i32,
+    listings: &[(ActiveListing, Retainer)],
+    baskets: BulkBaskets,
+) -> Option<String> {
+    let world_name = |id| world_name_by_id(world_helper, id);
+    let BulkBaskets {
+        worlds,
+        cross_world,
+    } = baskets;
     let Some(first) = worlds.first() else {
         return Some("<p class=\"tc-note\">No matching listings in this market. Try a wider market or another quality.</p>".to_owned());
     };
@@ -197,8 +246,16 @@ async fn plan(
         <section id="tc-basket" data-needed=(need) data-cost=(basket.cost()) data-complete=(basket.complete().to_string())>
             <dl class="tc-stats">
                 <div><dt>(if basket.approximate(){"Estimated total"}else{"Total cost"})</dt><dd class="tc-gil">(gil(basket.cost()))</dd></div>
+                <div><dt>"Effective / unit"</dt>
+                    if let Some(unit) = basket.unit_price() {
+                        <dd class="tc-gil">(gil(unit))</dd>
+                    } else {
+                        <dd>"—"</dd>
+                    }
+                </div>
                 <div><dt>"Units received"</dt><dd>(gil(basket.received()))" / "(gil(need))</dd></div>
                 <div><dt>"Stacks"</dt><dd>(gil(basket.listings as u64))</dd></div>
+                <div><dt>"Retainers"</dt><dd>(gil(basket.retainers as u64))</dd></div>
                 <div><dt>(if basket.complete(){"Surplus"}else{"Still needed"})</dt>
                     <dd>(gil((basket.received()-i64::from(need)).abs()))</dd>
                 </div>
@@ -215,6 +272,12 @@ async fn plan(
                         <a data-topcoat-link="never" href=(format!("{}#bulk-basket",q.url(&[("pick",key),("page","")]))) aria-current=((key==selected).to_string())>
                             <strong>(label)</strong>
                             <span class="tc-gil">(if plan.approximate(){"≈ "}else{""})(gil(plan.cost()))</span>
+                            <small>
+                                if let Some(unit) = plan.unit_price() {
+                                    (gil(unit))" / unit · "
+                                }
+                                (gil(plan.retainers as u64))(if plan.retainers == 1 { " retainer" } else { " retainers" })
+                            </small>
                             if !plan.complete() { <small>(gil(plan.missing()))" short"</small> }
                         </a>
                     }
@@ -272,5 +335,128 @@ mod tests {
         ] {
             assert_eq!(remaining("12", 5057, &other.into_iter().collect()), None);
         }
+    }
+
+    fn sample_worlds() -> ultros_api_types::world_helper::WorldHelper {
+        use ultros_api_types::world::{Datacenter, Region, World, WorldData};
+        ultros_api_types::world_helper::WorldHelper::new(WorldData {
+            regions: vec![Region {
+                id: 1,
+                name: "North-America".into(),
+                datacenters: vec![Datacenter {
+                    id: 10,
+                    name: "Aether".into(),
+                    region_id: 1,
+                    worlds: vec![
+                        World {
+                            id: 63,
+                            datacenter_id: 10,
+                            name: "Gilgamesh".into(),
+                        },
+                        World {
+                            id: 79,
+                            datacenter_id: 10,
+                            name: "Cactuar".into(),
+                        },
+                    ],
+                }],
+            }],
+        })
+    }
+
+    #[tokio::test]
+    async fn basket_form_renders_quick_presets_without_classic_full_link() {
+        let q = Query::parse(
+            &"/item/North-America/5057?view=basket&quality=nq&exclude-worlds=79&need=99"
+                .parse()
+                .unwrap(),
+        );
+        let html = render_head(
+            "/item/North-America/5057",
+            "North-America",
+            5057,
+            Some(99),
+            &q,
+        )
+        .await
+        .unwrap();
+        for preset in [10, 50, 99, 999] {
+            assert!(
+                html.contains(&format!("data-basket-preset=\"{preset}\"")),
+                "missing preset {preset}: {html}"
+            );
+            assert!(
+                html.contains(&format!("need={preset}#bulk-basket")),
+                "missing preset href for {preset}: {html}"
+            );
+        }
+        assert!(
+            html.contains("data-basket-preset=\"99\"")
+                && html.contains("aria-current=\"true\">99</a>"),
+            "active preset 99 should be marked aria-current=true: {html}"
+        );
+        assert!(html.contains("exclude-worlds=79"), "{html}");
+        assert!(html.contains("quality=nq"), "{html}");
+        assert!(!html.contains("full=1#bulk-basket"), "{html}");
+        // Keep a single submit button inside .tc-basket-form so form-button selectors stay stable.
+        assert_eq!(html.matches("<button>Find stacks</button>").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn basket_plan_displays_effective_unit_price_and_distinct_retainers() {
+        let worlds = sample_worlds();
+        let make = |id: i64, world_id: i32, retainer_id: i32, quantity: i32, price: i32| {
+            (
+                ActiveListing {
+                    id,
+                    world_id,
+                    item_id: 5057,
+                    retainer_id,
+                    price_per_unit: price,
+                    quantity,
+                    hq: false,
+                    timestamp: Default::default(),
+                },
+                Retainer {
+                    id: retainer_id,
+                    world_id,
+                    name: format!("Seller{retainer_id}"),
+                    retainer_city_id: 1,
+                },
+            )
+        };
+        // Gilgamesh: 3 stacks across 2 distinct retainers (retainer 7 owns 2 stacks, retainer 8 owns 1).
+        // Total for 30 units = 10*100 + 10*110 + 10*120 = 3,300 -> effective unit price = 110.
+        // Cactuar: 1 cheaper stack of 10@50 + 20@150 -> cross-world mix saves vs single world.
+        let listings = vec![
+            make(1, 63, 7, 10, 100),
+            make(2, 63, 7, 10, 110),
+            make(3, 63, 8, 10, 120),
+            make(4, 79, 9, 10, 50),
+            make(5, 79, 10, 20, 150),
+        ];
+        let offers: Vec<_> = listings.iter().map(|(l, _)| l.clone()).collect();
+        let baskets = bulk_baskets(30, &offers);
+
+        // Pick Gilgamesh explicitly to verify 3 stacks vs 2 distinct retainers and 110 / unit.
+        let q = Query::parse(
+            &"/item/Aether/5057?view=basket&need=30&pick=63"
+                .parse()
+                .unwrap(),
+        );
+        let html = render_plan(&worlds, &q, 30, &listings, baskets)
+            .await
+            .unwrap();
+        assert!(
+            html.contains("<dt>Effective / unit</dt><dd class=\"tc-gil\">110</dd>"),
+            "{html}"
+        );
+        assert!(html.contains("<dt>Stacks</dt><dd>3</dd>"), "{html}");
+        assert!(html.contains("<dt>Retainers</dt><dd>2</dd>"), "{html}");
+        // Plan comparison chips include both unit price and retainer count.
+        assert!(html.contains("110 / unit · 2 retainers"), "{html}");
+        // Cross-world mix (10@50 on Cactuar + 10@100 + 10@110 on Gilgamesh = 2,600 -> 87 / unit, 2 retainers)
+        assert!(html.contains("87 / unit · 2 retainers"), "{html}");
+        assert!(!html.contains("full=1#bulk-basket"), "{html}");
     }
 }

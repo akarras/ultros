@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Richer item pages: sortable listings, data-center column and basket presets",
+  "blurb": "In Topcoat, item pages now show which data center each listing is on, let you sort listings in either direction, add quick quantity presets and retainer counts to the basket, and keep you on the page when a date range is invalid.",
+  "link": "/items",
+  "labs": true
+}

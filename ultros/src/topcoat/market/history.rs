@@ -118,6 +118,7 @@ struct Study {
     goal: Option<i32>,
     window: Option<(i64, i64)>,
     preset: Option<RangePreset>,
+    date_error: Option<&'static str>,
     zones: Arc<WorldHelper>,
 }
 
@@ -172,13 +173,20 @@ impl Study {
             ("false" | "", _) => HqFilter::Any,
             _ => return None,
         };
+        let mut date_error: Option<&'static str> = None;
         let preset = match q.get("range") {
             "" if !q.get("from").is_empty() || !q.get("to").is_empty() => None,
             "" => Some(dynamic_default_preset(latest, now)),
             value => Some(value.parse::<RangePreset>().ok()?),
         };
         let pair = if preset.is_none() {
-            Some(explicit_window(q)?)
+            match explicit_window(q) {
+                Some(pair) => Some(pair),
+                None => {
+                    date_error = Some("Enter both a valid UTC start and end date.");
+                    None
+                }
+            }
         } else {
             None
         };
@@ -198,13 +206,18 @@ impl Study {
                 *start = start.div_euclid(60) * 60;
             }
         } else if let Some((from, to)) = window {
-            if from >= to || from >= now {
-                return None;
+            if from >= now {
+                date_error = Some("Start date must be in the past.");
+                window = None;
+            } else if from >= to {
+                date_error = Some("Start date must be before end date.");
+                window = None;
+            } else {
+                let to = to.min(now);
+                window = Some((from, to));
+                query.0.insert("from".into(), from.to_string());
+                query.0.insert("to".into(), to.to_string());
             }
-            let to = to.min(now);
-            window = Some((from, to));
-            query.0.insert("from".into(), from.to_string());
-            query.0.insert("to".into(), to.to_string());
         }
         let mut study = Self {
             query,
@@ -216,6 +229,7 @@ impl Study {
             levels,
             window,
             preset,
+            date_error,
             grid,
             overlays: param(q, "overlays", Overlays::default())?,
             sort: param(q, "sort", GridSort::Name)?,
@@ -472,7 +486,7 @@ impl Study {
                             <a data-topcoat-link="intent" data-study=(key.to_string()) href=(self.link(&[("range",&key.to_string()),("from",""),("to","")])) aria-current=((self.preset==Some(key)).to_string())>(label)</a>
                         }
                     </nav>
-                    <details class="tc-dates" data-custom=(custom.to_string())>
+                    <details class="tc-dates" data-custom=(custom.to_string()) open=(self.date_error.is_some())>
                         <summary>"Dates"</summary>
                         <form method="get" data-tc-browse="true" action="#market-history">
                             for (k,v) in &q.0 {
@@ -562,8 +576,15 @@ impl Study {
     }
 
     async fn html(&self, api: &SsrApi) -> Option<String> {
-        let panel = self.load(api).await;
-        let now = Utc::now().timestamp();
+        let panel = if self.date_error.is_some() {
+            None
+        } else {
+            self.load(api).await
+        };
+        self.render(panel, Utc::now().timestamp()).await
+    }
+
+    async fn render(&self, panel: Option<plots::Panel>, now: i64) -> Option<String> {
         let (from, to) = self
             .window
             .or_else(|| panel.as_ref()?.domain)
@@ -594,7 +615,14 @@ impl Study {
         html.push_str(&self.comparison_html(detail).await?);
         html.push_str(&self.goal_html(detail).await?);
         html.push_str("</div></details>");
-        if let Some(panel) = panel {
+        if let Some(error) = self.date_error {
+            html.push_str(&markup! {
+                <p class="tc-note" role="alert">(error)" "
+                    <a data-topcoat-link="intent" href=(self.link(&[("range","7d"),("from",""),("to","")]))>"Use last 7 days"</a>" or "
+                    <a data-topcoat-link="intent" href=(self.compact())>"check recent sales"</a>"."
+                </p>
+            });
+        } else if let Some(panel) = panel {
             html.push_str(&self.panel(&panel).await?);
         } else {
             html.push_str(&markup! {
@@ -638,4 +666,94 @@ pub(super) fn prepare(
             .await
             .unwrap_or_else(|| "<p>Unable to render this chart.</p>".into())
     })
+}
+
+#[cfg(test)]
+mod date_validation_tests {
+    use super::*;
+    use ultros_api_types::world::{Datacenter, Region, World, WorldData};
+
+    const NOW: i64 = 1_780_000_024;
+
+    fn sample_zones() -> Arc<WorldHelper> {
+        Arc::new(WorldHelper::new(WorldData {
+            regions: vec![Region {
+                id: 3,
+                name: "North-America".into(),
+                datacenters: vec![Datacenter {
+                    id: 4,
+                    name: "Aether".into(),
+                    region_id: 3,
+                    worlds: vec![World {
+                        id: 1,
+                        datacenter_id: 4,
+                        name: "Gilgamesh".into(),
+                    }],
+                }],
+            }],
+        }))
+    }
+
+    #[tokio::test]
+    async fn invalid_custom_dates_stay_in_topcoat_and_render_inline_alert() {
+        let zones = sample_zones();
+        let cases = [
+            // Equal bounds (from == to)
+            (
+                "from=1704067200&to=1704067200",
+                "Start date must be before end date.",
+            ),
+            // Future start (from >= now)
+            (
+                "from=1780000100&to=1780000200",
+                "Start date must be in the past.",
+            ),
+            // Start exactly at now (from >= now)
+            (
+                "from=1780000024&to=1780003624",
+                "Start date must be in the past.",
+            ),
+            // Malformed or incomplete custom dates
+            (
+                "from=2026-02-30T08%3A33&to=1704067200",
+                "Enter both a valid UTC start and end date.",
+            ),
+            (
+                "from=1704067200",
+                "Enter both a valid UTC start and end date.",
+            ),
+        ];
+
+        for (params, expected_msg) in cases {
+            let q = Query::parse(&format!("/item/Gilgamesh/5057?{params}").parse().unwrap());
+            let study = Study::new(&q, "Gilgamesh", 5057, zones.clone(), None, NOW)
+                .unwrap_or_else(|| panic!("invalid dates must not kick to Classic: {params}"));
+            assert_eq!(study.date_error, Some(expected_msg), "{params}");
+            assert_eq!(study.window, None, "{params}");
+            let html = study
+                .render(None, NOW)
+                .await
+                .expect("should render inline validation alert");
+            assert!(html.contains("role=\"alert\""), "{params}: {html}");
+            assert!(html.contains(expected_msg), "{params}: {html}");
+            assert!(
+                html.contains("class=\"tc-dates\"") && html.contains("open"),
+                "dates disclosure should stay open on error: {params}"
+            );
+            assert!(
+                !html.contains("History is temporarily unavailable"),
+                "must show validation alert instead of outage fallback: {params}"
+            );
+        }
+
+        // Valid custom dates continue to work with no alert.
+        let q = Query::parse(
+            &"/item/Gilgamesh/5057?from=1704067200&to=1704070800"
+                .parse()
+                .unwrap(),
+        );
+        let valid = Study::new(&q, "Gilgamesh", 5057, zones, None, NOW).unwrap();
+        assert_eq!(valid.date_error, None);
+        assert_eq!(valid.window, Some((1_704_067_200, 1_704_070_800)));
+    }
 }

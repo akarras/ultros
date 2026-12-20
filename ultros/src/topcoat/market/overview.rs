@@ -7,7 +7,12 @@ use ::topcoat::{
 };
 use ultros_api_types::{
     ActiveListing, CurrentlyShownItem,
+    cheapest_listings::{CheapestListingMapKey, CheapestListingsMap},
     freshness::{FreshnessVerdict, calculate_freshness_verdict},
+    item_stats::ItemStatsResponse,
+    trends::ConfidenceBand,
+    world::World,
+    world_helper::{AnyResult, WorldHelper},
 };
 use ultros_app::freshness::derive_freshness_inputs;
 
@@ -87,6 +92,180 @@ pub(super) fn freshness(data: &CurrentlyShownItem, world_count: usize) -> (&'sta
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CrossWorldSavings<'a> {
+    pub zone: &'a str,
+    pub world_id: i32,
+    pub price: i32,
+    pub saved: i32,
+    pub pct: i32,
+    pub hq: bool,
+}
+
+/// Resolve the comparison zone for cross-world savings on a single-world view.
+/// Honors the visitor's `PRICE_ZONE` when it is a multi-world scope (datacenter
+/// or region) containing `current_world`; falls back to `current_world`'s region
+/// when `site_zone` is a single world, unset, or outside `current_world`'s scope.
+pub(super) fn savings_zone<'a>(
+    worlds: &'a WorldHelper,
+    current_world: &'a World,
+    site_zone: &'a str,
+) -> &'a str {
+    let current = AnyResult::World(current_world);
+    let region = worlds.get_region(current);
+    if let Some(zone) = worlds.lookup_world_by_name(site_zone)
+        && current.is_in(&zone)
+    {
+        match zone {
+            AnyResult::Region(r) => r.name.as_str(),
+            AnyResult::Datacenter(d) => d.name.as_str(),
+            AnyResult::World(_) => region.name.as_str(),
+        }
+    } else {
+        region.name.as_str()
+    }
+}
+
+/// Evaluate cross-world savings across NQ and HQ (or the active quality filter),
+/// returning whichever quality yields the largest positive saving meeting
+/// `pct >= 5 || saved >= 1000`.
+pub(super) fn cross_world_savings<'a>(
+    zone: &'a str,
+    current_world_id: i32,
+    item_id: i32,
+    floors: [Option<Offer>; 2],
+    quality_filter: Option<bool>,
+    zone_prices: &CheapestListingsMap,
+    exclusions: &std::collections::BTreeSet<i32>,
+) -> Option<CrossWorldSavings<'a>> {
+    let qualities: &[bool] = match quality_filter {
+        Some(true) => &[true],
+        Some(false) => &[false],
+        None => &[false, true],
+    };
+    qualities
+        .iter()
+        .copied()
+        .filter_map(|hq| {
+            let local_price = floors[usize::from(hq)]?.price;
+            if local_price <= 0 {
+                return None;
+            }
+            let cheapest = zone_prices
+                .map
+                .get(&CheapestListingMapKey { item_id, hq })
+                .filter(|c| {
+                    c.price > 0
+                        && c.price < local_price
+                        && c.world_id != current_world_id
+                        && !exclusions.contains(&c.world_id)
+                })?;
+            let saved = local_price - cheapest.price;
+            let pct = (f64::from(saved) / f64::from(local_price) * 100.0).round() as i32;
+            (pct >= 5 || saved >= 1000).then_some(CrossWorldSavings {
+                zone,
+                world_id: cheapest.world_id,
+                price: cheapest.price,
+                saved,
+                pct,
+                hq,
+            })
+        })
+        .max_by_key(|saving| (saving.saved, saving.pct))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ConfidenceDisplay {
+    pub level: &'static str,
+    pub label: String,
+    pub detail: String,
+    pub suspicious: bool,
+}
+
+impl ConfidenceDisplay {
+    pub(super) fn resolve(
+        stats: Option<&ItemStatsResponse>,
+        quality_filter: Option<bool>,
+        freshness: &str,
+        sales: usize,
+    ) -> Self {
+        let variant = stats.and_then(|resp| match quality_filter {
+            Some(hq) => resp.variant_for(hq),
+            None => resp
+                .variants
+                .iter()
+                .find(|v| !v.hq && v.confidence_band != ConfidenceBand::Unknown)
+                .or_else(|| {
+                    resp.variants
+                        .iter()
+                        .find(|v| v.confidence_band != ConfidenceBand::Unknown)
+                }),
+        });
+        if let Some(variant) = variant.filter(|v| v.confidence_band != ConfidenceBand::Unknown) {
+            let (level, band_label, help) = match variant.confidence_band {
+                ConfidenceBand::High => (
+                    "high",
+                    "High confidence",
+                    "Strong sample size, diverse buyers, very little launder noise.",
+                ),
+                ConfidenceBand::Medium => (
+                    "medium",
+                    "Medium confidence",
+                    "Usable, but treat as approximate.",
+                ),
+                ConfidenceBand::Low => (
+                    "low",
+                    "Low confidence",
+                    "Thin market or noisy history — rough estimate only.",
+                ),
+                ConfidenceBand::Unusable => (
+                    "unusable",
+                    "Suspicious",
+                    "Half or more of recent sales look like currency-transfer launder.",
+                ),
+                ConfidenceBand::Unknown => unreachable!(),
+            };
+            let suspicion_pct = (variant.launder_suspicion.clamp(0.0, 1.0) * 100.0).round() as u32;
+            let suspicious = variant.confidence_band == ConfidenceBand::Unusable
+                || variant.launder_suspicion > 0.5;
+            let cleaned = gil(variant.cleaned_sample_size_30d);
+            let label = if suspicious && suspicion_pct > 0 {
+                if variant.confidence_band == ConfidenceBand::Unusable {
+                    format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% flagged)")
+                } else {
+                    format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% suspicious)")
+                }
+            } else if variant.launder_suspicion >= 0.25 && suspicion_pct > 0 {
+                format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% filtered)")
+            } else {
+                format!("{band_label} ({cleaned} cleaned · 30d)")
+            };
+            let detail = format!(
+                "{help} Based on {cleaned} cleaned of {} sales over 30 days ({suspicion_pct}% flagged).",
+                gil(variant.sample_size_30d),
+            );
+            return Self {
+                level,
+                label,
+                detail,
+                suspicious,
+            };
+        }
+        let (level, label) = match (freshness, sales) {
+            ("stale", _) => ("low", "Low confidence"),
+            ("fresh", s) if s >= 20 => ("high", "High confidence"),
+            (_, s) if s >= 5 => ("medium", "Moderate confidence"),
+            _ => ("low", "Low confidence"),
+        };
+        Self {
+            level,
+            label: label.to_owned(),
+            detail: "Estimated from recent market freshness and sales count.".to_owned(),
+            suspicious: false,
+        }
+    }
+}
+
 pub(super) struct Snapshot<'a> {
     pub offers: Offers,
     pub estimates: ultros_calc::analysis::RealPriceBreakdown,
@@ -155,7 +334,7 @@ pub(super) async fn item_prices(
             <div class="tc-stack-min">
                 <dt>"Lowest stack"</dt>
                 if let Some(offer)=offers.stack {
-                    <dd class="tc-gil"><a data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","listings"),("order","total"),("page","")])))
+                    <dd class="tc-gil"><a data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","listings"),("order","total"),("dir",""),("page","")])))
                         aria-label=(format!("See lowest stack totals, from {} gil before tax",gil(offer.total())))>(gil(offer.total()))</a></dd>
                     <dd class="tc-price-detail">(site.world(offer.world))" · "(gil(offer.quantity))" "(quality(offer.high))</dd>
                 } else {
@@ -269,6 +448,18 @@ impl Sections<'_> {
         };
         format!("{}#{anchor}", q.url(&[("view", view), ("page", "")]))
     }
+}
+
+pub(super) fn flip_check_href(q: &Query, buy_world: &str, hq: bool) -> String {
+    let quality = if hq { "hq" } else { "nq" };
+    format!(
+        "{}#tc-trade",
+        q.url(&[
+            ("compare-buy-from", buy_world),
+            ("quality", quality),
+            ("page", ""),
+        ])
+    )
 }
 
 pub(super) fn world_href(q: &Query, world: &str, id: i32) -> String {
@@ -422,5 +613,308 @@ mod tests {
                 "{link}"
             );
         }
+    }
+
+    fn sample_world_helper() -> WorldHelper {
+        use ultros_api_types::world::{Datacenter, Region, World, WorldData};
+        WorldHelper::new(WorldData {
+            regions: vec![
+                Region {
+                    id: 1,
+                    name: "North-America".into(),
+                    datacenters: vec![
+                        Datacenter {
+                            id: 10,
+                            name: "Aether".into(),
+                            region_id: 1,
+                            worlds: vec![
+                                World {
+                                    id: 63,
+                                    datacenter_id: 10,
+                                    name: "Gilgamesh".into(),
+                                },
+                                World {
+                                    id: 79,
+                                    datacenter_id: 10,
+                                    name: "Cactuar".into(),
+                                },
+                            ],
+                        },
+                        Datacenter {
+                            id: 11,
+                            name: "Primal".into(),
+                            region_id: 1,
+                            worlds: vec![World {
+                                id: 78,
+                                datacenter_id: 11,
+                                name: "Behemoth".into(),
+                            }],
+                        },
+                    ],
+                },
+                Region {
+                    id: 2,
+                    name: "Japan".into(),
+                    datacenters: vec![Datacenter {
+                        id: 20,
+                        name: "Elemental".into(),
+                        region_id: 2,
+                        worlds: vec![World {
+                            id: 90,
+                            datacenter_id: 20,
+                            name: "Aegis".into(),
+                        }],
+                    }],
+                },
+            ],
+        })
+    }
+
+    #[test]
+    fn cross_world_savings_evaluates_both_nq_and_hq_and_honors_region_scope() {
+        use std::collections::{BTreeSet, HashMap};
+        use ultros_api_types::cheapest_listings::CheapestListingData;
+
+        let worlds = sample_world_helper();
+        let gilgamesh = worlds
+            .lookup_world_by_name("Gilgamesh")
+            .unwrap()
+            .as_world()
+            .unwrap();
+
+        // PRICE_ZONE honored when it's a multi-world scope containing current world;
+        // falls back to current world's region for single worlds or unrelated zones.
+        assert_eq!(
+            savings_zone(&worlds, gilgamesh, "North-America"),
+            "North-America"
+        );
+        assert_eq!(savings_zone(&worlds, gilgamesh, "Aether"), "Aether");
+        assert_eq!(
+            savings_zone(&worlds, gilgamesh, "Gilgamesh"),
+            "North-America"
+        );
+        assert_eq!(savings_zone(&worlds, gilgamesh, "Cactuar"), "North-America");
+        assert_eq!(savings_zone(&worlds, gilgamesh, "Primal"), "North-America");
+        assert_eq!(savings_zone(&worlds, gilgamesh, "Japan"), "North-America");
+
+        let floors = [
+            Some(Offer {
+                world: 63,
+                price: 2_000,
+                quantity: 10,
+                high: false,
+            }),
+            Some(Offer {
+                world: 63,
+                price: 20_000,
+                quantity: 5,
+                high: true,
+            }),
+        ];
+        let prices = CheapestListingsMap {
+            map: HashMap::from([
+                (
+                    CheapestListingMapKey {
+                        item_id: 5057,
+                        hq: false,
+                    },
+                    CheapestListingData {
+                        price: 1_800, // saves 200 (10%) on Cactuar
+                        world_id: 79,
+                    },
+                ),
+                (
+                    CheapestListingMapKey {
+                        item_id: 5057,
+                        hq: true,
+                    },
+                    CheapestListingData {
+                        price: 15_000, // saves 5,000 (25%) on Behemoth (other DC in region)
+                        world_id: 78,
+                    },
+                ),
+            ]),
+        };
+        let empty = BTreeSet::new();
+
+        // Unfiltered view evaluates BOTH NQ and HQ and picks HQ's larger 5,000 gil saving.
+        let best = cross_world_savings("North-America", 63, 5057, floors, None, &prices, &empty)
+            .expect("should pick larger HQ saving");
+        assert_eq!(
+            best,
+            CrossWorldSavings {
+                zone: "North-America",
+                world_id: 78,
+                price: 15_000,
+                saved: 5_000,
+                pct: 25,
+                hq: true,
+            }
+        );
+
+        // NQ filter restricts evaluation to NQ only.
+        let nq_only = cross_world_savings(
+            "North-America",
+            63,
+            5057,
+            floors,
+            Some(false),
+            &prices,
+            &empty,
+        )
+        .expect("should pick NQ saving");
+        assert!(!nq_only.hq);
+        assert_eq!(nq_only.world_id, 79);
+        assert_eq!(nq_only.saved, 200);
+        assert_eq!(nq_only.pct, 10);
+
+        // Excluded worlds are not recommended.
+        let excluded_behemoth = BTreeSet::from([78]);
+        let fallback = cross_world_savings(
+            "North-America",
+            63,
+            5057,
+            floors,
+            None,
+            &prices,
+            &excluded_behemoth,
+        )
+        .expect("should fall back to non-excluded NQ saving");
+        assert!(!fallback.hq);
+        assert_eq!(fallback.world_id, 79);
+
+        // Threshold requires pct >= 5 || saved >= 1000.
+        let tiny_prices = CheapestListingsMap {
+            map: HashMap::from([(
+                CheapestListingMapKey {
+                    item_id: 5057,
+                    hq: false,
+                },
+                CheapestListingData {
+                    price: 1_950, // saves 50 (2.5%) — below both thresholds
+                    world_id: 79,
+                },
+            )]),
+        };
+        assert_eq!(
+            cross_world_savings(
+                "North-America",
+                63,
+                5057,
+                floors,
+                None,
+                &tiny_prices,
+                &empty
+            ),
+            None
+        );
+
+        // Large absolute saving (>= 1000) qualifies even when pct < 5%.
+        let big_abs_floors = [
+            Some(Offer {
+                world: 63,
+                price: 50_000,
+                quantity: 1,
+                high: false,
+            }),
+            None,
+        ];
+        let big_abs_prices = CheapestListingsMap {
+            map: HashMap::from([(
+                CheapestListingMapKey {
+                    item_id: 5057,
+                    hq: false,
+                },
+                CheapestListingData {
+                    price: 49_000, // saves 1,000 (2%)
+                    world_id: 79,
+                },
+            )]),
+        };
+        let big_abs = cross_world_savings(
+            "North-America",
+            63,
+            5057,
+            big_abs_floors,
+            None,
+            &big_abs_prices,
+            &empty,
+        )
+        .expect("1000 gil saving meets absolute threshold");
+        assert_eq!(big_abs.saved, 1_000);
+        assert_eq!(big_abs.pct, 2);
+
+        // Inline Flip Check link includes compare-buy-from, quality, and #tc-trade anchor.
+        let q = Query::parse(&"/item/Gilgamesh/5057?page=2".parse().unwrap());
+        let flip = flip_check_href(&q, "Behemoth", true);
+        assert_eq!(flip, "?compare-buy-from=Behemoth&quality=hq#tc-trade");
+        let flip_nq = flip_check_href(&q, "Cactuar", false);
+        assert_eq!(flip_nq, "?compare-buy-from=Cactuar&quality=nq#tc-trade");
+    }
+
+    #[test]
+    fn confidence_display_uses_clickhouse_band_cleaned_samples_and_launder_indicator() {
+        use ultros_api_types::item_stats::ItemStatsVariant;
+
+        let stats = ItemStatsResponse {
+            world_id: Some(63),
+            item_id: 5057,
+            variants: vec![
+                ItemStatsVariant {
+                    hq: false,
+                    sample_size_30d: 140,
+                    cleaned_sample_size_30d: 128,
+                    vwap_30d: 500,
+                    p50_30d: 490,
+                    confidence_band: ConfidenceBand::High,
+                    launder_suspicion: 0.08,
+                },
+                ItemStatsVariant {
+                    hq: true,
+                    sample_size_30d: 20,
+                    cleaned_sample_size_30d: 3,
+                    vwap_30d: 9_999_999,
+                    p50_30d: 9_999_999,
+                    confidence_band: ConfidenceBand::Unusable,
+                    launder_suspicion: 0.85,
+                },
+            ],
+        };
+
+        let nq = ConfidenceDisplay::resolve(Some(&stats), Some(false), "stale", 1);
+        assert_eq!(nq.level, "high");
+        assert!(!nq.suspicious);
+        assert!(nq.label.contains("High confidence"), "{}", nq.label);
+        assert!(nq.label.contains("128 cleaned"), "{}", nq.label);
+
+        let hq = ConfidenceDisplay::resolve(Some(&stats), Some(true), "fresh", 50);
+        assert_eq!(hq.level, "unusable");
+        assert!(hq.suspicious);
+        assert!(hq.label.contains("Suspicious"), "{}", hq.label);
+        assert!(hq.label.contains("3 cleaned"), "{}", hq.label);
+        assert!(hq.label.contains("85% flagged"), "{}", hq.label);
+
+        // Falls back cleanly when ClickHouse stats are unavailable or Unknown.
+        let fallback = ConfidenceDisplay::resolve(None, None, "fresh", 25);
+        assert_eq!(fallback.level, "high");
+        assert_eq!(fallback.label, "High confidence");
+        assert!(!fallback.suspicious);
+
+        let unknown = ItemStatsResponse {
+            world_id: Some(63),
+            item_id: 5057,
+            variants: vec![ItemStatsVariant {
+                hq: false,
+                sample_size_30d: 0,
+                cleaned_sample_size_30d: 0,
+                vwap_30d: 0,
+                p50_30d: 0,
+                confidence_band: ConfidenceBand::Unknown,
+                launder_suspicion: 0.0,
+            }],
+        };
+        let unknown_fallback = ConfidenceDisplay::resolve(Some(&unknown), None, "fresh", 8);
+        assert_eq!(unknown_fallback.level, "medium");
+        assert_eq!(unknown_fallback.label, "Moderate confidence");
     }
 }
