@@ -67,23 +67,26 @@ pub(crate) async fn generate_price_history_chart(
     Ok(svg_to_png(&scene_to_svg(&scene))?)
 }
 
-fn font_db() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            Arc::new(db)
-        })
-        .clone()
+/// System-font resolver shared by every social-card render.
+///
+/// usvg 0.51 moved font lookup out of `Options::fontdb` and behind the
+/// `FontResolver` trait, which `Resolvers` borrows. `FontdbResolver::system()`
+/// is the like-for-like replacement for the old
+/// `fontdb::Database::load_system_fonts()` call: it builds the same database,
+/// just lazily on the first glyph. The `OnceLock` keeps that scan to once per
+/// process, as the old `Arc<Database>` cache did.
+fn font_resolver() -> &'static usvg::FontdbResolver {
+    static FONTS: OnceLock<usvg::FontdbResolver> = OnceLock::new();
+    FONTS.get_or_init(usvg::FontdbResolver::system)
 }
 
 fn svg_to_png(svg: &str) -> Result<Vec<u8>> {
-    let opt = Options {
-        fontdb: font_db(),
+    let opt = Options::default();
+    let resolvers = usvg::Resolvers {
+        font: font_resolver(),
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(svg, &opt)?;
+    let tree = usvg::Tree::from_str(svg, &opt, &resolvers)?;
     let pixmap_size = tree.size().to_int_size();
     let mut pixmap = tiny_skia::Pixmap::new(pixmap_size.width(), pixmap_size.height())
         .ok_or(anyhow!("failed to make pixmap"))?;

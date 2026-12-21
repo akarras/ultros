@@ -20,7 +20,14 @@ use ultros_charts::svg::scene_to_svg;
 
 fn svg_to_png(svg: &str) -> Vec<u8> {
     let opt = Options::default();
-    let tree = usvg::Tree::from_str(svg, &opt).expect("serializer output must parse as SVG");
+    // usvg 0.51 takes font/image resolvers separately from `Options`. The
+    // default resolver carries no fonts, which is what `Options::default()`'s
+    // empty `fontdb` gave this test before — the property under test is that
+    // usvg *parses* every construct the serializer emits, not that glyphs
+    // rasterize.
+    let resolvers = usvg::Resolvers::default();
+    let tree =
+        usvg::Tree::from_str(svg, &opt, &resolvers).expect("serializer output must parse as SVG");
     let size = tree.size().to_int_size();
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).expect("pixmap");
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());

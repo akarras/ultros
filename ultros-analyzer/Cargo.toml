@@ -15,7 +15,7 @@ itertools = { workspace = true }
 metrics = "0.25.1"
 rkyv = { version = "0.7.42", features = ["validation", "arrayvec", "size_32"], default-features = false }
 serde = { workspace = true }
-smallvec = { version = "1.16.5", features = ["const_generics", "const_new", "union"] }
+smallvec = { version = "1.16.7", features = ["const_generics", "const_new", "union"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { version = "0.7.18" }
