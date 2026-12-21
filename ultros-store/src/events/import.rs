@@ -191,7 +191,7 @@ impl UltrosStore {
         let origin = Origin::History {
             start: source.start,
             end: source.end,
-            manifest: format!("{:x}", Sha256::digest(&manifest)),
+            manifest: crate::hex_digest(&Sha256::digest(&manifest)),
         };
         if source.version != 1
             || plan.version != 1

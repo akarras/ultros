@@ -7,7 +7,7 @@ edition = "2024"
 proc-macro = true
 
 [dependencies]
-syn = { version = "2.0.77", features = ["full"] }
+syn = { version = "3.0.10", features = ["full"] }
 quote = "1.0.37"
 proc-macro2 = "1.0.86"
-darling = "0.20.10"
+darling = "0.24.1"

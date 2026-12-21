@@ -178,7 +178,7 @@ fn copy(source: &Path, output: &Path, restore: bool) -> Result<u64, StoreError> 
             name,
             Entry {
                 bytes,
-                sha256: format!("{:x}", hash.finalize()),
+                sha256: crate::hex_digest(&hash.finalize()),
             },
         );
     }

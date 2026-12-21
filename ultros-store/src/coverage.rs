@@ -52,7 +52,7 @@ fn identity(rows: &[SaleRecord]) -> String {
         row.encode(&mut bytes);
         hash.update(bytes);
     }
-    format!("{:x}", hash.finalize())
+    crate::hex_digest(&hash.finalize())
 }
 
 fn checkpoint(root: &Path) -> Result<Checkpoint, StoreError> {
