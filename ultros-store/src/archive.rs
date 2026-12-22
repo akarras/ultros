@@ -81,7 +81,7 @@ pub fn sha256_file(path: &Path) -> Result<String, StoreError> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(crate::hex_digest(&hasher.finalize()))
 }
 
 /// Check the manifest against the local bytes before trusting the archive as

@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- One checked-in version for every managed assembly and release package. -->
-    <UltrosPluginVersion>1.8.0.7</UltrosPluginVersion>
+    <UltrosPluginVersion>1.8.0.8</UltrosPluginVersion>
     <UltrosPluginReleaseNotes>Maintenance release: the shared list library was rebuilt against updated dependencies and a newer Rust toolchain. Nothing changes in how the plugin behaves, and your existing lists and plugin connection keep working.</UltrosPluginReleaseNotes>
     <Version>$(UltrosPluginVersion)</Version>
     <AssemblyVersion>$(UltrosPluginVersion)</AssemblyVersion>

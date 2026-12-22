@@ -67,7 +67,7 @@ itertools = "0.16.0"
 # sitemap-rs 0.7 dropped chrono for jiff: `UrlBuilder::last_modified` now takes
 # a `jiff::Zoned`. We keep chrono everywhere else (sea-orm rows are chrono) and
 # convert at this one call site, so jiff is a direct dep of exactly this crate.
-sitemap-rs = "0.7.0"
+sitemap-rs = "0.8.0"
 jiff = "0.2.41"
 ultros-api-types = { path = "../ultros-api-types", features = ["rkyv", "openapi"] }
 # The `history` feature (on by default) is what makes the full changelog

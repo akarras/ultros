@@ -22,6 +22,43 @@ mod sorted_runs;
 pub mod wal;
 mod window;
 
+/// Lowercase hex of a digest, the way the rest of the workspace does it.
+///
+/// sha2 0.11 returns a `digest::Array` newtype which — unlike 0.10's
+/// `GenericArray` — does not implement `LowerHex`, so `format!("{:x}", ..)`
+/// no longer compiles. This produces the same 64 lowercase hex digits the
+/// old formatting did, so archive manifests, backup records, coverage keys
+/// and snapshot filenames written before the bump still verify.
+pub(crate) fn hex_digest(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
+}
+
+#[cfg(test)]
+mod hex_digest_tests {
+    use sha2::{Digest, Sha256};
+
+    /// Pins the exact strings the old `format!("{:x}", ..)` produced, since
+    /// they are persisted in archive manifests, backup records and snapshot
+    /// filenames on disk.
+    #[test]
+    fn hex_digest_matches_known_sha256_vectors() {
+        assert_eq!(
+            super::hex_digest(&Sha256::digest(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            super::hex_digest(&Sha256::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(super::hex_digest(&[0x00, 0x0f, 0xff]), "000fff");
+    }
+}
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};

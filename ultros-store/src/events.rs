@@ -233,7 +233,7 @@ fn identity(rows: &[EventRecord]) -> String {
         row.encode(&mut buf);
         hasher.update(buf);
     }
-    format!("{:x}", hasher.finalize())
+    crate::hex_digest(&hasher.finalize())
 }
 
 impl Journal {

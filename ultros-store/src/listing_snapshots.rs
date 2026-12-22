@@ -46,7 +46,10 @@ impl UltrosStore {
         Ok(self
             .root_dir()
             .join("serving/listing-snapshots")
-            .join(format!("v1-{days}-{:x}.zst", hash.finalize())))
+            .join(format!(
+                "v1-{days}-{}.zst",
+                crate::hex_digest(&hash.finalize())
+            )))
     }
 
     pub fn publish_listing_window(
