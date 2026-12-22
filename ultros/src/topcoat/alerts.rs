@@ -132,7 +132,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
     let body=view!{
         <section class="tc-access" id="tc-alerts" data-tab=(tab) data-unread=(unread) data-inapp=(local.unwrap_or_default())>
             <div class="tc-title">
-                <div><small>(if signed{"Account alerts"}else{"This browser"})</small><h1>(title)</h1></div>
+                <h1>(if tab=="new"{"New alert"}else{"Alerts"})</h1>
                 if signed || tab!="new"{
                     <nav class="tc-controls" aria-label="Alert tools">
                         if signed{<a href="/bot">"Discord bot"</a>}
@@ -264,59 +264,71 @@ async fn inbox(
     Ok(view! {
         <section id="tc-inbox">
             <div class="tc-title">
-                <h2>(unread)" unread"</h2>
+                <h2>(if unread==0{"Nothing new".to_owned()}else{format!("{unread} unread")})</h2>
                 <div class="tc-controls">
                     if let Some(first)=visible.first(){
                         if unread>0{
                             <form method="post" action=(ACTION)>
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <input type="hidden" name="event" value=(first.id)>
-                                <button name="action" value="read-all">(if older{"Mark these and older read"}else{"Mark all read"})</button>
+                                <button class="tc-secondary" name="action" value="read-all">(if older{"Mark these and older read"}else{"Mark all read"})</button>
                             </form>
                         }
-                        <details>
-                            <summary>"Clear history"</summary>
-                            <form method="post" action=(ACTION)>
-                                <input type="hidden" name="viewer" value=(viewer)>
-                                <input type="hidden" name="event" value=(first.id)>
-                                <button class="tc-revoke" name="action" value="clear">"Clear these and older notifications"</button>
-                            </form>
-                        </details>
                     }
-                    <a href="?tab=inbox">"Refresh"</a>
+                    <details class="tc-menu" name="row-menu">
+                        <summary aria-label="More for the inbox"></summary>
+                        <div>
+                            <a href="?tab=inbox">"Refresh"</a>
+                            if let Some(first)=visible.first(){
+                                <details>
+                                    <summary>"Clear history"</summary>
+                                    <form method="post" action=(ACTION)>
+                                        <input type="hidden" name="viewer" value=(viewer)>
+                                        <input type="hidden" name="event" value=(first.id)>
+                                        <button class="tc-revoke" name="action" value="clear">"Clear these and older notifications"</button>
+                                    </form>
+                                </details>
+                            }
+                        </div>
+                    </details>
                 </div>
             </div>
             if visible.is_empty(){
-                <p class="tc-note">"No notifications here. "<a href="?tab=rules">"Review your alert rules"</a></p>
+                (blank(
+                    "BsBell",
+                    "Nothing yet",
+                    "Sales, undercuts and prices you’re waiting for show up here.",
+                    "?tab=rules",
+                    "Review your alert rules",
+                ))
             }
             <ul class="tc-roster tc-notifications">
                 for row in visible{
                     <li data-unread=(row.read_at.is_none().to_string()) data-event=(row.id)>
-                        if row.item_id>0{<img loading="lazy" width="32" height="32" alt="" src=(icon(row.item_id))>}
+                        if row.item_id>0{<img loading="lazy" width="36" height="36" alt="" src=(icon(row.item_id))>}
                         <div>
+                            <strong>
+                                if row.read_at.is_none(){<span class="tc-sr">"Unread: "</span>}
+                                if let Some(path)=event_path(row){<a href=(path)>(event_title(row))</a>}else{(event_title(row))}
+                            </strong>
+                            if let Some(body)=&row.body{<p>(ultros_app::display_body(body))</p>}
+                            else if let Some(price)=row.matched_price{<p class="tc-gil">(gil(price))</p>}
                             <small>
-                                if row.read_at.is_none(){<strong>"Unread · "</strong>}
-                                <time datetime=(row.fired_at.to_rfc3339())>(row.fired_at.format("%b %e, %Y · %H:%M UTC").to_string())</time>
-                                " · "
-                                {
-                                    let state = delivery_state(row);
-                                    if state == "Delivery failed" {
-                                        <span class="tc-loss">(state)</span>
-                                    } else {
-                                        <span>(state)</span>
-                                    }
+                                (moment(row.fired_at.to_utc()))
+                                // Arriving is what should happen. Only say so when it didn't.
+                                if matches!(delivery_state(row),"Delivery failed"|"Queued"){
+                                    " · "<span class=(if delivery_state(row)=="Queued"{""}else{"tc-loss"})>(delivery_state(row))</span>
                                 }
                             </small>
-                            if let Some(path)=event_path(row){<a href=(path)><strong>(event_title(row))</strong></a>}
-                            else{<strong>(event_title(row))</strong>}
-                            if let Some(body)=&row.body{<p>(ultros_app::display_body(body))</p>}
-                            else if let Some(price)=row.matched_price{<span class="tc-gil">(gil(price))</span>}
                         </div>
                         <form class="tc-controls" method="post" action=(ACTION)>
                             <input type="hidden" name="viewer" value=(viewer)>
                             <input type="hidden" name="event" value=(row.id)>
-                            if row.read_at.is_none(){<button name="action" value="read">"Mark read"</button>}
-                            <button class="tc-secondary" name="action" value="resend">"Resend"</button>
+                            if row.read_at.is_none(){<button class="tc-secondary" name="action" value="read">"Mark read"</button>}
+                            <details class="tc-menu" name="row-menu">
+                                <summary aria-label=(format!("More for {}",event_title(row)))></summary>
+                                <div><button name="action" value="resend">"Send again"</button><p>(delivery_state(row))</p></div>
+                            </details>
                         </form>
                     </li>
                 }

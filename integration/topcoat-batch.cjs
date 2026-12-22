@@ -57,7 +57,7 @@ module.exports=async function batch(browser,base,world,artifacts){
                 return {
                     bar:document.querySelector('.mobile-bar').getBoundingClientRect().top,
                     header:bottom('.tc-shopping-items tbody th'),
-                    save:bottom('.tc-progress button'),
+                    save:bottom('.tc-progress .tc-count-shortcut'),
                     overflow:document.documentElement.scrollWidth-innerWidth
                 };
             });
@@ -67,7 +67,7 @@ module.exports=async function batch(browser,base,world,artifacts){
             await page.waitForFunction(()=>location.hash==='#tc-shopping-rows' && document.activeElement.id==='tc-shopping-rows');
             await page.keyboard.press('Tab');
             assert.ok(await page.$eval('.tc-shopping-items tbody th a',item=>item===document.activeElement));
-            assert.ok(await page.$eval('.tc-progress button',button=>{
+            assert.ok(await page.$eval('.tc-progress .tc-count-shortcut',button=>{
                 const r=button.getBoundingClientRect();
                 return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
             }),'The jump exposes the first row’s controls');

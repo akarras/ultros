@@ -11,8 +11,8 @@ async function checkGil(tab,visit) {
         return response.json();
     });
     const report=await tab.evaluate(()=>({
-        total:document.querySelector('#tc-balances dd')?.textContent,
-        events:[...document.querySelectorAll('#tc-ledger tbody tr')].map(r=>r.dataset.category),
+        total:document.querySelector('#tc-balances .tc-verdict strong')?.textContent,
+        events:[...document.querySelectorAll('#tc-ledger tr[data-category]')].map(r=>r.dataset.category),
         people:document.querySelectorAll('#tc-characters tr[data-character]').length,
         next:!!document.querySelector('#tc-ledger a[rel=next]'),
         noindex:document.querySelector('meta[name=robots]')?.content
@@ -72,12 +72,12 @@ async function checkGil(tab,visit) {
             '/api/v1/user/gil/dashboard?range=30d&limit=40&offset=40'
         )).json()).events.map(e=>e.category));
         await visit('/profile/gil?page=2#tc-ledger');
-        assert.deepEqual(await tab.$$eval('#tc-ledger tbody tr',rows=>rows.map(n=>n.dataset.category)),expected);
+        assert.deepEqual(await tab.$$eval('#tc-ledger tr[data-category]',rows=>rows.map(n=>n.dataset.category)),expected);
     }
     if (summary.events.length) {
         const category=summary.events[0].category;
         await visit('/profile/gil?category='+category+'#tc-ledger');
-        const categories=await tab.$$eval('#tc-ledger tbody tr',rows=>rows.map(n=>n.dataset.category));
+        const categories=await tab.$$eval('#tc-ledger tr[data-category]',rows=>rows.map(n=>n.dataset.category));
         assert.ok(categories.length && categories.every(value=>value===category));
         const event=summary.events[0];
         await visit('/profile/gil?category='+category+'&q='+encodeURIComponent(event.character_name)+'&page=2');
@@ -90,7 +90,7 @@ async function checkGil(tab,visit) {
         assert.equal(scope.get('character_id'),event.character_id);
         assert.equal(scope.get('include_transfers'),'true');
         assert.equal(scope.has('page'),false);
-        assert.ok(await tab.$('#tc-ledger tbody tr'));
+        assert.ok(await tab.$('#tc-ledger tr[data-category]'));
         await visit('/profile/gil?category=retainer_transfer#tc-ledger');
         assert.ok(await tab.$('#tc-ledger a[href*="include_transfers=true"]'));
         await visit('/profile/gil?q=%25%3Cimg%20src%3Dmissing%3E#tc-ledger');

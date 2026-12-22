@@ -89,11 +89,12 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
         if !status.is_empty(){<p class="tc-note" role="status">(status)</p>}
         <div id="tc-manage">
             <section class="tc-preference" id="tc-following">
-                <div class="tc-title"><h2>"Tracked · "(tracking.len())</h2><a href="/profile#tc-linked">"Link a character →"</a></div>
+                <div class="tc-title"><h2>(tracking.len())" followed"</h2>
+                    <div class="tc-links"><a class="tc-to-track" href="#tc-track">"Add a retainer"</a><a href="/profile#tc-linked">"Link a character"</a></div></div>
                 if groups.is_empty(){
                     <p>"Search by name and world to start tracking prices and undercuts. You can add a character later."</p>
                 }else{
-                    <p>"Use the arrows to match the order in game. Each character has a separate order."</p>
+                    <p>"Drag or use the arrows to match the order in game. Listings follow it."</p>
                 }
                 for (group,rows) in &groups{
                     let observed=group.as_ref().is_some_and(|c|c.is_unverified());
@@ -108,10 +109,6 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                         for (index,(o,r)) in rows.iter().enumerate(){
                             let row=format!("tc-owner-{}",o.id);
                             <li id=(&row) data-owned=(o.id)>
-                                <div class="tc-roster-shop">
-                                    <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
-                                    <a href=(format!("/retainers/undercuts?retainer={}",r.id)) aria-label=(format!("Undercuts for {} on {}",r.name,site.world(r.world_id)))>"Undercuts"</a>
-                                </div>
                                 if rows.len()>1{
                                     <form action=(ACTION) method="post" class="tc-position">
                                         <input type="hidden" name="viewer" value=(user.id)>
@@ -122,26 +119,35 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                                         <button name="action" type="submit" value="down" disabled=(index+1==rows.len()) aria-label=(format!("Move {} down",r.name))>"↓"</button>
                                     </form>
                                 }
-                                if !characters.is_empty() || o.character_id.is_some(){
-                                    <form class="tc-assign tc-controls" method="post" action=(ACTION)>
-                                        <input type="hidden" name="viewer" value=(user.id)>
-                                        <input type="hidden" name="id" value=(o.id)>
-                                        <select name="character" aria-label=(format!("Character for {} on {}",r.name,site.world(r.world_id)))>
-                                            <option value="0">(if observed{"Observed character"}else{"No character"})</option>
-                                            for c in &characters{
-                                                <option value=(c.id) selected=(Some(c.id)==o.character_id)>(&c.first_name)" "(&c.last_name)" · "(site.world(c.world_id))</option>
-                                            }
-                                        </select>
-                                        <button type="submit" name="action" value="assign" aria-label=(format!("Save character for {}",r.name))>"Save"</button>
-                                    </form>
-                                }
-                                <details>
-                                    <summary>"Remove"<span class="tc-sr">" "(&r.name)</span></summary>
-                                    <form method="post" action=(ACTION)>
-                                        <input type="hidden" name="viewer" value=(user.id)>
-                                        <input type="hidden" name="id" value=(o.id)>
-                                        <button type="submit" name="action" value="remove">"Confirm removal"</button>
-                                    </form>
+                                <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
+                                <details class="tc-menu" name="row-menu">
+                                    <summary aria-label=(format!("More for {} on {}",r.name,site.world(r.world_id)))></summary>
+                                    <div>
+                                        <a href=(format!("/retainers/undercuts?retainer={}",r.id))>"See undercuts"</a>
+                                        if !characters.is_empty() || o.character_id.is_some(){
+                                            <form class="tc-assign" method="post" action=(ACTION)>
+                                                <input type="hidden" name="viewer" value=(user.id)>
+                                                <input type="hidden" name="id" value=(o.id)>
+                                                <label>"Belongs to"
+                                                    <select name="character" aria-label=(format!("Character for {} on {}",r.name,site.world(r.world_id)))>
+                                                        <option value="0">(if observed{"Observed character"}else{"No character"})</option>
+                                                        for c in &characters{
+                                                            <option value=(c.id) selected=(Some(c.id)==o.character_id)>(&c.first_name)" "(&c.last_name)" · "(site.world(c.world_id))</option>
+                                                        }
+                                                    </select>
+                                                </label>
+                                                <button type="submit" name="action" value="assign" aria-label=(format!("Save character for {}",r.name))>"Save"</button>
+                                            </form>
+                                        }
+                                        <details>
+                                            <summary>"Stop following"</summary>
+                                            <form method="post" action=(ACTION)>
+                                                <input type="hidden" name="viewer" value=(user.id)>
+                                                <input type="hidden" name="id" value=(o.id)>
+                                                <button type="submit" name="action" value="remove">"Confirm removal"</button>
+                                            </form>
+                                        </details>
+                                    </div>
                                 </details>
                             </li>
                         }

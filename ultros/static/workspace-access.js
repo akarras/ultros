@@ -35,3 +35,12 @@ if(notice){
         },3000);
     }).catch(()=>{ /* The original status and manual refresh still work. */ });
 }
+
+// Save appears once there is something to save.
+for (const form of document.querySelectorAll('form[data-quiet]')) {
+    const save=form.querySelector('button[name=action]');
+    const start=new URLSearchParams(new FormData(form)).toString();
+    const sync=()=>{ save.hidden=new URLSearchParams(new FormData(form)).toString()===start; };
+    form.addEventListener('input',sync);
+    sync();
+}

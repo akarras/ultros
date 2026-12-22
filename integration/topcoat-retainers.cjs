@@ -16,7 +16,8 @@ async function checkRetainers(tab, visit, base) {
             const {retainers} = await overview.json();
             const {listed,undercuts} = await quote.json();
             const all = retainers.flatMap(([,group])=>group.flatMap(([,rows])=>rows));
-            const shops = retainers.flatMap(([,group])=>group.map(([r,rows])=>({
+            // Retainers nobody has claimed for a character come last.
+            const shops = [...retainers].sort(([a],[b])=>!a-!b).flatMap(([,group])=>group.map(([r,rows])=>({
                 id:r.id,name:r.name,count:rows.length,
             })));
             const unique = new Set(all.map(r=>r.world_id+':'+r.item_id));
@@ -41,11 +42,14 @@ async function checkRetainers(tab, visit, base) {
         }
         if (!result.rows) return;
         assert.ok(await tab.$('#tc-retainer-report .tc-stats'));
+        // One retainer needs no picker.
+        const shelf=result.shops.length>1 ? result.shops : [];
         assert.deepEqual(await tab.$$eval('#tc-shop-picker a[data-shop]',links=>links.map(a=>[
             +a.dataset.shop, a.lastElementChild.textContent,
-        ])),result.shops.map(shop=>[
-            shop.id,shop.count+' listed · '+result.undercuts.filter(r=>r.current.retainer_id===shop.id).length+' undercut',
-        ]));
+        ])),shelf.map(shop=>{
+            const behind=result.undercuts.filter(r=>r.current.retainer_id===shop.id).length;
+            return [shop.id,behind ? behind+' of '+shop.count+' undercut' : shop.count+' listed'];
+        }));
         // The comparison table should fit a tablet with the sidebar open,
         // including the source and timestamp for private listings.
         const initial=tab.viewport();
@@ -68,7 +72,6 @@ async function checkRetainers(tab, visit, base) {
             assert.equal((await refresh).status(),200);
             await tab.waitForFunction(()=>document.querySelector('#tc-live-status').textContent.startsWith('Live · '));
             assert.ok(await tab.$('#tc-shop-pricing[open]'));
-            assert.equal(await tab.$('#tc-shop-picker[open]'),null);
             assert.ok(await tab.$('#tc-shop-pricing summary:focus'));
             await tab.keyboard.press('Enter');
             assert.equal(await tab.$('#tc-shop-pricing[open]'),null);
@@ -103,10 +106,9 @@ async function checkRetainers(tab, visit, base) {
         // The selected retainer must be exact, even for similar names. A
         // retainer change resets pagination without losing search or order.
         const shop=result.shops.reduce((a,b)=>a.count>=b.count?a:b);
-        await tab.setJavaScriptEnabled(false);
-        try {
+        if(shelf.length) try {
+            await tab.setJavaScriptEnabled(false);
             await visit('/retainers/listings?page=19&sort=value&q='+encodeURIComponent(shop.name));
-            await tab.click('#tc-shop-picker summary');
             const sellerLink='#tc-shop-picker [data-shop="'+shop.id+'"]';
             await tab.waitForSelector(sellerLink,{visible:true});
             await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(sellerLink)]);
@@ -116,12 +118,13 @@ async function checkRetainers(tab, visit, base) {
             assert.equal(scope.get('q'),shop.name);
             assert.equal(scope.has('page'),false);
         } finally { await tab.setJavaScriptEnabled(true); }
+        else await visit('/retainers/listings?retainer='+shop.id);
         const inspectScope=async(count)=>{
             const sellers=await tab.$$eval('#tc-retainer-report tr[data-item]',rows=>rows.map(r=>+r.dataset.retainer));
             assert.equal(sellers.length,Math.min(40,count));
             assert.ok(sellers.every(id=>id===shop.id));
             assert.equal(await tab.$eval('#tc-retainers [name=retainer]',el=>el.value),String(shop.id));
-            assert.equal(await tab.$eval('#tc-shop-picker [aria-current=true]',a=>+a.dataset.shop),shop.id);
+            if(shelf.length)assert.equal(await tab.$eval('#tc-shop-picker [aria-current=true]',a=>+a.dataset.shop),shop.id);
         };
         await inspectScope(shop.count);
         const undercut=await tab.$eval('#tc-retainers .tc-tabs a[href^="/retainers/undercuts"]',a=>a.getAttribute('href'));

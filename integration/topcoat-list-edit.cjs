@@ -1,10 +1,17 @@
 const assert = require('node:assert/strict');
+const reveal = require('./topcoat-reveal.cjs');
 module.exports = async function checkList(tab,visit,id) {
     const original = tab.viewport();
-    const go = selector => Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
+    const go = async selector => {
+        // Keep clear of the bar fixed to the bottom of a phone.
+        await tab.$eval(selector,node=>node.scrollIntoView({block:'center'}));
+        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
+    };
     const save = '#tc-adjust-form button[type=submit]';
     const rowButton = 'button.tc-edit-row[data-item="5057"]';
     const open = async () => {
+        await tab.waitForSelector(rowButton+':not([hidden])');
+        await reveal(tab,rowButton);
         await tab.waitForSelector(rowButton,{visible:true});
         await tab.click(rowButton);
         await tab.waitForSelector(save,{visible:true});
@@ -50,10 +57,10 @@ module.exports = async function checkList(tab,visit,id) {
     await go(row+' .tc-target-chart');
     assert.equal(await tab.$eval('#tc-goal-price',n=>n.value),'375');
     await visit('/list/'+id);
-    const totals = await tab.$eval('#tc-shopping dd',node=>node.textContent);
+    const totals = await tab.$eval('#tc-shopping .tc-cart',node=>node.textContent);
     await go('#tc-shopping a[href*="remaining=1"]');
     assert.equal(await tab.$(rowButton),null);
-    assert.equal(await tab.$eval('#tc-shopping dd',node=>node.textContent),totals);
+    assert.equal(await tab.$eval('#tc-shopping .tc-cart',node=>node.textContent),totals);
     await visit('/list/'+id);
     await open();
     // Simulate a collaborator updating just the target since the last render.

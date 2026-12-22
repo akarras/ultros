@@ -146,7 +146,10 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
         }
         AlertTrigger::RetainerUndercut { margin_percent } => Summary {
             title: "Retainer undercuts".into(),
-            check: format!("Margin · {margin_percent}%"),
+            check: match margin_percent {
+                0 => "Any undercut".to_owned(),
+                margin => format!("Undercut by more than {margin}%"),
+            },
             market: "My retainers".into(),
             path: "/retainers/undercuts".into(),
             price: None,
@@ -163,14 +166,19 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
     }
 }
 
-fn duration(seconds: i32) -> String {
-    if seconds % 3600 == 0 {
-        format!("{}h", seconds / 3600)
-    } else if seconds % 60 == 0 {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{seconds}s")
-    }
+/// How often a rule may speak up, rather than how long it then keeps quiet.
+fn pace(seconds: i32) -> String {
+    let every = INTERVALS
+        .iter()
+        .find(|(value, _)| *value == seconds)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_else(|| match seconds {
+            7200.. if seconds % 3600 == 0 => format!("{} hours", seconds / 3600),
+            _ => format!("{} minutes", (seconds / 60).max(1)),
+        });
+    // "at most every hour", but "at most every 15 minutes".
+    let every = every.strip_prefix("1 ").unwrap_or(&every);
+    format!("at most every {every}")
 }
 
 #[component]
@@ -205,8 +213,10 @@ pub(super) async fn rule_table(
 ) -> ::topcoat::Result<impl View> {
     let edit = site.query.get("edit").parse::<i32>().ok();
     let enabled = rules.iter().filter(|row| row.enabled).count();
-    let rows = rules
-        .iter()
+    let mut ordered = rules.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|rule| !rule.enabled);
+    let rows = ordered
+        .into_iter()
         .map(|rule| {
             let selected = targets
                 .iter()
@@ -218,41 +228,55 @@ pub(super) async fn rule_table(
     Ok(view! {
         <section id="tc-rules">
             <div class="tc-title">
-                <h2>(enabled)" enabled · "(rules.len()-enabled)" paused"</h2>
+                <h2>(enabled)" on" if rules.len()>enabled{" · "(rules.len()-enabled)" paused"}</h2>
                 if rules.len()>1{<label class="tc-rule-filter" hidden="hidden">"Filter rules"<input type="search" placeholder="Item, market, list…"></label>}
             </div>
-            if rules.is_empty(){<p class="tc-note">"No account rules yet. "<a href="/alerts?tab=new">"Add a price, list or retainer alert"</a></p>}
+            if rules.is_empty(){
+                (blank(
+                    "BsBell",
+                    "Let the price come to you",
+                    "Pick an item and a price, or hear about sales, undercuts and list changes.",
+                    "/alerts?tab=new",
+                    "Create an alert",
+                ))
+            }
             <ul class="tc-roster tc-notifications">
                 for (rule,summary,selected) in rows{
                     <li id=(format!("rule-{}",rule.id)) data-rule=(rule.id)>
-                        if let Some(id)=summary.item{<img width="32" height="32" loading="lazy" alt="" src=(icon(id))>}
+                        if let Some(id)=summary.item{<img width="36" height="36" loading="lazy" alt="" src=(icon(id))>}
+                        else{<span class="tc-initial" aria-hidden="true">(community::initial(&summary.title))</span>}
                         <div>
-                            <a href=(&summary.path)><strong>(&summary.title)</strong></a>
+                            <strong><a href=(&summary.path)>(&summary.title)</a></strong>
                             <p>(&summary.check) if let Some(price)=summary.price{" "<span class="tc-gil">(gil(price))</span>}</p>
-                            <small>(&summary.market)" · "(duration(rule.cooldown_seconds))" cooldown"</small>
-                        </div>
-                        <div>
-                            if !rule.enabled{<strong class="tc-dim">"Paused"</strong>}
-                            else if selected.is_empty(){<strong class="tc-loss">"No destinations"</strong>}
-                            else if selected.iter().all(|ep|ep.disabled_reason.is_some()){<strong class="tc-loss">"Delivery disabled"</strong>}
-                            else{<strong class="tc-gain">"Active"</strong>}
-                            for ep in selected{<small>(destination_name(ep)) if ep.disabled_reason.is_some(){" · Disabled"}</small>}
-                            if let Some(at)=rule.last_fired_at{<small>(at.format("Last triggered %b %e, %H:%M UTC").to_string())</small>}
+                            <small>(&summary.market)" · "(pace(rule.cooldown_seconds))
+                                if !selected.is_empty(){" · to "(selected.iter().map(|ep|destination_name(ep)).collect::<Vec<_>>().join(", "))}
+                            </small>
+                            if let Some(at)=rule.last_fired_at{<small>"Last alert "(moment(at.to_utc()))</small>}
+                            if rule.enabled{
+                                if selected.is_empty(){<small class="tc-loss">"Nowhere to send it. Edit this rule to choose a destination."</small>}
+                                else if selected.iter().all(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">"Delivery is off for every destination."</small>}
+                                else if selected.iter().any(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">"One destination stopped working."</small>}
+                            }
                         </div>
                         <div class="tc-controls">
                             <form method="post" action=(ACTION)>
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <input type="hidden" name="id" value=(rule.id)>
-                                <button class="tc-secondary" name="action" value=(if rule.enabled{"pause"}else{"resume"})>(if rule.enabled{"Pause"}else{"Resume"})</button>
+                                <button class="tc-switch" role="switch" aria-checked=(rule.enabled.to_string()) aria-label=(format!("{}, {}",summary.title,summary.check)) name="action" value=(if rule.enabled{"pause"}else{"resume"})>(if rule.enabled{"On"}else{"Paused"})</button>
                             </form>
-                            <a href=(format!("?tab=rules&edit={}#rule-{}",rule.id,rule.id))>"Edit"</a>
-                            <details>
-                                <summary>"Delete"</summary>
-                                <form method="post" action=(ACTION)>
-                                    <input type="hidden" name="viewer" value=(viewer)>
-                                    <input type="hidden" name="id" value=(rule.id)>
-                                    <button name="action" value="delete" class="tc-revoke">"Confirm deletion"</button>
-                                </form>
+                            <details class="tc-menu" name="row-menu">
+                                <summary aria-label=(format!("More for {}",summary.title))></summary>
+                                <div>
+                                    <a href=(format!("?tab=rules&edit={}#rule-{}",rule.id,rule.id))>"Edit"</a>
+                                    <details>
+                                        <summary>"Delete"</summary>
+                                        <form method="post" action=(ACTION)>
+                                            <input type="hidden" name="viewer" value=(viewer)>
+                                            <input type="hidden" name="id" value=(rule.id)>
+                                            <button name="action" value="delete" class="tc-revoke">"Confirm deletion"</button>
+                                        </form>
+                                    </details>
+                                </div>
                             </details>
                         </div>
                         if edit==Some(rule.id){
@@ -441,6 +465,14 @@ pub(super) async fn create_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pace_reads_as_a_limit() {
+        assert_eq!(pace(3600), "at most every hour");
+        assert_eq!(pace(900), "at most every 15 minutes");
+        assert_eq!(pace(5400), "at most every 90 minutes");
+        assert_eq!(pace(21600), "at most every 6 hours");
+    }
 
     #[test]
     fn login_keeps_the_alert_draft_and_discards_unrelated_query_fields() {

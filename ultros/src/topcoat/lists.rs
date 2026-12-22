@@ -19,7 +19,9 @@ use ultros_api_types::{
     list::{ListItem, ListPermission, ListWithPermission},
 };
 use ultros_app::craft_project::{CraftDataSource, XivCraftDataSource};
-use ultros_calc::list_estimate::{CartEstimate, LineRequest, estimate_cart_with_shops};
+use ultros_calc::list_estimate::{
+    CartEstimate, LineEstimate, LineRequest, estimate_cart_with_shops,
+};
 
 fn target_gap(unit: i64, target: i64) -> String {
     let gap = unit.abs_diff(target);
@@ -28,6 +30,32 @@ fn target_gap(unit: i64, target: i64) -> String {
         std::cmp::Ordering::Greater => format!("{} over target", gil(gap)),
         std::cmp::Ordering::Equal => "At target".into(),
     }
+}
+
+/// Worlds with a cell of their own in the summary. The rest share one.
+const STOPS: usize = 7;
+
+fn units(count: i64) -> String {
+    format!(
+        "{} {}",
+        gil(count),
+        if count == 1 { "unit" } else { "units" }
+    )
+}
+
+/// Units left for the market board, when that is a number the stack planner
+/// can take.
+fn plannable(line: &LineEstimate) -> Option<i32> {
+    let units = line.remaining - line.shop.map_or(0, |shop| shop.units);
+    (1..=9999).contains(&units).then_some(units)
+}
+
+/// Older rows can hold counts and targets the editor would refuse.
+fn can_edit(item: &ListItem) -> bool {
+    item.quantity.unwrap_or(1) > 0
+        && item
+            .target_price
+            .is_none_or(|price| (1..=i64::from(i32::MAX)).contains(&price))
 }
 
 type Book = BTreeMap<i32, Vec<ActiveListing>>;
@@ -340,6 +368,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
         .map(|l| i64::from(l.remaining))
         .sum::<i64>();
     let missing = cart.unpriced_units;
+    let stops = worlds.len() + usize::from(shop_units > 0);
     let mut rows = items.into_iter().zip(cart.lines).collect::<Vec<_>>();
     match q.get("sort") {
         "price" | "total" => rows.sort_by_key(|(item, line)| {
@@ -455,49 +484,55 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
             if !response.is_empty(){<p role="status" class="tc-note">(response)</p>}
             if craft.is_some(){<p class="tc-dim">"Shopping quantities include recipe materials and manual orders. "<a href=(format!("?mode=build{carry}"))>"Edit recipe targets"</a></p>}
             if total>0 {
-                <dl class="tc-stats">
-                    <div class="tc-shop-count"><dt>"Acquired"</dt><dd>(gil(required-remaining))" / "(gil(required))
-                        <progress aria-hidden="true" value=(required-remaining) max=(required.max(1))></progress>
-                    </dd></div>
-                    <div><dt>"Units left"</dt><dd>(gil(remaining))</dd></div>
-                    <div><dt>(if missing>0 {"Partial estimate"}else{"Estimate"})<span class="tc-sr">" (gil)"</span></dt>
-                        if missing>0 && missing==remaining { <dd>"No supply"</dd> }
-                        else { <dd class="tc-gil">(if cart.saturated{"≥ "}else{""})(gil(cart.total))</dd> }
-                    </div>
-                    <div><dt>"Unpriced"<span class="tc-sr">" units"</span></dt><dd>(gil(missing))</dd></div>
-                </dl>
-                <div class="tc-estimate-tools">
+                <div class="tc-verdict tc-cart">
+                    <p>
+                        <strong>
+                            if remaining==0 {"Everything here is bought"}
+                            else if missing==remaining {<span class="tc-cart-left">(gil(remaining))</span>" left to buy, none on sale"}
+                            else {
+                                <span class="tc-cart-left">(gil(remaining))</span>(if cart.saturated {" left to buy for at least "} else {" left to buy for about "})
+                                <span class="tc-gil">(gil(cart.total))</span>
+                            }
+                        </strong>
+                        <span class="tc-cart-done">(gil(required-remaining))" of "(gil(required))</span>" acquired."
+                        if missing>0 && missing<remaining {
+                            " "<span class="tc-cart-short">(gil(missing))</span>(if missing==1 {" has no seller, so the estimate covers the rest."} else {" have no seller, so the estimate covers the rest."})
+                        }
+                        if stops==1 {
+                            " Everything on sale is cheapest "
+                            if let Some(world)=worlds.first() {"on "<b class="tc-stop">(site.world(world.world_id))</b>} else {"from "<b class="tc-stop">"NPC shops"</b>}
+                            "."
+                        }
+                    </p>
+                    <details class="tc-jobs tc-itinerary">
+                        <summary>"How this is estimated"</summary>
+                        <p class="tc-dim">"The cheapest units on sale, before tax. Whole stacks can cost more. "
+                            if vendors{<a href=(format!("?mode=build{carry}#tc-project-options"))>"NPC shops included"</a>" for normal quality when cheaper or tied."}
+                            else{"Compare trips prices the stacks you would really buy."}
+                        </p>
+                    </details>
                     if remaining>0 {
-                        <div class="tc-route-link">
-                            <a class="tc-view-button" href=(format!("?mode=routes{carry}"))>"Compare trips →"<span>"Whole stacks"</span></a>
+                        <div class="tc-actions tc-route-link">
+                            <a class="tc-view-button" href=(format!("?mode=routes{carry}"))>"Compare trips →"</a>
                         </div>
                     }
-                    <details class="tc-jobs tc-itinerary">
-                        <summary>
-                            if !worlds.is_empty() || shop_units>0 {
-                                if !worlds.is_empty() {
-                                    "By world · "(worlds.len()) if shop_units>0{" + NPC"}
-                                }else{"NPC shops"}
-                                <span>"Before tax"</span>
-                            }else{"How estimates work"}
-                        </summary>
-                        <p class="tc-dim">"Estimate covers available units before tax. Whole stacks can cost more. "
-                            if vendors{<a href=(format!("?mode=build{carry}#tc-project-options"))>"NPC shops included"</a>" for normal quality when cheaper or tied."}
-                            else{"Use Plan stacks to check a purchase."}
-                        </p>
-                        if !worlds.is_empty() || shop_units>0 {
-                            <div class="tc-scroll"><table>
-                                <thead><tr><th>"World"</th><th>"Units"</th><th>"Estimate"</th></tr></thead>
-                                <tbody>
-                                    if shop_units>0{<tr><th>"NPC shops"</th><td>(gil(shop_units))</td><td class="tc-gil">(gil(shop_total))</td></tr>}
-                                    for world in &worlds {
-                                        <tr><th>(site.world(world.world_id))</th><td>(gil(world.units))</td><td class="tc-gil">(gil(world.total))</td></tr>
-                                    }
-                                </tbody>
-                            </table></div>
-                        }
-                    </details>
+                    <progress aria-hidden="true" value=(required-remaining) max=(required.max(1))></progress>
                 </div>
+                if stops>1 {
+                    <dl class="tc-stats tc-stops" aria-label="Where to buy">
+                        if shop_units>0 {
+                            <div><dt>"NPC shops"</dt><dd class="tc-gil">(gil(shop_total))</dd><dd class="tc-delta">(units(shop_units))</dd></div>
+                        }
+                        for world in worlds.iter().take(STOPS) {
+                            <div><dt>(site.world(world.world_id))</dt><dd class="tc-gil">(gil(world.total))</dd><dd class="tc-delta">(units(world.units))</dd></div>
+                        }
+                        if worlds.len()>STOPS {
+                            <div><dt>(gil((worlds.len()-STOPS) as u64))" more worlds"</dt>
+                                <dd class="tc-gil">(gil(worlds[STOPS..].iter().map(|w|w.total).sum::<i64>()))</dd>
+                                <dd class="tc-delta">(units(worlds[STOPS..].iter().map(|w|w.units).sum::<i64>()))</dd></div>
+                        }
+                    </dl>
+                }
             }
             <div class="tc-title tc-shopping-bar">
                 if editable {
@@ -617,7 +652,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                     </form>
                 }
                 <div class="tc-scroll" id="tc-shopping-rows" tabindex="-1" role="region" aria-label="Shopping items"><table class="tc-compact tc-shopping-items"><thead>
-                    <tr><th>"Item"</th><th>"Quality"</th><th>"Acquired"</th><th>"Need"</th><th>"Buy on"</th><th>"From / unit"</th><th>"Estimate"</th></tr>
+                    <tr><th>"Item"</th><th>"Acquired"</th><th>"To buy"</th><th>"Buy on"</th><th>"Each"</th><th>"Estimate"</th><th><span class="tc-sr">"More"</span></th></tr>
                 </thead><tbody>
                     for (item,line) in rows.into_iter().skip((page-1)*50).take(50) {
                         <tr id=(format!("tc-line-{}",item.id)) class=(if line.remaining==0 {"tc-done"}else{""}) data-can-hq=((list_quality(item.item_id,None)!="plain").to_string())><th scope="row">
@@ -626,13 +661,13 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                                     <span class="tc-sr">"Select "<span>(item_name(item.item_id))" · "(item.hq.map(quality).unwrap_or("Any"))</span></span>
                                 </label>
                             }
-                            <div class="tc-list-choice"><a href=(market_link(item.item_id,item.hq))><img src=(icon(item.item_id)) width="28" height="28" alt="" loading="lazy">(item_name(item.item_id))</a><button (crate::topcoat::copy_action(cx,item.item_id))></button></div>
+                            <div class="tc-list-choice"><a href=(market_link(item.item_id,item.hq))><img src=(icon(item.item_id)) width="28" height="28" alt="" loading="lazy">(item_name(item.item_id))</a>if let Some(hq)=item.hq {<span class="tc-grade" data-hq=(if hq{"true"}else{"false"})>(quality(hq))</span>}<button (crate::topcoat::copy_action(cx,item.item_id))></button></div>
                             if let Some(target)=item.target_price {
                                 <small class="tc-target">
                                     if (1..=i64::from(i32::MAX)).contains(&target) {
                                         <a class="tc-target-chart"
                                             href=(format!("/item/{name}/{}?view=overlay&goal={target}{}{item_exclusions}#market-history",item.item_id,match item.hq{Some(true)=>"&quality=hq",Some(false)=>"&quality=nq",None=>""}))>
-                                            "Target "<span class="tc-gil">(gil(target))</span><span class="tc-sr">" gil · "</span><span>"History →"<span class="tc-sr">" for "(item_name(item.item_id))</span></span>
+                                            "Target "<span class="tc-gil">(gil(target))</span><span class="tc-sr">" gil, price history for "(item_name(item.item_id))</span>
                                         </a>
                                     } else {
                                         "Target "<span class="tc-gil">(gil(target))</span>
@@ -660,24 +695,8 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                                     </details>
                                 }
                             }
-                            <div class="tc-row-actions">
-                            if line.shop.is_some(){
-                                <a class="tc-plan" href=(format!("/item/{name}/{}?view=sources#tc-vendors",item.item_id))>"Shop locations →"</a>
-                            }
-                            if (1..=9999).contains(&(line.remaining-line.shop.map_or(0,|s|s.units))) {
-                                <a class="tc-plan" href=(format!("/item/{name}/{}?view=basket&need={}&quality={}{item_exclusions}#bulk-basket",item.item_id,line.remaining-line.shop.map_or(0,|s|s.units), match item.hq {Some(true)=>"hq",Some(false)=>"nq",None=>""}))>"Plan stacks →"</a>
-                            }
-                            if editable && craft.is_none() && item.quantity.unwrap_or(1)>0 && item.target_price.is_none_or(|p|(1..=i64::from(i32::MAX)).contains(&p)) {
-                                <button type="button" class="tc-view-button tc-edit-row" hidden="hidden" aria-haspopup="dialog"
-                                    aria-label=(format!("Edit {}",item_name(item.item_id))) data-row=(item.id)
-                                    data-version=(crate::web::list_row::version(&item))
-                                    data-item=(item.item_id) data-quality=(list_quality(item.item_id,item.hq))
-                                    data-need=(item.quantity.unwrap_or(1)) data-have=(item.acquired.unwrap_or_default())
-                                    data-target=(item.target_price.map(|p|p.to_string()).unwrap_or_default())>"Edit"</button>
-                            }
-                            </div>
                         </th>
-                        <td data-column="Quality">if let Some(hq)=item.hq {<span class="tc-grade" data-hq=(if hq{"true"}else{"false"})>(quality(hq))</span>} else {"Any"}</td><td data-column="Acquired">
+                        <td data-column="Acquired">
                             if let Some(p)=craft.filter(|_|editable){
                                 <form class="tc-controls tc-doc-progress" method="post" action=(format!("/market-beta/list/{id}/project"))
                                     data-row=(item.id) data-quality=(item.hq.map(quality).unwrap_or("")) data-item=(item.item_id)>
@@ -698,7 +717,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                                     </form>
                                 }
                             }
-                        </td><td data-column="Need">(gil(line.remaining))</td>
+                        </td><td data-column="To buy">(gil(line.remaining))</td>
                         <td data-column="Buy on">
                             if let Some(first)=line.allocations.first() {
                                 (site.world(first.world_id))
@@ -708,7 +727,7 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                                 <div class="tc-shop-line">"NPC · "(gil(shop.units))" × "<span class="tc-gil">(gil(shop.price_per_unit))</span></div>
                             }
                         </td>
-                        <td data-column="From">
+                        <td data-column="Each">
                             if let Some(unit)=line.unit_price {
                                 <span class="tc-gil">(gil(unit))</span>
                                 if let Some(goal)=item.target_price.filter(|t|*t>0) {
@@ -723,7 +742,27 @@ pub(super) async fn detail(site: &Site<'_>, user: &UserData, id: &str) -> Option
                             else if line.priced_units==0 { "No supply" }
                             else {
                                 <span class="tc-gil">(gil(line.total))</span>
-                                if line.unpriced_units>0 { <small class="tc-dim">" · "(line.unpriced_units)" short"</small> }
+                                if line.unpriced_units>0 { <small class="tc-dim">(gil(line.unpriced_units))" short"</small> }
+                            }
+                        </td>
+                        <td class="tc-row-more">
+                            if line.shop.is_some() || plannable(&line).is_some() || (editable && craft.is_none() && can_edit(&item)) {
+                                <details class="tc-menu" name="row-menu"><summary aria-label=(format!("More for {}",item_name(item.item_id)))></summary><div>
+                                    if line.shop.is_some(){
+                                        <a class="tc-plan" href=(format!("/item/{name}/{}?view=sources#tc-vendors",item.item_id))>"Shop locations"</a>
+                                    }
+                                    if let Some(need)=plannable(&line) {
+                                        <a class="tc-plan" href=(format!("/item/{name}/{}?view=basket&need={}&quality={}{item_exclusions}#bulk-basket",item.item_id,need,match item.hq {Some(true)=>"hq",Some(false)=>"nq",None=>""}))>"Plan stacks"</a>
+                                    }
+                                    if editable && craft.is_none() && can_edit(&item) {
+                                        <button type="button" class="tc-view-button tc-edit-row" hidden="hidden" aria-haspopup="dialog"
+                                            aria-label=(format!("Edit {}",item_name(item.item_id))) data-row=(item.id)
+                                            data-version=(crate::web::list_row::version(&item))
+                                            data-item=(item.item_id) data-quality=(list_quality(item.item_id,item.hq))
+                                            data-need=(item.quantity.unwrap_or(1)) data-have=(item.acquired.unwrap_or_default())
+                                            data-target=(item.target_price.map(|p|p.to_string()).unwrap_or_default())>"Edit item"</button>
+                                    }
+                                </div></details>
                             }
                         </td></tr>
                     }

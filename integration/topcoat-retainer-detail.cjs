@@ -60,7 +60,7 @@ module.exports=async function detail(browser,base,seller){
         assert.match(html,new RegExp('data-seller="'+id+'"'));
         if(data.private && data.total<=40)assert.match(html,/data-listing-source="in-game"/);
         await page.waitForFunction(()=>document.querySelector('#tc-live-status').textContent.startsWith('Live · '));
-        await page.waitForSelector('td[data-column="Unit price"] .tc-copy:not([hidden])');
+        await page.waitForSelector('td[data-column="Unit price"] .tc-copy-row:not([hidden])');
         await page.waitForSelector('#tc-retainer-report .tc-list-pick');
         await page.setViewport({width:320,height:720,hasTouch:true,isMobile:true});
         await page.waitForSelector('#tc-retainer-report tbody tr');

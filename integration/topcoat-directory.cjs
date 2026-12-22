@@ -94,6 +94,7 @@ module.exports=async function directory(browser,base,world,artifacts){
         await shot('mobile');
         await tab.click('#tc-account-create');
         assert.equal(await tab.evaluate(()=>document.activeElement.form?.id),'tc-create-list');
+        await tab.click(row+' .tc-menu summary');
         await follow(row+' a[href*="mode=build"]');
         await tab.waitForSelector('.tc-list-settings[open] input[name=name]',{visible:true});
         assert.equal(await tab.$eval('.tc-list-settings input[name=name]',n=>n.value),seed);
@@ -101,6 +102,7 @@ module.exports=async function directory(browser,base,world,artifacts){
         await visit('/list');
         await tab.waitForSelector(row+' .tc-active-list',{visible:true});
         assert.equal(await tab.$$eval('.tc-directory-rows .tc-active-list',marks=>marks.length),1);
+        await tab.click(row+' .tc-menu summary');
         await follow(row+' .tc-review-link');
         assert.equal(await tab.$eval('#tc-manage-list [name=list]',n=>Number(n.value)),id);
         await shot('review');

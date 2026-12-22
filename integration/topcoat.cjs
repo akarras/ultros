@@ -830,7 +830,7 @@ async function test() {
             assert.ok(Number.isInteger(id) && id>0);
             try {
                 await visit('/list/'+id,'account-list');
-                assert.equal(await tab.$eval('#tc-shopping dd',node=>node.textContent),'3 / 10');
+                assert.equal(await tab.$eval('#tc-shopping .tc-cart-done',node=>node.textContent),'3 of 10');
                 const stackLink = await tab.$eval('#tc-shopping .tc-plan',el=>el.href);
                 const target = new URL(stackLink);
                 assert.equal(target.searchParams.get('view'),'basket');
@@ -867,7 +867,7 @@ async function test() {
                 await tab.waitForSelector('#tc-add-status a');
                 assert.match(await tab.$eval('#tc-add-status',n=>n.textContent),/Added 1/);
                 await visit('/list/'+id);
-                assert.equal(await tab.$eval('#tc-shopping dd',node=>node.textContent),'3 / 11');
+                assert.equal(await tab.$eval('#tc-shopping .tc-cart-done',node=>node.textContent),'3 of 11');
                 await tab.waitForSelector('.tc-progress input',{visible:true});
                 await tab.focus('.tc-progress input');
                 await tab.keyboard.down('Control');
@@ -877,9 +877,9 @@ async function test() {
                 assert.equal(await tab.$eval('.tc-progress input',n=>n.value),'8');
                 const beforeSave=await tab.evaluate(()=>performance.timeOrigin);
                 await tab.click('.tc-progress button');
-                await tab.waitForFunction(()=>document.querySelector('#tc-shopping dd')?.textContent==='8 / 11');
+                await tab.waitForFunction(()=>document.querySelector('#tc-shopping .tc-cart-done')?.textContent==='8 of 11');
                 assert.equal(await tab.evaluate(()=>performance.timeOrigin),beforeSave,'Quick saves update in place');
-                assert.equal(await tab.$eval('#tc-shopping dd',node=>node.textContent),'8 / 11');
+                assert.equal(await tab.$eval('#tc-shopping .tc-cart-done',node=>node.textContent),'8 of 11');
                 const conflict=await tab.evaluate(async id=>{
                     const row = (await (await fetch('/api/v1/list/'+id)).json())[1][0];
                     row.acquired = 0;
