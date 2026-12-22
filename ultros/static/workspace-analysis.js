@@ -27,22 +27,33 @@ export function pageCsv(table) {
             anchor.href
         ]);
     }
-    return records.map(row=>row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+    return csv(records);
 }
+const csv = records => records.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 
-function exportButton({one, el, lifetime}) {
+function exportButton({one, el, lifetime, source}) {
     const table = one('#tc-trades');
     const results = one('#tc-results');
     const button = el('button','Export page','tc-view-button tc-export');
     button.type = 'button';
-    const count = table.tBodies[0].rows.length;
-    button.title = 'Download the ' + count + ' rows on this page as CSV';
-    button.setAttribute('aria-label','Export page as CSV, ' + count + ' rows');
+    const detail = el('small');
+    // A board exports what its filters leave, not the few rows on screen.
+    source.onchange = () => {
+        const count = source.size(), whole = Boolean(source.records);
+        button.firstChild.data = whole ? 'Export view' : 'Export page';
+        button.title = 'Download the ' + count + (whole ? ' rows in this view as CSV' : ' rows on this page as CSV');
+        button.setAttribute('aria-label', (whole ? 'Export view as CSV, ' : 'Export page as CSV, ') + count + ' rows');
+        detail.textContent = count + (count === 1 ? ' row' : ' rows') + ' as shown';
+    };
+    source.onchange();
     button.addEventListener('click',()=>{
-        const file = new Blob(['\uFEFF', pageCsv(table)], {type:'text/csv;charset=utf-8'});
+        const file = new Blob(['\uFEFF', source.records ? csv([
+            ['Item', 'Context', ...[...table.tHead.rows[0].cells].slice(1,-1).map(c=>c.textContent), 'Details', 'Market URL'],
+            ...source.records()
+        ]) : pageCsv(table)], {type:'text/csv;charset=utf-8'});
         const a = document.createElement('a');
         const number = Number(results.dataset.page) || 1;
-        a.download = results.dataset.tool + '-page-' + number + '.csv';
+        a.download = results.dataset.tool + (source.records ? '-view' : '-page-' + number) + '.csv';
         a.href = URL.createObjectURL(file);
         a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),30000);
@@ -54,7 +65,7 @@ function exportButton({one, el, lifetime}) {
     const menu = el('details', '', 'tc-dock tc-csv');
     const toggle = el('summary', 'Export');
     const options = el('div', '', 'tc-dock-body');
-    button.append(el('small', count + (count === 1 ? ' row' : ' rows') + ' as shown'));
+    button.append(detail);
     all.append(el('small', 'Refresh every match'));
     all.replaceWith(menu);
     options.append(button, all);
@@ -120,7 +131,7 @@ function watchFilters({one, attach}, {signal, effect}) {
         }
         return params.toString();
     };
-    const applied = defaultSnapshot(form);
+    let applied = defaultSnapshot(form);
     const dirty = signal(snapshot(form) !== applied);
     const refresh = () => dirty.set(snapshot(form) !== applied);
     effect(() => { note.hidden = !dirty(); }, lifetime);
@@ -134,6 +145,8 @@ function watchFilters({one, attach}, {signal, effect}) {
     }, {signal:lifetime});
     form.addEventListener('input', refresh, {signal:lifetime});
     form.addEventListener('change', refresh, {signal:lifetime});
+    // Sorting or narrowing the table moves the applied view, not a draft.
+    document.addEventListener('ultros:view', () => { applied = defaultSnapshot(form); refresh(); }, {signal:lifetime});
 }
 
 export function inspector(helpers, runtime) {
@@ -143,9 +156,23 @@ export function inspector(helpers, runtime) {
     const panel = one('#tc-inspect');
     const lifetime = attach(panel)?.signal;
     if (!lifetime) return;
-    exportButton({one, el, lifetime});
     const table = one('#tc-trades');
     const rows = all('tbody tr', table);
+    // The rows to step through and export. The board takes this over once it
+    // holds the whole ranking and only keeps the visible part in the page.
+    const source = {
+        size:() => rows.length,
+        near:(row, step) => rows[rows.indexOf(row) + step],
+        reveal:() => {},
+        prepare,
+        adopt(board) { Object.assign(source, board); source.changed(); },
+        changed() {
+            source.onchange?.();
+            pin.hidden = source.size() < 2 && !anchor();
+            steps();
+        },
+    };
+    exportButton({one, el, lifetime, source});
     const selected = signal(null);
     const anchor = signal(null);
     let opener;
@@ -163,6 +190,12 @@ export function inspector(helpers, runtime) {
     pin.hidden = rows.length < 2;
     close.addEventListener('click', clear, {signal:lifetime});
 
+    let marked, pinnedRow;
+    function steps() {
+        const row = selected();
+        prev.setAttribute('aria-disabled', String(!row || !source.near(row, -1)));
+        next.setAttribute('aria-disabled', String(!row || !source.near(row, 1)));
+    }
     function clear() {
         const target = opener || selected();
         selected.set(null);
@@ -175,8 +208,9 @@ export function inspector(helpers, runtime) {
         anchor.set(anchor() ? null : selected());
     }
     function move(step, from=selected()) {
-        const row = rows[rows.indexOf(from) + step];
+        const row = from && source.near(from, step);
         if (!row) return;
+        source.reveal(row);
         if (document.activeElement === from) row.focus({preventScroll:true});
         inspect(row);
     }
@@ -217,8 +251,10 @@ export function inspector(helpers, runtime) {
     // re-reads prices or inserts a second set of bindings into every cell.
     effect(() => {
         const row = selected();
-        const old = one('tr.tc-selected', table);
-        if (old) {
+        // A board can scroll the last selection out of the document.
+        const old = marked;
+        marked = row;
+        if (old && old !== row) {
             old.classList.remove('tc-selected');
             old.removeAttribute('aria-current');
             one('.tc-inspect-open', old).setAttribute('aria-expanded', 'false');
@@ -228,8 +264,7 @@ export function inspector(helpers, runtime) {
         one('.tc-inspect-open', row).setAttribute('aria-expanded', 'true');
         row.classList.add('tc-selected');
         row.setAttribute('aria-current','true');
-        prev.setAttribute('aria-disabled', String(row === rows[0]));
-        next.setAttribute('aria-disabled', String(row === rows.at(-1)));
+        steps();
         const action = one('td:last-child a', row);
         const title = el('strong', name(row));
         if (context(row)) title.append(el('small', context(row)));
@@ -237,7 +272,8 @@ export function inspector(helpers, runtime) {
     }, lifetime);
     effect(() => {
         const pinned = anchor();
-        one('tr.tc-pinned',table)?.classList.remove('tc-pinned');
+        pinnedRow?.classList.remove('tc-pinned');
+        pinnedRow = pinned;
         pinned?.classList.add('tc-pinned');
         pin.textContent = pinned ? 'Unpin' : 'Pin';
         pin.title = pinned ? 'Unpin ' + name(pinned) : 'Pin to compare results';
@@ -253,6 +289,7 @@ export function inspector(helpers, runtime) {
         else if (pinned) compare(row, pinned);
         body.append(el('p', row.dataset.note));
         body.scrollTop = 0;
+        source.reveal(row);
         // Keep the selected row above the inspector on small screens. Avoid
         // scrolling sideways or moving a row that is already in view.
         const bounds = row.getBoundingClientRect();
@@ -265,7 +302,7 @@ export function inspector(helpers, runtime) {
     }, lifetime);
     panel.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); }, {signal:lifetime});
     const tbody = table.tBodies[0];
-    rows.forEach(row => {
+    function prepare(row) {
         // Reuse SSR-rendered inspector controls when present (zero layout shift),
         // falling back to cloning the template for dynamic or legacy rows.
         let trigger = one('.tc-inspect-open', row);
@@ -286,7 +323,8 @@ export function inspector(helpers, runtime) {
         row.setAttribute('aria-controls', panel.id);
         row.setAttribute('aria-keyshortcuts', 'Enter ArrowUp ArrowDown Escape P');
         row.setAttribute('aria-description', 'Enter for details, P to pin, up or down to move, Escape to close.');
-    });
+    }
+    rows.forEach(prepare);
     tbody.addEventListener('click', e => {
         const row = e.target.closest('tr');
         if (!row || row.parentElement !== tbody) return;
@@ -323,4 +361,5 @@ export function inspector(helpers, runtime) {
         performance.getEntriesByType('navigation')[0]?.type === 'navigate') {
         match.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
     }
+    return {source, lifetime};
 }

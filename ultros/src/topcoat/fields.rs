@@ -216,7 +216,8 @@ impl Filters {
                     },
                 };
                 let q = self.without(key)?;
-                Some((format!("{title} {value}"), q.url(&[("page", "")])))
+                // An explicit first page: a bare address may open a default view.
+                Some((format!("{title} {value}"), q.url(&[("page", "1")])))
             })
             .collect()
     }

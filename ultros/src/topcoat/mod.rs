@@ -33,6 +33,8 @@ pub(crate) use alerts::actions::{subscribe as subscribe_push, update as edit_ale
 mod analysis;
 pub(crate) use analysis::defaults::redirect as restore_view;
 mod basket;
+mod blanks;
+use blanks::blank;
 mod catalog;
 pub(crate) use catalog::sets::save as save_set;
 mod column_controls;
@@ -84,6 +86,7 @@ mod retainers;
 pub(crate) mod rollout;
 mod saved_views;
 pub(crate) use saved_views::saved_views_template;
+mod shelf;
 pub(crate) mod shell;
 mod sources;
 mod stock_picker;
@@ -94,6 +97,7 @@ mod wallet;
 mod world_picker;
 pub(crate) use world_picker::picker_template;
 
+pub(crate) use analysis::board::download as whole_board;
 pub(crate) use analysis::export::download;
 pub(crate) use market::stream as live_market;
 pub(crate) use retainers::dashboard::refresh as retainer_report;

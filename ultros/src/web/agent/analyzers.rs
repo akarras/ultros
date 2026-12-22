@@ -55,6 +55,8 @@ pub(crate) enum ResultWindow {
     Page(usize),
     Reveal(i32),
     Export,
+    /// Every row, with the evidence shown beside an ordinary page.
+    Board,
 }
 
 impl ResultWindow {
@@ -72,7 +74,7 @@ impl ResultWindow {
         match self {
             Self::Api | Self::Reveal(_) => (0, clamp_limit(requested)),
             Self::Page(offset) => (offset, clamp_limit(requested)),
-            Self::Export => (0, usize::MAX),
+            Self::Export | Self::Board => (0, usize::MAX),
         }
     }
 }
@@ -2819,7 +2821,7 @@ pub(crate) async fn query_trends_page(
                 hq: t.hq,
                 current_price: t.price,
                 sales_in_window: t.sales_in_window,
-                sparkline_24h: if matches!(window, ResultWindow::Page(_)) {
+                sparkline_24h: if matches!(window, ResultWindow::Page(_) | ResultWindow::Board) {
                     t.sparkline_24h
                 } else {
                     Vec::new()

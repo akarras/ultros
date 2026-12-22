@@ -19,10 +19,20 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
     let title = "Manage retainers";
     let description = "Track your retainers, set their order and group them by character.";
     let Some(user) = user else {
-        return Some(site.page(title.into(),description.into(),markup!{
-            <h1>(title)</h1>
-            <p class="tc-note"><a href="/login?next=/retainers/edit">"Sign in with Discord"</a>" to search for and manage your retainers."</p>
-        }));
+        return Some(site.page(
+            title.into(),
+            description.into(),
+            markup! {
+                <div class="tc-title"><h1>(title)</h1></div>
+                (blank(
+                    "FaUserTieSolid",
+                    "Find your retainers",
+                    "Search by name, set their order and group them by character.",
+                    "/login?next=/retainers/edit",
+                    "Sign in with Discord",
+                ))
+            },
+        ));
     };
     let owner = user.id as i64;
     let q = &site.query;

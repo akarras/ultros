@@ -56,7 +56,7 @@
 .tc-step-line { grid-template-columns:minmax(11rem,1fr) minmax(12rem,.85fr) auto; }
 #tc-page :is(.tc-project article, #tc-shopping tr):target {
     box-shadow:inset 3px 0 0 var(--tc-link);
-    background:linear-gradient(90deg,var(--tc-tint),transparent 80%),var(--tc-panel);
+    background: var(--tc-panel);
 }
 #tc-page :is(#tc-shopping tr,.tc-project article) { scroll-margin-top:6rem; }
 .tc-project .tc-step-meta { font-variant-numeric:tabular-nums; }
@@ -88,6 +88,10 @@
 #tc-shopping :is(.tc-doc-progress,.tc-progress) output:empty { display:none; }
 #tc-shopping :is(.tc-doc-progress,.tc-progress) output:not(:empty) { white-space:normal; overflow-wrap:anywhere; }
 #tc-shopping .tc-count-shortcut { min-width:3.65rem; }
+/* Row tools wait quietly beside the count, which is the reason to be here. */
+#tc-page #tc-shopping .tc-row-actions :is(.tc-plan,.tc-edit-row):not(:hover,:focus-visible) { color:var(--tc-dim); border-color:transparent; background:none; }
+#tc-page #tc-shopping .tc-row-actions :is(.tc-plan,.tc-edit-row) { font-weight:500; font-size:var(--tc-label); }
+
 #tc-shopping .tc-count-shortcut,
 #tc-shopping :is(.tc-doc-progress,.tc-progress):has(> .tc-count-shortcut):not(.tc-count-edited) button[type=submit] {
     background:var(--tc-tint); color:var(--tc-link); box-shadow:none;
@@ -467,7 +471,7 @@
     background:var(--tc-link); color:var(--tc-page);
 }
 .tc-active-trip {
-    margin:.5rem 0 1.5rem; background:linear-gradient(105deg,var(--tc-tint),transparent 76%) no-repeat,var(--tc-panel);
+    margin:.5rem 0 1.5rem; background: var(--tc-panel);
     background-size:100% 5.75rem; border:1px solid var(--tc-line); border-radius:var(--tc-radius);
     font-variant-numeric:tabular-nums;
 }

@@ -119,7 +119,7 @@ mod tests {
         let filter = read(&q, schema()).unwrap();
         assert_eq!(filter.raw["market-listing"].value, "1500,2000");
         assert!(filter.query.get("max-price").is_empty());
-        assert_eq!(filter.chips(schema())[0].1, "?world=Gilgamesh");
+        assert_eq!(filter.chips(schema())[0].1, "?world=Gilgamesh&page=1");
         let saved = Query::parse(&format!("/items{}", filter.query.url(&[])).parse().unwrap());
         assert_eq!(read(&saved, schema()).unwrap().raw, filter.raw);
     }

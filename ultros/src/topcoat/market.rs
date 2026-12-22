@@ -1,4 +1,5 @@
 use super::*;
+mod answer;
 mod history;
 mod overview;
 mod plot;
@@ -290,6 +291,17 @@ async fn listings_table(
 struct PlotData {
     samples: Vec<Sample>,
     interval: Option<i64>,
+    /// The same history for the interactive plot, which chooses its own
+    /// buckets: individual sales when there are few enough, else buckets.
+    wire: serde_json::Value,
+}
+
+/// `[time, price, units, hq, world]` for one sale.
+fn wire_sales(rows: impl Iterator<Item = (i64, i32, i32, bool, i32)>) -> serde_json::Value {
+    rows.map(|(at, price, units, hq, world)| {
+        serde_json::json!([at, price, units, u8::from(hq), world])
+    })
+    .collect()
 }
 
 fn history_path(name: &str, id: i32, days: i64, quality: Option<bool>, now: i64) -> String {
@@ -300,19 +312,38 @@ fn history_path(name: &str, id: i32, days: i64, quality: Option<bool>, now: i64)
     let bucket = match days {
         7 => 3600,
         30 => 21600,
+        365 => 7 * 86400,
         _ => 86400,
     };
+    format!(
+        "{}&from={from}&bucket={bucket}",
+        series_path(name, id, quality)
+    )
+}
+
+/// Any window of this market's history. The plot adds its own dates.
+fn series_path(name: &str, id: i32, quality: Option<bool>) -> String {
     let hq = match quality {
         Some(true) => "hq",
         Some(false) => "nq",
         None => "any",
     };
-    format!(
-        "/api/v1/price_series/{name}/{id}?group=region&buckets_only=true&hq={hq}&from={from}&bucket={bucket}"
-    )
+    format!("/api/v1/price_series/{name}/{id}?group=region&hq={hq}")
 }
 
 fn plot_data(result: ultros_api_types::PriceSeries) -> PlotData {
+    let wire = match &result.raw {
+        Some(sales) => serde_json::json!({"sales": wire_sales(sales.iter().map(|s| (
+            s.sold_date.and_utc().timestamp(), s.price_per_item, s.quantity, s.hq, s.world_id
+        )))}),
+        // `[time, sales, units, p25, p50, p75]` for one bucket.
+        None => serde_json::json!({
+            "bucket": result.bucket_seconds,
+            "buckets": result.series.first().map(|s| s.buckets.iter().map(|p| {
+                serde_json::json!([p.ts.and_utc().timestamp(), p.sales, p.units, p.p25, p.p50, p.p75])
+            }).collect::<Vec<_>>()).unwrap_or_default(),
+        }),
+    };
     // All supported scopes are contained in one region. Use the quantiles
     // computed for the entire selection, never medians of world medians.
     let mut samples = result
@@ -350,6 +381,7 @@ fn plot_data(result: ultros_api_types::PriceSeries) -> PlotData {
     PlotData {
         samples,
         interval: Some(result.bucket_seconds),
+        wire,
     }
 }
 
@@ -442,7 +474,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         "" => None,
         _ => return None,
     };
-    if !matches!(q.get("period"), "" | "7" | "30" | "90") {
+    if !matches!(q.get("period"), "" | "7" | "30" | "90" | "365") {
         return None;
     }
     let detailed = history::open(q);
@@ -656,24 +688,23 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     };
     let now = chrono::Utc::now().timestamp();
     // Defer 200-sale tooltip string formatting out of the initial TTFB path,
-    // and skip completely when recent sales won't be plotted (< 2 sales,
-    // detailed study, explicit period, or book-only refresh).
-    let recent_sales =
-        if !detailed && days.is_none() && refresh != Refresh::Book && data.sales.len() >= 2 {
-            data.sales
-                .iter()
-                .rev()
-                .map(|s| RecentSale {
-                    sold_date: s.sold_date,
-                    world_id: s.world_id,
-                    price_per_item: s.price_per_item,
-                    quantity: s.quantity,
-                    hq: s.hq,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+    // and skip completely when recent sales won't be plotted
+    // (detailed study, explicit period, or book-only refresh).
+    let recent_sales = if !detailed && days.is_none() && refresh != Refresh::Book {
+        data.sales
+            .iter()
+            .rev()
+            .map(|s| RecentSale {
+                sold_date: s.sold_date,
+                world_id: s.world_id,
+                price_per_item: s.price_per_item,
+                quantity: s.quantity,
+                hq: s.hq,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // A world comparison is a regular scoped item query. Only selecting the
     // tab widens it to the region, so the initial lookup stays world-sized.
     let need = q
@@ -811,6 +842,53 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     } else {
         "recent"
     };
+    let confidence_flagged = confidence.suspicious;
+    let solds = |high: bool| {
+        data.sales
+            .iter()
+            .filter(|s| s.hq == high)
+            .map(|s| answer::Sold {
+                at: s.sold_date.and_utc().timestamp(),
+                price: s.price_per_item,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Judge one quality at a time: the one people actually trade.
+    let worth = {
+        let sold = [solds(false), solds(true)];
+        let high = quality_filter.unwrap_or_else(|| {
+            let recent =
+                |rows: &[answer::Sold]| rows.iter().filter(|s| s.at >= now - 30 * 86_400).count();
+            (recent(&sold[1]), sold[1].len()) > (recent(&sold[0]), sold[0].len())
+        });
+        Worth {
+            high,
+            fair: answer::fair(&sold[usize::from(high)], now),
+            last: sold[usize::from(high)].iter().max_by_key(|s| s.at).copied(),
+            sales: sold[usize::from(high)].len(),
+            flagged: confidence_flagged,
+            floor: snapshot.offers.floors[usize::from(high)]
+                .map(|o| (o.price, site.world(o.world))),
+            elsewhere: cross_savings
+                .as_ref()
+                .filter(|(saving, _)| saving.hq == high)
+                .map(|(saving, world)| (saving.price, world.clone())),
+            vendor: vendor.filter(|_| !high),
+            single: selected.as_world().is_some(),
+            split: hq_available,
+            checked: data
+                .last_updated
+                .iter()
+                .map(|w| w.updated_at.and_utc().timestamp())
+                .max(),
+            now,
+        }
+    };
+    let facts = if detailed {
+        String::new()
+    } else {
+        market_facts(site, selected, id, &data, &cross_savings, hq_available, now)
+    };
     let verification = selected
         .as_world()
         .and_then(|_| trade::prepare(site, &data, q, name, id, quality_filter, vendor));
@@ -904,7 +982,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         </div>
                     }
                 </div>
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class=(if confidence.suspicious{"tc-confidence tc-loss"}else{"tc-confidence"}) data-level=(confidence.level) data-suspicious=(confidence.suspicious.to_string()) title=(&confidence.detail)>(&confidence.label)</span>" · "(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · " if confidence.suspicious {<span class="tc-confidence tc-loss" data-level=(confidence.level) data-suspicious="true" title=(&confidence.detail)>(&confidence.label)</span>" · "}(&updated)</span>
                 if !watch.is_empty() {
                     <div class="tc-live" id="tc-watch" hidden="hidden" data-filter=(&watch) data-recent=(days.is_none().to_string())>
                         <span id="tc-live-status" role="status"></span>
@@ -914,23 +992,10 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             </div>
             <a class="tc-skip-source" href="#listings">"Skip to listings"</a>
             } else {
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · "<span class=(if confidence.suspicious{"tc-confidence tc-loss"}else{"tc-confidence"}) data-level=(confidence.level) data-suspicious=(confidence.suspicious.to_string()) title=(&confidence.detail)>(&confidence.label)</span>" · "(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · " if confidence.suspicious {<span class="tc-confidence tc-loss" data-level=(confidence.level) data-suspicious="true" title=(&confidence.detail)>(&confidence.label)</span>" · "}(&updated)</span>
             }
+            answer_card(worth:&worth,q:q,id:id)
             item_prices(snapshot:&snapshot,site:site,q:q)
-            if let Some((saving, other_world)) = cross_savings {
-                <div class="tc-savings-banner" role="status">
-                    <span>
-                        "Cheapest " <span class="tc-grade" data-hq=(if saving.hq{"true"}else{"false"})>(quality(saving.hq))</span>
-                        " in " (saving.zone.replace('-', " ")) ": " <strong>(&other_world)</strong> " at "
-                        <strong class="tc-gil tc-price">(gil(saving.price))</strong>
-                        " — " <span class="tc-gain">"save " (gil(saving.saved)) " (" (saving.pct) "%)"</span>
-                    </span>
-                    <span class="tc-actions">
-                        <a class="tc-view-button" (crate::topcoat::intent(cx, overview::flip_check_href(q, &other_world, saving.hq)))>"Check flip →"</a>
-                        <a (crate::topcoat::intent(cx, overview::world_href(q, &other_world, id)))>"View on "(&other_world)</a>
-                    </span>
-                </div>
-            }
             if detailed {
                 item_sections(sections:&sections,q:q)
             }
@@ -1124,6 +1189,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let tiers = book.iter().take(6).cloned().collect::<Vec<_>>();
     let mut markets = Markets {
         primary: name.to_owned(),
+        series: Some(series_path(name, id, quality_filter)),
+        facts,
         refresh: if partial && days.is_some() {
             Refresh::Book
         } else {
@@ -1161,6 +1228,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         main
                     }
                     None => Some(PlotData {
+                        wire: serde_json::json!({"sales": wire_sales(recent_sales.iter().map(|s| (
+                            s.sold_date.and_utc().timestamp(), s.price_per_item, s.quantity, s.hq, s.world_id
+                        )))}),
                         samples: format_recent_samples(recent_sales, &deferred_worlds),
                         interval: None,
                     }),
@@ -1196,6 +1266,264 @@ struct Markets {
     world_pair: bool,
     choices: Vec<String>,
     other: Option<PlotData>,
+    series: Option<String>,
+    facts: String,
+}
+
+/// The figures behind the answer at the top of the page.
+struct Worth {
+    high: bool,
+    fair: Option<answer::Fair>,
+    last: Option<answer::Sold>,
+    sales: usize,
+    flagged: bool,
+    floor: Option<(i32, String)>,
+    elsewhere: Option<(i32, String)>,
+    vendor: Option<i32>,
+    single: bool,
+    split: bool,
+    checked: Option<i64>,
+    now: i64,
+}
+
+impl Worth {
+    fn grade(&self) -> &'static str {
+        match (self.split, self.high) {
+            (false, _) => "",
+            (_, true) => "HQ ",
+            (_, false) => "NQ ",
+        }
+    }
+
+    /// One sentence about today's cheapest offer.
+    fn asking(&self) -> String {
+        let Some((price, world)) = &self.floor else {
+            return format!("No {}listings here right now.", self.grade());
+        };
+        let asked = answer::short(*price);
+        let place = if self.single {
+            format!("here is {asked}")
+        } else {
+            format!("is {asked} on {world}")
+        };
+        match &self.fair {
+            Some(fair) => format!(
+                "The cheapest listing {place}, {}.",
+                answer::against(*price, fair)
+            ),
+            None => format!("The cheapest listing {place}."),
+        }
+    }
+
+    /// What to do about it. The cheapest source wins, unless all are dear.
+    fn advice(&self) -> Option<String> {
+        let floor = self.floor.as_ref().map(|(price, _)| *price);
+        let market = [self.elsewhere.as_ref().map(|(p, _)| *p), floor]
+            .into_iter()
+            .flatten()
+            .min();
+        if let Some(npc) = self.vendor
+            && market.is_none_or(|p| npc <= p)
+        {
+            return Some(format!("Buy from an NPC for {}.", answer::short(npc)));
+        }
+        let dear = |price: i32| {
+            self.fair
+                .as_ref()
+                .is_some_and(|f| i64::from(price) * 4 > i64::from(f.high) * 5)
+        };
+        if let Some((price, world)) = &self.elsewhere {
+            return Some(if dear(*price) {
+                format!(
+                    "{world} is cheapest at {}, still more than people usually pay.",
+                    answer::short(*price)
+                )
+            } else {
+                format!("Buy on {world} for {}.", answer::short(*price))
+            });
+        }
+        let price = floor?;
+        let fair = self.fair.as_ref()?;
+        if dear(price) {
+            Some("No cheaper world found. Waiting may pay off.".into())
+        } else if price < fair.low {
+            Some("A good time to buy.".into())
+        } else {
+            None
+        }
+    }
+
+    fn reasons(&self) -> Vec<String> {
+        let grade = self.grade();
+        let mut why = Vec::new();
+        if let Some(fair) = &self.fair {
+            why.push(format!(
+                "{} {grade}sales in the last {} days. The middle half paid {}–{}, with {} in the middle.",
+                fair.sales,
+                fair.days,
+                gil(fair.low),
+                gil(fair.high),
+                gil(fair.mid)
+            ));
+            if let Some((n, price)) = fair.drift {
+                why.push(format!(
+                    "The latest {n} sales were around {}. That is too few to call it the new price.",
+                    answer::short(price)
+                ));
+            }
+            if fair.ignored > 0 {
+                why.push(format!(
+                    "{} unusually priced {} left out.",
+                    fair.ignored,
+                    if fair.ignored == 1 {
+                        "sale was"
+                    } else {
+                        "sales were"
+                    }
+                ));
+            }
+            why.push(format!("Last sold {}.", answer::ago(self.now - fair.last)));
+        } else {
+            why.push(format!(
+                "A fair price needs at least 8 {grade}sales in 90 days. We know of {}.",
+                self.sales
+            ));
+        }
+        if self.flagged {
+            why.push("Many recent sales look like gil transfers, not real trades.".into());
+        }
+        if let Some(at) = self.checked {
+            why.push(format!(
+                "Listings here checked {}.",
+                answer::ago(self.now - at)
+            ));
+        }
+        if self.elsewhere.is_some() {
+            why.push("Prices on other worlds can change before you arrive.".into());
+        }
+        why
+    }
+}
+
+#[::topcoat::view::component]
+async fn answer_card(
+    cx: &::topcoat::context::Cx,
+    worth: &Worth,
+    q: &Query,
+    id: i32,
+) -> ::topcoat::Result<impl ::topcoat::view::View> {
+    use ::topcoat::view::view;
+    let (level, label) = worth
+        .fair
+        .as_ref()
+        .map_or(("none", "Not enough sales"), |f| {
+            f.confidence(worth.flagged)
+        });
+    let headline = match (&worth.fair, worth.last) {
+        (Some(fair), _) => format!("Fair {}price {}.", worth.grade(), fair.range()),
+        (None, Some(last)) => format!(
+            "Not enough {}sales for a fair price. Last sold for {}, {}.",
+            worth.grade(),
+            answer::short(last.price),
+            answer::ago(worth.now - last.at)
+        ),
+        (None, None) => format!("No recent {}sales to price this by.", worth.grade()),
+    };
+    let worth_high = worth.high;
+    let advice = worth.advice();
+    // The advice may be an NPC instead, or to wait.
+    let away = worth
+        .elsewhere
+        .as_ref()
+        .map(|(_, world)| world)
+        .filter(|world| advice.as_ref().is_some_and(|a| a.contains(world.as_str())));
+    Ok(view! {
+        <section id="tc-answer" aria-label="Price summary" data-level=(level)>
+            <p><strong>(headline)</strong>" "(worth.asking())
+                if let Some(advice)=&advice {
+                    " "
+                    if let Some(world)=away {<b><a (crate::topcoat::intent(cx, overview::world_href(q, world, id)))>(advice)</a></b>}
+                    else {<b>(advice)</b>}
+                }
+            </p>
+            <details>
+                <summary><span class="tc-confidence" data-level=(level)>(label)</span>" · Why?"</summary>
+                <ul>for reason in worth.reasons(){<li>(reason)</li>}</ul>
+            </details>
+            if let Some((_,world))=&worth.elsewhere {
+                <span class="tc-actions">
+                    <a class="tc-view-button" (crate::topcoat::intent(cx, overview::flip_check_href(q, world, worth_high)))>"Check flip →"</a>
+                </span>
+            }
+        </section>
+    })
+}
+
+const FACT_LISTINGS: usize = 400;
+
+/// Everything the interactive panel needs beside the history: today's book,
+/// other ways to get the item, and what to call each world.
+fn market_facts(
+    site: &Site<'_>,
+    selected: ultros_api_types::world_helper::AnyResult<'_>,
+    id: i32,
+    data: &ultros_api_types::CurrentlyShownItem,
+    savings: &Option<(overview::CrossWorldSavings<'_>, String)>,
+    hq_available: bool,
+    now: i64,
+) -> String {
+    use serde_json::json;
+    use ultros_api_types::game_history::{patches_for_track, track_for_region, version_label};
+    let worlds = &site.state.world_helper;
+    let region = worlds.get_region(selected);
+    let mut book = data
+        .listings
+        .iter()
+        .map(|(l, _)| (l.price_per_unit, l.quantity, l.hq, l.world_id))
+        .filter(|(price, units, ..)| *price > 0 && *units > 0)
+        .collect::<Vec<_>>();
+    book.sort_unstable();
+    let listings = book.len();
+    book.truncate(FACT_LISTINGS);
+    let vendors = vendor_price_map();
+    let recipes = crate::web::agent::recipes_by_output()
+        .get(&ItemId(id))
+        .into_iter()
+        .flatten()
+        .take(4)
+        .map(|recipe| {
+            json!({
+                "id": recipe.key_id.0,
+                "yield": recipe.amount_result.max(1),
+                "parts": ultros_crafting::cost::IngredientsIter::new(recipe)
+                    .filter(|(part, n)| part.0 > 0 && *n > 0)
+                    .map(|(part, n)| json!([part.0, item_name(part.0), n, vendors.get(&part.0)]))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "now": now,
+        "item": id,
+        "market": selected.get_name(),
+        "world": selected.as_world().map(|w| w.id),
+        "region": region.name,
+        "hq": hq_available,
+        "book": book.iter().map(|(price, units, hq, world)| json!([price, units, u8::from(*hq), world])).collect::<Vec<_>>(),
+        "listings": listings,
+        "vendor": vendors.get(&id),
+        "elsewhere": savings.as_ref().map(|(s, world)| json!([world, s.price, u8::from(s.hq)])),
+        "recipes": recipes,
+        "worlds": region.datacenters.iter().flat_map(|dc| dc.worlds.iter().map(move |w| json!([w.id, w.name, dc.name]))).collect::<Vec<_>>(),
+        "patches": patches_for_track(track_for_region(&region.name))
+            .filter_map(|p| {
+                let at = p.released.and_hms_opt(0, 0, 0)?.and_utc().timestamp();
+                (at > now - 400 * 86_400 && at <= now).then(|| json!([at, version_label(p.version)]))
+            })
+            .collect::<Vec<_>>(),
+        "signed": site.user.is_some(),
+    })
+    .to_string()
 }
 
 async fn charts(
@@ -1247,6 +1575,7 @@ async fn charts(
         readings,
         low,
         high,
+        clipped,
         start,
         end,
         width,
@@ -1265,15 +1594,28 @@ async fn charts(
     } else {
         None
     };
-    let max_title = if show_band { "P75 high " } else { "High " };
-    let min_title = if show_band { "P25 low " } else { "Low " };
+    let mut parts = vec![serde_json::json!({"name": markets.primary, "history": samples.wire})];
+    if let Some(other) = other {
+        parts.push(serde_json::json!({"name": against, "history": other.wire}));
+    }
+    let history = serde_json::Value::from(parts).to_string();
+    let extremes = format!(
+        "Lowest {}, highest {}{}.",
+        gil(low),
+        gil(high),
+        match clipped {
+            0 => String::new(),
+            1 => ", with 1 sale above that".to_owned(),
+            n => format!(", with {n} above that"),
+        }
+    );
     let aria = if comparing {
         format!(
             "Median prices and units sold for {} and {against}. See Chart values for each reading.",
             markets.primary
         )
     } else if split_quality {
-        "NQ prices in a solid line and HQ prices in a dashed line, in sale order. Bars show units. See Chart values for each sale.".into()
+        "NQ and HQ sales over time, with a line through typical prices. Bars show units. See Chart values for each sale.".into()
     } else {
         "Unit price above transaction volume. See Chart values for each reading.".into()
     };
@@ -1294,7 +1636,7 @@ async fn charts(
     Some(markup! {cx;
         <details id="tc-chart-fold" open=(!period.is_empty() || !against.is_empty())>
         <summary>
-            <span>"Price & volume"<small>"Market depth"</small></span>
+            <span>"Price & volume"<small>"Sales and listings"</small></span>
             <svg viewBox="0 0 800 150" preserveAspectRatio="none" aria-hidden="true">
                 <use href="#tc-thumb-primary"></use>
                 <use href="#tc-thumb-peer" class="tc-thumb-alt"></use>
@@ -1306,7 +1648,7 @@ async fn charts(
                 if markets.refresh == Refresh::Full {
                 <div class="tc-title"><h2>"Price & volume"</h2>
                     <nav class="tc-tabs" aria-label="Price history window">
-                        for (key,title) in [("","Recent"),("7","7D"),("30","30D"),("90","90D")]{
+                        for (key,title) in [("","Recent"),("7","7D"),("30","30D"),("90","90D"),("365","1Y")]{
                             <a (crate::topcoat::intent(cx, period_link(key))) aria-current=((key==period).to_string())>(title)</a>
                         }
                     </nav>
@@ -1333,7 +1675,7 @@ async fn charts(
                     <a class="tc-verify" (crate::topcoat::intent(cx, format!("{}#tc-trade",q.url(&[("compare-buy-from",against)]))))>"Check a flip from "(against)" → "(&markets.primary)</a>
                 }
                 }
-                <div id="tc-market-series">
+                <div id="tc-market-series" data-history=(history) data-series=(markets.series.as_deref()) data-period=(period) data-comparing=(comparing.to_string())>
                 if unavailable {
                     <p class="tc-note">"This price history is unavailable. "<a (crate::topcoat::intent(cx, q.url(&[("period",""),("against","")])))>"See recent sales"</a>" or try again later."</p>
                 } else if n>1 || (comparing && n>0) {
@@ -1344,11 +1686,11 @@ async fn charts(
                             else {"No intervals with sales in both markets."}
                         </p>
                     }
-                    <div class="tc-axis"><span class="tc-gil">(max_title)(gil(high))</span>
+                    <div class="tc-axis">
                         <span class="tc-key">
-                            if comparing {<span>(&markets.primary)</span><span class="tc-dashed">(against)</span>}
-                            else if split_quality {<span>"NQ"</span><span class="tc-dashed">"HQ"</span>}
-                            else {<span>(if interval.is_some(){"Median"}else{"Price"})</span>if show_band {<span class="tc-range">"Middle 50%"</span>}<span>"Units"</span>}
+                            if comparing {<span>(&markets.primary)</span><span class="tc-alt">(against)</span>}
+                            else if split_quality {<span>"NQ"</span><span class="tc-alt">"HQ"</span>}
+                            else {<span>(if interval.is_some(){"Median"}else{"Typical price"})</span>if show_band {<span class="tc-range">"Middle 50%"</span>}<span>"Units"</span>}
                         </span><span>(n)" "(&label)</span>
                     </div>
                     <svg class="tc-plot" viewBox="0 0 800 195" preserveAspectRatio="none" role="img" aria-label=(&aria)>
@@ -1369,23 +1711,38 @@ async fn charts(
                                             <polyline points=(points) stroke-width="2" vector-effect="non-scaling-stroke"></polyline>
                                         }
                                     </g>
+                                    if !trace.dots.is_empty() {
+                                        <path class="tc-dots" d=(&trace.dots) stroke-width="6" vector-effect="non-scaling-stroke"></path>
+                                    }
                                     <path d=(&trace.volume) stroke-width=(width) stroke-linecap="butt" class="tc-volume"
                                         transform=(format!("translate({} 0)",if comparing{if side==0{-(width as f32)/2.}else{width as f32/2.}}else{0.}))></path>
                                 </g>
                             }
                         }
                     </svg>
-                    <div class="tc-axis tc-time"><span>(axis_time(start))</span><span>(if interval.is_none(){"Sale order · UTC"}else{"UTC"})</span><span>(axis_time(end))</span></div>
-                    <div class="tc-axis tc-observation"><span class="tc-gil">(min_title)(gil(low))</span><output id="tc-point" aria-live="off">(readings.last().map(String::as_str).unwrap_or_default())</output></div>
+                    <div class="tc-axis tc-time"><span>(axis_time(start))</span><span>"UTC"</span><span>(axis_time(end))</span></div>
+                    <div class="tc-axis tc-observation"><output id="tc-point" aria-live="off">(readings.last().map(String::as_str).unwrap_or_default())</output></div>
                     <details class="tc-chart-table"><summary>"Chart values"</summary>
+                        <p class="tc-dim">(extremes)</p>
                         <ol>for reading in &readings {<li>(reading)</li>}</ol>
                     </details>
-                } else {<p class="tc-note">(if period.is_empty(){"At least two sales are needed to show price movement."}else{"Insufficient history for this window. Try Recent for individual sales."})</p>}
-                <a class="tc-chart-more" data-topcoat-link="never" href=(history::expand(q))>"Explore candles, price ranges and density →"</a>
+                } else {
+                    // The plot can still show what is listed today.
+                    <svg class="tc-plot" role="img" aria-label=(&aria) hidden="hidden"></svg>
+                    <p class="tc-note">(if period.is_empty(){"At least two sales are needed to show price movement."}else{"Insufficient history for this window. Try Recent for individual sales."})</p>
+                }
                 </div>
+                if markets.refresh == Refresh::Full {
+                    // Filled in once the interactive plot is ready.
+                    <section id="tc-ask" aria-label="Try a selling price"></section>
+                    <p class="tc-chart-links">
+                        <a class="tc-chart-more" data-topcoat-link="never" href=(history::expand(q))>"Candles and price ranges →"</a>
+                        <a class="tc-chart-more" (crate::topcoat::intent(cx, q.url(&[("view","depth"),("page","")])))>"All listing prices →"</a>
+                    </p>
+                }
             </section>
             }
-            <section id="tc-market-depth">
+            <section id="tc-market-depth" data-market=(&markets.facts)>
                 <div class="tc-title"><h2>"Market depth"</h2><a (crate::topcoat::intent(cx, q.url(&[("view","depth"),("page","")])))>"All tiers →"</a></div>
                 if book.is_empty(){<p class="tc-note">"No active offers in this selection."</p>}
                 else {
@@ -1396,6 +1753,10 @@ async fn charts(
                 }
             </section>
         </div>
+        if markets.refresh == Refresh::Full {
+            <details id="tc-travel" class="tc-explore" hidden="hidden"><summary>"Where to buy"<small>"What each world charges, best first"</small></summary><div></div></details>
+            <details id="tc-sources" class="tc-explore" hidden="hidden"><summary>"Buy, craft or vendor"<small>"The cheapest way to get it"</small></summary><div></div></details>
+        }
         </details>
     })
 }
@@ -1417,7 +1778,8 @@ mod tests {
         assert_eq!(url(600_000), url(600_059));
         assert_ne!(url(600_000), url(600_060));
         assert!(!url(600_001).contains("&to="));
-        assert!(url(600_001).contains("&buckets_only=true&"));
+        // Individual sales let the plot choose its own buckets.
+        assert!(!url(600_001).contains("buckets_only"));
         assert!(url(600_000).ends_with("hq=nq&from=-4800&bucket=3600"));
     }
 
@@ -1459,6 +1821,8 @@ mod tests {
         assert!(rendered.contains("2 30-minute medians"));
         assert!(rendered.contains("class=\"tc-band\""));
         assert_eq!(rendered.matches("middle 50% 50–70").count(), 1);
+        // The interactive plot gets the same quantiles as numbers.
+        assert!(rendered.contains("[1800,3,3,50,60,70]"));
         series.series.clear();
         let empty = charts(Some(plot_data(series)), &q, &[], Markets::default())
             .await
@@ -1467,6 +1831,62 @@ mod tests {
         assert!(!empty.contains("unavailable"));
         let unavailable = charts(None, &q, &[], Markets::default()).await.unwrap();
         assert!(unavailable.contains("history is unavailable"));
+    }
+
+    #[test]
+    fn the_answer_names_the_cheapest_sensible_source() {
+        const NOW: i64 = 1_800_000_000;
+        let sales = (0..30)
+            .map(|n| answer::Sold {
+                at: NOW - n * 20_000,
+                price: 72_000 + (n % 5) as i32 * 1_000,
+            })
+            .collect::<Vec<_>>();
+        let mut worth = Worth {
+            high: true,
+            fair: answer::fair(&sales, NOW),
+            last: sales.first().copied(),
+            sales: sales.len(),
+            flagged: false,
+            floor: Some((289_702, "Gilgamesh".into())),
+            elsewhere: Some((68_825, "Behemoth".into())),
+            vendor: None,
+            single: true,
+            split: true,
+            checked: Some(NOW - 7_200),
+            now: NOW,
+        };
+        assert_eq!(
+            worth.asking(),
+            "The cheapest listing here is 290K, 3.9× the usual 74K."
+        );
+        assert_eq!(worth.advice().unwrap(), "Buy on Behemoth for 68.8K.");
+        let why = worth.reasons().join(" ");
+        assert!(why.contains("30 HQ sales in the last 14 days"));
+        assert!(why.contains("Listings here checked 2 hours ago."));
+
+        worth.elsewhere = Some((200_000, "Behemoth".into()));
+        assert!(
+            worth
+                .advice()
+                .unwrap()
+                .contains("still more than people usually pay")
+        );
+        worth.elsewhere = None;
+        assert_eq!(
+            worth.advice().unwrap(),
+            "No cheaper world found. Waiting may pay off."
+        );
+        worth.vendor = Some(60_000);
+        assert_eq!(worth.advice().unwrap(), "Buy from an NPC for 60K.");
+
+        // Without sales there is no verdict, only facts.
+        worth.vendor = None;
+        worth.fair = None;
+        worth.sales = 3;
+        assert_eq!(worth.asking(), "The cheapest listing here is 290K.");
+        assert_eq!(worth.advice(), None);
+        assert!(worth.reasons()[0].contains("We know of 3."));
     }
 
     #[test]

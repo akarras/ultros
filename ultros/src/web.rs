@@ -4803,6 +4803,10 @@ pub(crate) async fn start_web(
             get(crate::topcoat::download),
         )
         .route(
+            "/market-beta/{tool}/board",
+            get(crate::topcoat::whole_board),
+        )
+        .route(
             "/market-beta/item-card/{world}/{id}",
             get(crate::topcoat::item_card_preview),
         )

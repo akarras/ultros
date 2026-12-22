@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Sort and filter the whole market instantly",
+  "blurb": "Beta analyzers now keep every match on the page. Click a heading to re-rank at once, type 10k-50k or <2d under a column to narrow it, and scroll the full list without turning pages. Flip Finder opens on trades that actually sell.",
+  "link": "/flip-finder",
+  "labs": true
+}

@@ -87,7 +87,7 @@ pub(super) async fn landing(site: &Site<'_>) -> Option<Page> {
     let content = markup! {cx;
         <section id="tc-currencies">
             <div class="tc-title">
-                <div><small>"Resale tools"</small><h1>"Currency exchange"</h1></div>
+                <div><h1>"Currency exchange"</h1><p class="tc-deck">"Choose a currency to compare marketable rewards, shop locations and resale value."</p></div>
                 <div class="tc-links"></div>
             </div>
             <form class="tc-controls" method="get" data-tc-browse="true">
@@ -97,7 +97,6 @@ pub(super) async fn landing(site: &Site<'_>) -> Option<Page> {
             </form>
             if filtered.is_empty(){<p class="tc-note">"No matching currencies."</p>}
             else{
-                <p class="tc-dim">"Choose a currency to compare marketable rewards, shop locations and resale value."</p>
                 <div class="tc-currency-index">
                 for item in filtered {
                     <a (crate::topcoat::intent(cx, format!("/currency-exchange/{}",item.key_id.0)))>

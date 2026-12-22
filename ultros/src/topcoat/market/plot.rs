@@ -7,6 +7,9 @@ use std::{collections::BTreeMap, fmt::Write};
 pub(super) struct Trace {
     pub segments: Vec<String>,
     pub bands: Vec<String>,
+    /// Individual sales. Their line is a running median, not a path through
+    /// every bargain and typo.
+    pub dots: String,
     pub volume: String,
 }
 
@@ -15,12 +18,48 @@ pub(super) struct Plot {
     pub readings: Vec<String>,
     pub low: i32,
     pub high: i32,
+    /// Observations beyond `high`, drawn on the top edge.
+    pub clipped: usize,
     pub start: i64,
     pub end: i64,
     pub width: i64,
     pub latest_overlap: Option<String>,
     pub show_band: bool,
     pub split_quality: bool,
+}
+
+/// One stack listed at a hundred times the going rate would press every
+/// other price into a flat line. Leave far outliers above the scale.
+fn ceiling(mut prices: Vec<i32>) -> i32 {
+    prices.sort_unstable();
+    let Some(&top) = prices.last() else {
+        return 0;
+    };
+    if prices.len() < 8 {
+        return top;
+    }
+    let at = |part: usize| i64::from(prices[(prices.len() - 1) * part / 4]);
+    let spread = (at(3) - at(1)).max(at(2) / 20).max(1);
+    let fence = at(3) + 3 * spread;
+    prices
+        .iter()
+        .rev()
+        .copied()
+        .find(|p| i64::from(*p) <= fence)
+        .unwrap_or(top)
+}
+
+/// The middle of the neighbouring sales, five or nine at a time.
+fn typical(run: &[(i64, &Sample)], index: usize) -> i32 {
+    let reach = if run.len() < 40 { 2 } else { 4 }
+        .min(index)
+        .min(run.len() - 1 - index);
+    let mut near = run[index - reach..=index + reach]
+        .iter()
+        .map(|(_, s)| s.price)
+        .collect::<Vec<_>>();
+    near.sort_unstable();
+    near[near.len() / 2]
 }
 
 type Tick<'a> = (i64, [Option<&'a Sample>; 2]);
@@ -109,9 +148,11 @@ pub(super) fn draw(main: &PlotData, other: Option<&PlotData>, names: [&str; 2]) 
             .unwrap_or((s.price, s.price))
     };
     let low = observations.clone().map(|s| limits(s).0).min().unwrap_or(0);
-    let high = observations.clone().map(|s| limits(s).1).max().unwrap_or(0);
+    let high = ceiling(observations.clone().map(|s| limits(s).1).collect());
+    let clipped = observations.clone().filter(|s| s.price > high).count();
     let peak = observations.map(|s| s.quantity).max().unwrap_or(1).max(1);
     let project = |p: i32| {
+        let p = p.min(high);
         if low == high {
             74
         } else {
@@ -123,7 +164,7 @@ pub(super) fn draw(main: &PlotData, other: Option<&PlotData>, names: [&str; 2]) 
         .max(1);
     let width = (560 / slots / if other.is_some() { 2 } else { 1 }).clamp(1, 12);
     let horizontal = |index: usize, time: i64| {
-        if start != end && interval.is_some() {
+        if start != end {
             6 + 788 * (time - start) / (end - start)
         } else if ticks.len() < 2 {
             400
@@ -151,8 +192,14 @@ pub(super) fn draw(main: &PlotData, other: Option<&PlotData>, names: [&str; 2]) 
                 return;
             }
             let mut path = String::with_capacity(run.len() * 8);
-            for (x, s) in run.iter() {
-                write!(path, "{x},{} ", project(s.price)).unwrap();
+            for (i, (x, s)) in run.iter().enumerate() {
+                let price = if interval.is_some() {
+                    s.price
+                } else {
+                    write!(trace.dots, "M{x} {}h0", project(s.price)).unwrap();
+                    typical(run, i)
+                };
+                write!(path, "{x},{} ", project(price)).unwrap();
             }
             // A zero-length round-capped polyline is a dot for an isolated sale.
             if run.len() == 1 {
@@ -201,6 +248,7 @@ pub(super) fn draw(main: &PlotData, other: Option<&PlotData>, names: [&str; 2]) 
         readings,
         low,
         high,
+        clipped,
         start,
         end,
         width,
@@ -216,6 +264,7 @@ mod tests {
 
     fn history(values: &[(i64, i32)]) -> PlotData {
         PlotData {
+            wire: serde_json::Value::Null,
             interval: Some(3600),
             samples: values
                 .iter()
@@ -241,13 +290,42 @@ mod tests {
         let view = draw(&recent, None, ["A", ""]);
         assert!(view.split_quality);
         assert_eq!(view.readings, ["10", "40", "10", "40"]);
-        assert_eq!(view.lines[0].segments, ["6,139 531,139"]);
-        assert_eq!(view.lines[1].segments, ["268,9 794,9"]);
+        assert_eq!(view.lines[0].segments, ["6,139 794,139"]);
+        assert_eq!(view.lines[1].segments, ["6,9 794,9"]);
+        assert_eq!(view.lines[1].dots, "M6 9h0M794 9h0");
         recent.samples.retain(|s| s.hq == Some(true));
         let hq = draw(&recent, None, ["A", ""]);
         assert!(!hq.split_quality);
         assert!(hq.lines[1].segments.is_empty());
         assert_eq!(hq.lines[0].segments, ["6,74 794,74"]);
+    }
+
+    #[test]
+    fn an_overpriced_sale_stays_off_the_scale_without_disappearing() {
+        let mut values = (0..12)
+            .map(|hour| (hour, 100 + hour as i32))
+            .collect::<Vec<_>>();
+        values[5].1 = 90_000;
+        let mut recent = history(&values);
+        recent.interval = None;
+        for sale in &mut recent.samples {
+            sale.quartiles = None;
+        }
+        let view = draw(&recent, None, ["A", ""]);
+        assert_eq!((view.low, view.high, view.clipped), (100, 111, 1));
+        assert_eq!(view.readings[5], "90000");
+        // The sale sits on the top edge. The line follows its neighbours.
+        assert!(view.lines[0].dots.contains(" 9h0"));
+        assert!(
+            !view.lines[0].segments[0]
+                .split(' ')
+                .nth(5)
+                .unwrap()
+                .ends_with(",9")
+        );
+        // Too few sales to call any of them unusual.
+        recent.samples.truncate(6);
+        assert_eq!(draw(&recent, None, ["A", ""]).high, 90_000);
     }
 
     #[test]

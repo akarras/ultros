@@ -19,8 +19,14 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
     let Some(user) = user else {
         let content = markup! {
             <section id="tc-profile">
-                <h1>(title)</h1>
-                <p class="tc-note"><a href="/login?next=/profile">"Sign in with Discord"</a>" to manage your characters, retainers and account."</p>
+                <div class="tc-title"><h1>(title)</h1></div>
+                (blank(
+                    "BsPerson",
+                    "Your characters in one place",
+                    "Link your characters, follow their retainers and manage your account.",
+                    "/login?next=/profile",
+                    "Sign in with Discord",
+                ))
             </section>
         };
         return Some(site.page(title.into(), description.into(), content));
@@ -90,7 +96,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                     <ul class="tc-char-list">
                         for c in &characters{
                             <li>
-                                <a href=(format!("https://na.finalfantasyxiv.com/lodestone/character/{}/",c.id)) rel="noreferrer">(&c.first_name)" "(&c.last_name)<small>(site.world(c.world_id))" · Lodestone ↗"</small></a>
+                                <a href=(format!("https://na.finalfantasyxiv.com/lodestone/character/{}/",c.id)) rel="noreferrer">(&c.first_name)" "(&c.last_name)<small>(site.world(c.world_id))" · Lodestone ↗︎"</small></a>
                                 <details>
                                     <summary>"Unlink"<span class="tc-sr">" "(&c.first_name)" "(&c.last_name)</span></summary>
                                     <form action=(ACTION) method="post">
@@ -117,7 +123,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                             <ul class="tc-char-list" id="tc-profile-results">
                                 for c in rows{
                                     <li>
-                                        <a href=(format!("https://na.finalfantasyxiv.com/lodestone/character/{}/",c.id)) rel="noreferrer">(c.first_name.as_str())" "(c.last_name.as_str())<small>(site.world(c.world_id))" · Lodestone ↗"</small></a>
+                                        <a href=(format!("https://na.finalfantasyxiv.com/lodestone/character/{}/",c.id)) rel="noreferrer">(c.first_name.as_str())" "(c.last_name.as_str())<small>(site.world(c.world_id))" · Lodestone ↗︎"</small></a>
                                         if characters.iter().any(|linked|linked.id==c.id){<span class="tc-dim">"Linked"</span>}
                                         else{
                                             <form action=(ACTION) method="post">

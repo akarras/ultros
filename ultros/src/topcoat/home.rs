@@ -300,7 +300,7 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
     let content = view! {
         <section id="tc-home">
             <div class="tc-title">
-                <div><small>"FINAL FANTASY XIV"</small><h1>"Market overview" if !name.is_empty() {<span class="tc-home-world">" · "(name)</span>}</h1></div>
+                <div><h1>"Market overview" if !name.is_empty() {<i>" · "</i><span>(name)</span>}</h1></div>
                 <form method="get" data-tc-browse="true" class="tc-controls" id="tc-home-market">
                     if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                     if matches!(q.get("panel"), "sales"|"flips"){<input type="hidden" name="panel" value=(q.get("panel"))>}

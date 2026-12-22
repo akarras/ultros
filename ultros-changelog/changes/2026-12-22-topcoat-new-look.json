@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "A calmer look for the beta",
+  "blurb": "Beta pages share one clear header, quieter tables and larger titles. Prices line up without an icon on every row, the fair price opens each item page, and analyzers show results higher on the screen. Pages that need a sign-in now say what you'll get.",
+  "link": "/",
+  "labs": true
+}

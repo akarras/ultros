@@ -94,10 +94,17 @@ pub(in crate::topcoat) async fn dashboard(
                     </div>
                 </div>
                 <output id="tc-copy-status" aria-live="polite"></output>
-            } else if user.is_none() {
-                <p class="tc-note"><a href=(format!("/login?next={target}"))>"Sign in with Discord"</a>" to see your retainers, compare prices and set up alerts."</p>
             }
         </header>
+        if user.is_none() {
+            (blank(
+                "FaUserTieSolid",
+                "Know when you’ve been undercut",
+                "Follow your retainers to see every listing beside the cheapest price on its world.",
+                &format!("/login?next={target}"),
+                "Sign in with Discord",
+            ))
+        }
     };
     if let Some(prices) = prices {
         content.push_str(&report(site.state, prices, q, undercuts).await?);

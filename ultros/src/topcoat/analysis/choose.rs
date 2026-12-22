@@ -6,7 +6,7 @@ use ::topcoat::{
     view::{View, ViewExt, component, view},
 };
 
-fn purpose(tool: &str) -> &'static str {
+pub(super) fn purpose(tool: &str) -> &'static str {
     match tool {
         "flip-finder" => {
             "Choose where you’ll sell. Compare purchase prices on other worlds against sales here."
@@ -105,13 +105,13 @@ pub(super) async fn market(
     let content = view! {
         <section id="tc-analysis">
             <div class="tc-title">
-                <div><small>"MARKET ANALYZER"</small><h1>(title)<i>" · "</i><span>"Choose a world"</span></h1></div>
-                <a href=(&advanced) aria-label="Advanced table · Classic" title="Open this view in Classic">"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗"</a>
+                <div><h1>(title)<i>" · "</i><span>"Choose a world"</span></h1><p class="tc-deck">(purpose(tool))</p></div>
+                <a href=(&advanced) aria-label="Advanced table · Classic" title="Open this view in Classic">"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗︎"</a>
             </div>
             tabs(tool:tool,world:None,q:q)
             <section id="tc-market-choice" aria-label="Choose a market">
                 <div class="tc-choose-title">
-                    <p>(purpose(tool))</p>
+                    <h2>"Where will you trade?"</h2>
                     <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls tc-choose-world">
                         for (key,value) in &fields {<input type="hidden" name=(key) value=(value)>}
                         <select name="world" data-place="true" required="required" aria-label="All worlds">

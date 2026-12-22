@@ -134,7 +134,7 @@ impl Check<'_> {
                 </div>
                 if let Some(listing)=offer {
                     <dl class="tc-stats">
-                        <div><dt><a data-topcoat-link="never" href=(format!("/item/{world}/{id}?quality={filter}#listings"))>"Buy on "(world)" ↗"</a></dt><dd class="tc-gil">(gil(listing.price_per_unit))</dd></div>
+                        <div><dt><a data-topcoat-link="never" href=(format!("/item/{world}/{id}?quality={filter}#listings"))>"Buy on "(world)" ↗︎"</a></dt><dd class="tc-gil">(gil(listing.price_per_unit))</dd></div>
                         <div><dt>"Stack cost · "(gil(listing.quantity))" units"</dt><dd class="tc-gil">(gil(i64::from(listing.quantity)*i64::from(listing.price_per_unit)))</dd></div>
                         if let Some(v)=trade {
                             <div><dt>"Est. sale on "(sell_world)</dt><dd class="tc-gil">(gil(v.estimated_sale_price))</dd></div>

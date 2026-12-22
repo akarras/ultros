@@ -21,6 +21,8 @@ function rememberRow(grid, signal) {
     }, {signal});
 }
 
+const whenIdle = work => globalThis.requestIdleCallback ? requestIdleCallback(work, {timeout:800}) : setTimeout(work, 60);
+
 // Shared by Analyzer, Explorer and Exchange. A replacement may keep the
 // filters and swap just the prices, so each panel owns its own lifetime.
 export function setupTables({one,all,el,link,revision,read,storageSet,state,dialogControl,signal:pageSignal}, inspect) {
@@ -146,7 +148,19 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             else columns.addEventListener('beforetoggle', show, {once:true,signal:pageSignal});
         }
         if (inspect && one('#tc-results')) {
-            inspect({one,all,el,link,attach});
+            const ready = inspect({one,all,el,link,attach});
+            // Let the first page paint and settle before fetching the rest.
+            if (ready && one('#tc-results').dataset.board) whenIdle(async () => {
+                if (ready.lifetime.aborted) return;
+                try {
+                    const {openBoard} = await import('./workspace-board.js' + revision);
+                    await openBoard({one,all,el}, ready.source, ready.lifetime);
+                } catch {
+                    // The page of rows, its links and its pager still work.
+                    const results = one('#tc-results');
+                    if (results && !results.dataset.live) delete results.dataset.board;
+                }
+            });
         }
     }
     enhanceRanking();

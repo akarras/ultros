@@ -52,6 +52,23 @@ pub(super) fn full(q: &Query) -> bool {
     q.get("scan") == "all"
 }
 
+/// A bare address opens a scan worth acting on: something that sells, at a
+/// price that clears the fees. Ranking every verified trade by raw profit
+/// leads with housing walls that sell once a season. Same view as Classic.
+/// Any other parameter is a deliberate choice and stays as it is.
+pub(super) fn open_view(tool: &str, q: &mut Query) {
+    if tool == "flip-finder" && q.0.keys().all(|k| matches!(k.as_str(), "lang" | "world")) {
+        for (key, value) in [
+            ("scan", "all"),
+            ("roi", "30"),
+            ("min-buy", "5000"),
+            ("last-sold", "1d"),
+        ] {
+            q.0.insert(key.into(), value.into());
+        }
+    }
+}
+
 pub(super) fn supports(q: &Query) -> bool {
     if !full(q) {
         return !KEYS
@@ -525,6 +542,29 @@ pub(super) fn all_link(q: &Query) -> String {
     q.url(&[("page", ""), ("scan", "all"), ("rank", rank)])
 }
 
+/// Limits of the full scan that a reader can drop with one click. They
+/// leave the form folded, so the trades stay near the top of the page.
+pub(super) fn limits(q: &Query) -> Vec<(&'static str, String)> {
+    let amount = |key: &str| match q.get(key).parse::<i64>() {
+        Ok(n) => gil(n),
+        Err(_) => q.get(key).to_owned(),
+    };
+    [
+        ("min-buy", "Buy ≥ ", " gil"),
+        ("ppd", "Profit/day ≥ ", " gil"),
+        ("last-sold", "Sold within ", ""),
+        ("next", "Sells within ", ""),
+        ("min-volume", "30d sales ≥ ", ""),
+        ("drift", "Drift ≥ ", "%"),
+        ("confidence", "", " confidence or better"),
+        ("source", "Buy on ", ""),
+    ]
+    .into_iter()
+    .filter(|(key, ..)| !q.get(key).is_empty())
+    .map(|(key, label, unit)| (key, format!("{label}{}{unit}", amount(key))))
+    .collect()
+}
+
 pub(super) fn summary(q: &Query) -> String {
     let mut parts = Vec::new();
     parts.push(if q.get("cross") == "1" {
@@ -589,11 +629,8 @@ pub(super) async fn controls(
         "Month" => "30d",
         _ => q.get("last-sold"),
     };
-    let active = KEYS.iter().any(|key| {
-        !matches!(*key, "scan" | "tax" | "revenue" | "roi" | "category") && !q.get(key).is_empty()
-    });
     Ok(view! {
-        <details id="tc-model" open=(active || q.get("revenue").starts_with("sale-") || q.get("tax")=="0")>
+        <details id="tc-model">
             <summary>"Trade strategy"<span>(summary(q))</span></summary>
             <input type="hidden" name="scan" value="all">
             <div class="tc-controls">

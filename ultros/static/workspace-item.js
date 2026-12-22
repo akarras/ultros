@@ -9,7 +9,7 @@ export function market({one,all,revision,read,storageSet,signal}) {
             button.disabled = true;
             try {
                 const [{watchItem},{exploreChart}] = await Promise.all([
-                    import('./workspace-live.js'+revision),import('./workspace-chart.js'+revision)
+                    import('./workspace-live.js'+revision),import('./workspace-plot.js'+revision)
                 ]);
                 if (signal.aborted) return;
                 watchItem({one,all,exploreChart,signal,remember:value=>storageSet(key,value)});
@@ -37,7 +37,9 @@ export function market({one,all,revision,read,storageSet,signal}) {
         function activate() {
             if (!chart.open && summary?.getClientRects().length) return;
             stop();
-            import('./workspace-chart.js'+revision)
+            // The plot needs the analysis at once. Fetch both together.
+            import('./workspace-market.js'+revision).catch(()=>{});
+            import('./workspace-plot.js'+revision)
                 .then(({exploreChart})=>{ if (!signal.aborted && chart.isConnected) exploreChart(one,all,chart,signal); })
                 .catch(()=>{ one('#tc-point',chart)?.replaceChildren('Open Chart values for readings'); });
         }

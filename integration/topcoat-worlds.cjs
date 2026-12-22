@@ -124,6 +124,7 @@ module.exports = async function worlds(tab,visit,world) {
         assert.ok(await tab.$$eval('#tc-analysis .tc-section-tabs a:not([aria-current=true])',
             (links,expected)=>links.length>0 && links.every(a=>decodeURIComponent(a.pathname).endsWith('/'+expected)),next));
         assert.equal(await tab.$eval('#tc-stock-scan',n=>new URL(n.dataset.endpoint,location.href).searchParams.get('world')),next);
+        await tab.waitForSelector('#tc-analysis .tc-title button[aria-haspopup=dialog]',{visible:true});
         await tab.click('#tc-analysis .tc-title button[aria-haspopup=dialog]');
         await visible('#tc-views [name=view-market]');
         assert.equal(await tab.$eval('#tc-views [name=view-market] option[value=pin]',o=>o.label),'Always '+next);

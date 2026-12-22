@@ -178,7 +178,13 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
                         </div>
                     </div>
                     <ul class="tc-roster tc-notifications"></ul>
-                    <p class="tc-note">"No notifications in this browser yet."</p>
+                    (blank(
+                        "BsBell",
+                        "Nothing yet",
+                        "When a price you are watching is reached, it shows up here.",
+                        "/alerts?tab=new",
+                        "Create a price alert",
+                    ))
                     <template>browser_row(history:true)</template>
                 </section>
             }else if tab=="rules"{
@@ -190,7 +196,13 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
                             <div class="tc-controls"><button type="button" class="tc-secondary" hidden="hidden">"Enable desktop notifications"</button></div>
                         </div>
                         <ul class="tc-roster tc-notifications"></ul>
-                        <a href="/alerts?tab=new">"Create your first price alert →"</a>
+                        (blank(
+                            "BsBell",
+                            "Let the price come to you",
+                            "Pick an item and a price. Ultros tells you when a listing reaches it.",
+                            "/alerts?tab=new",
+                            "Create a price alert",
+                        ))
                         <template>browser_row(history:false)</template>
                     </section>
                 }
