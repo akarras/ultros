@@ -367,6 +367,7 @@ impl MarketClient for InProcessMarketClient {
             serve_best_deals(
                 &self.services.analyzer_service,
                 &self.services.world_cache,
+                &self.services.home_feed_cache,
                 world,
                 query,
             )
@@ -383,6 +384,7 @@ impl MarketClient for InProcessMarketClient {
             serve_trends(
                 &self.services.analyzer_service,
                 &self.services.world_cache,
+                &self.services.home_feed_cache,
                 world,
                 query,
             )
@@ -555,7 +557,13 @@ impl MarketClient for InProcessMarketClient {
 
     fn market_heat<'a>(&'a self, world: &'a str) -> BoxFuture<'a, Result<Response, WebError>> {
         Box::pin(async move {
-            serve_market_heat(&self.services.analytics, &self.services.world_helper, world).await
+            serve_market_heat(
+                &self.services.analytics,
+                &self.services.world_helper,
+                &self.services.home_feed_cache,
+                world,
+            )
+            .await
         })
     }
 

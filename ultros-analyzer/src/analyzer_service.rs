@@ -713,6 +713,40 @@ impl std::fmt::Debug for AnalyzerService {
 }
 
 impl AnalyzerService {
+    /// Construct an in-memory [`AnalyzerService`] from pre-populated maps and an
+    /// analytics backend without spawning background workers. Intended for
+    /// tests across workspace crates.
+    #[doc(hidden)]
+    pub fn from_test_parts(
+        recent_sale_history: BTreeMap<i32, SaleHistory>,
+        cheapest_items: BTreeMap<AnySelector, CheapestListings>,
+        initiated: bool,
+        analytics: Arc<dyn ultros_clickhouse::backend::MarketReads>,
+    ) -> Self {
+        Self {
+            recent_sale_history: Arc::new(
+                recent_sale_history
+                    .into_iter()
+                    .map(|(k, v)| (k, RwLock::new(v)))
+                    .collect(),
+            ),
+            cheapest_items: Arc::new(
+                cheapest_items
+                    .into_iter()
+                    .map(|(k, v)| (k, RwLock::new(v)))
+                    .collect(),
+            ),
+            initiated: Arc::new(AtomicBool::new(initiated)),
+            cheapest_ready: Arc::new(AtomicBool::new(initiated)),
+            cheapest_resync_in_flight: Arc::new(AtomicBool::new(false)),
+            cheapest_rebuild: Arc::default(),
+            last_verified_snapshot: Arc::default(),
+            projection_complete: Arc::default(),
+            floors: Vec::new(),
+            analytics,
+        }
+    }
+
     /// Starts the analyzer and returns its shutdown completion handle. Await the
     /// handle after cancellation to finish ingestion and persist the final snapshot.
     pub async fn start_analyzer(
@@ -1754,65 +1788,86 @@ impl AnalyzerService {
         if !self.initiated.load(Ordering::Relaxed) {
             return None;
         }
-        // Acquired in the same order as `get_trends` (sale history, then
-        // cheapest) so the two paths cannot deadlock against each other.
-        let sale_history = self.recent_sale_history.get(&world_id)?.read().await;
-        let cheapest = self
-            .cheapest_items
-            .get(&AnySelector::World(world_id))?
-            .read()
-            .await;
+        let sale_lock = self.recent_sale_history.get(&world_id)?;
+        let cheapest_lock = self.cheapest_items.get(&AnySelector::World(world_id))?;
+
+        // Snapshot each map under its own brief read lock — never holding both
+        // locks at once, and dropping both before any sorting or ClickHouse I/O
+        // so live listing and sale ingest writers are not starved.
+        let cheapest_entries: Vec<(ItemKey, i32)> = {
+            let cheapest = cheapest_lock.read().await;
+            cheapest
+                .item_map
+                .iter()
+                .map(|(&key, value)| (key, value.price))
+                .collect()
+        };
+        if cheapest_entries.is_empty() {
+            return Some(AnalyzerQueryResult {
+                data: Vec::new(),
+                degraded: false,
+            });
+        }
+
+        // Both `cheapest_entries` and `sale_history.item_map` are sorted by
+        // `ItemKey`, so a linear merge-join collects every candidate without
+        // 30k BTree lookups while holding the read lock.
+        let raw_candidates: Vec<TrendCandidate> = {
+            let sale_history = sale_lock.read().await;
+            let mut raw = Vec::with_capacity(cheapest_entries.len());
+            let mut sales_iter = sale_history.item_map.iter().peekable();
+            for &(key, _) in &cheapest_entries {
+                while let Some(&(sale_key, _)) = sales_iter.peek() {
+                    if *sale_key < key {
+                        sales_iter.next();
+                    } else {
+                        break;
+                    }
+                }
+                let buffered = match sales_iter.peek() {
+                    Some(&(sale_key, sales)) if *sale_key == key => Some(sales),
+                    _ => None,
+                };
+                raw.push(TrendCandidate {
+                    item_id: key.item_id,
+                    hq: key.hq,
+                    // `SaleHistory::add_sale` keeps the buffer sorted
+                    // newest-first, so the head is the latest sale.
+                    last_sale: buffered.and_then(|s| s.first()).map(|s| s.sale_date),
+                    buffered_sales: buffered.map_or(0, |s| s.len() as u8),
+                });
+            }
+            raw
+        };
 
         // Build the request tuple list from the items the cheapest map
         // knows about on this world, capped to a sane upper bound so a
         // world with tens of thousands of listings doesn't blow up the
         // SQL. Which items make the cut is a real decision rather than a
         // truncation: the map is keyed on item id, so taking the first N
-        // would ask only about the N lowest ids in the game.
+        // would ask only about the N lowest ids in the game. Run the 30k-item
+        // selection off the async worker threads.
         const MAX_TUPLES: usize = 1500;
-        let candidates = select_trend_candidates(
-            cheapest
-                .item_map
-                .keys()
-                .map(|key| {
-                    let buffered = sale_history.item_map.get(key);
-                    TrendCandidate {
-                        item_id: key.item_id,
-                        hq: key.hq,
-                        // `SaleHistory::add_sale` keeps the buffer sorted
-                        // newest-first, so the head is the latest sale.
-                        last_sale: buffered.and_then(|s| s.first()).map(|s| s.sale_date),
-                        buffered_sales: buffered.map_or(0, |s| s.len() as u8),
-                    }
-                })
-                .collect(),
-            MAX_TUPLES,
-        );
-        // Dropped before the ClickHouse round-trips below — live sale
-        // ingestion needs this lock to write, and a deep scan is slow.
-        drop(sale_history);
-
-        // Retain only the selected prices, not the world's read guard. A
-        // slow analytical query must not stop the listing consumer updating
-        // prices (and, in turn, every other selector it feeds).
-        let prices: BTreeMap<ItemKey, i32> = candidates
-            .iter()
-            .filter_map(|candidate| {
+        let (prices, requests) = tokio::task::spawn_blocking(move || {
+            let candidates = select_trend_candidates(raw_candidates, MAX_TUPLES);
+            let mut prices = BTreeMap::new();
+            let mut requests = Vec::with_capacity(candidates.len());
+            for candidate in candidates {
                 let key = ItemKey {
                     item_id: candidate.item_id,
                     hq: candidate.hq,
                 };
-                cheapest.item_map.get(&key).map(|value| (key, value.price))
-            })
-            .collect();
-        drop(cheapest);
-
-        let mut requests: Vec<(i32, u8, i32)> = candidates
-            .into_iter()
-            .map(|c| (c.item_id, c.hq as u8, world_id))
-            .collect();
-        requests.sort_unstable();
-        requests.dedup();
+                if let Ok(idx) = cheapest_entries.binary_search_by_key(&key, |(k, _)| *k) {
+                    prices.insert(key, cheapest_entries[idx].1);
+                }
+                requests.push((candidate.item_id, candidate.hq as u8, world_id));
+            }
+            requests.sort_unstable();
+            requests.dedup();
+            (prices, requests)
+        })
+        .await
+        .ok()?;
 
         if requests.is_empty() {
             return Some(AnalyzerQueryResult {
@@ -1832,30 +1887,6 @@ impl AnalyzerService {
                 });
             }
         };
-
-        // Subset of requests that actually have a DeepScan — drives the
-        // sparkline batch (no point fetching a sparkline for an item the
-        // rollup has nothing on).
-        let scan_keys: std::collections::HashSet<(i32, u8, i32)> = scans
-            .iter()
-            .map(|d| (d.item_id, d.hq, d.world_id))
-            .collect();
-        let spark_req: Vec<(i32, u8, i32)> = requests
-            .into_iter()
-            .filter(|t| scan_keys.contains(t))
-            .collect();
-
-        let (sparks, degraded) = match self.analytics.sparklines_batch(&spark_req, 24).await {
-            Ok(rows) => (rows, false),
-            Err(e) => {
-                tracing::warn!(error = ?e, world_id, window_days, "trends v2 sparklines_batch failed");
-                (Vec::new(), true)
-            }
-        };
-        let spark_by_key: std::collections::HashMap<(i32, u8, i32), Vec<u32>> = sparks
-            .into_iter()
-            .map(|s| ((s.item_id, s.hq, s.world_id), s.points))
-            .collect();
 
         let filter = if include_suspicious {
             ultros_clickhouse::ResaleQualityFilter::show_all()
@@ -1886,10 +1917,6 @@ impl AnalyzerService {
                 } else {
                     0.0
                 };
-                let spark = spark_by_key
-                    .get(&(d.item_id, d.hq, d.world_id))
-                    .cloned()
-                    .unwrap_or_else(|| vec![0; 24]);
 
                 Some(TrendItem {
                     item_id: d.item_id,
@@ -1918,22 +1945,62 @@ impl AnalyzerService {
                     gil_volume_window: d.gil_volume,
                     sales_per_day,
                     pct_change_window,
-                    sparkline_24h: spark,
+                    sparkline_24h: Vec::new(),
                 })
             })
             .collect();
 
         // Default sort: units traded descending — the most useful
         // initial view ("what's actually moving"). FE applies further
-        // sort/filter locally.
+        // sort/filter locally. Partition and truncate to the surviving top 500
+        // BEFORE fetching sparklines so ClickHouse only aggregates sparklines
+        // for items that are actually returned.
         // ⚡ Bolt: Optimization: Use select_nth_unstable_by to avoid O(N log N) sorting.
-        let cmp_unit_volume =
-            |a: &TrendItem, b: &TrendItem| b.unit_volume_window.cmp(&a.unit_volume_window);
-        if items.len() > 500 {
-            items.select_nth_unstable_by(500, cmp_unit_volume);
-            items.truncate(500);
+        const MAX_TREND_ITEMS: usize = 500;
+        let cmp_unit_volume = |a: &TrendItem, b: &TrendItem| {
+            b.unit_volume_window
+                .cmp(&a.unit_volume_window)
+                .then_with(|| a.item_id.cmp(&b.item_id))
+                .then_with(|| a.hq.cmp(&b.hq))
+        };
+        if items.len() > MAX_TREND_ITEMS {
+            items.select_nth_unstable_by(MAX_TREND_ITEMS, cmp_unit_volume);
+            items.truncate(MAX_TREND_ITEMS);
         }
         items.sort_unstable_by(cmp_unit_volume);
+
+        if items.is_empty() {
+            return Some(AnalyzerQueryResult {
+                data: items,
+                degraded: false,
+            });
+        }
+
+        let mut spark_req: Vec<(i32, u8, i32)> = items
+            .iter()
+            .map(|item| (item.item_id, item.hq as u8, item.world_id))
+            .collect();
+        spark_req.sort_unstable();
+        spark_req.dedup();
+
+        let (sparks, degraded) = match self.analytics.sparklines_batch(&spark_req, 24).await {
+            Ok(rows) => (rows, false),
+            Err(e) => {
+                tracing::warn!(error = ?e, world_id, window_days, "trends v2 sparklines_batch failed");
+                (Vec::new(), true)
+            }
+        };
+        let spark_by_key: std::collections::HashMap<(i32, u8, i32), Vec<u32>> = sparks
+            .into_iter()
+            .map(|s| ((s.item_id, s.hq, s.world_id), s.points))
+            .collect();
+
+        for item in &mut items {
+            item.sparkline_24h = spark_by_key
+                .get(&(item.item_id, item.hq as u8, item.world_id))
+                .cloned()
+                .unwrap_or_else(|| vec![0; 24]);
+        }
 
         Some(AnalyzerQueryResult {
             data: items,
@@ -1957,16 +2024,108 @@ impl AnalyzerService {
                 .ok()
                 .and_then(|w| world_cache.get_all_worlds_in(&w))
         });
-        // figure out what items are selling best on our world first, then figure out what items are available in the region that complement that.
-        let sale = self.recent_sale_history.get(&world_id)?;
+        let sale_lock = self.recent_sale_history.get(&world_id)?;
+        let region_lock = self.cheapest_items.get(&AnySelector::Region(region_id))?;
+        let world_lock = self.cheapest_items.get(&AnySelector::World(world_id))?;
+
+        // Snapshot each map under its own brief read lock so live Universalis
+        // listing/sale writers are never starved across a 30k-40k item scan
+        // and no two locks are ever held simultaneously.
+        let raw_sales: Vec<(ItemKey, arrayvec::ArrayVec<SaleSummary, SALE_HISTORY_SIZE>)> = {
+            let sale = sale_lock.read().await;
+            sale.item_map
+                .iter()
+                .map(|(&item, values)| (item, values.clone()))
+                .collect()
+        };
+        if raw_sales.is_empty() {
+            return Some(AnalyzerQueryResult {
+                data: Vec::new(),
+                degraded: false,
+            });
+        }
+        let region_entries: Vec<(ItemKey, CheapestListingValue)> = {
+            let region = region_lock.read().await;
+            region
+                .item_map
+                .iter()
+                .map(|(&item, &cheapest)| (item, cheapest))
+                .collect()
+        };
+        if region_entries.is_empty() {
+            return Some(AnalyzerQueryResult {
+                data: Vec::new(),
+                degraded: false,
+            });
+        }
+        let world_entries: Vec<(ItemKey, i32)> = {
+            let sale_world_listings = world_lock.read().await;
+            sale_world_listings
+                .item_map
+                .iter()
+                .map(|(&item, cheapest)| (item, cheapest.price))
+                .collect()
+        };
+
+        let include_suspicious = resale_options.include_suspicious;
         let now = Utc::now().naive_utc();
-        let sale_history: BTreeMap<_, _> = sale
-            .read()
-            .await
-            .item_map
-            .iter()
-            .map(|(i, values)| (i, values, values.iter().collect::<SoldWithin>()))
-            .flat_map(|(item, values, sold_within)| {
+        // Offload the 3-way sorted merge-join, median/velocity math, vendor
+        // lookups, eligibility checks, and top-200 selection onto Tokio's
+        // blocking pool so async worker threads stay responsive.
+        let mut possible_sales = tokio::task::spawn_blocking(move || {
+            // Eligibility runs here, inside the join, so it is applied *before*
+            // the DEEP_SCAN_TOP_N truncation below. Filtering after the
+            // truncation would leave the deep-scan budget being spent on
+            // laundering rows — the original bug in a subtler form.
+            let policy = crate::resale_eligibility::EligibilityPolicy {
+                min_velocity_per_day: resale_options.min_velocity_per_day,
+                min_buffer_sales: resale_options.min_buffer_sales,
+                max_roi: resale_options.max_roi,
+            };
+            let game_data = xiv_gen_db::data();
+            let mut possible_sales = Vec::new();
+            let mut sales_idx = 0usize;
+            let mut world_idx = 0usize;
+
+            for (item_key, cheapest_price) in region_entries {
+                if let Some(filter_world) = resale_options.filter_world
+                    && cheapest_price.world_id != filter_world
+                {
+                    continue;
+                }
+                if let Some(dc) = datacenter_filters_worlds.as_ref()
+                    && !dc.contains(&cheapest_price.world_id)
+                {
+                    continue;
+                }
+
+                while sales_idx < raw_sales.len() && raw_sales[sales_idx].0 < item_key {
+                    sales_idx += 1;
+                }
+                let Some((_, values)) = raw_sales.get(sales_idx).filter(|(k, _)| *k == item_key)
+                else {
+                    continue;
+                };
+
+                while world_idx < world_entries.len() && world_entries[world_idx].0 < item_key {
+                    world_idx += 1;
+                }
+                let current_cheapest_on_sale_world = world_entries
+                    .get(world_idx)
+                    .filter(|(k, _)| *k == item_key)
+                    .map(|(_, price)| *price);
+
+                let sold_within = SoldWithin::calculate(values.iter(), now);
+                if let Some(sold) = resale_options.filter_sale.as_ref() {
+                    let keep = sold
+                        .partial_cmp(&sold_within)
+                        .map(|c| c.is_gt() || c.is_eq())
+                        .unwrap_or(true);
+                    if !keep {
+                        continue;
+                    }
+                }
+
                 let mut prices: smallvec::SmallVec<[i32; SALE_HISTORY_SIZE]> = values
                     .iter()
                     .filter(|sale| {
@@ -1982,10 +2141,14 @@ impl AnalyzerService {
                     .map(|sale| sale.price_per_item)
                     .collect();
                 if prices.is_empty() {
-                    return None;
+                    continue;
                 }
-                let price_low = *prices.iter().min()?;
-                let price_high = *prices.iter().max()?;
+                let Some(&price_low) = prices.iter().min() else {
+                    continue;
+                };
+                let Some(&price_high) = prices.iter().max() else {
+                    continue;
+                };
                 // Lower-middle median: the upper-middle pick resolves a
                 // two-sale laundering pair to the higher of the two.
                 // ⚡ Bolt: Optimization: Use select_nth_unstable instead of sort_unstable for median calculation.
@@ -2003,56 +2166,22 @@ impl AnalyzerService {
                     .unwrap_or(0.0);
                 let velocity_per_day =
                     crate::resale_eligibility::velocity_per_day(values.len(), span_days);
+                let buffer_sale_count = values.len().min(u8::MAX as usize) as u8;
 
-                Some((
-                    *item,
-                    SaleHistoryStats {
-                        median,
-                        sold_within,
-                        price_low,
-                        price_high,
-                        buffer_sale_count: values.len().min(u8::MAX as usize) as u8,
-                        velocity_per_day,
-                    },
-                ))
-            })
-            .collect();
-
-        let region = self
-            .cheapest_items
-            .get(&AnySelector::Region(region_id))?
-            .read()
-            .await;
-        let sale_world_listings = self
-            .cheapest_items
-            .get(&AnySelector::World(world_id))?
-            .read()
-            .await;
-        // Eligibility runs here, inside the flat_map, so it is applied
-        // *before* the DEEP_SCAN_TOP_N truncation below. Filtering after the
-        // truncation would leave the deep-scan budget being spent on
-        // laundering rows — the original bug in a subtler form.
-        let policy = crate::resale_eligibility::EligibilityPolicy {
-            min_velocity_per_day: resale_options.min_velocity_per_day,
-            min_buffer_sales: resale_options.min_buffer_sales,
-            max_roi: resale_options.max_roi,
-        };
-        let game_data = xiv_gen_db::data();
-        let mut possible_sales: Vec<_> = region
-            .item_map
-            .iter()
-            .flat_map(|(item_key, cheapest_price)| {
-                let stats = *sale_history.get(item_key)?;
-                let cheapest_history = stats.median;
-                let sold_within = stats.sold_within;
-                let current_cheapest_on_sale_world =
-                    sale_world_listings.item_map.get(item_key).map(|l| l.price);
-                let est_sale_price =
-                    estimate_sale_price(cheapest_history, current_cheapest_on_sale_world);
-                // `?` drops rows whose buy price is nonpositive rather than
+                let est_sale_price = estimate_sale_price(median, current_cheapest_on_sale_world);
+                // Drop rows whose buy price is nonpositive rather than
                 // emitting an inf/NaN ROI.
-                let (profit, return_on_investment) =
-                    flip_profit_and_roi(est_sale_price, cheapest_price.price)?;
+                let Some((profit, return_on_investment)) =
+                    flip_profit_and_roi(est_sale_price, cheapest_price.price)
+                else {
+                    continue;
+                };
+                if let Some(min_profit) = resale_options.minimum_profit
+                    && profit <= min_profit
+                {
+                    continue;
+                }
+
                 // Eligibility judges the pre-tax list price against the
                 // vendor anchor (that is the price a laundering listing
                 // actually claims) but the post-tax ROI, since that is the
@@ -2065,13 +2194,14 @@ impl AnalyzerService {
                 if !policy.accepts(&crate::resale_eligibility::Candidate {
                     est_sale_price,
                     return_on_investment,
-                    velocity_per_day: stats.velocity_per_day,
-                    buffer_sale_count: stats.buffer_sale_count,
+                    velocity_per_day,
+                    buffer_sale_count,
                     vendor_price,
                 }) {
-                    return None;
+                    continue;
                 }
-                Some(ResaleStats {
+
+                possible_sales.push(ResaleStats {
                     profit,
                     item_id: item_key.item_id,
                     hq: item_key.hq,
@@ -2080,60 +2210,36 @@ impl AnalyzerService {
                     est_sale_price,
                     world_id: cheapest_price.world_id,
                     sold_within,
-                    velocity_per_day: stats.velocity_per_day,
-                    buffer_sale_count: stats.buffer_sale_count,
-                    recent_price_low: stats.price_low,
-                    recent_price_high: stats.price_high,
+                    velocity_per_day,
+                    buffer_sale_count,
+                    recent_price_low: price_low,
+                    recent_price_high: price_high,
                     // Pass-1 defaults; the deep-scan pass fills these in.
                     confidence_band: ultros_api_types::trends::ConfidenceBand::Unknown,
                     vwap_30d: 0,
                     sample_size_30d: 0,
                     launder_suspicion: 0.0,
-                })
-            })
-            .filter(|w| {
-                resale_options
-                    .minimum_profit
-                    .map(|m| m.lt(&w.profit))
-                    .unwrap_or(true)
-            })
-            .filter(|sale| {
-                resale_options
-                    .filter_world
-                    .map(|w| sale.world_id.eq(&w))
-                    .unwrap_or(true)
-            })
-            .filter(|sale| {
-                datacenter_filters_worlds
-                    .as_ref()
-                    .map(|dc| dc.contains(&sale.world_id))
-                    .unwrap_or(true)
-            })
-            .filter(|sale| {
-                resale_options
-                    .filter_sale
-                    .as_ref()
-                    .and_then(|sold| {
-                        sold.partial_cmp(&sale.sold_within)
-                            .map(|c| c.is_gt() || c.is_eq())
-                    })
-                    .unwrap_or(true)
-            })
-            .collect();
+                });
+            }
 
-        drop(sale_world_listings);
-        drop(region);
+            // === Phase 2 deep-scan enrichment prep ===
+            //
+            // Rank by profit and take the top N before batch-fetching
+            // ClickHouse stats so the deep-scan only fires for the N
+            // candidates a user would actually see.
+            rank_resale_candidates(&mut possible_sales);
+            possible_sales
+        })
+        .await
+        .ok()?;
 
         // === Phase 2 deep-scan enrichment ===
         //
-        // Rank by profit, take the top N, batch-fetch ClickHouse stats and
-        // suppress unusable rows. The deep-scan pass is async and
-        // optional: a ClickHouse outage degrades to "all rows return at
-        // ConfidenceBand::Unknown" without errors propagating to the
-        // caller. We sort by profit first so the deep-scan only fires for
-        // the N candidates a user would actually see.
-        rank_resale_candidates(&mut possible_sales);
-
+        // Batch-fetch ClickHouse stats and suppress unusable rows. The
+        // deep-scan pass is async and optional: a ClickHouse outage degrades
+        // to "all rows return at ConfidenceBand::Unknown" without errors
+        // propagating to the caller.
+        //
         // Read the sale_world_id off `world_id` arg — `s.world_id` on the
         // stats is the *source* world (where the cheapest listing is), but
         // for deep-scan we want the *sale* world (where the user lists it).
@@ -2184,7 +2290,7 @@ impl AnalyzerService {
         // page and the Top Opportunities card use. Default policy drops
         // Unusable + launder_suspicion > 0.7; callers can pass
         // ResaleOptions::include_suspicious=true to bypass.
-        let filter = if resale_options.include_suspicious {
+        let filter = if include_suspicious {
             ultros_clickhouse::ResaleQualityFilter::show_all()
         } else {
             ultros_clickhouse::ResaleQualityFilter::default()
@@ -3967,54 +4073,75 @@ mod tests {
         assert_eq!(snapshot_age("", now), None);
     }
 
-    async fn read_http_request(socket: &mut tokio::net::TcpStream) {
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
         use tokio::io::AsyncReadExt;
 
         let mut buf = Vec::with_capacity(4096);
-        let mut chunk = [0u8; 1024];
+        let mut chunk = [0u8; 4096];
         let header_end = loop {
             let n = socket.read(&mut chunk).await.unwrap();
             if n == 0 {
-                return;
+                return String::from_utf8_lossy(&buf).into_owned();
             }
             buf.extend_from_slice(&chunk[..n]);
             if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break pos + 4;
             }
         };
-        let headers = String::from_utf8_lossy(&buf[..header_end]);
-        let content_len = headers
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
+        let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let is_chunked = headers.lines().any(|line| {
+            line.split_once(':').is_some_and(|(name, value)| {
+                name.eq_ignore_ascii_case("transfer-encoding")
+                    && value.to_ascii_lowercase().contains("chunked")
             })
-            .unwrap_or(0);
-        while buf.len() < header_end + content_len {
-            let n = socket.read(&mut chunk).await.unwrap();
-            if n == 0 {
-                break;
+        });
+        if is_chunked {
+            while !buf[header_end..].windows(5).any(|w| w == b"0\r\n\r\n") {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
             }
-            buf.extend_from_slice(&chunk[..n]);
+        } else {
+            let content_len = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
         }
+        String::from_utf8_lossy(&buf).into_owned()
     }
 
-    async fn spawn_mock_clickhouse(
+    async fn spawn_recording_mock_clickhouse(
         responses: Vec<(u16, Vec<u8>)>,
     ) -> (
         ultros_clickhouse::ClickHouseClient,
+        Arc<Mutex<Vec<String>>>,
         tokio::task::JoinHandle<()>,
     ) {
         use tokio::io::AsyncWriteExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded);
         let handle = tokio::spawn(async move {
             for (status, body) in responses {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                read_http_request(&mut socket).await;
+                let req = read_http_request(&mut socket).await;
+                recorded_clone.lock().unwrap().push(req);
                 let reason = if status == 200 {
                     "OK"
                 } else {
@@ -4035,6 +4162,16 @@ mod tests {
                 .with_compression(clickhouse::Compression::None)
                 .with_validation(false),
         );
+        (client, recorded, handle)
+    }
+
+    async fn spawn_mock_clickhouse(
+        responses: Vec<(u16, Vec<u8>)>,
+    ) -> (
+        ultros_clickhouse::ClickHouseClient,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (client, _recorded, handle) = spawn_recording_mock_clickhouse(responses).await;
         (client, handle)
     }
 
@@ -4574,5 +4711,278 @@ mod tests {
         dedup.clear();
         assert!(!dedup.is_active());
         assert!(!dedup.should_skip(102, now));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_custom_deep_scan_row(
+        item_id: i32,
+        hq: u8,
+        world_id: i32,
+        window_days: u16,
+        vwap: u32,
+        sample_size: u32,
+        unit_volume: u64,
+        confidence_band_raw: &str,
+        launder_suspicion_pct: f32,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&item_id.to_le_bytes());
+        out.push(hq);
+        out.extend_from_slice(&world_id.to_le_bytes());
+        out.extend_from_slice(&window_days.to_le_bytes());
+        for v in [vwap, vwap, vwap, vwap, vwap, vwap, 100u32] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [sample_size, sample_size, 0u32] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&unit_volume.to_le_bytes());
+        out.extend_from_slice(&(unit_volume * u64::from(vwap)).to_le_bytes());
+        out.extend_from_slice(&10u32.to_le_bytes());
+        out.push(90u8);
+        out.push(confidence_band_raw.len() as u8);
+        out.extend_from_slice(confidence_band_raw.as_bytes());
+        out.extend_from_slice(&launder_suspicion_pct.to_le_bytes());
+        out
+    }
+
+    fn encode_sparkline_row(item_id: i32, hq: u8, world_id: i32, points: &[u32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&item_id.to_le_bytes());
+        out.push(hq);
+        out.extend_from_slice(&world_id.to_le_bytes());
+        out.push(points.len() as u8);
+        for &p in points {
+            out.extend_from_slice(&p.to_le_bytes());
+        }
+        let first = points.iter().copied().find(|&p| p > 0).unwrap_or(0);
+        let last = points.iter().rev().copied().find(|&p| p > 0).unwrap_or(0);
+        out.extend_from_slice(&first.to_le_bytes());
+        out.extend_from_slice(&last.to_le_bytes());
+        out
+    }
+
+    #[tokio::test]
+    async fn trends_v2_only_requests_sparklines_for_surviving_top_500_items() {
+        use ultros_db::entity::sale_history;
+
+        let now = Utc::now().naive_utc();
+        let mut history = SaleHistory::default();
+        let mut cheapest = CheapestListings::default();
+        let mut deep_scan_body = Vec::new();
+
+        // 550 healthy items: unit_volume grows with item_id so items 51..=550
+        // form the surviving top 500 and items 1..=50 are truncated away.
+        // Plus 35 suspicious items (551..=585) and 35 empty-window items
+        // (586..=620) with huge volume that must be filtered out BEFORE
+        // sparklines_batch is requested.
+        for id in 1..=620i32 {
+            history.add_sale(&sale_history::Model {
+                id,
+                quantity: 1,
+                price_per_item: 5000,
+                buying_character_id: id,
+                hq: false,
+                sold_item_id: id,
+                sold_date: now - chrono::Duration::minutes(10),
+                world_id: 54,
+            });
+            cheapest.item_map.insert(
+                ItemKey {
+                    item_id: id,
+                    hq: false,
+                },
+                CheapestListingValue {
+                    price: 4800,
+                    world_id: 54,
+                },
+            );
+
+            let row = if id <= 550 {
+                encode_custom_deep_scan_row(id, 0, 54, 30, 5000, 25, (id as u64) * 10, "high", 0.05)
+            } else if id <= 585 {
+                encode_custom_deep_scan_row(
+                    id,
+                    0,
+                    54,
+                    30,
+                    5000,
+                    25,
+                    1_000_000 + id as u64,
+                    "unusable",
+                    0.95,
+                )
+            } else {
+                encode_custom_deep_scan_row(id, 0, 54, 30, 0, 0, 2_000_000 + id as u64, "high", 0.0)
+            };
+            deep_scan_body.extend_from_slice(&row);
+        }
+
+        let top_points: Vec<u32> = (1..=24).map(|h| 5000 + h * 10).collect();
+        let cutoff_points: Vec<u32> = (1..=24).map(|h| 4000 + h * 5).collect();
+        let mut sparklines_body = Vec::new();
+        sparklines_body.extend_from_slice(&encode_sparkline_row(550, 0, 54, &top_points));
+        sparklines_body.extend_from_slice(&encode_sparkline_row(51, 0, 54, &cutoff_points));
+
+        let (ch, recorded, server) =
+            spawn_recording_mock_clickhouse(vec![(200, deep_scan_body), (200, sparklines_body)])
+                .await;
+
+        let analyzer = AnalyzerService::from_test_parts(
+            BTreeMap::from([(54, history)]),
+            BTreeMap::from([(AnySelector::World(54), cheapest)]),
+            true,
+            Arc::new(ch),
+        );
+
+        let result = analyzer
+            .get_trends_v2(54, 30, false)
+            .await
+            .expect("analyzer is initiated");
+        server.await.unwrap();
+
+        assert!(!result.degraded);
+        assert_eq!(result.data.len(), 500);
+        assert_eq!(result.data[0].item_id, 550);
+        assert_eq!(result.data[0].sparkline_24h, top_points);
+        assert_eq!(result.data[499].item_id, 51);
+        assert_eq!(result.data[499].sparkline_24h, cutoff_points);
+
+        let requests = recorded.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            2,
+            "expected exactly one deep_scan_batch and one sparklines_batch"
+        );
+        let spark_req = &requests[1];
+        assert!(
+            spark_req.contains("sales_hourly FINAL"),
+            "second ClickHouse query should be sparklines_batch"
+        );
+
+        let array_start = spark_req
+            .find("arrayJoin([")
+            .expect("sparklines query must contain arrayJoin([")
+            + "arrayJoin([".len();
+        let array_end = spark_req[array_start..]
+            .find("])")
+            .expect("sparklines arrayJoin must close")
+            + array_start;
+        let tuple_list = &spark_req[array_start..array_end];
+        let requested_ids: std::collections::BTreeSet<i32> = tuple_list
+            .split("),(")
+            .map(|entry| {
+                let cleaned = entry.trim_matches(|c| c == '(' || c == ')');
+                cleaned
+                    .split(',')
+                    .next()
+                    .unwrap()
+                    .parse::<i32>()
+                    .expect("valid item_id in tuple")
+            })
+            .collect();
+        let expected_ids: std::collections::BTreeSet<i32> = (51..=550).collect();
+        assert_eq!(
+            requested_ids, expected_ids,
+            "sparklines_batch must only request the 500 surviving top-N items"
+        );
+    }
+
+    #[tokio::test]
+    async fn trends_v2_skips_sparklines_query_when_no_items_survive_filtering() {
+        let filtered_out =
+            encode_custom_deep_scan_row(1, 0, 54, 30, 5000, 25, 100, "unusable", 0.9);
+        let (ch, recorded, server) =
+            spawn_recording_mock_clickhouse(vec![(200, filtered_out)]).await;
+        let analyzer = populated_analyzer(ch);
+
+        let result = analyzer
+            .get_trends_v2(54, 30, false)
+            .await
+            .expect("analyzer is initiated");
+        server.await.unwrap();
+
+        assert!(!result.degraded);
+        assert!(result.data.is_empty());
+        assert_eq!(
+            recorded.lock().unwrap().len(),
+            1,
+            "sparklines_batch must be skipped when 0 rows survive filtering"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_best_resale_query_does_not_block_live_cache_writes() {
+        use tokio::io::AsyncReadExt;
+        use ultros_db::entity::{datacenter, region, world};
+
+        let world_cache = Arc::new(WorldCache::from_models(
+            vec![world::Model {
+                id: 54,
+                name: "Sargatanas".into(),
+                datacenter_id: 10,
+            }],
+            vec![datacenter::Model {
+                id: 10,
+                name: "Aether".into(),
+                region_id: 1,
+            }],
+            vec![region::Model {
+                id: 1,
+                name: "North-America".into(),
+            }],
+        ));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            assert!(socket.read(&mut buffer).await.unwrap() > 0);
+            started_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+        });
+
+        let analyzer = populated_analyzer(ultros_clickhouse::ClickHouseClient::from_client(
+            clickhouse::Client::default().with_url(url),
+        ));
+        let reader = analyzer.clone();
+        let wc = Arc::clone(&world_cache);
+        let query = tokio::spawn(async move {
+            reader
+                .get_best_resale(54, 1, ResaleOptions::default(), &wc)
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started_rx)
+            .await
+            .expect("the query must reach the local HTTP endpoint")
+            .unwrap();
+
+        assert!(!query.is_finished(), "the HTTP response is still stalled");
+        assert!(
+            analyzer.recent_sale_history[&54].try_write().is_ok(),
+            "a ClickHouse round trip must not hold sale_history read lock"
+        );
+        assert!(
+            analyzer.cheapest_items[&AnySelector::Region(1)]
+                .try_write()
+                .is_ok(),
+            "a ClickHouse round trip must not hold region cheapest lock"
+        );
+        assert!(
+            analyzer.cheapest_items[&AnySelector::World(54)]
+                .try_write()
+                .is_ok(),
+            "a ClickHouse round trip must not hold world cheapest lock"
+        );
+
+        release_tx.send(()).unwrap();
+        server.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), query)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

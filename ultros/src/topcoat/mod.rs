@@ -50,6 +50,7 @@ mod explorer;
 mod fields;
 use fields::rule_form;
 mod home;
+pub(super) mod i18n;
 mod shopping_controls;
 mod updates;
 use shopping_controls::shopping_templates;
