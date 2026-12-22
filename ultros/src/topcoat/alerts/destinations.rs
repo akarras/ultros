@@ -32,7 +32,7 @@ pub(super) async fn delivery(
 ) -> ::topcoat::Result<impl View> {
     Ok(view! {
         <section id="tc-destinations">
-            <div class="tc-title"><h2>"Where to send alerts"</h2><a href="#tc-new-destination">"Add destination"</a></div>
+            <div class="tc-title"><h2>"Where alerts go"</h2></div>
             <ul class="tc-roster">
                 for ep in targets{
                     <li data-destination=(ep.id)>
@@ -47,24 +47,26 @@ pub(super) async fn delivery(
                                     <input type="hidden" name="id" value=(ep.id)>
                                     <button name="action" value="test" class="tc-secondary">"Send test"</button>
                                 </form>
-                                if !matches!(&ep.method,EndpointMethod::InGame{..}){
-                                    <details>
-                                        <summary>"Rename"</summary>
-                                        <form class="tc-controls" method="post" action=(ACTION)>
-                                            <input type="hidden" name="viewer" value=(viewer)>
-                                            <input type="hidden" name="id" value=(ep.id)>
-                                            <label>"Name"<input required="required" maxlength="100" name="name" value=(&ep.name)></label>
-                                            <button name="action" value="rename">"Save"</button>
-                                        </form>
-                                    </details>
-                                }
-                                <details>
-                                    <summary>"Remove"</summary>
-                                    <form method="post" action=(ACTION) data-push=(matches!(&ep.method,EndpointMethod::WebPush{..}).to_string())>
-                                        <input type="hidden" name="viewer" value=(viewer)>
-                                        <input type="hidden" name="id" value=(ep.id)>
-                                        <button name="action" value="remove" class="tc-revoke">"Confirm removal"</button>
-                                    </form>
+                                <details class="tc-menu" name="row-menu">
+                                    <summary aria-label=(format!("More for {}",ep.name))></summary>
+                                    <div>
+                                        if !matches!(&ep.method,EndpointMethod::InGame{..}){
+                                            <form method="post" action=(ACTION)>
+                                                <input type="hidden" name="viewer" value=(viewer)>
+                                                <input type="hidden" name="id" value=(ep.id)>
+                                                <label>"Name"<input required="required" maxlength="100" name="name" value=(&ep.name)></label>
+                                                <button name="action" value="rename">"Rename"</button>
+                                            </form>
+                                        }
+                                        <details>
+                                            <summary>"Remove"</summary>
+                                            <form method="post" action=(ACTION) data-push=(matches!(&ep.method,EndpointMethod::WebPush{..}).to_string())>
+                                                <input type="hidden" name="viewer" value=(viewer)>
+                                                <input type="hidden" name="id" value=(ep.id)>
+                                                <button name="action" value="remove" class="tc-revoke">"Confirm removal"</button>
+                                            </form>
+                                        </details>
+                                    </div>
                                 </details>
                             }else{<span class="tc-dim">"Included with your account"</span>}
                         </div>

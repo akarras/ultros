@@ -109,18 +109,21 @@ pub(in crate::topcoat) async fn share(
                     <ul class="tc-roster">
                         for grant in &grants{
                             <li>
-                                <div><strong>(&grant.title)</strong><small>(grant.kind) if grant.key=="person"{" · "(grant.value)}</small></div>
-                                <form class="tc-controls" method="post" action=(ACTION)>
+                                <div class="tc-person">
+                                    <span class="tc-initial" aria-hidden="true">(initial(&grant.title))</span>
+                                    <div><strong>(&grant.title)</strong><small>(grant.kind)</small></div>
+                                </div>
+                                <form class="tc-controls" method="post" action=(ACTION) data-quiet="true">
                                     identity(viewer:viewer,id:id)
                                     <input type="hidden" name=(grant.key) value=(grant.value)>
-                                    <label>"Access"<select name="permission" aria-label=(format!("Access for {}",grant.title))>
+                                    <label><select name="permission" aria-label=(format!("Access for {}",grant.title))>
                                         <option value="read" selected=(grant.permission==ListPermission::Read)>"Can view"</option>
                                         <option value="write" selected=(grant.permission==ListPermission::Write)>"Can edit"</option>
                                     </select></label>
                                     <button name="action" value=(format!("share-{}",if grant.key=="person"{"user"}else{grant.key}))>"Save"</button>
-                                    <details>
-                                        <summary>"Remove"</summary>
-                                        <button class="tc-revoke" name="action" value=(format!("unshare-{}",if grant.key=="person"{"user"}else{grant.key}))>"Confirm removal"</button>
+                                    <details class="tc-menu" name="row-menu">
+                                        <summary aria-label=(format!("More for {}",grant.title))></summary>
+                                        <div><button class="tc-revoke" name="action" value=(format!("unshare-{}",if grant.key=="person"{"user"}else{grant.key}))>"Stop sharing"</button></div>
                                     </details>
                                 </form>
                             </li>

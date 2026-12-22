@@ -21,6 +21,7 @@
     "test:topcoat-board": "node ./topcoat-board.cjs",
     "test:topcoat-price": "node ./topcoat-price.cjs",
     "test:topcoat-console": "node ./topcoat-console.cjs",
+    "test:topcoat-demo": "node ./topcoat-demo.cjs",
     "test:topcoat-priced-shopping": "node ./topcoat-priced-shopping.cjs",
     "test:topcoat-themes": "node ./topcoat-themes.cjs",
     "test:undercut-pressure": "node ./undercut-pressure.cjs",

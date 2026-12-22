@@ -77,7 +77,7 @@ module.exports=async({tab,visit,origin,progress,visible,loseReceipt})=>{
     assert.match(await tab.$eval('#tc-shopping > .tc-dim',p=>p.textContent),/recipe materials/);
     assert.ok(await tab.$('#tc-shopping a[href*="tc-project-options"]'),'Vendor setting stays enabled');
     // A cheaper board is also valid. The NPC shop caps the estimate for 18 ore.
-    const cost=await tab.$eval('#tc-shopping .tc-stats dd.tc-gil',el=>Number(el.textContent.replace(/,/g,'')));
+    const cost=await tab.$eval('#tc-shopping .tc-cart strong .tc-gil',el=>Number(el.textContent.replace(/,/g,'')));
     assert.ok(cost>0&&cost<=18*18,'Price the project with NPC fallback');
     assert.deepEqual(posted,[1,2].map(()=>({owner:first,revision:String(revision)})));
     const accounts=await tab.evaluate(async()=> (await (await fetch('/api/v1/list')).json()).map(row=>row.list.id));

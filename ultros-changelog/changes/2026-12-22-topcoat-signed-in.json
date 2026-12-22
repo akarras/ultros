@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Your own pages, easier to read",
+  "blurb": "In the beta, your shopping lists, retainers, gil, groups and alerts now open with a plain answer: what is left to buy and where, which listings are undercut, how much you earned. List cards show how far along you are, and craft projects say when buying the finished item is cheaper. Less-used actions sit in one menu per row.",
+  "link": "/list",
+  "labs": true
+}

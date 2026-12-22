@@ -104,17 +104,34 @@ async function main() {
         const state = await page.evaluate(() => ({ title: document.title, body: document.body.innerText.slice(-240) }));
         assert.fail("expected Topcoat Shop " + page.url() + " " + JSON.stringify(state));
       }
-      const headings = await page.$$eval("#tc-shopping .tc-stats dd", nodes => nodes.map(n => n.textContent.trim()));
-      assert.deepEqual(headings, [acquired + " / " + required, String(required - acquired),
-        total === null ? "No supply" : String(total), String(missing)], page.url());
+      const cart = await page.$eval("#tc-shopping .tc-cart", plate => {
+        const text = selector => plate.querySelector(selector)?.textContent.trim() ?? null;
+        return { done: text(".tc-cart-done"), left: text(".tc-cart-left"), total: text("strong .tc-gil"),
+          short: text(".tc-cart-short"), headline: text("strong") };
+      });
+      const left = required - acquired;
+      assert.equal(cart.done, acquired + " of " + required, page.url());
+      if (left) {
+        assert.equal(cart.left, String(left), page.url());
+        assert.equal(cart.total, total === null ? null : String(total), page.url());
+        // With nothing on sale the headline already says so.
+        assert.equal(cart.short, missing && missing < left ? String(missing) : null, page.url());
+        if (missing === left) assert.match(cart.headline, /none on sale/);
+      } else {
+        assert.equal(cart.headline, "Everything here is bought", page.url());
+      }
       const lines = await page.$$eval(".tc-shopping-items [data-column=Estimate] .tc-gil", nodes =>
         nodes.map(n => Number(n.textContent)));
       assert.equal(lines.reduce((sum, n) => sum + n, 0), total ?? 0, "sum of row estimates");
-      const itinerary = await page.$$eval(".tc-itinerary tbody tr", rows => rows.map(tr =>
-        [...tr.cells].map(cell => cell.textContent.trim())));
-      assert.deepEqual(itinerary.map(row => row[0]).sort(), locations.map(w => w.name).sort(), "eligible stops");
-      assert.equal(itinerary.reduce((sum, row) => sum + Number(row[1]), 0), required - acquired - missing);
-      assert.equal(itinerary.reduce((sum, row) => sum + Number(row[2]), 0), total ?? 0);
+      // One stop is named in the sentence. Several get a figure each.
+      const single = await page.$$eval(".tc-cart .tc-stop", nodes => nodes.map(n => n.textContent.trim()));
+      const stops = await page.$$eval(".tc-stops > div", nodes => nodes.map(n =>
+        [...n.children].map(cell => cell.textContent.trim())));
+      assert.deepEqual([...single, ...stops.map(row => row[0])].sort(), locations.map(w => w.name).sort(), "eligible stops");
+      if (stops.length) {
+        assert.equal(stops.reduce((sum, row) => sum + Number(row[1]), 0), total ?? 0);
+        assert.equal(stops.reduce((sum, row) => sum + parseInt(row[2], 10), 0), left - missing);
+      }
     }
     async function submit(selector) {
       const [response] = await Promise.all([
@@ -232,8 +249,8 @@ async function main() {
       assert.deepEqual(current().getAll("excluded-worlds").map(Number).sort(), [a.id, c.id].sort());
       await summary(36, 5, [b]);
       const rows = await page.$$eval("#tc-shopping-rows tbody tr", nodes => nodes.map(row => [
-        row.querySelector('[data-column="Quality"]').textContent.trim(),
-        row.querySelector('th > a').href,
+        row.querySelector('.tc-grade')?.textContent.trim() ?? "Any",
+        row.querySelector('.tc-list-choice > a').href,
       ]));
       assert.deepEqual(rows.map(([quality]) => quality).sort(), ["Any", "HQ", "NQ"]);
       for (const [quality, href] of rows) {
@@ -241,7 +258,7 @@ async function main() {
         assert.equal(choice.get("quality"), quality === "Any" ? null : quality.toLowerCase());
         assert.deepEqual(choice.get("exclude-worlds"), new URL(rows[0][1]).searchParams.get("exclude-worlds"));
       }
-      const links = await page.$$eval(".tc-plan, .tc-target-chart, #tc-shopping-rows tbody th > a:first-child",
+      const links = await page.$$eval(".tc-plan, .tc-target-chart, #tc-shopping-rows .tc-list-choice > a",
         nodes => nodes.map(n => n.href));
       assert(links.some(href => href.includes("view=basket")), "link to whole stacks");
       assert(links.some(href => href.includes("view=overlay")), "link to target history");
@@ -431,7 +448,7 @@ async function main() {
       await market.set("disappeared", { notify: true });
     }
     await page.waitForFunction(() =>
-      document.querySelectorAll("#tc-shopping .tc-stats dd")[2]?.textContent.trim() === "100",
+      document.querySelector("#tc-shopping .tc-cart strong .tc-gil")?.textContent.trim() === "100",
     { timeout: 15000 });
     assert.deepEqual(events, [{ kind: "Removed", item: 5056, world: b.id }]);
     await stock(single.id);
@@ -507,7 +524,7 @@ async function main() {
       await page.setOfflineMode(false);
     }
     await page.waitForFunction(() => document.querySelector("#tc-pending-progress")?.hidden &&
-      document.querySelector("#tc-shopping .tc-stats dd")?.textContent.trim() === "3 / 5");
+      document.querySelector("#tc-shopping .tc-cart-done")?.textContent.trim() === "3 of 5");
     await summary(24, 0, [b], 5, 3);
     assert.equal(current().get("travel"), "world");
     await page.reload({ waitUntil: "domcontentloaded" });

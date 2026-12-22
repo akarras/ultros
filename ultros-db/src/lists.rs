@@ -1,5 +1,5 @@
 mod permissions;
-pub use permissions::{AuthorizedList, DirectoryEntry};
+pub use permissions::{AuthorizedList, DirectoryEntry, ListProgress};
 
 use crate::{
     UltrosDb,

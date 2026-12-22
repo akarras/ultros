@@ -2,6 +2,8 @@ pub(crate) mod agent;
 mod alerts_websocket;
 pub(crate) mod api;
 pub(crate) mod country_code_decoder;
+#[cfg(feature = "test-auth")]
+mod demo_account;
 pub(crate) mod encoded_body;
 pub(crate) mod error;
 pub(crate) mod home_feed_cache;

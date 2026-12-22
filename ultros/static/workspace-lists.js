@@ -18,7 +18,7 @@ export async function enableLists(helpers) {
         const active=read(key);
         for(const entry of all('#tc-directory [data-account-list]')){
             if(active==='/list/'+entry.dataset.accountList){
-                one('.tc-dim',entry).prepend(el('strong','Active','tc-active-list'));
+                one('small',entry).prepend(el('strong','Active','tc-active-list'));
             }
         }
         const jump=one('#tc-account-create');

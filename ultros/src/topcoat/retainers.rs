@@ -28,7 +28,7 @@ pub(super) async fn detail(site: &Site<'_>, user: Option<&UserData>, raw: &str) 
         <section id=(format!("retainer-{id}"))>
             <header id="tc-retainers">
                 <div class="tc-title">
-                    <div><span class="tc-dim">"Retainer · "(&world)</span><h1>(&name)</h1></div>
+                    <div><h1>(&name)</h1><span class="tc-dim">"Retainer on "(&world)</span></div>
                     <nav class="tc-tabs" aria-label="My retainers">
                         <a href="/retainers/listings">"My listings"</a>
                         <a href="/retainers/undercuts">"Undercuts"</a>
@@ -39,7 +39,7 @@ pub(super) async fn detail(site: &Site<'_>, user: Option<&UserData>, raw: &str) 
                     <span class="tc-dim" id="tc-live-status" role="status">"Market snapshot"</span>
                     <button type="button" class="tc-view-button" id="tc-live-toggle" hidden="hidden">"Pause"</button>
                     <a href=(format!("/retainers/listings/{id}{}",q.url(&[])))>"Refresh"</a>
-                    <output id="tc-copy-status" aria-live="polite"></output>
+                    <output id="tc-copy-status" class="tc-sr" aria-live="polite"></output>
                 </div>
             </header>
         </section>
@@ -85,47 +85,38 @@ async fn offers(
     let world_link = world.as_str();
     let report = markup! {cx;
         <section id="tc-retainer-report" data-seller=(id) data-subscription=(&subscription)>
-            <dl class="tc-stats">
+            <dl class="tc-stats tc-plain">
                 <div><dt>"Listings"</dt><dd>(count)</dd></div>
                 <div><dt>"Units for sale"</dt><dd>(gil(units))</dd></div>
-                <div><dt>"Value before tax"</dt><dd class="tc-gil">(gil(total))</dd></div>
+                <div><dt>"Asking in total"</dt><dd class="tc-gil">(gil(total))</dd></div>
             </dl>
             if pending > 0 {
-                <p class="tc-shop-note">(pending)" private "(if pending==1 {"listing is"} else {"listings are"})" included while awaiting confirmation by Universalis."</p>
+                <p class="tc-dim">(pending)" private "(if pending==1 {"listing is"} else {"listings are"})" included while awaiting confirmation by Universalis."</p>
             }
             if count == 0 {
                 <p class="tc-note">"No listings found for this retainer."</p>
             } else {
                 <div class="tc-scroll">
                     <table class="tc-offers tc-compact" aria-label=(&retainer_label)>
-                        <thead><tr><th>"Item"</th><th>"Quality"</th><th>"Quantity"</th><th>"Unit price"</th><th>"Total"</th><th>"Source"</th></tr></thead>
+                        <thead><tr><th>"Item"</th><th>"Qty"</th><th>"Unit price"</th><th>"Stack"</th><th>"Checked"</th></tr></thead>
                         <tbody>
                             for offer in visible {
                                 <tr data-item=(offer.item_id) data-hq=(offer.hq.to_string()) data-retainer=(id)>
                                     <th scope="row" data-list-item=(offer.item_id) data-list-quality=(list_quality(offer.item_id,Some(offer.hq)))>
                                         <div class="tc-list-choice"><a href=(market_link(world_link,offer.item_id,offer.hq))>
                                             <img loading="lazy" width="32" height="32" alt="" src=(icon(offer.item_id))>
-                                            (item_name(offer.item_id))
-                                        </a><button (crate::topcoat::add_action(cx,offer.item_id))></button></div>
-                                        <button hidden="hidden" class="tc-copy" data-copy=(item_name(offer.item_id)) aria-label=(format!("Copy {}",item_name(offer.item_id)))>"Copy"</button>
+                                            <span>(item_name(offer.item_id))</span>
+                                            if offer.hq {<span class="tc-grade">"HQ"</span>}
+                                        </a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,offer.item_id))></button><button (crate::topcoat::add_action(cx,offer.item_id))></button></span></div>
                                     </th>
-                                    <td data-column="Quality"><span class="tc-grade">(quality(offer.hq))</span></td>
-                                    <td data-column="Quantity">(gil(offer.quantity))</td>
+                                    <td data-column="Quantity"><span class="tc-times" aria-hidden="true">"×"</span>(gil(offer.quantity))</td>
                                     <td data-column="Unit price">
-                                        <span class="tc-target tc-gil">(gil(offer.price_per_unit))</span>
-                                        <button type="button" class="tc-copy" hidden="hidden" data-copy=(offer.price_per_unit)
-                                            aria-label=(format!("Copy unit price of {} gil for {}",offer.price_per_unit,item_name(offer.item_id)))>"Copy"</button>
+                                        <span class="tc-gil">(gil(offer.price_per_unit))</span>
+                                        <button type="button" class="tc-copy-row" data-copy=(offer.price_per_unit)
+                                            aria-label=(format!("Copy unit price of {} gil for {}",offer.price_per_unit,item_name(offer.item_id)))></button>
                                     </td>
-                                    <td class="tc-gil" data-column="Total">(gil(i64::from(offer.price_per_unit)*i64::from(offer.quantity)))</td>
-                                    if matches!(offer.id,RetainerListingId::InGame{..}) {
-                                        <td data-listing-source="in-game" title="Private in-game listing"><span class="tc-sr">"Private · "</span>"Awaiting confirmation"
-                                            <small>(offer.timestamp.format("%Y-%m-%d %H:%M UTC").to_string())</small>
-                                        </td>
-                                    } else {
-                                        <td data-listing-source="universalis">"Universalis"
-                                            <small>(offer.timestamp.format("%Y-%m-%d %H:%M UTC").to_string())</small>
-                                        </td>
-                                    }
+                                    <td data-column="Total"><span class="tc-gil">(gil(i64::from(offer.price_per_unit)*i64::from(offer.quantity)))</span></td>
+                                    (dashboard::checked(offer))
                                 </tr>
                             }
                         </tbody>

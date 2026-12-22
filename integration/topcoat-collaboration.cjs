@@ -16,7 +16,8 @@ module.exports=async function collaboration(browser,base,world){
         assert.equal(r.headers()['x-ultros-renderer'],'server',path);
     };
     async function openEditor(){
-        await activate(member,'.tc-edit-row:not([hidden])');
+        await activate(member,'tr:has(.tc-edit-row:not([hidden])) .tc-menu > summary');
+        await activate(member,'.tc-menu[open] .tc-edit-row');
         await member.waitForSelector('#tc-adjust[open]');
     }
     async function account(user){

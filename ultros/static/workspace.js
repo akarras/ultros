@@ -240,6 +240,22 @@ function suggestions(find, signal) {
     addEventListener('pagehide', () => update(''), {signal});
 }
 
+// A row's menu closes like a native one. Without this file it still opens and
+// closes from its own button.
+function rowMenus(signal) {
+    const shut = except => {
+        for (const menu of all('.tc-menu[open]')) if (!menu.contains(except)) menu.open = false;
+    };
+    document.addEventListener('pointerdown', e => shut(e.target), {signal});
+    document.addEventListener('focusin', e => shut(e.target), {signal});
+    document.addEventListener('keydown', e => {
+        const menu = e.key === 'Escape' && document.activeElement?.closest('.tc-menu[open]');
+        if (!menu) return;
+        menu.open = false;
+        one('summary', menu).focus();
+    }, {signal});
+}
+
 function lists(signal) {
     const menu = one('.tc-dock');
     const viewer = one('.tc-tools').dataset.viewer;
@@ -506,6 +522,7 @@ function enhance(signal = new AbortController().signal) {
     if (one('meta#ultros-plugin-document')) {
         shortcuts(find,signal);
         appearance(signal);
+        rowMenus(signal);
         enhanceCopy(document,signal);
         if (one('#tc-plugin [data-plugin-controls]')) {
             import('./workspace-plugin.js' + revision).then(({enable}) => enable({one, all, el}))
@@ -522,6 +539,7 @@ function enhance(signal = new AbortController().signal) {
         '; Path=/; SameSite=Lax; Max-Age=31536000' + (location.protocol === 'https:' ? '; Secure' : '');
     shortcuts(find,signal);
     appearance(signal);
+    rowMenus(signal);
     worldSettings(signal);
     if (one('select[data-place]',page)) {
         places().then(({locations})=>{
@@ -671,7 +689,7 @@ function enhanceResults(signal) {
             if (status) status.textContent = 'The request console could not load. The cURL example still works in a terminal.';
         });
     for (const strip of all('.tc-tabs')) signal.addEventListener('abort',tabStrip(strip),{once:true});
-    if (one('.tc-copy-access, #tc-sync')) {
+    if (one('.tc-copy-access, #tc-sync, form[data-quiet]')) {
         import('./workspace-access.js' + revision)
             .catch(()=>{ /* The original links and refresh action still work. */ });
     }

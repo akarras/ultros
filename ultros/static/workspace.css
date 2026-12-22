@@ -281,6 +281,79 @@
 .tc-suggestions .tc-hit-main { display: inline-flex; align-items: center; gap: .55rem; min-width: 0; }
 .tc-suggestions .tc-hit-main img { width: 24px; height: 24px; border-radius: 4px; flex: none; }
 .tc-suggest-empty { padding: .65rem .75rem; color: var(--tc-dim); font-size: var(--tc-label); margin: 0; }
+/* What else a row can do. The row itself keeps to one action. */
+#tc-page .tc-menu {
+    position: relative;
+    flex: none;
+    & > summary {
+        display: grid;
+        place-items: center;
+        width: 2.25rem;
+        height: 2.25rem;
+        padding: 0;
+        border-radius: .45rem;
+        color: var(--tc-dim);
+        cursor: pointer;
+        list-style: none;
+        &::-webkit-details-marker { display: none; }
+        &::before {
+            content: "";
+            width: 1.1rem;
+            height: .25rem;
+            background: radial-gradient(circle, currentColor .115rem, #0000 .135rem) center / .42rem 100% repeat-x;
+        }
+        &:hover { background: var(--tc-tint); color: var(--tc-ink); }
+    }
+    &[open] > summary { background: var(--tc-tint); color: var(--tc-ink); }
+    & > div {
+        position: absolute;
+        inset-inline-end: 0;
+        top: calc(100% + .25rem);
+        z-index: 4;
+        width: max-content;
+        min-width: 12.5rem;
+        max-width: min(20rem, 80vw);
+        padding: .35rem;
+        border: 1px solid var(--tc-line);
+        border-radius: var(--tc-radius);
+        background: var(--tc-elevated);
+        box-shadow: 0 1rem 3rem rgb(0 0 0 / 38%);
+        text-align: start;
+        & :is(a, button, summary) {
+            display: block;
+            width: 100%;
+            min-height: 0;
+            padding: .5rem .65rem;
+            border: 0;
+            border-radius: .35rem;
+            background: none;
+            color: var(--tc-ink);
+            font-size: var(--tc-body);
+            font-weight: 500;
+            line-height: 1.35;
+            text-align: start;
+            text-decoration: none;
+            cursor: pointer;
+            &:hover { background: var(--tc-tint); }
+        }
+        & details > summary { list-style: none; &::-webkit-details-marker { display: none; } }
+        & details[open] > summary { color: var(--tc-dim); }
+        & details[open] :is(button, .tc-revoke) { color: var(--tc-red); font-weight: 600; }
+        & label { display: grid; gap: .25rem; padding: .35rem .65rem; font-size: var(--tc-label); color: var(--tc-dim); }
+        & :is(input:not([type=checkbox], [type=hidden]), select) { width: 100%; min-width: 0; max-width: none; min-height: 2.4rem; }
+        & form.tc-controls { display: block; margin: 0; padding: 0; }
+        & form:has(label) > button { margin: .15rem .65rem .4rem; width: auto; color: var(--tc-link); background: var(--tc-tint); font-weight: 600; }
+        & p { margin: 0; padding: .3rem .65rem .4rem; color: var(--tc-dim); font-size: var(--tc-label); }
+        & [hidden] { display: none; }
+        & > * + :is(details, form:has(label)) { border-top: 1px solid var(--tc-line); margin-top: .3rem; padding-top: .3rem; }
+    }
+}
+@media (pointer: coarse) {
+    #tc-page .tc-menu > summary { width: 2.75rem; height: 2.75rem; }
+    #tc-page .tc-menu > div :is(a, button, summary) { min-height: 44px; align-content: center; }
+}
+/* Later rows would otherwise paint over an open menu. */
+li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: relative; z-index: 3; }
 .tc-dock-body h2 { font-weight: 700; padding: .35rem .6rem; }
 .tc-dock-body p { margin: .5rem .6rem; color: var(--tc-dim); }
 #tc-page { padding-bottom: 1.2rem; --link-highlight: transparent; }
@@ -1070,7 +1143,6 @@
     font-size:var(--tc-label); min-height:1.8rem; line-height:1.25;
 }
 .tc-target-chart > span:last-child { text-decoration:underline; text-underline-offset:.18em; }
-.tc-shopping-items td[data-column="From"] small { display:block; font-size:var(--tc-label); }
 @media (pointer:coarse) { #tc-page .tc-target-chart { min-height:44px; } }
 #tc-adjust-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
 #tc-adjust-form :is(input,select), #tc-adjust-form button { width: 100%; min-height: 44px; }
@@ -1715,7 +1787,7 @@
     box-shadow: 0 .6rem 2rem rgb(0 0 0 / 38%);
 }
 @media (max-width: 1023px) { #tc-toast-stack { bottom: calc(4.75rem + env(safe-area-inset-bottom)); } }
-#tc-answer {
+:is(#tc-answer,.tc-verdict) {
     display: flex; flex-wrap: wrap; align-items: center; gap: .2rem 1rem; margin-block: .6rem; padding: .8rem 1rem .7rem;
     border-radius: var(--tc-radius) var(--tc-radius) 0 0; background: var(--tc-panel);
     & p { margin: 0; flex: 1 0 100%; font-size: 1rem; line-height: 1.45; text-wrap: pretty; }
@@ -1723,9 +1795,52 @@
     & details { flex: 1 1 9rem; font-size: var(--tc-label); color: var(--tc-dim); }
     & .tc-actions.tc-actions { flex: 0 0 auto; width: auto; margin: 0; }
     & summary { cursor: pointer; width: fit-content; }
-    @media (max-width: 720px) { padding: .5rem .75rem .1rem; & p { font-size: var(--tc-body); } & p > strong { font-size: 1.3rem; } & summary { min-height: 44px; align-content: center; } }
+    @media (max-width: 720px) { padding: .5rem .75rem .6rem; &:has(> details) { padding-bottom: .1rem; } & p { font-size: var(--tc-body); } & p > strong { font-size: 1.3rem; } & summary { min-height: 44px; align-content: center; } }
     & ul { margin: .35rem 0 0; padding-inline-start: 1.1rem; }
 }
+/* The same plate on pages that answer for your own things. The figures
+   behind the sentence sit directly under it. */
+#tc-page .tc-verdict { margin-block: .6rem 0; border: 1px solid var(--tc-line); border-bottom: 0; }
+#tc-page .tc-verdict + .tc-stats { margin-top: 0; border-radius: 0 0 var(--tc-radius) var(--tc-radius); }
+#tc-page :is(td,th) > .tc-copy-row { vertical-align: middle; margin-block: -.4rem; }
+.tc-initial { display: grid; place-items: center; flex: 0 0 2rem; width: 2rem; height: 2rem; background: var(--tc-tint); border:1px solid var(--tc-line); color: var(--tc-link); font: 400 1.05rem/1 var(--tc-display); border-radius:50%; }
+/* People, characters and groups: a few things worth a glance each. */
+.tc-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill,minmax(min(19rem,100%),1fr));
+    gap: .6rem;
+    margin: .7rem 0;
+    padding: 0;
+    list-style: none;
+    & > li {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: .8rem;
+        min-width: 0;
+        padding: .8rem .7rem .8rem .9rem;
+        background: var(--tc-panel);
+        border: 1px solid var(--tc-line);
+        border-radius: var(--tc-radius);
+    }
+    & > li:has(> div > a) { transition: border-color .14s ease; &:is(:hover,:focus-within) { background: var(--tc-tint); border-color: var(--tc-link); } }
+    & > li > div { flex: 1; min-width: 0; }
+    & > li > div > a::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+    #tc-page & > li > div > :is(a,strong) { display: block; font: 400 1.2rem/1.3 var(--tc-display); color: var(--tc-ink); overflow-wrap: anywhere; text-decoration: none; }
+    & small { display: block; margin-top: .1rem; font-size: var(--tc-label); color: var(--tc-dim); }
+    & small.tc-loss { color: var(--tc-red); }
+    & .tc-list-progress { display: flex; align-items: center; gap: .6rem; margin-top: .45rem; color: var(--tc-ink); font-variant-numeric: tabular-nums; }
+    & progress { flex: 1; min-width: 3rem; max-width: 9rem; }
+    & .tc-initial { flex-basis: 2.6rem; width: 2.6rem; height: 2.6rem; font-size: 1.25rem; }
+}
+/* A thin bar for "how far along", under a sentence that already says so. */
+#tc-page :is(.tc-cards,.tc-cart) progress {
+    height: .25rem; appearance: none; border: 0; border-radius: 99px; background: var(--tc-line); accent-color: var(--tc-green); overflow: hidden;
+    &::-webkit-progress-bar { background: var(--tc-line); }
+    &::-webkit-progress-value { background: var(--tc-depth); }
+    &::-moz-progress-bar { background: var(--tc-depth); }
+}
+.tc-tag { flex: none; padding: .12rem .5rem; border-radius: 99px; background: var(--tc-tint); color: var(--tc-dim); font-size: var(--tc-caption); font-weight: 600; }
 /* Three pips repeat the level for anyone skimming, or without colour. */
 .tc-confidence { font-weight: 600; }
 #tc-answer .tc-confidence::before {

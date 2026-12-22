@@ -124,6 +124,33 @@ a `guild_id`, `discord_roles` (each with the members reconciliation should be pr
 to have found), and a `frozen_reason`; it reaches each state through the same `UltrosDb`
 calls the Discord paths use, so the browser sees rows the real code would have written.
 
+#### Seeing the signed-in pages with data on them
+
+A fresh `/test/login` account owns nothing, so every private page is an empty state.
+`GET /test/demo` ([ultros/src/web/demo_account.rs](ultros/src/web/demo_account.rs), the
+cast in [demo_account/cast.rs](ultros/src/web/demo_account/cast.rs)) signs in as a
+made-up player who has been trading for a month instead: seven retainers over two
+worlds, some undercut, a month of gil history, six lists in different states, four
+groups, nine alert rules and an inbox. Everything is written through the same
+`UltrosDb` and service calls the site uses, and listings are priced against whatever
+the local market says, so "undercut" stays true on any seeded database.
+
+| Parameter | Meaning |
+| --- | --- |
+| `redirect=/profile/gil` | The page to land on. |
+| `world=Gilgamesh` | The home world. Pick one with market data. |
+| `keep=1` | Sign in without rebuilding the account. |
+
+It rebuilds the account on every visit, writes public listings for its own retainers and
+deletes them again, so it also refuses to run unless `ULTROS_TEST_MARKET_ISOLATION=true`.
+Never point it at a database anybody uses. The tour below visits the private Topcoat
+pages in both themes at desktop and phone size, and leaves screenshots in
+`integration/artifacts/topcoat-demo/`:
+
+```bash
+BASE_URL=http://127.0.0.1:31882 npm --prefix integration run test:topcoat-demo
+```
+
 ### Targeted probes
 
 The runner only asserts on titles and body substrings, which can't see values that

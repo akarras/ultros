@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict');
 const {join}=require('node:path');
+const reveal=require('./topcoat-reveal.cjs');
 
 // No outbound deliveries. All created rules point at the test account's
 // built-in inbox. A synthetic guest listing avoids changing a live feed.
@@ -200,6 +201,7 @@ module.exports=async (browser,base,world,artifacts)=>{
         await nav('#tc-rules button[value=pause]');
         assert.equal((await api('alerts'))[0].enabled,false);
         await nav('#tc-rules button[value=resume]');
+        await reveal(tab,'#tc-rules a[href*="edit="]');
         await nav('#tc-rules a[href*="edit="]');
         await tab.$eval('#tc-rules input[name=price]',el=>el.select());
         await tab.type('#tc-rules input[name=price]','1440');
@@ -299,8 +301,9 @@ module.exports=async (browser,base,world,artifacts)=>{
         await nav('#tc-new-destination [value=dm]');
         const dm=(await api('endpoints')).find(row=>row.method==='DiscordDm');
         assert.ok(dm);
-        await tab.click('[data-destination="'+dm.id+'"] details:last-child summary');
-        await nav('[data-destination="'+dm.id+'"] [value=remove]');
+        const remove='[data-destination="'+dm.id+'"] [value=remove]';
+        await reveal(tab,remove);
+        await nav(remove);
         assert.ok(!(await api('endpoints')).some(row=>row.id===dm.id));
         const stale=await tab.evaluate(async id=>(await fetch('/market-beta/alerts',{method:'POST',
             body:new URLSearchParams({viewer:'101',id,action:'delete'})})).url,String(saved[0].id));

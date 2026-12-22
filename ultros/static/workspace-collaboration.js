@@ -41,7 +41,10 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
         if(differs)delete field.dataset.confirmed;
         if(differs)edited.add(field);
         else edited.delete(field);
+        field.form.toggleAttribute('data-edited',[...edited].some(other=>other.form===field.form));
     }
+    // From here a form knows when it has something to save.
+    room.dataset.quiet='';
     room.addEventListener('input',changed);
     room.addEventListener('change',changed);
     room.addEventListener('ultros:trip-locked',()=>{
@@ -53,7 +56,7 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
         const active=document.activeElement;
         return trip?.saving || edited.size>0 || !!one('#tc-shopping.tc-selecting') ||
             (room.contains(active) && active.matches('input:not([readonly]),select,textarea,.tc-place') && !active.matches('form.tc-progress input:valid[data-confirmed]')) ||
-            !!one('#tc-place-dialog[open],#tc-adjust[open],#tc-add[open],#tc-import[open],#tc-copy[open],.tc-progress[data-sending]');
+            !!one('.tc-menu[open],#tc-place-dialog[open],#tc-adjust[open],#tc-add[open],#tc-import[open],#tc-copy[open],.tc-progress[data-sending]');
     }
     function localWork(){
         const pending=!!meta() && pendingLocalEdits()(listId);

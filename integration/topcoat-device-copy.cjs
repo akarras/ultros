@@ -34,7 +34,7 @@ module.exports=async({tab,visit,visible,shot,progress,world,requests,disconnect}
         const first=requests.length;
         await visit('/'+endpoint+'?remaining=1');
         assert.equal(await tab.$$('form.tc-progress').then(rows=>rows.length),50);
-        const totals=()=>tab.$eval('#tc-shopping .tc-stats',n=>n.textContent);
+        const totals=()=>tab.$eval('#tc-shopping .tc-cart',n=>n.textContent);
         const all=await totals();
         const submit=async selector=>Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
         await tab.type('#tc-shop-find input[type=search]','IrOn InGoT');

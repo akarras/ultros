@@ -151,6 +151,12 @@ fn balance<'a>(q: &Query, data: &'a GilDashboardResponse) -> Balances<'a> {
     }
 }
 
+fn ends(day: Option<&GilDailyNet>) -> String {
+    day.and_then(|row| NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").ok())
+        .map(date_label)
+        .unwrap_or_default()
+}
+
 #[derive(Default)]
 struct Flow {
     earned: i128,
@@ -164,7 +170,14 @@ struct Bars {
     losses: String,
     width: i64,
     days: i64,
-    peak: i128,
+    /// Where no change sits. It moves so the taller side gets the room.
+    zero: i64,
+    best: i128,
+    worst: i128,
+}
+
+fn date_label(day: NaiveDate) -> String {
+    day.format("%b %-d, %Y").to_string()
 }
 
 /// Bin long timelines into equal calendar spans, never one bar per
@@ -185,7 +198,14 @@ fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
         bin.earned += i128::from(row.earned);
         bin.spent += i128::from(row.spent);
     }
-    let peak = bins.values().map(|b| b.net.abs()).max().unwrap_or(1).max(1);
+    let best = bins.values().map(|b| b.net).max().unwrap_or(0).max(0);
+    let worst = bins.values().map(|b| b.net).min().unwrap_or(0).min(0);
+    let span = (best - worst).max(1);
+    let zero = if best == worst {
+        92
+    } else {
+        12 + (160 * best / span) as i64
+    };
     let mut marks = Vec::new();
     let mut gains = String::new();
     let mut losses = String::new();
@@ -199,18 +219,18 @@ fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
         let h = if flow.net == 0 {
             0
         } else {
-            ((flow.net.abs() * 80 / peak).max(1) * flow.net.signum()) as i64
+            ((flow.net.abs() * 160 / span).max(1) * flow.net.signum()) as i64
         };
         let a = from + chrono::Duration::days(slot * days);
         let b = to.min(a + chrono::Duration::days(days - 1));
         let when = if a == b {
-            a.to_string()
+            date_label(a)
         } else {
-            format!("{a} – {b}")
+            format!("{} – {}", date_label(a), date_label(b))
         };
         marks.push(Mark {
             x,
-            y: 92 - h,
+            y: zero - h,
             label: format!(
                 "{when} · {} net · {} earned · {} spent",
                 gil(flow.net),
@@ -220,7 +240,7 @@ fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
         });
         if h != 0 {
             let path = if h < 0 { &mut losses } else { &mut gains };
-            write!(path, "M{x} 92v{}", -h).unwrap();
+            write!(path, "M{x} {zero}v{}", -h).unwrap();
         }
     }
     Some(Bars {
@@ -229,7 +249,9 @@ fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
         losses,
         width,
         days,
-        peak,
+        zero,
+        best,
+        worst,
     })
 }
 
@@ -287,19 +309,20 @@ pub(super) async fn charts(q: &Query, data: &GilDashboardResponse) -> Option<Str
                     }
                 </div>
                 if let Some(chart)=&bars {
-                    <div class="tc-axis"><span>"Scale ±"<span class="tc-gil">(gil(chart.peak))</span></span>
-                        <span class="tc-gain">"↑ Gain"</span><span class="tc-loss">"↓ Loss"</span>
+                    <div class="tc-axis">
+                        if chart.best>0 {<span>"Best "<span class="tc-gil tc-gain">"+"(gil(chart.best))</span></span>}
+                        if chart.worst<0 {<span>"Worst "<span class="tc-gil tc-loss">"−"(gil(-chart.worst))</span></span>}
                     </div>
                     <svg class="tc-plot" role="img" aria-label="Net income. Gains above zero, losses below. See chart values for exact amounts." viewBox="0 0 800 185" preserveAspectRatio="none">
                         <path d="M0 12H800 M0 172H800" stroke="currentColor" opacity=".16"></path>
-                        <path d="M0 92H800" stroke="currentColor" opacity=".6"></path>
+                        <path d=(format!("M0 {}H800",chart.zero)) stroke="currentColor" opacity=".6"></path>
                         if !chart.gains.is_empty() {<path class="tc-gain" fill="none" stroke="currentColor" stroke-width=(chart.width) d=(&chart.gains)></path>}
                         if !chart.losses.is_empty() {<path class="tc-loss" fill="none" stroke="currentColor" stroke-width=(chart.width) d=(&chart.losses)></path>}
                     </svg>
                     <div class="tc-axis tc-time">
-                        <span>(data.daily_net.first().map(|d|d.day.as_str()).unwrap_or_default())</span>
+                        <span>(ends(data.daily_net.first()))</span>
                         <span>"UTC"</span>
-                        <span>(data.daily_net.last().map(|d|d.day.as_str()).unwrap_or_default())</span>
+                        <span>(ends(data.daily_net.last()))</span>
                     </div>
                     <output class="tc-reading" aria-live="off">(chart.marks.last().map(|m|m.label.as_str()).unwrap_or_default())</output>
                     <details class="tc-chart-table"><summary>"Chart values"</summary>
@@ -338,8 +361,10 @@ mod tests {
         .unwrap();
         assert_eq!(chart.marks.len(), 3);
         assert_eq!(chart.marks[1].x, 88);
-        assert_eq!(chart.marks[1].y, 92);
-        assert!(chart.marks[0].y > 92 && chart.marks[2].y < 92);
+        // Three quarters of the movement was down, so the line sits high.
+        assert_eq!(chart.zero, 52);
+        assert_eq!(chart.marks[1].y, 52);
+        assert_eq!((chart.marks[0].y, chart.marks[2].y), (172, 12));
         assert_eq!(project(i64::MIN, i64::MIN, i64::MAX), 172);
         assert_eq!(project(i64::MAX, i64::MIN, i64::MAX), 12);
         assert_eq!(project(998, 998, 998), 92);
@@ -355,12 +380,13 @@ mod tests {
         .unwrap();
         assert_eq!(chart.days, 2);
         assert_eq!(chart.marks.len(), 2);
-        assert_eq!(chart.peak, 50);
+        assert_eq!((chart.best, chart.worst), (50, 0));
+        assert_eq!(chart.zero, 172);
         assert!(
             chart.marks[0]
                 .label
                 .contains("50 net · 500 earned · 450 spent")
         );
-        assert!(chart.marks[1].label.starts_with("2026-04-01 · 42 net"));
+        assert!(chart.marks[1].label.starts_with("Apr 1, 2026 · 42 net"));
     }
 }

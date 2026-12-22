@@ -32,6 +32,7 @@ module.exports=async function copies(browser,base,world){
             return request.continue();
         });
         tab.on('workercreated',w=>{if(w.url().includes('workspace-copies.js'))workers.push(w.url());});
+        await tab.setViewport({width:1440,height:950});
         await tab.setCookie(...Object.entries({TOPCOAT:'1',HOME_WORLD:world,HIDE_ADS:'true'})
             .map(([name,value])=>({name,value,url:base.href})));
         await go('/test/login?user_id='+user+'&username=Saved'+user+'&redirect=/list');

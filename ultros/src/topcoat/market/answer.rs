@@ -143,7 +143,7 @@ pub(super) fn against(price: i32, fair: &Fair) -> String {
     }
 }
 
-pub(super) fn ago(seconds: i64) -> String {
+pub(in crate::topcoat) fn ago(seconds: i64) -> String {
     let (n, unit) = match seconds.max(0) {
         ..60 => return "just now".into(),
         s @ ..3600 => (s / 60, "minute"),

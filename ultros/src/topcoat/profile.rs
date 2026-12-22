@@ -35,9 +35,10 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
     let name = site.query.get("find").trim();
     let valid = (2..=40).contains(&name.chars().count()) && !name.contains(char::is_control);
     let db = &site.state.db;
-    let (claimed, summary, results) = tokio::join!(
+    let (claimed, summary, followed, results) = tokio::join!(
         db.get_all_characters_for_discord_user(owner),
         db.user_gil_overview(owner),
+        db.website_retainers(owner),
         async {
             if !valid {
                 return None;
@@ -55,6 +56,33 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
     characters.sort_by(|a, b| {
         (&a.first_name, &a.last_name, a.world_id).cmp(&(&b.first_name, &b.last_name, b.world_id))
     });
+    let summary = summary.ok().filter(|gil| gil.has_data);
+    let summary = summary.as_ref();
+    // What each character has to its name, when we know.
+    let followed = followed.map(|rows| rows.retainers).unwrap_or_default();
+    let holdings = |id: i32| {
+        let mut facts = Vec::new();
+        let count = followed
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter(|(owned, _)| owned.character_id == Some(id))
+            .count();
+        if count > 0 {
+            facts.push(format!(
+                "{count} retainer{}",
+                if count == 1 { "" } else { "s" }
+            ));
+        }
+        let wallet = summary.and_then(|gil| {
+            gil.characters
+                .iter()
+                .find(|c| c.claimed_character_id == Some(id) && c.last_observed_at.is_some())
+        });
+        if let Some(wallet) = wallet {
+            facts.push(format!("{} gil", gil(wallet.total_gil)));
+        }
+        facts.join(" · ")
+    };
     let status = match site.query.get("status") {
         "linked" => "Character linked to your profile.",
         "removed" => "Character unlinked from your profile.",
@@ -65,54 +93,68 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
     let content = markup! {
         <section id="tc-profile">
             <div class="tc-title">
-                <div><small>"My profile"</small><h1>(&user.username)</h1></div>
+                <div class="tc-who"><span class="tc-initial" aria-hidden="true">(community::initial(&user.username))</span><h1>(&user.username)</h1></div>
                 <nav class="tc-controls" aria-label="Account tools">
-                    <a href="/retainers/edit">"Manage retainers"</a><a href="/groups">"Groups"</a><a href="/settings">"Settings"</a>
+                    <a href="/retainers/listings">"Retainers"</a><a href="/groups">"Groups"</a><a href="/settings">"Settings"</a>
                 </nav>
             </div>
-            if !status.is_empty(){ <p role="status" class="tc-note">(status)</p> }
-            if let Some(s)=summary.ok().filter(|s|s.has_data) {
-                <section class="tc-preference" data-testid="profile-gil-summary">
-                    <div class="tc-title"><h2>"Gil balance"</h2><a href="/profile/gil">"View gil history →"</a></div>
+            if !status.is_empty(){ <p role="status" class="tc-notice">(status)</p> }
+            if let Some(s)=summary {
+                <section data-testid="profile-gil-summary" aria-label="Gil balance">
+                    <div class="tc-verdict">
+                        <p><strong class="tc-gil">(gil(s.total_gil))</strong>(gil_note(s))</p>
+                        <div class="tc-actions"><a class="tc-button" href="/profile/gil">"Gil history"</a></div>
+                    </div>
                     <dl class="tc-stats">
-                        <div><dt>"Total gil"</dt><dd class="tc-gil">(gil(s.total_gil))</dd></div>
-                        for (label,amount) in [("Net · 24 hours",s.net_24h),("Net · 7 days",s.net_7d),("Net · 30 days",s.net_30d)]{
+                        for (label,amount) in [("Last 24 hours",s.net_24h),("Last 7 days",s.net_7d),("Last 30 days",s.net_30d)]{
                             <div><dt>(label)</dt><dd class=(wallet::money_style(amount))>(wallet::signed(amount))</dd></div>
                         }
+                        <div><dt>"On hand"</dt><dd class="tc-gil">(gil(s.pocket_gil))</dd></div>
+                        <div><dt>"With retainers"</dt><dd class="tc-gil">(gil(s.retainer_gil))</dd></div>
                     </dl>
-                    <div class="tc-controls tc-wallet-split">
-                        <span>"Tracking "(s.characters.iter().filter(|c|c.last_observed_at.is_some()).count())" characters"</span>
-                        <span>"On hand " <strong class="tc-gil">(gil(s.pocket_gil))</strong></span>
-                        <span>"Retainers " <strong class="tc-gil">(gil(s.retainer_gil))</strong></span>
-                    </div>
                 </section>
             }else if cookie(site.headers,DALAMUD_COOKIE).as_deref()==Some("true"){
                 <p class="tc-note"><a href="/plugin">"Connect the Ultros plug-in"</a>" to track your "<a href="/profile/gil">"gil history"</a>"."</p>
             }
-            <section class="tc-preference" id="tc-linked">
-                <div class="tc-title"><h2>"Characters · "(characters.len())</h2><a href="#tc-character-find">"Add a character"</a></div>
-                <p>"Link a character from the Lodestone to group your retainers. This doesn’t verify ownership or change the character in game."</p>
+            <section id="tc-linked">
+                <div class="tc-title"><h2>(if characters.is_empty(){"Characters"}else if characters.len()==1{"1 linked character"}else{"Linked characters"})</h2></div>
                 if !characters.is_empty(){
-                    <ul class="tc-char-list">
+                    <ul class="tc-char-list tc-cards">
                         for c in &characters{
                             <li>
-                                <a href=(format!("https://na.finalfantasyxiv.com/lodestone/character/{}/",c.id)) rel="noreferrer">(&c.first_name)" "(&c.last_name)<small>(site.world(c.world_id))" · Lodestone ↗︎"</small></a>
-                                <details>
-                                    <summary>"Unlink"<span class="tc-sr">" "(&c.first_name)" "(&c.last_name)</span></summary>
-                                    <form action=(ACTION) method="post">
-                                        <input type="hidden" name="viewer" value=(user.id)>
-                                        <input type="hidden" name="character" value=(c.id)>
-                                        <button name="action" value="unlink" type="submit">"Confirm unlink"</button>
-                                    </form>
+                                <span class="tc-initial" aria-hidden="true">(community::initial(&c.first_name))</span>
+                                <div>
+                                    <strong>(&c.first_name)" "(&c.last_name)</strong>
+                                    <small>(site.world(c.world_id))</small>
+                                    {
+                                        let facts = holdings(c.id);
+                                        if !facts.is_empty() { <small>(facts)</small> }
+                                    }
+                                </div>
+                                <details class="tc-menu" name="row-menu">
+                                    <summary aria-label=(format!("More for {} {}",c.first_name,c.last_name))></summary>
+                                    <div>
+                                        <a href=(format!("https://na.finalfantasyxiv.com/lodestone/character/{}/",c.id)) rel="noreferrer">"Open on the Lodestone ↗︎"</a>
+                                        <a href="/retainers/edit">"Manage retainers"</a>
+                                        <details>
+                                            <summary>"Unlink"</summary>
+                                            <form action=(ACTION) method="post">
+                                                <input type="hidden" name="viewer" value=(user.id)>
+                                                <input type="hidden" name="character" value=(c.id)>
+                                                <button name="action" value="unlink" type="submit">"Confirm unlink"</button>
+                                            </form>
+                                        </details>
+                                    </div>
                                 </details>
                             </li>
                         }
                     </ul>
                 }
                 <form id="tc-character-find" class="tc-controls" action="/profile#tc-character-find" method="get">
-                    <label>"Character name"<input name="find" type="search" minlength="2" maxlength="40" required="required" placeholder="First and last name" value=(name)></label>
+                    <label>(if characters.is_empty(){"Find your character"}else{"Add another character"})<input name="find" type="search" minlength="2" maxlength="40" required="required" placeholder="First and last name" value=(name)></label>
                     <button type="submit">"Search Lodestone"</button>
                     if !name.is_empty(){<a href="/profile#tc-character-find">"Clear"</a>}
+                    <p>"Linking groups your retainers under the character. It doesn’t verify ownership or change anything in game."</p>
                 </form>
                 if !name.is_empty(){
                     if !valid{ <p role="alert">"Enter between 2 and 40 characters."</p> }
@@ -139,7 +181,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                     }else{ <p role="alert">"Lodestone search is unavailable. Please try again."</p> }
                 }
             </section>
-            <details class="tc-preference" id="tc-account-delete" data-testid="delete-account">
+            <details id="tc-account-delete" data-testid="delete-account">
                 <summary>"Delete my Ultros account"</summary>
                 <p>"This permanently deletes your Ultros account and its associated data. You can’t undo this. Your Discord and FFXIV accounts stay intact."</p>
                 <form method="post" action=(ACTION) class="tc-controls" autocomplete="off">
@@ -151,6 +193,22 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
         </section>
     };
     Some(site.page(title.into(), description.into(), content))
+}
+
+fn gil_note(gil: &ultros_api_types::gil::GilOverview) -> String {
+    let people = gil
+        .characters
+        .iter()
+        .filter(|c| c.last_observed_at.is_some())
+        .count();
+    let amount = super::gil(gil.net_7d.unsigned_abs());
+    let week = match gil.net_7d {
+        0 => "No change this week".into(),
+        1.. => format!("Up {amount} this week"),
+        _ => format!("Down {amount} this week"),
+    };
+    let plural = if people == 1 { "" } else { "s" };
+    format!("{week}, over {people} character{plural}.")
 }
 
 #[derive(serde::Deserialize)]

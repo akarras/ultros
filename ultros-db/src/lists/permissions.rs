@@ -51,6 +51,16 @@ struct AuthorizedRow {
     permission: i32,
 }
 
+/// How far along one list's shopping is, including materials its recipes need.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, FromQueryResult)]
+pub struct ListProgress {
+    pub list_id: i32,
+    pub items: i64,
+    pub wanted: i64,
+    /// Units bought beyond what a row asks for don't count toward the others.
+    pub acquired: i64,
+}
+
 /// One directory entry. A direct share can be removed independently of
 /// membership in groups or roles granting access to the same list.
 #[derive(FromQueryResult)]
@@ -202,6 +212,28 @@ impl UltrosDb {
             .await?;
         rows.retain(|entry| entry.permission() >= ListPermission::Read);
         Ok(rows)
+    }
+
+    /// Totals for lists the caller has already been allowed to read. Lists
+    /// without items are absent.
+    pub async fn list_progress(&self, ids: &[i32]) -> Result<HashMap<i32, ListProgress>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        Ok(ListProgress::find_by_statement(Statement::from_sql_and_values(
+            self.db.get_database_backend(),
+            r#"SELECT list_id, COUNT(*) AS items,
+                      SUM(COALESCE(quantity,1))::bigint AS wanted,
+                      SUM(LEAST(GREATEST(COALESCE(acquired,0),0),COALESCE(quantity,1)))::bigint AS acquired
+               FROM list_item WHERE list_id=ANY($1::integer[]) AND COALESCE(quantity,1)>0
+               GROUP BY list_id"#,
+            [ids.to_vec().into()],
+        ))
+        .all(&self.db)
+        .await?
+        .into_iter()
+        .map(|row| (row.list_id, row))
+        .collect())
     }
 
     pub async fn get_lists_with_permissions(
@@ -401,6 +433,38 @@ mod tests {
         .insert(&db.db)
         .await
         .unwrap();
+        // Totals count one row's extra units toward that row only, and skip
+        // rows nobody wants any more.
+        for (item_id, quantity, acquired) in [(43, Some(3), Some(9)), (44, Some(0), Some(5))] {
+            list_item::ActiveModel {
+                list_id: Set(list.id),
+                item_id: Set(item_id),
+                quantity: Set(quantity),
+                acquired: Set(acquired),
+                ..Default::default()
+            }
+            .insert(&db.db)
+            .await
+            .unwrap();
+        }
+        let progress = db.list_progress(&[list.id, i32::MAX]).await.unwrap();
+        assert_eq!(progress.len(), 1);
+        assert_eq!(
+            progress[&list.id],
+            ListProgress {
+                list_id: list.id,
+                items: 2,
+                wanted: 10,
+                acquired: 3,
+            }
+        );
+        assert!(db.list_progress(&[]).await.unwrap().is_empty());
+        list_item::Entity::delete_many()
+            .filter(list_item::Column::ListId.eq(list.id))
+            .filter(list_item::Column::ItemId.ne(item.item_id))
+            .exec(&db.db)
+            .await
+            .unwrap();
         // A replay must match the row *and* the list, and only a writer
         // can obtain its projected quantity and causal version together.
         let stored = db.list_doc_snapshot(list.id, owner).await.unwrap();

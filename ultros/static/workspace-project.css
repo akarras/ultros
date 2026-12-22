@@ -35,8 +35,7 @@
 .tc-project .tc-identity a, .tc-add-goal a { font-size:1rem; font-weight:650; }
 .tc-project small { display:block; font-size:var(--tc-label); color:var(--tc-dim); margin-block:.15rem 0; }
 .tc-project small .tc-gil { color:var(--tc-ink); }
-.tc-project .tc-goal, .tc-project .tc-work-step, #tc-proposal, #tc-project-options,
-#tc-find-recipe, .tc-project .tc-list-settings {
+.tc-work-rows, #tc-proposal, #tc-project-options, #tc-find-recipe {
     background:var(--tc-panel);
     border:1px solid var(--tc-line);
     border-radius:var(--tc-radius);
@@ -44,16 +43,33 @@
     padding:.65rem .85rem;
     min-width:0;
 }
+/* One panel, a rule between rows: the eye runs down names, needs and counts. */
+.tc-project .tc-work-rows { padding:0; }
+.tc-work-rows > article { padding:.6rem .85rem; }
+.tc-work-rows > article + article { border-top:1px solid var(--tc-line); }
+.tc-work-rows > article:first-child { border-start-start-radius:var(--tc-radius); border-start-end-radius:var(--tc-radius); }
+.tc-work-rows > article:last-child { border-end-start-radius:var(--tc-radius); border-end-end-radius:var(--tc-radius); }
 .tc-project .tc-goal, .tc-project .tc-work-step {
     content-visibility:auto;
-    contain-intrinsic-size:auto 5.5rem;
+    contain-intrinsic-size:auto 4.6rem;
 }
+#tc-page .tc-work-rows .tc-identity a:not(:hover) { color:var(--tc-ink); text-decoration:none; }
 .tc-project .tc-goal, .tc-step-line {
     display:grid;
     grid-template-columns:minmax(12rem,1fr) minmax(12rem,.85fr) auto auto;
     align-items:center; gap:.6rem 1.15rem;
 }
 .tc-step-line { grid-template-columns:minmax(11rem,1fr) minmax(12rem,.85fr) auto; }
+.tc-step-line select[name=source] { width:9.5rem; }
+/* What goes into a step fits under its name until it is opened. */
+@media(min-width:1271px) {
+    .tc-work-step { position:relative; }
+    .tc-work-step > .tc-step-line { padding-bottom:.35rem; }
+    .tc-work-step .tc-identity { padding-bottom:1.15rem; }
+    #tc-page .tc-work-step > .tc-step-materials { margin-top:-1.75rem; pointer-events:none; & > * { pointer-events:auto; } & > summary { width:fit-content; padding:.1rem 0; } }
+    #tc-page .tc-work-step > .tc-step-materials[open] > summary { margin-bottom:.8rem; }
+}
+#tc-list-room[data-quiet] :is(.tc-step-line,.tc-goal) > form:not([data-edited]) > button[type=submit] { visibility:hidden; }
 #tc-page :is(.tc-project article, #tc-shopping tr):target {
     box-shadow:inset 3px 0 0 var(--tc-link);
     background: var(--tc-panel);
@@ -65,19 +81,23 @@
 .tc-project .tc-step-materials summary { font-size:var(--tc-label); padding-bottom:0; }
 .tc-project .tc-step-materials[open] summary { padding-bottom:.5rem; }
 .tc-project .tc-step-materials .tc-controls { align-items:center; margin:.4rem 0 0; }
-.tc-project .tc-remove-goal[open] { grid-column:1/-1; border-top:1px solid var(--tc-line); }
-.tc-project .tc-remove-goal p { margin-block:.25rem .65rem; }
-.tc-project .tc-remove-goal button { background:var(--tc-tint); color:var(--tc-red); }
+/* Off-screen rows are skipped, which also clips. Not while a menu is open. */
+.tc-project .tc-goal:has(.tc-menu[open]) { content-visibility:visible; }
 .tc-project .tc-add-goal { margin-block-start:.6rem; padding-top:.5rem; border-top:1px solid var(--tc-line); align-items:center; }
 .tc-add-goal button { align-self:end; }
-.tc-project .tc-add-goal a, .tc-log li a { display:inline-flex; align-items:center; gap:.5rem; }
+.tc-project .tc-add-goal a { display:inline-flex; align-items:center; gap:.5rem; }
 .tc-add-goal a { flex:1 1 12rem; }
 .tc-project .tc-add-goal img,.tc-log img { flex-shrink:0; border-radius:.35rem; }
-.tc-project.tc-log ol { padding:0; list-style:none; }
-.tc-project.tc-log li { display:grid; grid-template-columns:12rem minmax(0,1fr) minmax(10rem,.5fr); gap:.5rem; align-items:center; border-bottom:1px solid var(--tc-line); padding:.62rem .5rem; content-visibility:auto; contain-intrinsic-size:auto 3rem; }
-.tc-project.tc-log time { color:var(--tc-dim); font-size:var(--tc-label); }
+.tc-project.tc-log ol { padding:0; list-style:none; margin:.6rem 0; background:var(--tc-panel); border:1px solid var(--tc-line); border-radius:var(--tc-radius); }
+.tc-project.tc-log li { display:grid; grid-template-columns:2rem minmax(0,1fr) auto; gap:.3rem .75rem; align-items:center; padding:.5rem .85rem; content-visibility:auto; contain-intrinsic-size:auto 3rem; }
+.tc-project.tc-log li + li { border-top:1px solid var(--tc-line); }
+.tc-project.tc-log li a { color:var(--tc-ink); font-weight:600; }
+.tc-project.tc-log img { display:inline-block; vertical-align:middle; margin:-.2rem .3rem -.1rem .1rem; }
+.tc-project.tc-log time { color:var(--tc-dim); font-size:var(--tc-label); text-align:end; }
 #tc-proposal ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); list-style:none; padding:0; gap:.5rem; }
-#tc-project .tc-list-settings { padding-block:0; }
+#tc-project .tc-list-settings { font-size:var(--tc-label); }
+#tc-project .tc-list-settings[open] { background:var(--tc-panel); border:1px solid var(--tc-line); border-radius:var(--tc-radius); padding-inline:.85rem; margin-block:.5rem; }
+#tc-project-options { margin-top:1.2rem; & h2 { align-self:center; margin:0 .6rem 0 0; font-size:1rem; } }
 #tc-list-settings { padding-block:.35rem .85rem; }
 #tc-shopping :is(.tc-doc-progress,.tc-progress):not([hidden]) {
     display:flex; gap:.3rem; align-items:center; justify-content:flex-end; flex-wrap:wrap;
@@ -88,32 +108,43 @@
 #tc-shopping :is(.tc-doc-progress,.tc-progress) output:empty { display:none; }
 #tc-shopping :is(.tc-doc-progress,.tc-progress) output:not(:empty) { white-space:normal; overflow-wrap:anywhere; }
 #tc-shopping .tc-count-shortcut { min-width:3.65rem; }
-/* Row tools wait quietly beside the count, which is the reason to be here. */
-#tc-page #tc-shopping .tc-row-actions :is(.tc-plan,.tc-edit-row):not(:hover,:focus-visible) { color:var(--tc-dim); border-color:transparent; background:none; }
-#tc-page #tc-shopping .tc-row-actions :is(.tc-plan,.tc-edit-row) { font-weight:500; font-size:var(--tc-label); }
-
-#tc-shopping .tc-count-shortcut,
-#tc-shopping :is(.tc-doc-progress,.tc-progress):has(> .tc-count-shortcut):not(.tc-count-edited) button[type=submit] {
-    background:var(--tc-tint); color:var(--tc-link); box-shadow:none;
-}
+/* Nothing to save until a count changes. Save then takes Fill's place, so
+   filling a row is two taps on one spot. */
+#tc-shopping .tc-count-shortcut { background:var(--tc-tint); color:var(--tc-link); box-shadow:none; }
+#tc-shopping :is(.tc-doc-progress,.tc-progress) button { min-width:4.1rem; }
+#tc-shopping :is(.tc-doc-progress,.tc-progress):has(> .tc-count-shortcut):not(.tc-count-edited,[data-sending],[data-queued]) button[type=submit] { display:none; }
+#tc-shopping .tc-count-edited .tc-count-shortcut { background:none; color:var(--tc-dim); min-width:0; order:-1; }
 #tc-shopping .tc-count-edited input { border-color:var(--tc-link); background:var(--tc-tint); }
 #tc-shopping .tc-shopping-items .tc-done > th { box-shadow:inset 3px 0 var(--tc-green); }
-.tc-shop-count { position:relative; }
-.tc-shop-count progress {
-    position:absolute; inset-inline-start:0; bottom:0; width:100%; height:.2rem;
-    appearance:none; border:0; background:var(--tc-line); accent-color:var(--tc-green);
+/* How much is left, what it costs, and how far along the list is. */
+#tc-page .tc-cart { position:relative; overflow:hidden; padding-bottom:.95rem; }
+#tc-page .tc-cart:not(:has(+ .tc-stops)) { border-bottom:1px solid var(--tc-line); border-radius:var(--tc-radius); }
+.tc-cart .tc-gil { color:var(--tc-gold); }
+.tc-cart .tc-stop { font-weight:600; }
+.tc-cart progress {
+    position:absolute; inset:auto 0 0; width:100%;
 }
-.tc-shop-count progress::-webkit-progress-bar { background:var(--tc-line); }
-.tc-shop-count progress::-webkit-progress-value { background:var(--tc-depth); }
-.tc-shop-count progress::-moz-progress-bar { background:var(--tc-depth); }
+#tc-page .tc-stops dd:not(.tc-delta) { font-size:1.1rem; }
+.tc-worth .tc-gil { color:var(--tc-gold); }
+#tc-page .tc-worth > p + p { font-size:var(--tc-label); }
+.tc-shopping-items {
+    & .tc-list-choice { justify-content:flex-start; & > a { flex:0 1 auto; } }
+    & .tc-target, & th > small.tc-dim { display:block; margin-inline-start:calc(28px + .55rem); font-weight:400; font-size:var(--tc-label); color:var(--tc-dim); }
+    & .tc-target a:not(:hover) { text-decoration:underline dotted; text-underline-offset:.2em; }
+    & [data-column="To buy"] { font-weight:600; }
+    & td small { display:block; font-size:var(--tc-label); }
+    & .tc-row-more { width:2.4rem; padding-inline:0; }
+    & .tc-menu > div { white-space:normal; }
+    & tr:has(> td > .tc-menu[open]) > .tc-row-more { position:relative; z-index:3; }
+}
+/* A menu on the last row has to be able to leave the table. */
+#tc-shopping-rows:has(.tc-menu[open]) { overflow:visible; contain:style; }
 @media(min-width:721px) {
     #tc-shopping-rows { container:tc-orders / inline-size; }
-    #tc-shopping td[data-column=Acquired] { min-width:16.5rem; }
+    #tc-shopping td[data-column=Acquired] { min-width:15rem; }
+    .tc-shopping-items tbody th { width:36%; }
     #tc-shopping :is(.tc-doc-progress,.tc-progress) > span { min-width:2.2rem; text-align:start; }
     .tc-shopping-items tbody th { white-space:normal; }
-    .tc-shopping-items .tc-target, .tc-shopping-items .tc-row-actions { display:inline-flex; vertical-align:middle; }
-    #tc-shopping .tc-target { margin-inline:.08rem .55rem; }
-    #tc-shopping .tc-target + .tc-row-actions .tc-plan { margin-left:0; }
     /* The sidebar changes width independently of the viewport. Keep names
        and both count buttons together in a narrower table. */
     @container tc-orders (max-width:56rem) {
@@ -121,10 +152,7 @@
         #tc-shopping td[data-column=Acquired] { min-width:13.75rem; }
         #tc-shopping :is(.tc-doc-progress,.tc-progress) input { width:4rem; }
         #tc-shopping :is(.tc-doc-progress,.tc-progress) > span { min-width:1.6rem; }
-        #tc-shopping .tc-count-shortcut { min-width:3.25rem; }
-        #tc-shopping .tc-row-actions { gap:.3rem; }
-        #tc-shopping .tc-plan, #tc-shopping .tc-target { margin-inline:0; }
-        #tc-shopping td[data-column=From] small { white-space:normal; max-width:6.8rem; }
+        #tc-shopping td[data-column=Each] small { white-space:normal; max-width:6.8rem; }
     }
 }
 #tc-shopping .tc-manual { overflow-wrap:anywhere; white-space:normal; max-width:18rem; }
@@ -136,12 +164,13 @@
     .tc-step-line .tc-controls { grid-column:1/-1; }
     .tc-project .tc-goal .tc-controls { grid-column:1/-1; }
     .tc-project .tc-step-materials { margin-inline-start:0; }
-    .tc-project .tc-remove-goal { grid-column:1/-1; }
 }
 @media(max-width:720px){
     #tc-page :is(#tc-shopping tr,.tc-project article) { scroll-margin-top:.4rem; }
-    .tc-project.tc-log li, .tc-project .tc-goal, .tc-step-line { grid-template-columns:minmax(0,1fr); }
+    .tc-project .tc-goal, .tc-step-line { grid-template-columns:minmax(0,1fr); }
     .tc-project :is(.tc-goal,.tc-work-step) { padding:.65rem; }
+    .tc-project .tc-goal { position:relative; & .tc-identity { padding-inline-end:2.6rem; } & > .tc-menu { position:absolute; inset:.4rem .3rem auto auto; } }
+    #tc-list-room[data-quiet] :is(.tc-step-line,.tc-goal) > form:not([data-edited]) > button[type=submit] { display:none; }
     .tc-project .tc-identity { gap:.5rem; }
     .tc-project .tc-step-meta { display:flex; flex-wrap:wrap; gap:.15rem .6rem; align-items:baseline; }
     .tc-project .tc-step-meta small { margin:0; }
@@ -158,22 +187,19 @@
     #tc-page .tc-list-sections .tc-tabs a { flex:1 0 auto; justify-content:center; padding-inline:.32rem; }
     .tc-list-sections .tc-trip { width:100%; }
     .tc-project .tc-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    .tc-project .tc-stats :last-child:nth-child(odd) { grid-column:1/-1; }
+    .tc-project .tc-stats > :last-child:nth-child(odd) { grid-column:1/-1; }
     #tc-shopping .tc-manual { max-width:100%; }
 }
 @media(max-width:380px){
     .tc-step-materials table.tc-compact tbody tr { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
-#tc-shopping .tc-row-actions .tc-plan { display:inline-flex; align-items:center; min-height:28px; }
 #tc-shopping .tc-manual .tc-controls { padding-block:.35rem .55rem; }
 @media(max-width:720px){
-    #tc-shopping .tc-row-actions .tc-plan { min-height:44px; margin:0; }
     #tc-shopping .tc-manual .tc-controls { flex-wrap:wrap; }
     #tc-shopping td:has(> .tc-doc-progress, > .tc-progress:not([hidden])) { display:flex; align-items:center; gap:.25rem; flex-wrap:wrap; }
     #tc-shopping :is(.tc-doc-progress,.tc-progress) { margin-inline-start:auto; }
     #tc-shopping :is(.tc-doc-progress,.tc-progress) input { width:4.15rem; }
     #tc-shopping :is(.tc-doc-progress,.tc-progress) button { min-width:44px; min-height:44px; }
-    #tc-shopping :is(.tc-doc-progress,.tc-progress) .tc-count-shortcut { min-width:3.35rem; }
 }
 /* Live controls sit outside the personalized fragment. Pausing, reconnecting
    or replacing a shopping estimate must not move keyboard focus. */
@@ -255,17 +281,6 @@
 #tc-shopping .tc-shop-filter a { font-weight:600; text-decoration:underline; text-underline-offset:.2em; }
 #tc-pending-progress { scroll-margin-top: 5rem; }
 .tc-queue-actions a { display:inline-flex; align-items:center; }
-#tc-shopping .tc-itinerary p { margin:.45rem .25rem .85rem; }
-#tc-shopping .tc-itinerary summary { margin:0; padding-block:.45rem; }
-.tc-estimate-tools { display:flex; flex-wrap:wrap; gap:.45rem 1rem; align-items:center; justify-content:space-between; }
-.tc-itinerary[open] { width:100%; }
-.tc-itinerary tbody .tc-gil { color:var(--tc-gold); }
-.tc-itinerary .tc-scroll tr > * { min-width:0; white-space:normal; overflow-wrap:anywhere; }
-@media(max-width:465px) {
-    .tc-itinerary .tc-scroll tr > * { padding-inline:.45rem; }
-}
-.tc-route-link a { font-weight:650; }
-.tc-route-link span, .tc-itinerary summary span { color:var(--tc-dim); font-size:var(--tc-label); font-weight:500; margin-inline-start:.5rem; }
 /* Give purchases the first screen on phones. Large prices and long item
    names can still wrap without compressing the editing controls. */
 @media(max-width:720px) {
@@ -273,31 +288,28 @@
     .tc-shop-name { width:100%; }
     .tc-shop-name .tc-to-items { min-height:44px; }
     .tc-list-sections { margin-block:.35rem; }
-    #tc-shopping .tc-stats { margin-block:.4rem; }
-    #tc-shopping .tc-stats > div {
-        display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap;
-        gap:.08rem .35rem; padding:.42rem .5rem;
-    }
-    #tc-shopping .tc-stats dd { font-size:1rem; font-variant-numeric:tabular-nums; }
-    .tc-estimate-tools { gap:.35rem; }
-    .tc-estimate-tools > * { flex:1 1 8rem; min-width:0; }
-    .tc-estimate-tools .tc-itinerary[open] { flex-basis:100%; }
-    #tc-shopping .tc-itinerary > summary, #tc-shopping .tc-route-link a {
-        display:block; text-align:center; border:1px solid var(--tc-line); border-radius:6px;
-        font-weight:650; min-height:44px; padding:.33rem .25rem; font-size:var(--tc-body); width:100%;
-    }
-    #tc-shopping .tc-itinerary > summary { display:list-item; list-style-position:inside; }
-    #tc-shopping .tc-route-link a { background:var(--tc-tint); }
-    .tc-route-link span, .tc-itinerary summary span { display:block; margin-inline:0; }
+    #tc-shopping .tc-stats > div { padding:.42rem .6rem; }
+    #tc-page .tc-stops > div { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:.6rem; & > dt { grid-column:1/-1; } & > .tc-delta { align-self:center; } }
     #tc-shopping .tc-shopping-bar { gap:.35rem; }
     #tc-shopping .tc-shopping-bar form { flex:1 1 9.3rem; gap:.4rem; }
     #tc-shopping .tc-shopping-bar label { min-width:4rem; }
     #tc-shopping .tc-shopping-bar button { min-height:44px; min-width:44px; padding-inline:.44rem; }
     #tc-shopping .tc-shopping-bar .tc-view-button { font-size:var(--tc-label); }
-    #tc-shopping .tc-shopping-items tbody th { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem; }
-    #tc-shopping .tc-shopping-items tbody th > :is(small,details) { flex-basis:100%; }
-    #tc-shopping .tc-row-actions { margin-inline-start:auto; }
-    #tc-shopping .tc-edit-row { min-width:44px; }
+    /* Name and menu, what is left beside the count, then where to buy it. */
+    #tc-page .tc-shopping-items tbody tr {
+        position:relative;
+        grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,.9fr);
+        align-items:start; row-gap:.35rem;
+        & > th { padding-inline-end:2.6rem; }
+        & > .tc-row-more { position:absolute; inset-block-start:.15rem; inset-inline-end:0; padding:0; }
+        & > [data-column="To buy"] { grid-area:2 / 1; font-size:1.1rem; }
+        & > [data-column=Acquired] { grid-area:2 / 2 / auto / -1; justify-content:flex-end; }
+        /* "18 / 40" and a button say it. Without the button it needs the word. */
+        & > [data-column=Acquired]:has(> form:not([hidden]))::before { display:none; }
+        & > :is([data-column=Estimate],[data-column=Acquired]) { text-align:end; }
+        &.tc-done > [data-column=Acquired] { grid-column:1 / -1; }
+        &.tc-done > td:not(.tc-row-more,[data-column=Acquired]) { display:none; }
+    }
     #tc-page #tc-shopping-rows { scroll-margin-top:.5rem; }
     #tc-shopping .tc-shopping-bar .tc-tabs { padding:0; }
     #tc-shopping .tc-shopping-bar .tc-tabs a { padding-inline:.57rem; }

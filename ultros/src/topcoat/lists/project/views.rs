@@ -1,7 +1,7 @@
 use super::*;
 use ::topcoat::{
     context::Cx,
-    view::{View, ViewExt, component, view},
+    view::{Unescaped, View, ViewExt, component, view},
 };
 use ultros_app::craft_project::{CraftStepView, CraftTargetView};
 
@@ -74,6 +74,16 @@ pub(super) async fn header(
     }.single().await.ok()?.render(cx))
 }
 
+/// The item's name where the sentence already says it, so it can be the link.
+fn mention(item: Option<i32>, message: &str) -> Option<(i32, &str, &str, &str)> {
+    let item = item?;
+    let name = item_name(item);
+    let at = message.find(name).filter(|_| !name.is_empty())?;
+    let (before, rest) = message.split_at(at);
+    let (name, after) = rest.split_at(name.len());
+    Some((item, before, name, after))
+}
+
 pub(super) async fn activity(site: &Site<'_>, p: &Project) -> Option<String> {
     let cursor = site
         .query
@@ -96,14 +106,19 @@ pub(super) async fn activity(site: &Site<'_>, p: &Project) -> Option<String> {
             <ol>
                 for entry in events.iter().take(40){
                     <li>
-                        <time datetime=(entry.created_at.to_rfc3339())>(entry.created_at.to_utc().format("%b %d, %Y · %H:%M UTC").to_string())</time>
-                        <span>
-                            if !entry.message.is_empty(){(&entry.message)}
-                            else{(&entry.actor_username)" · "(entry.kind.replace('_'," "))}
-                        </span>
-                        if let Some(item)=entry.item_id{
-                            <a href=(format!("/item/{item}"))><img loading="lazy" alt="" width="22" height="22" src=(icon(item))>(item_name(item))</a>
+                        <span class="tc-initial" aria-hidden="true">(community::initial(&entry.actor_username))</span>
+                        if let Some((item,before,name,after))=mention(entry.item_id,&entry.message) {
+                            <span>(before)<a href=(format!("/item/{item}"))><img loading="lazy" alt="" width="22" height="22" src=(icon(item))>(name)</a>(after)</span>
+                        } else {
+                            <span>
+                                if !entry.message.is_empty(){(&entry.message)}
+                                else{(&entry.actor_username)" · "(entry.kind.replace('_'," "))}
+                                if let Some(item)=entry.item_id{
+                                    " · "<a href=(format!("/item/{item}"))><img loading="lazy" alt="" width="22" height="22" src=(icon(item))>(item_name(item))</a>
+                                }
+                            </span>
                         }
+                        (moment(entry.created_at.to_utc()))
                     </li>
                 }
             </ol>
@@ -225,7 +240,8 @@ async fn goal(
                 </div>
             </div>
             <div class="tc-step-meta"><span class=(tone(&g.readiness))>(label(&g.readiness))</span>
-                <small>(gil(g.completed_crafts))" / "(gil(g.crafts))" crafts · Yields "(g.yield_amount)
+                <small>(gil(g.completed_crafts))" of "(gil(g.crafts))(if g.crafts==1{" craft"}else{" crafts"})
+                    if g.yield_amount>1{" · Yields "(g.yield_amount)}
                     if g.surplus>0{" · "(gil(g.surplus))" extra"}
                 </small>
                 if let Some(price)=g.buy_finished_cost{<small>"Buy finished "<span class="tc-gil">(gil(price))</span></small>}
@@ -239,14 +255,20 @@ async fn goal(
                     <label>"Completed"<input type="number" name="complete" required="required" value=(g.completed) min="0" max="1000000"></label>
                     <button type="submit">"Save"</button>
                 </form>
-                <details class="tc-remove-goal">
-                    <summary>"Remove"</summary>
-                    <form method="post" action=(action(p))>
-                        fields(p:p,mode:mode,op:"remove")
-                        <input type="hidden" name="recipe" value=(g.recipe_id)>
-                        <p>"Remove this target and its progress? Shared materials will be recalculated."</p>
-                        <button type="submit" class="tc-loss">"Remove target"</button>
-                    </form>
+                <details class="tc-menu tc-remove-goal" name="row-menu">
+                    <summary aria-label=(format!("More for {}",g.item_name))></summary>
+                    <div>
+                        <a href=(format!("/item/{}",g.item_id))>"Market prices"</a>
+                        <details>
+                            <summary>"Remove…"</summary>
+                            <form method="post" action=(action(p))>
+                                fields(p:p,mode:mode,op:"remove")
+                                <input type="hidden" name="recipe" value=(g.recipe_id)>
+                                <p>"This drops its progress too. Shared materials are worked out again."</p>
+                                <button type="submit" class="tc-loss">"Remove target"</button>
+                            </form>
+                        </details>
+                    </div>
                 </details>
             }else{
                 <span>(gil(g.completed))" / "(gil(g.count))" completed"</span>
@@ -282,7 +304,7 @@ async fn step(
                 <div class="tc-step-meta">
                     <span class=(tone(&s.readiness))>(label(&s.readiness))</span>
                     <small>(gil(s.remaining))" remaining"
-                        if !buying{" · "(gil(s.crafts))" × "(s.yield_amount)" units"}
+                        if !buying && s.yield_amount>1{" · "(gil(s.crafts))(if s.crafts==1{" craft of "}else{" crafts of "})(s.yield_amount)}
                         if !buying && s.surplus>0{" · "(gil(s.surplus))" extra"}
                     </small>
                     <small>"Buy " if let Some(price)=s.buy_cost{<span class="tc-gil">(gil(price))</span>}else{"—"}
@@ -392,6 +414,79 @@ async fn proposals(
     })
 }
 
+/// What can be done next, and whether crafting is worth it at all.
+async fn plate(v: &CraftProjectState, mode: &str) -> Option<Unescaped<String>> {
+    let stats = &v.summary;
+    let ready = v
+        .steps
+        .iter()
+        .map(|s| &s.readiness)
+        .chain(v.targets.iter().map(|t| &t.readiness))
+        .filter(|r| matches!(r, StepReadiness::Ready { .. }))
+        .count();
+    let short = (stats.leaves_needed - stats.leaves_acquired).max(0);
+    let finished = stats.targets_done == stats.targets_total;
+    let worth = worth(v).filter(|_| !finished);
+    // Choosing recipes is when the comparison matters. While crafting, the
+    // next step does.
+    let compare = worth.is_some() && mode != "craft";
+    let headline = if finished {
+        "Everything is crafted.".to_owned()
+    } else if mode == "craft" && ready > 0 {
+        format!(
+            "{ready} {} be crafted now.",
+            if ready == 1 {
+                "recipe can"
+            } else {
+                "recipes can"
+            }
+        )
+    } else if mode == "craft" && short > 0 {
+        format!(
+            "{} {} still to gather.",
+            gil(short),
+            if short == 1 { "material" } else { "materials" }
+        )
+    } else {
+        format!(
+            "{} of {} finished.",
+            stats.targets_done, stats.targets_total
+        )
+    };
+    let missing = stats.unpriced_leaves;
+    Some(Unescaped::new_unchecked(markup! {
+        <div class="tc-verdict tc-worth">
+            <p>
+                if !compare {<strong>(headline)</strong>}
+                if let Some((text,saving,rest))=worth {
+                    if compare {<strong>(text)<span class="tc-gil">(gil(saving))</span>(rest)</strong>}
+                    else {(text)<span class="tc-gil">(gil(saving))</span>(rest)}
+                }
+            </p>
+            if missing>0{<p class="tc-loss">(missing)(if missing==1{" material isn’t"}else{" materials aren’t"})" fully on sale, so materials will cost more than shown."</p>}
+            <p class="tc-dim">"Costs are for whole stacks and the full project, before tax."</p>
+        </div>
+    }))
+}
+
+/// Crafting against buying the results, when the prices known settle it.
+/// Missing materials only add to the cost of crafting, so buying can win on an
+/// incomplete total. Crafting can't.
+fn worth(v: &CraftProjectState) -> Option<(&'static str, i64, &'static str)> {
+    if v.targets.iter().any(|t| t.buy_finished_cost.is_none()) {
+        return None;
+    }
+    let materials = v.summary.materials_cost?;
+    let finished = v.summary.buy_finished_cost?;
+    let partial = v.summary.unpriced_leaves > 0;
+    match finished - materials {
+        n if n < 0 && partial => Some(("Buying these finished saves at least ", -n, "")),
+        n if n < 0 => Some(("Buying these finished saves ", -n, "")),
+        n if n > 0 && !partial => Some(("Crafting saves ", n, " over buying them finished.")),
+        _ => None,
+    }
+}
+
 pub(super) async fn body(
     p: &Project,
     v: &CraftProjectState,
@@ -410,6 +505,7 @@ pub(super) async fn body(
             .filter(|s| visible(&s.readiness, filter))
             .count();
     }
+    let plate = plate(v, mode).await?;
     let cx = &Cx::new();
     Some(view!{
         <section class="tc-project" id="tc-project-body">
@@ -420,33 +516,18 @@ pub(super) async fn body(
                     else if editable {"Add a recipe to put its ingredients in Shop and track your steps in Craft."}
                 </p>
             }else{
+                (plate)
                 <dl class="tc-stats">
-                    <div><dt>"Targets complete"</dt><dd>(stats.targets_done)" / "(stats.targets_total)</dd></div>
-                    <div><dt>"Steps complete"</dt><dd>(stats.steps_done)" / "(stats.steps_total)</dd></div>
-                    <div><dt>"Materials acquired"</dt><dd>(gil(stats.leaves_acquired))" / "(gil(stats.leaves_needed))</dd></div>
-                    <div><dt>(if stats.unpriced_leaves>0{"Partial cost"}else{"Materials cost"})</dt>
+                    <div><dt>"Finished items"</dt><dd>(stats.targets_done)" of "(stats.targets_total)</dd></div>
+                    <div><dt>"Steps done"</dt><dd>(stats.steps_done)" of "(stats.steps_total)</dd></div>
+                    <div><dt>"Materials acquired"</dt><dd>(gil(stats.leaves_acquired))" of "(gil(stats.leaves_needed))</dd></div>
+                    <div><dt>(if stats.unpriced_leaves>0{"Materials, so far"}else{"Materials"})</dt>
                         if let Some(cost)=stats.materials_cost{<dd class="tc-gil">(gil(cost))</dd>}else{<dd>"—"</dd>}
                     </div>
-                    <div><dt>"Buy finished"</dt>
+                    <div><dt>"Bought finished"</dt>
                         if let Some(cost)=stats.buy_finished_cost{<dd class="tc-gil">(gil(cost))</dd>}else{<dd>"—"</dd>}
                     </div>
                 </dl>
-                if stats.unpriced_leaves>0{<p class="tc-loss">(stats.unpriced_leaves)(if stats.unpriced_leaves==1{" material lacks a complete price."}else{" materials lack a complete price."})</p>}
-                <p class="tc-dim">"Whole-stack costs cover the full project before tax. Shop shows remaining purchases and manual items."</p>
-            }
-            if mode=="build" && editable{
-                <form id="tc-project-options" class="tc-controls" action=(action(p)) method="post">
-                    fields(p:p,mode:"build",op:"options")
-                    <label>"Crystals"<select name="crystals">
-                        <option value="include" selected=(!options.exclude_crystals)>"Include"</option>
-                        <option value="exclude" selected=(options.exclude_crystals)>"Exclude"</option>
-                    </select></label>
-                    <label>"NPC shops"<select name="vendors">
-                        <option value="include" selected=(options.include_vendors)>"Include"</option>
-                        <option value="exclude" selected=(!options.include_vendors)>"Exclude"</option>
-                    </select></label>
-                    <button type="submit">"Save pricing options"</button>
-                </form>
             }
             if v.has_targets && mode=="optimize"{
                 proposals(p:p,recommendation:suggestion,editable:editable)
@@ -464,9 +545,11 @@ pub(super) async fn body(
                     }
                 </nav>
                 if count==0{<p class="tc-dim">"No intermediate steps in this view."</p>}
-                for item in &v.steps{
-                    if visible(&item.readiness,filter){step(p:p,s:item,editable:editable,filter:filter)}
-                }
+                else{<div class="tc-work-rows">
+                    for item in &v.steps{
+                        if visible(&item.readiness,filter){step(p:p,s:item,editable:editable,filter:filter)}
+                    }
+                </div>}
             }
             if v.has_targets && mode!="optimize"{
                 <div class="tc-title"><h2>"Finished items"</h2>
@@ -477,10 +560,76 @@ pub(super) async fn body(
                         </div>
                     }
                 </div>
-                for target in &v.targets{
-                    goal(p:p,g:target,mode:mode,editable:editable,filter:filter)
-                }
+                <div class="tc-work-rows">
+                    for target in &v.targets{
+                        goal(p:p,g:target,mode:mode,editable:editable,filter:filter)
+                    }
+                </div>
+            }
+            if mode=="build" && editable{
+                <form id="tc-project-options" class="tc-controls" action=(action(p)) method="post">
+                    fields(p:p,mode:"build",op:"options")
+                    <h2>"Estimates"</h2>
+                    <label>"Crystals"<select name="crystals">
+                        <option value="include" selected=(!options.exclude_crystals)>"Include"</option>
+                        <option value="exclude" selected=(options.exclude_crystals)>"Exclude"</option>
+                    </select></label>
+                    <label>"NPC shops"<select name="vendors">
+                        <option value="include" selected=(options.include_vendors)>"Include"</option>
+                        <option value="exclude" selected=(!options.include_vendors)>"Exclude"</option>
+                    </select></label>
+                    <button type="submit" class="tc-secondary">"Save"</button>
+                </form>
             }
         </section>
     }.single().await.ok()?.render(cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(materials: i64, finished: Option<i64>, unpriced: usize) -> CraftProjectState {
+        let target = CraftTargetView {
+            buy_finished_cost: finished,
+            ..oak()
+        };
+        let mut v = CraftProjectState {
+            has_targets: true,
+            targets: vec![target],
+            ..Default::default()
+        };
+        v.summary.materials_cost = Some(materials);
+        v.summary.buy_finished_cost = finished;
+        v.summary.unpriced_leaves = unpriced;
+        v
+    }
+
+    fn oak() -> CraftTargetView {
+        CraftTargetView {
+            recipe_id: 1,
+            item_id: 2,
+            item_name: "Oak Lumber".into(),
+            craft_type_abbr: "CRP",
+            recipe_level: 32,
+            count: 4,
+            completed: 0,
+            crafts: 4,
+            yield_amount: 1,
+            surplus: 0,
+            completed_crafts: 0,
+            readiness: StepReadiness::Ready { craftable_now: 4 },
+            buy_finished_cost: None,
+        }
+    }
+
+    #[test]
+    fn unknown_prices_never_make_crafting_look_cheaper() {
+        assert_eq!(worth(&project(700, Some(1_000), 0)).unwrap().1, 300);
+        assert!(worth(&project(700, Some(1_000), 2)).is_none());
+        let (text, saved, _) = worth(&project(1_500, Some(1_000), 2)).unwrap();
+        assert!(text.contains("at least"));
+        assert_eq!(saved, 500);
+        assert!(worth(&project(700, None, 0)).is_none());
+    }
 }

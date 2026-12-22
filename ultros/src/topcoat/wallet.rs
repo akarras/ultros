@@ -49,8 +49,7 @@ fn ledger_link(q: &Query, changes: &[(&str, &str)]) -> String {
 async fn heading(title: &str, wallet: Option<&GilDashboardResponse>) -> Option<String> {
     Some(markup! {
         <header class="tc-title">
-            <div><span class="tc-dim">"Private · "<a href="/profile">"My profile"</a></span>
-                 <h1>(title)</h1></div>
+            <div><h1>(title)</h1><span class="tc-dim">"Only you can see this · "<a href="/profile">"My profile"</a></span></div>
             if wallet.is_some_and(|data| !data.characters.is_empty()) {
                 <nav class="tc-tabs" aria-label="Gil history">
                     <a href="#tc-balances">"Balances"</a>
@@ -140,13 +139,14 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
     let mut content = heading(title, Some(data)).await?;
     if data.characters.is_empty() {
         content.push_str(&markup! {
-            <section class="tc-shop-start" id="tc-ledger">
-                <h2>"Start recording gil"</h2>
-                <p>"Connect the Ultros plug-in and enable gil uploads for a character. Your private ledger will show retainer sales, purchases and other activity as you play."</p>
-                <div class="tc-actions">
-                    <a class="tc-button" href="/plugin">"Connect the plug-in"</a>
-                    <a href="/retainers/listings">"See my listings"</a>
-                </div>
+            <section id="tc-ledger">
+                (blank(
+                    "FaCoinsSolid",
+                    "Start recording gil",
+                    "Connect the Ultros plug-in and turn on gil uploads for a character. Sales, purchases and everything else then appear here as you play.",
+                    "/plugin",
+                    "Connect the plug-in",
+                ))
             </section>
         });
         return Some(site.page(title.into(), description.into(), content));
@@ -209,20 +209,19 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
             } else if !amount_visible {
                 <p class="tc-note">"No balances recorded here yet. "<a href="/plugin">"Connect the Ultros plug-in"</a>" and enable gil uploads for a character to get started."</p>
             } else {
+                <div class="tc-verdict">
+                    <p><strong class="tc-gil">(gil(data.total_gil))</strong>(trend(data))</p>
+                    <span class="tc-dim">(chosen)</span>
+                </div>
                 <dl class="tc-stats">
-                    <div><dt>"Total balance"</dt><dd class="tc-gil">(gil(data.total_gil))</dd></div>
-                    <div><dt>"Balance change"</dt><dd class=(money_style(data.period_net))>(signed(data.period_net))</dd></div>
-                    <div><dt>"Daily average"</dt><dd class=(money_style(data.daily_avg_net))>(signed(data.daily_avg_net))</dd></div>
                     <div><dt>"Earned"</dt><dd class="tc-gil">(gil(data.period_earned))</dd></div>
                     <div><dt>"Spent"</dt><dd class="tc-gil">(gil(data.period_spent))</dd></div>
+                    <div><dt>"Change"</dt><dd class=(money_style(data.period_net))>(signed(data.period_net))</dd></div>
+                    <div><dt>"On hand"</dt><dd class="tc-gil">(gil(data.pocket_gil))</dd></div>
+                    <div><dt>"With retainers"</dt><dd class="tc-gil">(gil(data.retainer_gil))</dd></div>
                 </dl>
-                <div class="tc-axis tc-wallet-split">
-                    <span>(chosen)</span>
-                    <span>"Pocket "<strong class="tc-gil">(gil(data.pocket_gil))</strong></span>
-                    <span>"Retainers "<strong class="tc-gil">(gil(data.retainer_gil))</strong></span>
-                </div>
                 if transaction_net != data.period_net {
-                    <p class="tc-chart-hint">"Recorded income minus spending is "<span class=(money_style(transaction_net))>(signed(transaction_net))</span>". Balance changes can also include activity between uploads."</p>
+                    <p class="tc-chart-hint">"Earned minus spent is "<span class=(money_style(transaction_net))>(signed(transaction_net))</span>". The rest of the change happened between uploads."</p>
                 }
             }
         </section>
@@ -234,6 +233,44 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
     content.push_str(&transactions(site, data, page, category, chosen).await?);
     content.push_str(&characters(site, data).await?);
     Some(site.page(title.into(), description.into(), content))
+}
+
+/// What the balance did over the chosen period, in a sentence.
+fn trend(data: &GilDashboardResponse) -> String {
+    let period = match data.range {
+        GilTimeframe::Day => "over the last day",
+        GilTimeframe::Week => "over 7 days",
+        GilTimeframe::Month => "over 30 days",
+        GilTimeframe::Quarter => "over 90 days",
+        GilTimeframe::Year => "over a year",
+        GilTimeframe::All => "since recording began",
+    };
+    let amount = gil(data.period_net.unsigned_abs());
+    match data.period_net.signum() {
+        0 => format!("No change {period}."),
+        sign => {
+            let way = if sign > 0 { "Up" } else { "Down" };
+            let mut text = format!("{way} {amount} {period}");
+            if data.daily_avg_net != 0 && data.daily_avg_net != data.period_net {
+                text.push_str(&format!(
+                    ", about {} a day",
+                    gil(data.daily_avg_net.unsigned_abs())
+                ));
+            }
+            text.push('.');
+            text
+        }
+    }
+}
+
+/// "Today", "Yesterday", then the date. Days are UTC, like the daily totals.
+fn day_name(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    match (today - day).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=300 => day.format("%A, %b %-d").to_string(),
+        _ => day.format("%b %-d, %Y").to_string(),
+    }
 }
 
 async fn categories(q: &Query, data: &GilDashboardResponse) -> Option<String> {
@@ -249,7 +286,7 @@ async fn categories(q: &Query, data: &GilDashboardResponse) -> Option<String> {
         .max(1);
     Some(markup! {
         <section class="tc-wallet-block" id="tc-categories">
-            <div class="tc-title"><h2>"Income & spending"</h2><span class="tc-dim">"Select a category to see its transactions."</span></div>
+            <div class="tc-title"><h2>"Income & spending"</h2><span class="tc-dim">"Pick one to see its transactions"</span></div>
             <div class="tc-scroll">
                 <table class="tc-compact" aria-label="Gil by category">
                     <thead><tr><th>"Category"</th><th>"Events"</th><th>"Earned"</th><th>"Spent"</th><th>"Net"</th></tr></thead>
@@ -285,11 +322,31 @@ async fn transactions(
 ) -> Option<String> {
     let q = &site.query;
     let filtered = category.is_some() || !q.get("q").trim().is_empty();
+    let today = chrono::Utc::now().date_naive();
+    let days = data
+        .events
+        .chunk_by(|a, b| a.observed_at.date_naive() == b.observed_at.date_naive())
+        .map(|events| {
+            let day = events[0].observed_at.date_naive();
+            // A filtered page doesn't add up to the day, so don't imply it does.
+            let net = (!filtered)
+                .then(|| {
+                    let key = day.to_string();
+                    data.daily_net.iter().find(|row| row.day == key)
+                })
+                .flatten()
+                .map(|row| row.net);
+            (day_name(day, today), net, events)
+        })
+        .collect::<Vec<_>>();
+    // One character's ledger needn't repeat the name on every row.
+    let named = data.characters.len() > 1 && q.get("character_id").is_empty();
+    let span = if named { "3" } else { "2" };
     Some(markup! {
         <section id="tc-ledger" class="tc-wallet-block">
             <div class="tc-title">
                 <div>
-                    <h2>"Transaction ledger"</h2>
+                    <h2>"Ledger"</h2>
                     <a class="tc-ledger-scope" href="#tc-balances">(chosen)" · "(if data.range==GilTimeframe::All {"All time"}else{data.range.as_str()})</a>
                 </div>
                 <form class="tc-controls" method="get" action="#tc-ledger">
@@ -331,30 +388,41 @@ async fn transactions(
             } else {
                 <div class="tc-scroll">
                     <table class="tc-compact" aria-label="Gil transactions">
-                        <thead><tr><th>"Activity"</th><th>"Character"</th><th>"Date · UTC"</th><th>"Pocket"</th><th>"Retainers"</th><th>"Net"</th></tr></thead>
-                        <tbody>
-                            for event in &data.events {
-                                <tr data-category=(event.category.as_str())>
-                                    <th scope="row">
-                                        if let Some(item) = event.item_id {
-                                            <a href=(format!("/item/{}/{}",site.world(event.home_world),item))>
-                                                <img loading="lazy" width="28" height="28" alt="" src=(icon(item))>
-                                                (item_name(item))
-                                                if event.hq==Some(true) {" HQ"}
-                                                if let Some(n)=event.quantity {" × "(gil(n))}
-                                            </a>
-                                            <small>(category_name(event.category))</small>
-                                        } else { (category_name(event.category)) }
-                                        if let Some(seller)=&event.retainer_name {<small>(seller)</small>}
-                                    </th>
-                                    <td data-column="Character">(&event.character_name)<small>(site.world(event.home_world))</small></td>
-                                    <td data-column="Date · UTC">(event.observed_at.format("%b %d, %Y %H:%M").to_string())</td>
-                                    <td data-column="Pocket"><span class=(money_style(event.pocket_delta))>(signed(event.pocket_delta))</span></td>
-                                    <td data-column="Retainers"><span class=(money_style(event.retainer_delta))>(signed(event.retainer_delta))</span></td>
-                                    <td data-column="Net"><span class=(money_style(event.net_delta))>(signed(event.net_delta))</span></td>
-                                </tr>
-                            }
-                        </tbody>
+                        <thead><tr><th>"Activity"</th>if named {<th>"Character"</th>}<th>"Time · UTC"</th><th>"Gil"</th></tr></thead>
+                        for (day,net,events) in days {
+                            <tbody>
+                                <tr class="tc-day-row"><th colspan=(span) scope="rowgroup">(day)</th>
+                                    <td>if let Some(net)=net {<span class=(money_style(net))>(signed(net))</span>}</td></tr>
+                                for event in events {
+                                    <tr data-category=(event.category.as_str())>
+                                        <th scope="row">
+                                            if let Some(item) = event.item_id {
+                                                <a href=(format!("/item/{}/{}",site.world(event.home_world),item))>
+                                                    <img loading="lazy" width="32" height="32" alt="" src=(icon(item))>
+                                                    <span>(item_name(item))
+                                                        if event.hq==Some(true) {" HQ"}
+                                                        if let Some(n)=event.quantity.filter(|n|*n>1) {" × "(gil(n))}
+                                                        <small>(category_name(event.category)) if let Some(seller)=&event.retainer_name {" · "(seller)}</small>
+                                                    </span>
+                                                </a>
+                                            } else {
+                                                <span class="tc-ledger-plain">(category_name(event.category))
+                                                    if let Some(seller)=&event.retainer_name {<small>(seller)</small>}
+                                                </span>
+                                            }
+                                        </th>
+                                        if named {<td data-column="Character">(&event.character_name)<small>(site.world(event.home_world))</small></td>}
+                                        <td data-column="Time"><time datetime=(event.observed_at.to_rfc3339())>(event.observed_at.format("%H:%M").to_string())</time></td>
+                                        <td data-column="Gil"><span class=(money_style(event.net_delta))>(signed(event.net_delta))</span>
+                                            // Moving gil nets to nothing. Say where it went.
+                                            if event.pocket_delta!=0 && event.retainer_delta!=0 {
+                                                <small>"On hand "(signed(event.pocket_delta))" · Retainers "(signed(event.retainer_delta))</small>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        }
                     </table>
                 </div>
             }
@@ -388,14 +456,14 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
                                     <th scope="row">
                                         <a href=(q.url(&[("character_id",&c.id),("page",""),("hide","")]))>(&c.name)" · "(site.world(c.home_world))</a>
                                         if c.claimed_character_id.is_some() {<small>"Verified"</small>}
-                                        if let Some(last)=c.last_observed_at {<small>(last.format("%b %d, %Y %H:%M UTC").to_string())</small>}
+                                        if let Some(last)=c.last_observed_at {<small>"Updated "(moment(last))</small>}
                                         else {<small>"No uploads yet"</small>}
                                         if !c.retainers.is_empty() {
                                             <details>
                                                 <summary>"Retainers ("(c.retainers.len())")"</summary>
                                                 <ul>for seller in &c.retainers {
                                                     <li>(&seller.name)" · "<span class="tc-gil">(gil(seller.gil))</span>
-                                                    <small>(seller.observed_at.format("%b %d %H:%M UTC").to_string())</small></li>
+                                                    <small>(moment(seller.observed_at))</small></li>
                                                 }</ul>
                                             </details>
                                         }
@@ -407,7 +475,7 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
                                     <td data-column="Spent"><span class="tc-gil">(gil(c.period_spent))</span></td>
                                     <td data-column="Net"><span class=(money_style(c.period_net))>(signed(c.period_net))</span></td>
                                     <td data-column="Uploads">
-                                        <span>(if c.gil_enabled{"On"}else{"Paused"})</span>
+                                        <span class=(if c.gil_enabled{"tc-gain"}else{"tc-dim"})>(if c.gil_enabled{"On"}else{"Paused"})</span>
                                         <button type="button" class="tc-view-button" data-consent=(if c.gil_enabled{"pause"}else{"resume"}) hidden="hidden">
                                             (if c.gil_enabled{"Pause"}else{"Resume"})
                                         </button>
@@ -434,4 +502,19 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
             }
         </section>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_are_named_the_way_people_say_them() {
+        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        assert_eq!(day_name(day(22), day(22)), "Today");
+        assert_eq!(day_name(day(21), day(22)), "Yesterday");
+        assert_eq!(day_name(day(19), day(22)), "Saturday, Dec 19");
+        let old = chrono::NaiveDate::from_ymd_opt(2025, 11, 3).unwrap();
+        assert_eq!(day_name(old, day(22)), "Nov 3, 2025");
+    }
 }

@@ -15,14 +15,15 @@ pub(super) use sharing::share;
 
 pub(super) const ACTION: &str = "/market-beta/access";
 
-fn source(group: &UserGroup) -> &'static str {
+/// Where the members come from. A group somebody runs by hand needs no label.
+fn source(group: &UserGroup) -> Option<&'static str> {
     if group.frozen_reason.is_some() {
-        return "No longer synced";
+        return Some("No longer synced");
     }
     match group.source {
-        GroupSource::Manual => "Manual",
-        GroupSource::DiscordGuild => "Discord server",
-        GroupSource::DiscordGuildMirrored => "Mirrored from Discord",
+        GroupSource::Manual => None,
+        GroupSource::DiscordGuild => Some("Discord server"),
+        GroupSource::DiscordGuildMirrored => Some("Mirrored from Discord"),
     }
 }
 
@@ -125,22 +126,30 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
                     if !needle.is_empty(){<a href="/groups">"Clear"</a>}
                     <span class="tc-dim">(rows.len())" of "(total)" groups"</span>
                 </form>
-                <ul class="tc-roster tc-group-list">
+                <ul class="tc-cards tc-group-list">
                     for row in rows.iter().skip((page-1)*40).take(40){
                         <li>
-                            <a href=(format!("/groups/{}",row.group.id))>
-                                <span class="tc-initial" aria-hidden="true">(initial(&row.group.name))</span>
-                                <span><strong>(&row.group.name)</strong><small>(source(&row.group))" · "(if row.group.owner_id==user.id as i64{"Owner"}else{"Member"})</small></span>
-                                <span>(row.member_count)<small>"Members"</small></span>
-                                <span>(row.role_count)<small>"Roles"</small></span>
-                                <span aria-hidden="true">"→"</span>
-                            </a>
+                            <span class="tc-initial" aria-hidden="true">(initial(&row.group.name))</span>
+                            <div>
+                                <a href=(format!("/groups/{}",row.group.id))>(&row.group.name)</a>
+                                <small>(plural(row.member_count,"member")) if row.role_count>0{" · "(plural(row.role_count,"role"))}</small>
+                                if let Some(source)=source(&row.group){<small class=(if row.group.frozen_reason.is_some(){"tc-loss"}else{""})>(source)</small>}
+                            </div>
+                            if row.group.owner_id==user.id as i64{<span class="tc-tag">"Owner"</span>}
                         </li>
                     }
                 </ul>
                 if rows.is_empty(){<p class="tc-note">"No groups match this name. "<a href="/groups">"Clear filter"</a></p>}
                 access_pages(query:q, page:page, count:rows.len())
-            }else{<p class="tc-note">(description)" You can also join a group through an invitation."</p>}
+            }else{
+                (blank(
+                    "BiGroupSolid",
+                    "Trade together",
+                    "Share lists with friends, a free company or selected Discord roles. Start a group below, or join one through an invitation.",
+                    "#tc-new-group",
+                    "New group",
+                ))
+            }
             <section class="tc-preference" id="tc-new-group">
                 <h2>"New group"</h2>
                 <form class="tc-controls" action=(ACTION) method="post">
@@ -177,7 +186,13 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
     Some(site.page("Groups".into(), description.into(), body))
 }
 
-fn initial(name: &str) -> String {
+fn plural(count: impl Into<i64>, noun: &str) -> String {
+    let count = count.into();
+    let s = if count == 1 { "" } else { "s" };
+    format!("{} {noun}{s}", gil(count))
+}
+
+pub(super) fn initial(name: &str) -> String {
     name.trim()
         .chars()
         .next()
@@ -301,19 +316,24 @@ async fn invite_controls(
                     for link in links{
                         <li>
                             <div>
-                                if let Some(level)=link.permission{<strong>(permission(level))" · "</strong>}
-                                <span>(link.uses)" / "(link.max_uses.map(|n|n.to_string()).unwrap_or_else(||"unlimited".into()))" uses"</span>
-                                if link.max_uses.is_some_and(|n|link.uses>=n){<small>"Limit reached"</small>}
+                                <strong>
+                                    if let Some(level)=link.permission{(permission(level))" · "}
+                                    if let Some(limit)=link.max_uses{(link.uses)" of "(limit)" uses"}else{(plural(link.uses,"use"))", no limit"}
+                                </strong>
+                                if link.max_uses.is_some_and(|n|link.uses>=n){<small class="tc-loss">"Limit reached. Nobody else can join with it."</small>}
                                 <a class="tc-invite-link" href=(format!("{prefix}{}",link.token)) rel="noreferrer nofollow">(format!("{prefix}{}",link.token))</a>
                             </div>
                             <div class="tc-controls">
                                 <button type="button" class="tc-copy-access" hidden="hidden">"Copy link"</button>
-                                <form method="post" action=(ACTION)>
-                                    <input type="hidden" name="viewer" value=(viewer)>
-                                    <input type="hidden" name="id" value=(id)>
-                                    <input type="hidden" name="token" value=(&link.token)>
-                                    <button class="tc-revoke" name="action" value=(format!("revoke-{kind}"))>"Revoke"</button>
-                                </form>
+                                <details class="tc-menu" name="row-menu">
+                                    <summary aria-label="More for this link"></summary>
+                                    <div><form method="post" action=(ACTION)>
+                                        <input type="hidden" name="viewer" value=(viewer)>
+                                        <input type="hidden" name="id" value=(id)>
+                                        <input type="hidden" name="token" value=(&link.token)>
+                                        <button class="tc-revoke" name="action" value=(format!("revoke-{kind}"))>"Revoke link"</button>
+                                    </form></div>
+                                </details>
                             </div>
                         </li>
                     }

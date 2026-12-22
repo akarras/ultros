@@ -1,6 +1,7 @@
 // Real authenticated writes to the local test-auth server. All group/list
 // fixtures are disposable, including when an assertion fails partway through.
 const assert=require('node:assert/strict');
+const reveal = require('./topcoat-reveal.cjs');
 const {join}=require('node:path');
 
 module.exports=async function testAccess(browser,base,artifacts){
@@ -45,6 +46,8 @@ module.exports=async function testAccess(browser,base,artifacts){
     };
     const submit=async(tab,action,parent='')=>{
         const selector=parent+' button[name=action][value="'+action+'"]';
+        await tab.waitForSelector(selector);
+        await reveal(tab,selector);
         await tab.waitForSelector(selector,{visible:true});
         const [r]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
         assert.equal(r.status(),200,action);
@@ -191,14 +194,12 @@ module.exports=async function testAccess(browser,base,artifacts){
         await owner.select('#tc-grants [name=permission]','read');
         await submit(owner,'share-role','#tc-grants');
         assert.equal((await getShares())[2][0].permission,'Read');
-        await owner.click('#tc-grants summary');
         await submit(owner,'unshare-role');
         assert.equal((await getShares())[2].length,0);
         await owner.setViewport({width:1440,height:900});
         await navigate(owner,share+'&group='+id);
         await submit(owner,'share-group');
         assert.equal((await getShares())[1][0].group_id,id);
-        await owner.click('#tc-grants summary');
         await submit(owner,'unshare-group');
         await submit(owner,'invite-list');
         const listLink=await owner.$eval('.tc-invite-link',a=>a.pathname);
@@ -209,13 +210,11 @@ module.exports=async function testAccess(browser,base,artifacts){
         await navigate(owner,share);
         await shot(owner,'sharing');
         await submit(owner,'revoke-list');
-        await owner.click('#tc-grants summary');
         await submit(owner,'unshare-user');
         assert.deepEqual(await getShares(),[[],[],[]]);
         await owner.type('input[name=person]:not([type=hidden])',String(seed+1));
         await submit(owner,'share-user');
         assert.equal((await getShares())[0][0].user_id,seed+1);
-        await owner.click('#tc-grants summary');
         await submit(owner,'unshare-user');
 
         for(const frozen of [false,true]){
@@ -261,11 +260,9 @@ module.exports=async function testAccess(browser,base,artifacts){
             assert.equal(!!(await member.$('[value=leave]')),frozen);
         }
         await navigate(owner,group+'?role='+role);
-        await owner.click('#tc-members .tc-roster details summary');
         await submit(owner,'detach');
         assert.equal((await api(owner,'/api/v1/group/'+id)).roles[0].member_count,0);
         await navigate(member,group);
-        await member.click('#tc-group .tc-title details summary');
         await submit(member,'leave');
         await navigate(owner,group);
         assert.equal((await api(owner,'/api/v1/group/'+id)).member_count,1);

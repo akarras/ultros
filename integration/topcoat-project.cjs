@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict');
 const {join}=require('node:path');
+const reveal=require('./topcoat-reveal.cjs');
 
 // Project writes go through the account document, with or without JavaScript.
 // Use an owner and a collaborator and deliberately replay a stale form.
@@ -40,7 +41,8 @@ module.exports=async function project(browser,base,world,artifacts){
         assert.equal(r.headers()['x-ultros-renderer'],'server',tab.url());
         assert.equal(new URL(tab.url()).searchParams.get('status'),status,selector+' '+tab.url());
     };
-    const set=(tab,sel,val)=>tab.$eval(sel,(n,v)=>{n.value=v},val);
+    // Save appears once something changed, so say that it did.
+    const set=(tab,sel,val)=>tab.$eval(sel,(n,v)=>{n.value=v;n.dispatchEvent(new Event('input',{bubbles:true}))},val);
     const follow=async(tab,selector)=>{
         await tab.waitForSelector(selector,{visible:true});
         await tab.$eval(selector,n=>n.scrollIntoView({block:'center'}));
@@ -88,7 +90,7 @@ module.exports=async function project(browser,base,world,artifacts){
         await checkFill(owner,'form.tc-progress');
         assert.equal((await ore()).acquired,1,'Filling the field does not save it');
         const savedCount=value=>owner.waitForFunction(expected=>
-            document.querySelector('#tc-shopping .tc-stats dd')?.textContent===expected,{},value+' / 5');
+            document.querySelector('#tc-shopping .tc-cart-done')?.textContent===expected,{},value+' of 5');
         await owner.waitForSelector('.tc-list-live .tc-online');
         await owner.click('.tc-progress .tc-count-shortcut');
         // Keep keyboard focus on the count shortcut through a live refresh.
@@ -218,7 +220,7 @@ module.exports=async function project(browser,base,world,artifacts){
         await set(owner,goal+' [name=complete]',2);
         await submit(owner,goal);
         assert.equal(await owner.$eval(goal+' [name=complete]',n=>n.value),'2');
-        await owner.click('.tc-remove-goal summary');
+        await reveal(owner,'.tc-remove-goal button[type=submit]');
         await submit(owner,'.tc-remove-goal');
         assert.equal(await owner.$('.tc-goal'),null);
         assert.deepEqual(errors,[]);

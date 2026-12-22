@@ -1,5 +1,6 @@
 //! List management is deliberately separate from editing quantities.
 //! Checking one directory never loads a shopping cart or a document snapshot.
+//! Progress for the lists on screen comes from one grouped count.
 use super::*;
 use crate::web::{self, oauth::AuthDiscordUser};
 use axum::{
@@ -9,6 +10,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use ultros_api_types::list::List;
+use ultros_db::lists::ListProgress;
 
 const PAGE: usize = 50;
 
@@ -27,6 +29,19 @@ impl Entry {
     }
     fn owner(&self, viewer: i64) -> bool {
         self.grant.list.owner == viewer
+    }
+}
+
+/// What opening the list would tell you first.
+fn left(progress: &ListProgress) -> String {
+    let items = format!(
+        "{} {}",
+        gil(progress.items),
+        if progress.items == 1 { "item" } else { "items" }
+    );
+    match progress.wanted - progress.acquired {
+        0 => format!("{items} · all acquired"),
+        left => format!("{items} · {} left to buy", gil(left)),
     }
 }
 
@@ -98,19 +113,27 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
         String::new()
     };
     let review = review.map(|entry| (entry, &entry.grant.list, entry.owner(viewer)));
-    let visible = rows
+    let shown = rows
         .iter()
         .copied()
         .skip((page - 1) * PAGE)
         .take(PAGE)
-        .map(|entry| {
-            (
-                entry,
-                &entry.grant.list,
-                entry.grant.list.id,
-                entry.owner(viewer),
-            )
-        });
+        .collect::<Vec<_>>();
+    let ids = shown
+        .iter()
+        .map(|entry| entry.grant.list.id)
+        .collect::<Vec<_>>();
+    // The cards still work without it, so a failed count is not a failed page.
+    let progress = db.list_progress(&ids).await.unwrap_or_default();
+    let visible = shown.into_iter().map(|entry| {
+        (
+            entry,
+            &entry.grant.list,
+            entry.grant.list.id,
+            entry.owner(viewer),
+            progress.get(&entry.grant.list.id),
+        )
+    });
     let notice = status(q.get("status"));
     let count = rows.len();
     let total = entries.len();
@@ -154,7 +177,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
             }
             if user.is_some(){
                 <div class="tc-title" id="tc-accounts">
-                    <h2>"Account & shared lists" if total>0{" · "(total)}</h2>
+                    <h2>(if total==1{"1 list".to_owned()}else if total>0{format!("{total} lists")}else{"Your lists".to_owned()})</h2>
                     if total>8 || !needle.is_empty(){
                         <form class="tc-controls" method="get" action="/list#tc-accounts" role="search" aria-label="Account lists">
                             <label>"Filter lists"<input name="find" type="search" value=(find) placeholder="List, market or owner" maxlength="120"></label>
@@ -179,35 +202,42 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                     }
                 </div>
                 if total==0{
-                    <p class="tc-note">"No account lists yet. You can also create a private list on this device."</p>
+                    <p class="tc-note">"No account lists yet. Make one below, or keep a private list on this device."</p>
                 }else if count==0{
                     <p class="tc-note">"No lists match this search. "<a href="/list#tc-accounts">"Show all lists"</a></p>
                 }else{
-                    <ul class="tc-directory-rows" aria-label="Account and shared shopping lists">
-                        for (entry,list,id,owner) in visible {
+                    <ul class="tc-directory-rows tc-cards" aria-label="Account and shared shopping lists">
+                        for (entry,list,id,owner,done) in visible {
                             <li data-account-list=(id)>
                                 <div class="tc-directory-main">
                                     <a href=(format!("/list/{id}")) aria-describedby=(format!("tc-list-meta-{id}"))>(&list.name)</a>
-                                    <div class="tc-dim" id=(format!("tc-list-meta-{id}"))>(&entry.market)" · "(access(&entry.grant))
+                                    <small id=(format!("tc-list-meta-{id}"))>(&entry.market)" · "(access(&entry.grant))
                                         if !owner{
                                             if let Some(name)=&entry.grant.owner_name {" · Shared by "(name)}
                                             if !entry.direct {" · Group access"}
                                         }
-                                    </div>
+                                    </small>
+                                    if let Some(done)=done {
+                                        <small class="tc-list-progress"><span>(left(done))</span>
+                                            <progress aria-label="Acquired" value=(done.acquired) max=(done.wanted)></progress>
+                                        </small>
+                                    }
                                 </div>
-                                <nav aria-label=(format!("Manage {} · #{}",list.name,id))>
-                                    if writable && owner {
-                                        <a href=(format!("/list/{id}?mode=build#tc-list-settings"))>"Name & market"</a>
-                                        <a href=(format!("/list/{id}?share=1"))>"Share"</a>
-                                    }else{
+                                <details class="tc-menu" name="row-menu">
+                                    <summary aria-label=(format!("More for {} · #{}",list.name,id))></summary>
+                                    <div>
+                                        if writable && owner {
+                                            <a href=(format!("/list/{id}?share=1"))>"Share"</a>
+                                            <a href=(format!("/list/{id}?mode=build#tc-list-settings"))>"Name & market"</a>
+                                        }
                                         <a href=(format!("/list/{id}?mode=activity"))>"Activity"</a>
-                                    }
-                                    if writable && (owner || entry.direct) {
-                                        <a class="tc-review-link" href=(format!("{}#tc-list-review",q.url(&[("manage",&id.to_string()),("status","")])) )>
-                                            (if owner{"Delete…"}else{"Leave…"})
-                                        </a>
-                                    }
-                                </nav>
+                                        if writable && (owner || entry.direct) {
+                                            <a class="tc-review-link" href=(format!("{}#tc-list-review",q.url(&[("manage",&id.to_string()),("status","")])) )>
+                                                (if owner{"Delete…"}else{"Leave…"})
+                                            </a>
+                                        }
+                                    </div>
+                                </details>
                             </li>
                         }
                     </ul>

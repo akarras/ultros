@@ -3,7 +3,7 @@ use crate::topcoat::controls::sync_notice;
 
 fn role_source(role: &GroupRole) -> &'static str {
     match (role.source, role.sync_state) {
-        (GroupRoleSource::Manual, _) => "Manual",
+        (GroupRoleSource::Manual, _) => "Assigned by hand",
         (_, GroupRoleSyncState::Orphaned) => "Orphaned",
         _ => "Synced from Discord",
     }
@@ -127,10 +127,12 @@ pub(in crate::topcoat) async fn group(
     let body = view! {
         <section class="tc-access" id="tc-group" data-group=(id)>
             <div class="tc-title">
-                <div><a href="/groups">"← Groups"</a><h1>(&group.name)</h1>
-                    <span class="tc-dim">(source(group))" · "(if owner{"Owner"}else{"Member"})
+                <div><a href="/groups">"← Groups"</a>
+                    <div class="tc-who"><span class="tc-initial" aria-hidden="true">(initial(&group.name))</span><h1>(&group.name)</h1></div>
+                    <span class="tc-dim">if let Some(source)=source(group){(source)" · "} (if owner{"You own this group"}else{"Member"})
                         if linked{
-                            " · "(latest.map(|dt|dt.format("Last synced %b %e, %H:%M UTC").to_string()).unwrap_or_else(||"Never synced".into()))
+                            " · "
+                            if let Some(at)=latest{"Synced "(moment(at))}else{"Never synced"}
                         }
                     </span>
                 </div>
@@ -141,16 +143,19 @@ pub(in crate::topcoat) async fn group(
                             <button name="action" value="sync">"Sync now"</button>
                         </form>
                     }
+                    <a href="/list">"Shopping lists"</a>
                     if can_leave{
-                        <details>
-                            <summary>"Leave group"</summary>
-                            <form method="post" action=(ACTION)>
-                                identity(viewer:viewer,id:id)
-                                <button class="tc-revoke" name="action" value="leave">"Confirm leave"</button>
-                            </form>
+                        <details class="tc-menu" name="row-menu">
+                            <summary aria-label="More for this group"></summary>
+                            <div><details>
+                                <summary>"Leave group"</summary>
+                                <form method="post" action=(ACTION)>
+                                    identity(viewer:viewer,id:id)
+                                    <button class="tc-revoke" name="action" value="leave">"Confirm leave"</button>
+                                </form>
+                            </details></div>
                         </details>
                     }
-                    <a href="/list">"Shopping lists"</a>
                 </div>
             </div>
             if group.frozen_reason.is_some(){
@@ -247,32 +252,32 @@ async fn group_roles(
                     <li>
                         <div>
                             <a href=(format!("?role={}",role.id))><strong>(&role.name)</strong></a>
-                            <small>(role_source(role))" · "(role.member_count)" members"</small>
+                            <small>(role_source(role))" · "(plural(role.member_count,"member"))</small>
                         </div>
-                        <div class="tc-controls">
-                            <a href=(format!("?role={}",role.id))>"View members"</a>
-                            if owner{
-                                if role.source==GroupRoleSource::Manual{
-                                    <details>
-                                        <summary>"Rename"</summary>
-                                        <form method="post" action=(ACTION) class="tc-controls">
+                        if owner{
+                            <details class="tc-menu" name="row-menu">
+                                <summary aria-label=(format!("More for {}",role.name))></summary>
+                                <div>
+                                    <a href=(format!("?role={}",role.id))>"View members"</a>
+                                    if role.source==GroupRoleSource::Manual{
+                                        <form method="post" action=(ACTION)>
                                             identity(viewer:viewer,id:id)
                                             <input type="hidden" name="role" value=(role.id)>
                                             <label>"Name"<input name="name" maxlength="100" value=(&role.name) required="required"></label>
-                                            <button name="action" value="rename-role">"Save"</button>
+                                            <button name="action" value="rename-role">"Rename"</button>
+                                        </form>
+                                    }
+                                    <details>
+                                        <summary>"Delete role"</summary>
+                                        <form method="post" action=(ACTION)>
+                                            identity(viewer:viewer,id:id)
+                                            <input type="hidden" name="role" value=(role.id)>
+                                            <button class="tc-revoke" name="action" value="delete-role">"Confirm deletion"</button>
                                         </form>
                                     </details>
-                                }
-                                <details>
-                                    <summary>"Delete"</summary>
-                                    <form method="post" action=(ACTION) class="tc-controls">
-                                        identity(viewer:viewer,id:id)
-                                        <input type="hidden" name="role" value=(role.id)>
-                                        <button class="tc-revoke" name="action" value="delete-role">"Confirm deletion"</button>
-                                    </form>
-                                </details>
-                            }
-                        </div>
+                                </div>
+                            </details>
+                        }
                     </li>
                 }
             </ul>
@@ -347,8 +352,9 @@ async fn roster(
                         <div class="tc-person">
                             <span class="tc-initial" aria-hidden="true">(initial(&member.username))</span>
                             <div>
-                                <strong>(&member.username)</strong>
-                                <small>(if member.user_id==group.owner_id{"Owner"}else if member.source==GroupMemberSource::Synced{"Managed by Discord"}else{"Member"})" · "(member.user_id)</small>
+                                <strong title=(format!("Discord ID {}",member.user_id))>(&member.username) if member.user_id==viewer as i64{" (you)"}</strong>
+                                if member.user_id==group.owner_id{<small>"Owner"</small>}
+                                else if member.source==GroupMemberSource::Synced{<small>"From Discord"</small>}
                             </div>
                         </div>
                         if !member.roles.is_empty(){
@@ -359,9 +365,9 @@ async fn roster(
                             </div>
                         }
                         if editable && (selected.is_some()||(member.user_id!=group.owner_id && member.source==GroupMemberSource::Manual)){
-                            <details>
-                                <summary>"Remove"<span class="tc-sr">" "(&member.username)</span></summary>
-                                <form method="post" action=(ACTION) class="tc-controls">
+                            <details class="tc-menu" name="row-menu">
+                                <summary aria-label=(format!("More for {}",member.username))></summary>
+                                <div><form method="post" action=(ACTION)>
                                     identity(viewer:viewer,id:id)
                                     <input type="hidden" name="person" value=(member.user_id)>
                                     if let Some(role)=selected{
@@ -370,7 +376,7 @@ async fn roster(
                                     }else{
                                         <button class="tc-revoke" name="action" value="remove">"Remove from group"</button>
                                     }
-                                </form>
+                                </form></div>
                             </details>
                         }
                     </li>
