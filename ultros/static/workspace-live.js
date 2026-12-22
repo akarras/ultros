@@ -346,7 +346,11 @@ export function watchItem({one,all,exploreChart,remember,signal:pageSignal}) {
                 const currentStats = one('.tc-stats',root);
                 if (currentStats.innerHTML!==stats.innerHTML) currentStats.replaceWith(stats);
                 const currentDepth = one('#tc-market-depth');
-                if (currentDepth && currentDepth.innerHTML!==depth.innerHTML) currentDepth.replaceWith(depth);
+                if (currentDepth && (currentDepth.innerHTML!==depth.innerHTML || currentDepth.dataset?.market!==depth.dataset?.market)) {
+                    currentDepth.replaceWith(depth);
+                    // The plot draws the same listings beside the history.
+                    if (!chart) document.dispatchEvent?.(new Event('ultros:book'));
+                }
                 if (chart) {
                     const chartHtml = chart.innerHTML;
                     if (lastChart!==chartHtml) {

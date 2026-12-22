@@ -40,7 +40,7 @@
     background: var(--tc-panel);
 }
 #tc-plugin ol { counter-reset: step; grid-template-columns: minmax(0,1.18fr) minmax(0,1fr); }
-#tc-plugin ol li { counter-increment: step; background: linear-gradient(125deg, var(--tc-tint), var(--tc-panel) 42%); }
+#tc-plugin ol li { counter-increment: step; background: var(--tc-panel); }
 #tc-plugin ol h2::before {
     content: counter(step);
     margin-inline-end: .5rem;

@@ -117,7 +117,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
     let content = markup! {
         <section id="tc-directory">
             <div class="tc-title">
-                <div><small>"PURCHASING"</small><h1>"Shopping lists"</h1></div>
+                <h1>"Shopping lists"</h1>
                 if user.is_some(){
                     <nav class="tc-controls" aria-label="List shortcuts">
                         <a href="#tc-local-lists">"Device lists"</a>
@@ -252,7 +252,13 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                 </div>
             }
             if user.is_none(){
-                <p class="tc-note"><a href="/login">"Sign in with Discord"</a>" to access your saved and shared lists across devices."</p>
+                (blank(
+                    "AiOrderedListOutlined",
+                    "Shop from any device",
+                    "Sign in to open your saved lists anywhere and share them with friends.",
+                    "/login?next=/list",
+                    "Sign in with Discord",
+                ))
             }
         </section>
     };

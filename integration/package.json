@@ -18,6 +18,8 @@
     "test:market-window": "node ./market-window.cjs",
     "build:topcoat-runtime": "node ./build-topcoat-runtime.cjs",
     "test:topcoat": "node ./topcoat.cjs",
+    "test:topcoat-board": "node ./topcoat-board.cjs",
+    "test:topcoat-price": "node ./topcoat-price.cjs",
     "test:topcoat-console": "node ./topcoat-console.cjs",
     "test:topcoat-priced-shopping": "node ./topcoat-priced-shopping.cjs",
     "test:topcoat-themes": "node ./topcoat-themes.cjs",

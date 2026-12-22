@@ -328,7 +328,7 @@ async fn step(
                     </table>
                 </div>
                 <div class="tc-controls">
-                    <a href=(format!("/recipe/{}?quantity={}",s.recipe_id,s.remaining.max(1)))>"Open recipe ↗"</a>
+                    <a href=(format!("/recipe/{}?quantity={}",s.recipe_id,s.remaining.max(1)))>"Open recipe ↗︎"</a>
                     if !s.consumers.is_empty(){
                         <span>"Used by"</span>
                         for parent in &s.consumers{

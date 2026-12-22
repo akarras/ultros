@@ -50,7 +50,8 @@ module.exports = async function marketColumns(tab, visit, world) {
         await visit(sorted+'&metrics=tax');
         assert.equal(await count(),total);
         assert.deepEqual((await cells()).map(r=>r.id),full.map(r=>r.id));
-        if (total > 40) {
+        // With scripts the whole market scrolls in one table, without a pager.
+        if (total > 40 && !scripted) {
             await go('#tc-results .tc-pager a:last-child', scripted);
             assert.ok((await cells()).every(r=>!full.some(f=>f.id===r.id)));
         }

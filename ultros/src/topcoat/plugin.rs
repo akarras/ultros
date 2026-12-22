@@ -201,7 +201,7 @@ async fn guide(
         <ol data-testid="plugin-install-guide">
             <li class="tc-plugin-card">
                 <h2>(label!(locale, plugin_guide_install))</h2>
-                <p>(label!(locale, plugin_guide_prerequisite))" "<a href="https://goatcorp.github.io/faq/" rel="noreferrer">(label!(locale, plugin_guide_launcher))" ↗"</a></p>
+                <p>(label!(locale, plugin_guide_prerequisite))" "<a href="https://goatcorp.github.io/faq/" rel="noreferrer">(label!(locale, plugin_guide_launcher))" ↗︎"</a></p>
                 if let Some(url) = &config.repository_url {
                     <p>(label!(locale, plugin_guide_repository_steps))</p>
                     <div class="tc-plugin-url">
@@ -246,7 +246,7 @@ async fn guide(
             if config.localhost {
                 <details><summary>(label!(locale, plugin_guide_development))</summary><p>(label!(locale, plugin_guide_development_body))</p></details>
             }
-            <a href="https://github.com/akarras/ultros/tree/main/plugins/dalamud" rel="noreferrer">(label!(locale, plugin_guide_developer_docs))" ↗"</a>
+            <a href="https://github.com/akarras/ultros/tree/main/plugins/dalamud" rel="noreferrer">(label!(locale, plugin_guide_developer_docs))" ↗︎"</a>
         </details>
     })
 }

@@ -307,7 +307,7 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
         <section>
             <div class="tc-title">
                 <div><small>"NPC · #"(id)</small><h1>(title)</h1></div>
-                <a class="tc-button" href=(format!("/npc/{id}?full=1"))>"Classic shops"</a>
+                <a class="tc-view-button" href=(format!("/npc/{id}?full=1"))>"Classic shops"</a>
             </div>
             if !placements.is_empty(){
                 <section id="tc-locations">

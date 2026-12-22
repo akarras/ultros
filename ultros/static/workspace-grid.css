@@ -46,7 +46,7 @@
 @media (pointer: coarse), (max-width: 720px) {
     .tc-estimates a { min-height: 44px; }
 }
-#tc-trades thead [aria-sort] { color: var(--tc-link); background: var(--tc-tint); }
+#tc-trades thead [aria-sort] { color: var(--tc-ink); }
 #tc-trades thead [aria-sort]::after {
     content: "";
     display: inline-block;
@@ -75,18 +75,13 @@
         position: sticky;
         left: 0;
         z-index: 1;
-        border-inline-end: 1px solid var(--tc-line);
-        box-shadow: 4px 0 8px -4px rgb(0 0 0 / 22%);
     }
     #tc-trades tbody tr:not(:hover,.tc-selected) > th { background: var(--tc-page); }
-    #tc-trades tbody tr:nth-child(even):not(:hover,.tc-selected) > th {
-        background: color-mix(in srgb, var(--tc-panel) 56%, var(--tc-page));
-    }
-    #tc-trades tbody th span { white-space: normal; min-width: 10rem; max-width: 18rem; }
+    #tc-trades tbody th a > span { white-space: normal; min-width: 10rem; max-width: 18rem; }
     #tc-trades .tc-text { white-space: normal; max-width: 14rem; }
 }
 @media(min-width:721px) and (max-width:880px) {
-    #tc-trades tbody th span { min-width: 8rem; }
+    #tc-trades tbody th a > span { min-width: 8rem; }
     #tc-trades :is(th,td) { padding-inline: .4rem; }
 }
 @media(max-width:720px) {
@@ -118,7 +113,6 @@
     flex-wrap: wrap;
     grid-column: 1 / -1;
     column-gap: 1.5rem;
-    border-block: 1px solid var(--tc-line);
 }
 .tc-analysis-options > details { min-width: 0; }
 .tc-analysis-options > details[open] { flex-basis: 100%; }
@@ -204,17 +198,11 @@
 }
 .tc-catalog-links { display: flex; flex-wrap: wrap; column-gap: 1rem; font-size: var(--tc-body); }
 .tc-catalog-links details[open] { width: 100%; }
-#tc-explorer .tc-filters {
-    background: var(--tc-panel);
-    border: 1px solid var(--tc-line);
-    border-radius: var(--tc-radius);
-    padding: .85rem;
-}
 .tc-filters > label { flex: 1 1 8.75rem; min-width: 0; }
 .tc-filters .tc-filter-text { flex-grow: 1.5; }
-.tc-filters > label :is(input,select) { max-width: 100%; width: 100%; background-color: var(--tc-page); }
+.tc-filters > label :is(input,select) { max-width: 100%; width: 100%; }
 .tc-filter-range { width: 100%; }
-.tc-filter-range input { width: 6.2rem; background-color: var(--tc-page); }
+.tc-filter-range input { width: 6.2rem; }
 .tc-filter-range button { margin-inline-start: auto; }
 #tc-explorer th[aria-sort=none] a { color: var(--tc-dim); }
 #tc-explorer .tc-scroll th[scope=row] { white-space: normal; min-width: 12rem; }
@@ -222,7 +210,6 @@
 .tc-exports .tc-view-button { display: inline-flex; align-items: center; line-height: 1.25; min-height: 2.25rem; }
 .tc-exports .tc-export-all, .tc-exports .tc-csv > summary { min-width: 5.75rem; justify-content: center; }
 #tc-analysis > .tc-title > a { margin-inline-start: auto; }
-#tc-analysis .tc-title h1 i { font-style: normal; }
 .tc-pick::before {
     content: "";
     display: inline-block;
@@ -354,7 +341,14 @@
     & > label { color: var(--tc-ink); font-weight: 600; }
 }
 .tc-csv summary { border: 1px solid var(--tc-line); }
-.tc-csv .tc-dock-body { width: min(15rem, 78vw); padding: .35rem; }
+/* Phones span the page's own docks. This one stays under its button. */
+#tc-page .tc-csv { position: relative; }
+#tc-page .tc-csv .tc-dock-body {
+    right: 0;
+    width: min(15rem, 78vw);
+    padding: .35rem;
+    @media (max-width: 360px) { inset-inline: 0 auto; }
+}
 #tc-results .tc-csv .tc-view-button {
     display: flex;
     align-items: flex-start;
@@ -520,8 +514,6 @@
 
 
 /* Put the actions in one row, even when the result count is long. */
-#tc-page #tc-analysis > .tc-title:first-child { padding-block: .45rem; margin-bottom: .4rem; }
-#tc-analysis > .tc-section-tabs { margin-bottom: .4rem; }
 #tc-page #tc-analysis .tc-stock-controls { display: flex; gap: .55rem; }
 #tc-page #tc-stock-scan .tc-dim { flex: 1 1 11rem; font-size: var(--tc-label); }
 #tc-page #tc-analysis .tc-exports { align-items: stretch; }
@@ -588,4 +580,105 @@
     .tc-grid-pager a span { display: none; }
     .tc-grid-pager :is(form, label), .tc-grid-pager { gap: .25rem; }
     .tc-grid-pager input[type="number"] { width: 4.2rem; }
+}
+
+/* The full ranking in one table (workspace-board.js). Its size, header and
+   row height apply before the script arrives, so nothing moves when the
+   first page of rows becomes the whole market. */
+.tc-board-bar, .tc-board-more { display: none; }
+@media (scripting: enabled) {
+    #tc-results[data-board] .tc-grid-pager { display: none; }
+}
+#tc-trades .tc-space > td { padding: 0; border: 0; }
+#tc-trades .tc-sizer { visibility: collapse; }
+#tc-trades :is(.tc-space, .tc-sizer) { pointer-events: none; }
+.tc-board-empty {
+    position: sticky; inset-inline-start: 0; padding: 1.4rem 1rem; text-align: center;
+    & button { margin-inline-start: .5rem; }
+}
+#tc-results[data-board] :is(#tc-table-page, .tc-narrow input, .tc-board-bar :is(input,select)):focus-visible {
+    outline: 2px solid var(--tc-accent); outline-offset: -2px;
+}
+.tc-narrow input {
+    box-sizing: border-box; width: 100%; min-width: 4.4rem; height: 1.75rem; padding: 0 .45rem;
+    font: inherit; font-size: var(--tc-label); font-weight: 400; text-align: inherit; font-variant-numeric: tabular-nums;
+    color: var(--tc-ink); background: var(--tc-page);
+    border: 1px solid var(--tc-line); border-radius: .3rem;
+    &::placeholder { color: var(--tc-dim); opacity: .75; }
+    &:not(:placeholder-shown) { border-color: var(--tc-accent); background: var(--tc-tint); }
+    &[aria-invalid=true] { border-color: var(--tc-red); color: var(--tc-red); }
+    &:disabled { opacity: .6; cursor: not-allowed; }
+}
+@media (scripting: enabled) and (min-width: 721px) {
+    #tc-results[data-board] #tc-table-page {
+        max-height: max(24rem, calc(100dvh - 7.5rem));
+        isolation: isolate;
+        overflow-anchor: none;
+        overscroll-behavior-x: contain;
+        scroll-padding-block: calc(var(--tc-head, 2.3rem) + 2.8rem) .5rem;
+        scrollbar-gutter: stable;
+    }
+    #tc-results[data-board] #tc-trades {
+        & thead > tr:first-child > th { position: sticky; top: 0; z-index: 3; }
+        & thead > tr:first-child > th:first-child { z-index: 5; background: var(--tc-page); }
+        & thead > tr:first-child > :not(:first-child) { background: var(--tc-page); }
+        & .tc-narrow > td {
+            position: sticky; top: var(--tc-head, 2.3rem); z-index: 2; height: 2.3rem;
+            padding-block: .22rem; padding-inline: .35rem; background: var(--tc-page);
+        }
+        & .tc-narrow > .tc-pinned-cell { left: 0; z-index: 4; }
+        & tbody tr > * { padding-block: .3rem; height: 2.55rem; box-sizing: border-box; }
+        /* Give the name whatever the amounts leave over. */
+        & tr > th:first-child { width: 99%; max-width: 0; min-width: 15rem; }
+        /* A laptop with the sidebar open needs the room for names. */
+        @media (max-width: 1360px) {
+            & tr > :not(:first-child) { padding-inline: .5rem; }
+            & .tc-narrow > :not(:first-child) { padding-inline: .2rem; }
+            & .tc-narrow input { min-width: 3.6rem; }
+        }
+        & .tc-list-choice > a { overflow: hidden; }
+        & tbody th a { min-width: 0; flex: 1; }
+        & tbody th a > span { min-width: 0; max-width: none; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        & tbody th small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        & .tc-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        & .tc-result-actions { gap: .2rem; }
+        /* "Verify" is enough beside the name; readers still hear the rest. */
+        & .tc-result-actions a span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    }
+    /* A mouse shows a row's copy and list buttons over the end of its name;
+       touch and keyboard users keep them within reach. */
+    @media (hover: hover) and (pointer: fine) {
+        #tc-results[data-board] #tc-trades tbody .tc-list-choice {
+            position: relative;
+            & .tc-row-tools {
+                position: absolute; inset-inline-end: -.4rem; opacity: 0; padding-inline-start: 1.6rem;
+                background: linear-gradient(90deg, transparent, var(--tc-tint) 1.4rem);
+            }
+            & .tc-row-tools .tc-list-pick { width: 1.85rem; height: 1.85rem; }
+            &:hover .tc-row-tools, & .tc-row-tools:focus-within, & .tc-row-tools:has([aria-expanded=true]) { opacity: 1; }
+        }
+        #tc-results[data-board] #tc-trades tbody tr:hover .tc-row-tools { opacity: 1; }
+        #ultros-workspace:not(:has(> .tc-tools > #tc-add-slot[data-ready])) + #tc-page #tc-trades .tc-list-pick { display: none; }
+    }
+    /* Hold the filter row's place until it exists. */
+    #tc-results[data-board]:not([data-live]) #tc-trades thead::after { content: ""; display: table-row; height: 2.3rem; }
+}
+@media (max-width: 720px) {
+    /* A filter box never widens a dense column, so prices stay in view. */
+    .tc-narrow > td { padding-inline: .1rem; }
+    .tc-narrow input { min-width: 0; padding-inline: .25rem; }
+    #tc-results[data-board] > .tc-title:not(:has(#tc-dense:checked)) {
+        & ~ .tc-board-bar { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: .35rem; margin-top: .5rem; }
+        & ~ .tc-board-more:not([hidden]) { display: block; width: 100%; min-height: 44px; margin-top: .55rem; }
+        & ~ #tc-table-page :is(.tc-space, .tc-sizer, tfoot) { display: none; }
+    }
+    .tc-board-bar :is(input, select, button) {
+        min-width: 0; height: 44px; max-width: 10rem; padding-inline: .55rem; font-size: 1rem; color: var(--tc-ink);
+        background-color: var(--tc-panel); border: 1px solid var(--tc-line); border-radius: 6px;
+    }
+    .tc-board-bar input { max-width: none; }
+    .tc-board-bar button { font-size: var(--tc-label); color: var(--tc-link); white-space: nowrap; }
+}
+@media (scripting: enabled) and (max-width: 720px) {
+    #tc-results[data-board]:not([data-live]) > .tc-title:not(:has(#tc-dense:checked)) ~ #tc-table-page { margin-top: calc(1.2rem + 44px); }
 }

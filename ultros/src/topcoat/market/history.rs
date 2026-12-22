@@ -66,10 +66,11 @@ pub(super) fn expand(q: &Query) -> String {
         let range = match q.get("period") {
             "7" => "7d",
             "30" => "1mo",
-            "90" => {
+            days @ ("90" | "365") => {
+                let days = days.parse::<i64>().unwrap_or(90);
                 let now = Utc::now().timestamp();
                 link.0
-                    .insert("from".into(), (now - 90 * 86_400).to_string());
+                    .insert("from".into(), (now - days * 86_400).to_string());
                 link.0.insert("to".into(), now.to_string());
                 ""
             }
@@ -471,7 +472,7 @@ impl Study {
                 </div>
                 <div>
                     <a data-topcoat-link="intent" href=(self.compact())>"Quick comparison"</a>
-                    <a href=(self.classic())>"Classic view ↗"</a>
+                    <a href=(self.classic())>"Classic view ↗︎"</a>
                 </div>
             </header>
             <div class="tc-study-bar">

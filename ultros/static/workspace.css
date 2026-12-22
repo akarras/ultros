@@ -2,13 +2,13 @@
    existing palette. Neutral surfaces keep the data legible in light mode. */
 .app-shell {
     --tc-page: var(--color-background);
-    --tc-ink: var(--color-text);
-    --tc-dim: var(--color-text-muted);
+    --tc-ink: color-mix(in srgb, var(--color-text) 94%, var(--brand-ring));
+    --tc-dim: color-mix(in srgb, var(--tc-ink) 70%, var(--tc-page));
     --tc-accent: var(--brand-ring);
     --tc-link: color-mix(in srgb, var(--tc-accent) 54%, var(--tc-ink));
-    --tc-panel: color-mix(in srgb, var(--tc-ink) 6%, var(--tc-page));
-    --tc-elevated: color-mix(in srgb, var(--tc-ink) 9%, var(--tc-page));
-    --tc-line: color-mix(in srgb, var(--tc-ink) 14%, var(--tc-page));
+    --tc-panel: color-mix(in srgb, var(--tc-ink) 4.5%, var(--tc-page));
+    --tc-elevated: color-mix(in srgb, var(--tc-ink) 8.5%, var(--tc-page));
+    --tc-line: color-mix(in srgb, var(--tc-ink) 12%, var(--tc-page));
     --tc-tint: color-mix(in srgb, var(--tc-accent) 13%, var(--tc-panel));
     --tc-green: #60dfbb;
     --tc-gold: #ffda91;
@@ -16,16 +16,21 @@
     --tc-depth: linear-gradient(90deg, color-mix(in srgb, var(--tc-green) 65%, var(--tc-accent)), var(--tc-green));
     --tc-red: #ff99aa;
     --tc-backdrop: rgb(3 6 16 / 64%);
+    /* The gilt rule under each page title, as on the game's windows. */
+    --tc-gilt: color-mix(in srgb, var(--tc-gold) 68%, var(--tc-page));
+    --tc-rule: linear-gradient(90deg, var(--tc-gilt), color-mix(in srgb, var(--tc-gilt) 30%, var(--tc-line)) 9rem, var(--tc-line) 24rem);
+    --tc-display: "Ultros Display", "Ultros Display Fallback", ui-serif, serif;
     --tc-radius-sm: 6px;
     --tc-radius: 10px;
     --tc-radius-lg: 14px;
     --tc-caption: .75rem;
     --tc-label: .8125rem;
-    --tc-body: .875rem;
+    --tc-body: .9rem;
     color: var(--tc-ink);
     background: var(--tc-page);
 }
 [data-theme=light] .app-shell {
+    --tc-dim: var(--color-text-muted);
     --tc-green: #05674d;
     --tc-gold: #774708;
     --tc-warn: var(--tc-gold);
@@ -58,14 +63,14 @@
     }
 }
 .app-shell .side-nav {
-    background: var(--tc-panel);
+    background: color-mix(in srgb, var(--tc-panel) 55%, var(--tc-page));
     border-right: 1px solid var(--tc-line);
 }
-.app-shell .side-nav-brand { border-bottom: 1px solid var(--tc-line); }
 .app-shell .side-nav-item { border-radius: 7px; }
 @media (min-width: 1024px) {
     .app-shell .side-nav-item { padding-block: .29rem; }
     .app-shell .side-nav-section-header { padding-top: .45rem; }
+    @media (max-height: 1000px) { .app-shell .side-nav-item { padding-block: .22rem; } }
     /* Keep the existing rail width for filled ads. A hidden or opted-out
        rail should give its entire column back to the market tables. */
     .app-shell:not(:has(> .app-shell-ad-rail > .app-ad-rail > .ad-rail-slot > .ad:not(.hidden))) {
@@ -79,9 +84,9 @@
 }
 .app-shell .side-nav-item[aria-current=page] {
     background: var(--tc-tint);
-    color: var(--tc-link);
-    box-shadow: inset 3px 0 var(--tc-accent);
+    color: var(--tc-ink);
 }
+.app-shell .side-nav-item[aria-current=page] > svg { color: var(--tc-link); }
 .ad-block-notice.tc-ad-notice {
     flex-direction: row;
     align-items: center;
@@ -127,10 +132,9 @@
     gap: .75rem;
 }
 .tc-tools {
-    padding: .25rem 0 .7rem;
-    border-bottom: 1px solid var(--tc-line);
-    margin-bottom: .85rem;
-    gap: .7rem;
+    padding: 0 0 .35rem;
+    margin-bottom: 1.1rem;
+    gap: .5rem;
 }
 .tc-search {
     position: relative;
@@ -151,7 +155,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: .5rem .8rem;
     min-height: 2.25rem;
     font-size: var(--tc-body);
@@ -162,7 +166,8 @@
     cursor: pointer;
     white-space: nowrap;
 }
-.tc-search button { min-height: 1.9rem; padding-block: .36rem; }
+.tc-search button { min-height: 1.9rem; padding-block: .36rem; background: transparent; }
+.tc-search button:hover { background: var(--tc-tint); }
 .tc-search .tc-kbd {
     display: inline-grid;
     place-items: center;
@@ -190,9 +195,13 @@
     font-weight: 600;
 }
 .tc-search .tc-search-cancel:hover { color: var(--tc-ink); background: var(--tc-tint); }
-#tc-page a.tc-button, .tc-controls button { background: var(--tc-link); color: var(--tc-page); border: 1px solid transparent; }
+#tc-page a.tc-button, .tc-controls button { background: var(--tc-link); color: var(--tc-page); border: 1px solid transparent; font-weight: 650; }
+#ultros-workspace .tc-dock > summary { color: var(--tc-ink); background: var(--tc-panel); border: 1px solid var(--tc-line); }
+#ultros-workspace .tc-dock > summary:hover { background: var(--tc-tint); }
 #ultros-workspace .tc-mode { color: var(--tc-dim); background: var(--tc-panel); border: 1px solid var(--tc-line); column-gap: .24em; }
 #ultros-workspace .tc-mode:hover { color: var(--tc-ink); background: var(--tc-tint); border-color: color-mix(in srgb, var(--tc-accent) 40%, var(--tc-line)); text-decoration: none; }
+#tc-page button.tc-secondary { background: var(--tc-panel); color: var(--tc-link); border: 1px solid var(--tc-line); }
+#tc-page button.tc-secondary:hover { background: var(--tc-tint); }
 .tc-controls button:hover, #tc-page a.tc-button:hover, .tc-button:hover { filter: brightness(1.08); text-decoration: none; }
 @media (prefers-reduced-motion: no-preference) {
     .tc-controls button:active, #tc-page a.tc-button:active, .tc-button:active { transform: translateY(1px); }
@@ -203,7 +212,7 @@
     gap: .35rem;
     min-height: 2.25rem;
     padding: .35rem .65rem;
-    border-radius: 7px;
+    border-radius: 8px;
     white-space: nowrap;
     max-width: 11rem;
     overflow: hidden;
@@ -274,7 +283,7 @@
 .tc-suggest-empty { padding: .65rem .75rem; color: var(--tc-dim); font-size: var(--tc-label); margin: 0; }
 .tc-dock-body h2 { font-weight: 700; padding: .35rem .6rem; }
 .tc-dock-body p { margin: .5rem .6rem; color: var(--tc-dim); }
-#tc-page { padding-bottom: 1.2rem; }
+#tc-page { padding-bottom: 1.2rem; --link-highlight: transparent; }
 .tc-chart-loading {
     display: grid;
     place-items: center;
@@ -290,49 +299,47 @@
 .tc-title { justify-content: space-between; margin: .6rem 0; flex-wrap: wrap; }
 .tc-title > div, .tc-identity, .tc-controls, .tc-search { min-width: 0; }
 .tc-title small, .tc-guide-grid small {
-    color: var(--tc-link);
-    font-size: var(--tc-caption);
-    font-weight: 700;
-    letter-spacing: .08em;
-    text-transform: uppercase;
+    color: var(--tc-dim);
+    font-size: var(--tc-label);
+    font-weight: 500;
 }
 #tc-page h1, #tc-page h2 { color: var(--tc-ink); font-weight: 600; line-height: 1.24; overflow-wrap: anywhere; }
-#tc-page h1 { font-size: clamp(1.35rem, 2vw, 1.95rem); letter-spacing: -.03em; }
-#tc-page h2 { font-size: 1rem; letter-spacing: -.01em; }
-/* A single compact title and control band above the working data. */
-:is(#overview, #tc-home, #tc-analysis) > .tc-title:first-child {
-    position: relative;
-    isolation: isolate;
-    background:
-        radial-gradient(ellipse at 12% 0, color-mix(in srgb, var(--tc-accent) 18%, transparent), transparent 68%),
-        linear-gradient(110deg, var(--tc-tint), var(--tc-panel) 80%);
-    border: 1px solid color-mix(in srgb, var(--tc-accent) 22%, var(--tc-line));
-    box-shadow: inset 0 1px color-mix(in srgb, var(--tc-ink) 8%, transparent), 0 5px 12px #0001;
-    border-radius: var(--tc-radius);
-    padding: .75rem 1rem;
+#tc-page h1 {
+    font-family: var(--tc-display);
+    font-size: clamp(1.6rem, 1.15rem + 1.5vw, 2.3rem);
+    font-weight: 400;
+    line-height: 1.14;
+    text-wrap: balance;
 }
-:is(#overview, #tc-home, #tc-analysis) > .tc-title:first-child::before {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    inset: 0;
-    pointer-events: none;
-    background: repeating-linear-gradient(125deg, transparent 0 16px, var(--tc-accent) 16px 17px);
-    opacity: .14;
-    mask-image: linear-gradient(90deg, transparent 30%, black 65%, transparent 88%);
+#tc-page h2 { font-size: 1.0625rem; font-weight: 650; }
+#tc-page h1 :is(i, span) { font-style: normal; color: var(--tc-dim); }
+#tc-page summary::marker { font-size: .82em; color: var(--tc-dim); }
+.tc-deck { color: var(--tc-dim); font-size: var(--tc-body); line-height: 1.4; margin-top: .2rem; max-width: 46rem; text-wrap: pretty; }
+:is(#overview, #tc-home, #tc-analysis) > .tc-title:first-child {
+    margin-top: 0;
+}
+/* Every page opens the same way: its name, its main actions, and a gilt rule. */
+#tc-page .tc-title:has(h1) {
+    position: relative;
+    padding: 0 0 .7rem;
+    margin-bottom: .85rem;
+    &::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        height: 1px;
+        background: var(--tc-rule);
+        pointer-events: none;
+    }
 }
 #overview .tc-identity img {
     outline: 1px solid color-mix(in srgb, var(--tc-gold) 60%, transparent);
     box-shadow: 0 0 0 4px #0002, 0 4px 12px #0004;
 }
 #tc-page .tc-add-link::before { content: "+" / ""; margin-right: .32em; font-size: 1.25em; line-height: 1; }
-#tc-page .tc-add-link, .tc-controls button {
-    box-shadow: inset 0 1px #fff4, 0 2px 5px #0002;
-    background-image: linear-gradient(165deg, #fff2, transparent);
-}
 .tc-market-bar { justify-content: flex-start; gap: .45rem 1rem; margin-bottom: 0; }
 .tc-market-bar .tc-dim { margin-left: auto; }
-.tc-market-bar .tc-tabs { background: var(--tc-panel); border-radius: 8px; border: 1px solid var(--tc-line); }
+.tc-market-bar .tc-tabs { border-radius: 9px; border: 1px solid var(--tc-line); }
 .tc-market-bar .tc-controls label { display: flex; align-items: center; gap: .65rem; }
 .tc-market-bar .tc-controls button { background: var(--tc-tint); color: var(--tc-link); border: 1px solid var(--tc-line); }
 .tc-omit { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem 1rem; font-size: var(--tc-label); }
@@ -355,6 +362,9 @@
 #tc-page :is(p, .tc-note, output) a { text-decoration: underline; text-underline-offset: .19em; }
 #tc-page :focus-visible, .tc-tools :focus-visible { outline: 2px solid var(--tc-accent); outline-offset: 2px; }
 #tc-page .tc-plot:focus-visible { outline-offset: 3px; }
+/* Headings and sections only take focus to move a reader there. Nothing in
+   them reacts to a key, so a ring around the lot says nothing. */
+#tc-page :is(section, div, h1, h2, h3)[tabindex="-1"]:focus-visible { outline: none; }
 #tc-page a:hover, .tc-tools a:hover { text-decoration: underline; text-underline-offset: .2em; }
 #tc-page :is(a.tc-button, a.tc-view-button):hover,
 .tc-tools :is(.tc-mode, .tc-world, .tc-account):hover { text-decoration: none; }
@@ -536,10 +546,10 @@
 }
 #tc-page .tc-tabs a:is(:hover,[aria-current=true]) {
     background: var(--tc-tint);
-    color: var(--tc-link);
+    color: var(--tc-ink);
     text-decoration: none;
 }
-#tc-page .tc-tabs a[aria-current=true] { box-shadow: inset 0 -2px var(--tc-accent); }
+#tc-page .tc-tabs a[aria-current=true] { font-weight: 600; background: color-mix(in srgb, var(--tc-accent) 22%, var(--tc-panel)); }
 .tc-jumps a { min-height: 44px; }
 .tc-jumps, .tc-section-tabs { border-bottom: 1px solid var(--tc-line); margin-bottom: .8rem; }
 
@@ -621,22 +631,20 @@
 .tc-stats .tc-delta { font-size: var(--tc-label); letter-spacing: 0; font-weight: 500; color: var(--tc-dim); }
 .tc-stats .tc-delta span { font-weight: 600; }
 .tc-stats .tc-gil { color: var(--tc-gold); }
-#overview .tc-mark-price::after {
-    content:""; display:inline-block; width:.8em; height:.6em; margin-inline-start:.3em;
-    background:currentColor; opacity:.7; vertical-align:.07em;
-    clip-path:polygon(0 76%,31% 35%,52% 56%,88% 6%,100% 17%,54% 80%,32% 58%,9% 92%);
-}
-.tc-stats > div {
-    background: linear-gradient(115deg, color-mix(in srgb, var(--tc-tint) 35%, var(--tc-panel)), var(--tc-panel));
-    box-shadow: inset 0 1px color-mix(in srgb, var(--tc-ink) 5%, transparent);
-}
 .tc-shortcuts { grid-template-columns: repeat(auto-fit,minmax(min(11rem,100%),1fr)); }
 .tc-shortcuts a { display: grid; grid-template-columns: auto 1fr; gap: .1rem .8rem; align-content: center; }
 .tc-shortcuts a img { grid-row: span 2; align-self: center; filter: drop-shadow(0 3px 4px #0004); }
-#tc-page .tc-shortcuts > a { background: linear-gradient(120deg, var(--tc-tint), var(--tc-panel) 75%); }
-.tc-shortcuts strong { color: var(--tc-ink); }
+.tc-shortcuts strong { color: var(--tc-ink); font: 400 1.2rem/1.3 var(--tc-display); }
+.tc-shortcuts a > span { font-size: var(--tc-label); }
 #tc-page .tc-shortcuts a:hover, #tc-page .tc-guide-grid > a:hover { background: var(--tc-tint); }
 .tc-charts { grid-template-columns: minmax(0,1.75fr) minmax(17rem,1fr); }
+/* The live plot holds today's listings itself. Without it, the drawing from
+   the server and the depth list stand side by side. */
+@media (scripting: enabled) {
+    .tc-charts:has(#tc-market-series .tc-plot) { grid-template-columns: minmax(0,1fr); & > #tc-market-depth { display: none; } }
+    #tc-market-series:not(.tc-live-plot) .tc-plot[viewBox] { visibility: hidden; animation: tc-plain-plot 0s 4s forwards; }
+}
+@keyframes tc-plain-plot { to { visibility: visible; } }
 #market-history { container: tc-history / inline-size; }
 .tc-charts .tc-title { min-height: 2.5rem; margin-block: 0 .35rem; font-size: var(--tc-label); }
 .tc-charts section + section .tc-depth { min-height: 2.15rem; }
@@ -685,12 +693,8 @@
 #tc-trade .tc-links { font-size: var(--tc-label); align-items: center; }
 #tc-trade .tc-title { margin: 0; }
 .tc-charts .tc-key { flex-wrap: wrap; row-gap: .15rem; }
-.tc-key .tc-dashed::before { height: 0; width: 1.15rem; background: none; border-top: 2px dashed var(--tc-gold); }
+.tc-key .tc-alt::before { background: var(--tc-gold); }
 .tc-plot .tc-peer { color: var(--tc-gold); }
-.tc-plot .tc-peer polyline { stroke-dasharray: 5 5; }
-.tc-plot .tc-peer .tc-volume { stroke: var(--tc-gold); }
-.tc-plot:has(> .tc-peer) > .tc-primary .tc-volume { stroke: var(--tc-accent); }
-.tc-plot circle.tc-focus.tc-alt { fill: var(--tc-gold); }
 .tc-chart-table li { padding-block: .25rem; border-bottom: 1px solid var(--tc-line); }
 @media(max-width:720px), (pointer:coarse) {
     .tc-compare :is(select,.tc-view-button,a) { min-height: 44px; }
@@ -704,7 +708,6 @@
     }
     .tc-compare:not(:has(> a)) label { flex-basis: 100%; }
     .tc-compare a { justify-content: center; }
-    .tc-plot:has(> .tc-peer) ~ .tc-observation output { flex-basis: 100%; text-align: start; min-height: 3.5rem; }
 }
 @container tc-history (width < 16rem) {
     .tc-charts .tc-title .tc-tabs { flex-wrap: wrap; }
@@ -717,7 +720,6 @@
 .tc-observation output { flex: 1 1 14rem; }
 .tc-time { margin-block: .12rem .24rem; font-size: var(--tc-caption); }
 .tc-observation { min-height: 1.45rem; border-top: 1px solid var(--tc-line); }
-.tc-observation output { text-align: end; }
 .tc-plot { width: 100%; height: 9rem; color: var(--tc-accent); overflow: visible; }
 .tc-spark { width: 7rem; height: 1.65rem; color: var(--tc-accent); margin-left: auto; }
 .tc-chart-table { font-size: var(--tc-label); }
@@ -727,9 +729,163 @@
 .tc-plot circle { fill: currentColor; opacity: 0; cursor: crosshair; }
 .tc-plot .tc-volume { stroke: var(--tc-green); opacity: .75; }
 .tc-plot polyline { filter: drop-shadow(0 2px 4px color-mix(in srgb, var(--tc-accent) 28%, transparent)); }
+.tc-plot .tc-dots { opacity: .62; fill: none; stroke: currentColor; stroke-linecap: round; }
+#tc-market-series { position: relative; }
+.tc-live-plot {
+    & .tc-plot { cursor: crosshair; user-select: none; }
+    & .tc-plot text { fill: var(--tc-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+    & .tc-plot .tc-empty { font-size: var(--tc-body); }
+    & .tc-grid { stroke: var(--tc-line); fill: none; shape-rendering: crispEdges; opacity: .6; }
+    & .tc-line { fill: none; stroke: currentColor; stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; }
+    & .tc-dots { stroke: currentColor; stroke-width: 4; opacity: .26; }
+    & .tc-dots.tc-alone { stroke-width: 7; opacity: .75; }
+    & .tc-dots.tc-beside { stroke-width: 5; opacity: .5; }
+    & .tc-band { fill: currentColor; opacity: .16; }
+    & .tc-plot .tc-volume { fill: var(--tc-dim); stroke: none; opacity: .3; }
+    & .tc-dry { fill: var(--tc-red); opacity: .08; }
+    & .tc-patch { stroke: var(--tc-dim); stroke-width: 1; opacity: .35; fill: none; shape-rendering: crispEdges; }
+    & .tc-plot .tc-patch-name { font-size: 10px; }
+    & .tc-plot .tc-name { fill: var(--tc-accent); font-size: 13px; font-weight: 700; paint-order: stroke; stroke: var(--tc-page); stroke-width: 4px; }
+    & .tc-plot .tc-name.tc-peer { fill: var(--tc-gold); }
+    & .tc-stock-bar { fill: var(--tc-green); opacity: .7; }
+    & .tc-listed { stroke: var(--tc-green); stroke-width: 1; fill: none; opacity: .75; }
+    & .tc-asking { stroke: var(--tc-ink); stroke-width: 1.5; fill: none; &.tc-quiet { opacity: .4; stroke-width: 1; } }
+    & .tc-mine { fill: var(--tc-ink); stroke: var(--tc-page); }
+    & .tc-plot circle.tc-bought { opacity: 1; fill: none; stroke: var(--tc-ink); stroke-width: 1.5; }
+    & .tc-alert { stroke: var(--tc-warn); fill: none; opacity: .8; }
+    & .tc-plot .tc-alert-name { fill: var(--tc-warn); paint-order: stroke; stroke: var(--tc-page); stroke-width: 3px; }
+    & .tc-zooming { fill: var(--tc-accent); opacity: .16; }
+    & .tc-pointer { pointer-events: none; }
+    & .tc-time { display: none; }
+    &[aria-busy=true] .tc-plot { opacity: .55; transition: opacity .15s .12s; }
+}
 .tc-plot[role=slider] { touch-action: pan-y pinch-zoom; cursor: crosshair; }
 .tc-plot circle.tc-focus { opacity: 1; fill: var(--tc-ink); stroke: var(--tc-page); stroke-width: 2; }
-.tc-plot .tc-cursor { stroke: var(--tc-ink); stroke-dasharray: 4 4; opacity: .6; pointer-events: none; }
+.tc-live-plot .tc-plot circle.tc-focus { fill: var(--tc-accent); stroke: var(--tc-ink); &.tc-alt { fill: var(--tc-gold); } }
+.tc-plot .tc-cursor { stroke: var(--tc-ink); stroke-width: 1; opacity: .45; fill: none; }
+/* Prices that sit on the axis, so their labels never cover the history. */
+.tc-price-tag {
+    position: absolute; z-index: 2; transform: translateY(-50%); box-sizing: border-box; padding: .05rem .1rem;
+    font-size: 11px; font-weight: 650; line-height: 1.3rem; text-align: center; font-variant-numeric: tabular-nums; border-radius: 4px; white-space: nowrap;
+}
+.tc-listed-tag { color: var(--tc-green); background: var(--tc-page); border: 1px solid var(--tc-green); pointer-events: none; }
+.tc-ask-tag {
+    z-index: 3; color: var(--tc-page); background: var(--tc-ink); border: 1px solid var(--tc-ink); cursor: ns-resize; touch-action: none; user-select: none;
+    &::before { content: ""; position: absolute; inset: -.55rem -.3rem; }
+    &:hover { box-shadow: 0 0 0 3px color-mix(in srgb, var(--tc-ink) 25%, transparent); }
+}
+.tc-plot-tip {
+    position: absolute; z-index: 4; pointer-events: none; max-width: 15rem; padding: .4rem .55rem;
+    font-size: var(--tc-label); line-height: 1.4; font-variant-numeric: tabular-nums; color: var(--tc-ink);
+    background: var(--tc-elevated); border: 1px solid var(--tc-line); border-radius: 6px; box-shadow: 0 .3rem 1rem rgb(0 0 0 / 28%);
+    & small { display: block; color: var(--tc-dim); }
+    & .tc-tip-price { font-size: var(--tc-body); font-weight: 650; color: var(--tc-accent); }
+    & .tc-tip-price.tc-alt { color: var(--tc-gold); }
+    & .tc-tip-price.tc-stocked { color: var(--tc-green); }
+}
+.tc-plot-tool {
+    font: inherit; font-size: var(--tc-label); color: var(--tc-link); cursor: pointer; padding: 0 .5rem; min-height: 1.5rem;
+    border: 1px solid var(--tc-line); border-radius: 1rem; background: var(--tc-tint);
+    &:hover { border-color: var(--tc-accent); }
+}
+/* One row above the plot. Reset keeps its place, so zooming moves nothing. */
+.tc-charts .tc-live-plot .tc-axis { justify-content: start; gap: .3rem .8rem; min-height: 1.8rem; align-items: center; }
+.tc-count { color: var(--tc-dim); }
+.tc-plot-reset { margin-inline-start: auto; &.tc-idle { visibility: hidden; } }
+.tc-key .tc-dot-key::before { width: .5rem; height: .5rem; border-radius: 50%; }
+.tc-key .tc-stocked::before { background: var(--tc-green); }
+.tc-key .tc-series {
+    font: inherit; color: var(--tc-ink); cursor: pointer; padding: .1rem .5rem; min-height: 1.6rem;
+    border: 1px solid var(--tc-line); border-radius: 1rem;
+    &::before {
+        content: ""; display: inline-block; vertical-align: .22em; width: .8rem; margin-inline-end: .32rem;
+        border-top: 3px solid var(--tc-accent);
+    }
+    &.tc-alt::before { border-top-color: var(--tc-gold); }
+    &:hover { border-color: var(--tc-accent); }
+    &[aria-pressed=false] { color: var(--tc-dim); text-decoration: line-through; &::before { opacity: .3; } }
+}
+.tc-events {
+    list-style: none; margin: .1rem 0 .3rem; padding: 0; min-height: 1.35rem; font-size: var(--tc-label); color: var(--tc-dim);
+    & li::before { content: ""; display: inline-block; width: .45rem; height: .45rem; margin-inline-end: .45rem; border-radius: 50%; background: var(--tc-dim); vertical-align: .1em; }
+    & li[data-kind=jump] { color: var(--tc-ink); &::before { background: var(--tc-accent); } }
+    & li[data-kind=odd]::before { background: var(--tc-accent); }
+    & li[data-side]::before { background: var(--tc-gold); }
+    & li[data-kind=dry]::before { background: var(--tc-red); }
+}
+/* A mouse has the tooltip beside the pointer. Touch and screen readers get
+   the same words in a fixed place. */
+@media not (pointer: coarse) {
+    .tc-live-plot .tc-observation { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
+}
+@media (pointer: coarse) {
+    .tc-key .tc-series, .tc-plot-tool { min-height: 2.5rem; }
+    .tc-charts .tc-live-plot .tc-axis { min-height: 2.5rem; gap: .3rem .45rem; }
+    .tc-plot-reset.tc-idle { display: none; }
+    .tc-live-plot .tc-key { gap: .35rem; }
+    .tc-live-plot .tc-observation { min-height: 2.9rem; & output { text-align: start; } }
+}
+
+/* Try a price. */
+#tc-ask { min-height: 7.4rem; padding: .65rem .8rem; margin-block: .5rem; border: 1px solid var(--tc-line); border-radius: var(--tc-radius); background: var(--tc-panel); box-sizing: border-box; }
+@media (scripting: none) { #tc-ask { display: none; } }
+.tc-ask-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .55rem; font-size: var(--tc-label);
+    & label { font-weight: 600; }
+    & label + input[type=number] { width: 8rem; font-size: var(--tc-body); font-weight: 650; }
+    & select, & input { min-height: 2.1rem; padding: .2rem .5rem; border: 1px solid var(--tc-line); border-radius: 6px; background: var(--tc-page); color: var(--tc-ink); max-width: 100%; }
+    & label[for=tc-ask-cost] { margin-inline-start: auto; }
+    & input[aria-label] { width: 7rem; }
+    @media (max-width: 720px) { & label[for=tc-ask-cost] { margin-inline-start: 0; flex-basis: 3.2rem; } & select { flex: 1 1 10rem; } & input[aria-label] { flex: 1 1 6rem; } }
+}
+.tc-ask-quality {
+    display: inline-flex; border: 1px solid var(--tc-line); border-radius: 6px; overflow: clip;
+    &:empty { display: none; }
+    & button { min-height: 2rem; min-width: 2.6rem; cursor: pointer; color: var(--tc-dim); background: none; &[aria-pressed=true] { color: var(--tc-ink); background: var(--tc-tint); font-weight: 650; } }
+}
+#tc-ask dl, .tc-ways {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(6.5rem, 100%), 1fr)); gap: .5rem 1rem; margin: .6rem 0 .3rem;
+    & dt { font-size: var(--tc-label); color: var(--tc-dim); }
+    & dd { margin: 0; font-size: 1.1rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+    & [data-tone=good] dd, & [data-best] dd { color: var(--tc-green); }
+    & [data-tone=bad] dd { color: var(--tc-red); }
+    & div > dd.tc-aside { font-size: var(--tc-label); font-weight: 400; color: var(--tc-dim); }
+}
+.tc-ask-more { display: flex; flex-wrap: wrap; gap: .3rem 1rem; align-items: center; margin: .2rem 0 0; font-size: var(--tc-label); min-height: 1.5rem; }
+.tc-chart-links { display: flex; flex-wrap: wrap; gap: 0 1.2rem; margin: 0; }
+/* Two closed questions share a row. An open answer takes the full width. */
+@media (min-width: 1024px) {
+    .tc-explore:not([open], [hidden]) { display: inline-block; width: calc(50% - .25rem); vertical-align: top; }
+    #tc-travel:not([open], [hidden]):has(+ #tc-sources:not([open], [hidden])) { margin-inline-end: .5rem; }
+}
+.tc-explore {
+    margin-block: .5rem; border: 1px solid var(--tc-line); border-radius: var(--tc-radius); background: var(--tc-panel);
+    & > summary { padding: .6rem .8rem; cursor: pointer; font-weight: 600; color: var(--tc-link); & small { margin-inline-start: .6rem; font-weight: 400; color: var(--tc-dim); } }
+    & > div { padding: 0 .8rem .8rem; }
+    & .tc-line { fill: none; stroke: var(--tc-accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+    & .tc-line.tc-made { stroke: var(--tc-gold); }
+    & .tc-listed { fill: none; stroke: var(--tc-green); stroke-width: 1; }
+    & .tc-grid { fill: none; stroke: var(--tc-line); }
+    & .tc-saving { fill: var(--tc-gold); opacity: .13; }
+    & svg { display: block; width: 100%; }
+    & svg text { font-size: 11px; fill: var(--tc-dim); }
+    & .tc-axis { justify-content: start; }
+    & .tc-key .tc-range::before { background: color-mix(in srgb, var(--tc-gold) 30%, var(--tc-page)); }
+}
+.tc-world-grid {
+    list-style: none; padding: 0; margin: .6rem 0; display: grid; gap: .5rem; grid-template-columns: repeat(auto-fill, minmax(min(12.5rem, 100%), 1fr));
+    & li { border: 1px solid var(--tc-line); border-radius: var(--tc-radius); padding: .5rem .6rem; background: var(--tc-page); min-width: 0; }
+    & li[data-home] { border-color: var(--tc-accent); }
+    & li > div { display: flex; justify-content: space-between; gap: .5rem; align-items: baseline; }
+    & svg { height: 3.5rem; margin-block: .25rem; & path { vector-effect: non-scaling-stroke; } }
+    & small { color: var(--tc-dim); font-size: var(--tc-label); }
+    & [data-stale] { color: var(--tc-warn); }
+    & .tc-save { font-size: var(--tc-label); color: var(--tc-dim); }
+    & [data-save] .tc-save { color: var(--tc-green); font-weight: 650; }
+}
+.tc-plan { margin: .5rem 0; & p { margin: .2rem 0; } & ul { margin: .2rem 0; padding-inline-start: 1.1rem; columns: 16rem; } }
+.tc-verdict { margin-block: .2rem .5rem; }
+.tc-materials { margin-top: .5rem; & table { width: 100%; margin-top: .4rem; } & :is(th,td) { text-align: end; padding: .25rem .4rem; } & :is(th,td):first-child { text-align: start; } }
 #tc-point { text-align: right; }
 .tc-axis > span:first-child { flex: none; }
 .tc-depth { display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: center; gap: .65rem; font-size: var(--tc-body); min-height: 1.9rem; }
@@ -746,25 +902,33 @@
 .tc-scroll caption { text-align: left; padding: .65rem .75rem; color: var(--tc-dim); }
 .tc-note { padding: 1rem 0; color: var(--tc-dim); }
 .tc-charts .tc-note { min-height: 9rem; display: grid; place-items: center; text-align: center; }
-.tc-scroll { overflow: auto; max-width: 100%; margin-top: .7rem; border: 1px solid var(--tc-line); border-radius: var(--tc-radius); contain: layout style; }
+.tc-scroll { overflow: auto; max-width: 100%; margin-top: .7rem; border-block-end: 1px solid var(--tc-line); contain: layout style; }
 .tc-scroll table { border-collapse: separate; border-spacing: 0; width: 100%; line-height: 1.32; }
 .tc-scroll th, .tc-scroll td {
     white-space: nowrap;
-    padding: .47rem .75rem;
+    padding: .52rem .75rem;
     text-align: right;
-    border-bottom: 1px solid var(--tc-line);
+    border-bottom: 1px solid color-mix(in srgb, var(--tc-line) 62%, var(--tc-page));
     font-size: var(--tc-body);
 }
 .tc-scroll tr > :first-child { text-align: left; }
+/* A table in a panel names that surface, so a pinned heading still covers its rows. */
+.tc-group, .tc-charts, .tc-explore { --tc-under: var(--tc-panel); }
 .tc-scroll thead th {
-    background: var(--tc-panel);
+    background: var(--tc-under, var(--tc-page));
+    border-bottom-color: color-mix(in srgb, var(--tc-ink) 24%, var(--tc-page));
     color: var(--tc-dim);
     font-weight: 500;
     font-size: var(--tc-label);
     padding-block: .62rem;
 }
 .tc-scroll tbody tr:last-child > * { border-bottom: 0; }
-.tc-scroll tbody th { font-weight: 500; }
+.tc-scroll tbody th { font-weight: 550; }
+#tc-page .tc-scroll tbody th a:not(:hover) { color: var(--tc-ink); }
+/* A coin on every row reads as noise beside aligned figures. The word stays
+   for screen readers, and listings keep the coin on the price you pay. */
+.tc-scroll td.tc-gil::after, .tc-scroll td .tc-gil::after { width: 0; height: 0; margin: 0; }
+#listings td.tc-price::after { width: .95em; height: .95em; margin-left: .3em; opacity: .75; }
 .tc-scroll tbody th a { display: flex; align-items: center; gap: .6rem; }
 #tc-page .tc-price { color: var(--tc-gold); font-weight: 600; }
 .tc-scroll img { width: 1.6rem; height: 1.6rem; border-radius: 4px; flex-shrink: 0; }
@@ -779,13 +943,13 @@
     color: var(--tc-link);
 }
 #tc-trades tbody td:nth-last-child(2) { font-weight: 600; }
-.tc-scroll tbody tr:nth-child(even) { background: color-mix(in srgb, var(--tc-panel) 56%, var(--tc-page)); }
-.tc-scroll thead th { background: linear-gradient(var(--tc-tint), var(--tc-panel)); }
 .tc-loss { color: var(--tc-red); }
 .tc-gain { color: var(--tc-green); }
 .tc-pager { margin-block: .75rem; justify-content: flex-end; }
-.tc-pager a, .tc-links a { padding: .45rem .65rem; border: 1px solid var(--tc-line); border-radius: 6px; }
+.tc-pager a, .tc-links a { padding: .45rem .65rem; border: 1px solid var(--tc-line); border-radius: 8px; }
+:is(.tc-pager, .tc-links) a:where(:not([hidden])), .tc-view-button:where(:not([hidden])) { display: inline-flex; align-items: center; }
 .tc-links { margin-block: .85rem; }
+.tc-title > .tc-links:empty { display: none; }
 #tc-history-items { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(17rem,100%),1fr)); gap: 1px; margin-top: 1rem; }
 #tc-history-items li { background: var(--tc-panel); content-visibility: auto; contain-intrinsic-size: auto 3.5rem; }
 #tc-history-items a { display: flex; align-items: center; gap: .7rem; min-height: 100%; padding: .6rem; }
@@ -805,7 +969,7 @@
     padding: .85rem 1rem;
     border: 1px solid var(--tc-line);
     border-radius: var(--tc-radius);
-    background: linear-gradient(145deg, var(--tc-tint), var(--tc-panel) 42%);
+    background: var(--tc-panel);
     content-visibility: auto;
     contain-intrinsic-size: auto 12rem;
 }
@@ -848,7 +1012,7 @@
 .tc-vendors td:nth-child(2), .tc-vendors th:nth-child(2) { text-align: start; }
 .tc-guide img { width: 100%; height: auto; border-radius: var(--tc-radius); }
 .tc-guide-grid { grid-template-columns: repeat(auto-fit,minmax(min(22rem,100%),1fr)); }
-#tc-page .tc-guide-grid > * { content-visibility: auto; contain-intrinsic-size: auto 10rem; }
+#tc-page .tc-guide-grid h2 { font: 400 1.3rem/1.3 var(--tc-display); }
 .tc-guide-grid ul { list-style: disc; margin: .6rem 0 0 1rem; }
 .tc-guide-grid li, .tc-guide-grid p { margin-top: .5rem; color: var(--tc-dim); }
 .tc-group { margin-top: .65rem; border: 1px solid var(--tc-line); border-radius: var(--tc-radius); background: var(--tc-panel); padding: .8rem; content-visibility: auto; contain-intrinsic-size: auto 4rem; }
@@ -947,7 +1111,7 @@
     padding: .45rem .65rem;
     border: 1px solid var(--tc-line);
     background: var(--tc-panel);
-    border-radius: 6px;
+    border-radius: 8px;
     color: var(--tc-link);
     font-size: var(--tc-body);
     font-weight: 600;
@@ -1220,7 +1384,7 @@
         overflow-wrap: anywhere;
         line-height: 1.36;
     }
-    #listings table:is([data-view=listings], [data-view=sales]) thead { background: var(--tc-tint); }
+    #listings table:is([data-view=listings], [data-view=sales]) thead { border-bottom: 1px solid var(--tc-line); }
     #listings table:is([data-view=listings], [data-view=sales]) thead a { padding-block: .22rem; display: inline-block; }
     #listings table:is([data-view=listings], [data-view=sales]) thead a[aria-current=true] { text-decoration: underline; text-underline-offset: .2rem; }
     #listings table:is([data-view=listings], [data-view=sales]) tbody a {
@@ -1263,13 +1427,13 @@
         display: grid;
         grid-template-columns: minmax(0,1fr) auto auto;
         gap: .55rem;
-        padding: .45rem .6rem;
-        margin-block: .4rem;
+        margin-top: 0;
     }
-    #tc-analysis > .tc-title small, #tc-analysis .tc-classic-label { display: none; }
-    #tc-analysis .tc-title h1 { font-size: 1.1rem; overflow-wrap: anywhere; }
-    #tc-analysis .tc-title h1 span { display: block; font-weight: 500; font-size: var(--tc-body); color: var(--tc-link); }
-    #tc-analysis .tc-title h1 i { display: none; }
+    #tc-analysis .tc-classic-label { display: none; }
+    #tc-analysis > .tc-title h1 { font-size: 1.45rem; overflow-wrap: anywhere; }
+    #tc-page .tc-title h1 i { display: none; }
+    #tc-page .tc-title h1 i + span { display: block; font: 500 var(--tc-body)/1.4 system-ui, sans-serif; }
+    #tc-analysis:not(:has(> #tc-market-choice)) .tc-deck { display: none; }
     #tc-analysis > .tc-title > a { margin-inline-start: 0; display: inline-flex; align-items: center; min-height: 44px; font-size: var(--tc-label); }
     #tc-analysis .tc-view-button { font-size: var(--tc-label); padding-inline: .46rem; }
     #tc-analysis > .tc-tabs { margin-block: .35rem; }
@@ -1342,7 +1506,6 @@
     .tc-market-bar .tc-dim { margin-left: 0; }
     .tc-shortcuts a { grid-template-columns: 1fr; }
     .tc-shortcuts a img { width: 1.75rem; grid-row: auto; }
-    :is(#overview, #tc-home, #tc-analysis) > .tc-title:first-child { padding: .7rem; }
     .tc-axis { font-size: var(--tc-caption); }
     .tc-identity img { width: 2.85rem; height: 2.85rem; }
     .tc-identity { gap: .55rem; }
@@ -1371,6 +1534,40 @@
 @media(prefers-reduced-motion:no-preference) {
     .tc-tabs a,.tc-shortcuts a,.tc-mode,.tc-controls button,.tc-dock summary { transition: background-color .14s ease, color .14s ease; }
 }
+
+/* A page with nothing of its own yet. The set stone echoes the game's crests. */
+.tc-blank {
+    display: grid;
+    justify-items: center;
+    gap: .35rem;
+    max-width: 30rem;
+    margin: clamp(2.5rem, 11vh, 7rem) auto 2rem;
+    padding-inline: 1rem;
+    text-align: center;
+}
+.tc-blank > span {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    width: 5.5rem;
+    height: 5.5rem;
+    margin-bottom: .9rem;
+    font-size: 1.7rem;
+    color: var(--tc-gold);
+}
+.tc-blank > span::before, .tc-blank > span::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: .8rem;
+    rotate: 45deg;
+    border: 1px solid var(--tc-gilt);
+    background: var(--tc-panel);
+}
+.tc-blank > span::before { inset: .35rem; border-color: var(--tc-line); background: none; }
+#tc-page .tc-blank h2 { font: 400 1.5rem/1.2 var(--tc-display); }
+.tc-blank p { color: var(--tc-dim); line-height: 1.5; margin-bottom: 1rem; text-wrap: balance; }
 
 /* Market overview. Leave the changing figures beside stable text labels. */
 #tc-heat {
@@ -1518,26 +1715,33 @@
     box-shadow: 0 .6rem 2rem rgb(0 0 0 / 38%);
 }
 @media (max-width: 1023px) { #tc-toast-stack { bottom: calc(4.75rem + env(safe-area-inset-bottom)); } }
-.tc-savings-banner {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: .5rem .85rem;
-    margin-top: .55rem;
-    padding: .55rem .85rem;
-    border: 1px solid color-mix(in srgb, var(--tc-green) 38%, var(--tc-line));
-    border-inline-start: 3px solid var(--tc-green);
-    border-radius: var(--tc-radius);
-    background: color-mix(in srgb, var(--tc-green) 8%, var(--tc-panel));
-    font-size: var(--tc-body);
+#tc-answer {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .2rem 1rem; margin-block: .6rem; padding: .8rem 1rem .7rem;
+    border-radius: var(--tc-radius) var(--tc-radius) 0 0; background: var(--tc-panel);
+    & p { margin: 0; flex: 1 0 100%; font-size: 1rem; line-height: 1.45; text-wrap: pretty; }
+    & p > strong { display: block; font: 400 1.6rem/1.25 var(--tc-display); }
+    & details { flex: 1 1 9rem; font-size: var(--tc-label); color: var(--tc-dim); }
+    & .tc-actions.tc-actions { flex: 0 0 auto; width: auto; margin: 0; }
+    & summary { cursor: pointer; width: fit-content; }
+    @media (max-width: 720px) { padding: .5rem .75rem .1rem; & p { font-size: var(--tc-body); } & p > strong { font-size: 1.3rem; } & summary { min-height: 44px; align-content: center; } }
+    & ul { margin: .35rem 0 0; padding-inline-start: 1.1rem; }
 }
+/* Three pips repeat the level for anyone skimming, or without colour. */
 .tc-confidence { font-weight: 600; }
+#tc-answer .tc-confidence::before {
+    content: ""; display: inline-block; width: 1.75rem; height: .5rem; margin-inline: .15rem .45rem; --lit: 1;
+    background: linear-gradient(currentColor 0 0) 0 / calc(var(--lit) * .6rem) no-repeat, color-mix(in srgb, currentColor 24%, transparent);
+    mask: repeating-linear-gradient(90deg, #000 0 .5rem, #0000 .5rem .6rem);
+}
+#tc-answer .tc-confidence[data-level=medium]::before { --lit: 2; }
+#tc-answer .tc-confidence[data-level=high]::before { --lit: 3; }
+#tc-answer .tc-confidence[data-level=none]::before { --lit: 0; }
 .tc-confidence[data-level=high] { color: var(--tc-green); }
 .tc-confidence[data-level=medium] { color: var(--tc-gold); }
 .tc-confidence[data-level=low] { color: var(--tc-dim); }
-.tc-home-world { color: var(--tc-link); font-weight: 500; }
 .tc-home-tools { margin-block: .55rem .3rem; gap: .4rem; }
+/* The open sidebar already lists these beside the page. */
+@media (min-width: 1024px) { .app-shell:not(.app-shell-collapsed) .tc-home-tools { display: none; } }
 .tc-home-tools a { font-size: var(--tc-label); padding: .34rem .62rem; background: var(--tc-panel); }
 .tc-home-tools a:hover { background: var(--tc-tint); text-decoration: none; }
 .tc-recents { margin-top: 1.1rem; contain: layout style; }
@@ -1610,7 +1814,6 @@
 #tc-movers .tc-loss .tc-spark { color: var(--tc-red); }
 #tc-movers .tc-dim .tc-spark { color: var(--tc-dim); }
 @media (max-width: 720px) {
-    #tc-home .tc-title small { display: none; }
     #tc-home-market { flex: 1 1 18rem; gap: .45rem; }
     #tc-home-market label { display: flex; align-items: center; flex: 1; min-width: 0; gap: .5rem; }
     #tc-home-market :is(select,.tc-place) { min-width: 0; max-width: none; flex: 1; }
@@ -1624,7 +1827,19 @@
         padding: .4rem .5rem;
         font-size: var(--tc-label);
     }
-    #tc-home .tc-shortcuts img { width: 1.5rem; height: 1.5rem; }
+    #tc-home .tc-shortcuts img { width: 1.6rem; height: 1.6rem; }
+    #tc-home .tc-shortcuts strong { font-size: 1rem; }
+    /* One line to swipe, rather than a wall of buttons above the market. */
+    :is(.tc-home-tools, #tc-page #tc-analysis .tc-applied-limits) {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        margin-inline: -.75rem;
+        padding-inline: .75rem;
+        max-width: none;
+        & > a { flex: none; white-space: nowrap; }
+    }
     #tc-home .tc-shortcuts span { display: none; }
     #tc-activity > .tc-stats { margin-block: .6rem; }
     #tc-activity .tc-dashboard { margin-bottom: .4rem; }

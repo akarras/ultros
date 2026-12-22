@@ -8,6 +8,7 @@ module.exports = async function classicView(tab, visit, world) {
     await visit('/vendor-sell/'+world);
     await tab.evaluate((key,data)=>localStorage.setItem(key,data),savedKey,saved);
     try {
+        await tab.waitForSelector('#tc-analysis button[aria-haspopup=dialog]',{visible:true});
         await tab.click('#tc-analysis button[aria-haspopup=dialog]');
         const pair = '#tc-views .tc-view-pair';
         await tab.waitForSelector(pair);
@@ -51,6 +52,7 @@ module.exports = async function classicView(tab, visit, world) {
     const key='ultros.topcoat.views.flip-finder';
     const go=async market=>{
         await visit('/flip-finder/'+market+'?scan=all&source=Cactuar&metrics=profit,source');
+        await tab.waitForSelector('#tc-analysis button[aria-haspopup=dialog]',{visible:true});
         await tab.click('#tc-analysis button[aria-haspopup=dialog]');
         await tab.waitForSelector('#tc-views[open]');
     };

@@ -31,6 +31,7 @@ pub(super) struct Scan {
     pub rules: MetricFilters,
     pub snapshot: Option<Arc<Market>>,
     pub export: bool,
+    pub board: bool,
     world: i32,
 }
 
@@ -87,6 +88,7 @@ impl Scan {
                 .collect(),
             snapshot,
             export,
+            board: matches!(window, ResultWindow::Board),
             world: state
                 .world_helper
                 .lookup_world_by_name(world)?

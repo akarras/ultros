@@ -3,16 +3,12 @@
 #tc-page .tc-currency-index {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(16rem,100%),1fr));
-    gap: 1px;
-    margin-top: .85rem;
-    background: var(--tc-line);
-    border: 1px solid var(--tc-line);
-    border-radius: var(--tc-radius);
-    overflow: hidden;
+    gap: .15rem .6rem;
+    margin: .85rem -.6rem 0;
 }
 #tc-page .tc-currency-index a {
     display: flex; align-items: center; gap: .65rem; min-width: 0;
-    padding: .7rem; background: var(--tc-panel); font-weight: 600; line-height: 1.35;
+    padding: .55rem .6rem; border-radius: 8px; color: var(--tc-ink); font-weight: 550; line-height: 1.35;
     overflow-wrap: anywhere;
     content-visibility: auto; contain-intrinsic-size: auto 4rem;
 }
@@ -21,6 +17,8 @@
 #tc-page .tc-currency-index a:is(:hover,:focus-visible) {
     background: color-mix(in srgb,var(--tc-accent) 12%,var(--tc-panel)); outline-offset: -3px;
 }
+#tc-currencies input[type=search] { width: min(20rem, 100%); }
+#tc-currencies form > span { padding-block-end: .45rem; }
 .tc-exchange-heading { display: flex; gap: .75rem; align-items: center; }
 .tc-exchange-heading img { border-radius: .35rem; }
 .tc-exchange-heading a, .tc-exchange-notes, #tc-exchange-results .tc-title span { font-size: var(--tc-label); }

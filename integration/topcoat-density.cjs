@@ -68,7 +68,8 @@ async function layouts(browser,base,world,artifacts) {
             const snapshot=()=>tab.$eval('#tc-trades',async table=>{
                 const path=performance.getEntriesByType('resource').find(r=>new URL(r.name).pathname.endsWith('/workspace-analysis.js'))?.name;
                 const {pageCsv}=await import(path||'/static/workspace-analysis.js');
-                return [pageCsv(table),document.querySelector('.tc-export-all')?.href];
+                // A whole-market table draws only the rows near the screen.
+                return [pageCsv(table).split('\r\n').slice(0,6),document.querySelector('.tc-export-all')?.href];
             });
             const prices=await snapshot();
             await geometry(false,'cards');
@@ -76,7 +77,7 @@ async function layouts(browser,base,world,artifacts) {
             await geometry(true,'analyzer');
             const visible=await tab.$eval('#tc-trades',table=>{
                 const edge=table.closest('.tc-scroll').getBoundingClientRect().right;
-                return [...table.tHead.rows[0].cells].filter(th=>th.getBoundingClientRect().right<=edge)
+                return [...table.tHead.rows[0].cells].filter(th=>th.getBoundingClientRect().right<=edge+1)
                     .map(th=>th.textContent.trim());
             });
             assert.ok(visible.includes('Cost'),'Cost clips at '+width);

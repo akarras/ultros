@@ -1,5 +1,19 @@
 /* Shared by the server-rendered Topcoat documents. Load before workspace.css.
    Classic and hydrated editors have their own stylesheet. */
+/* Marcellus (SIL OFL 1.1, by Astigmatic) for page titles and item names. Its
+   flared capitals sit close to the game's own window headings. */
+@font-face {
+    font-family: "Ultros Display";
+    src: url("/static/workspace-display.woff2") format("woff2");
+    font-display: fallback;
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+2122, U+2191, U+2193, U+2212;
+}
+/* Shown while the face above loads, at its width so the title doesn't reflow. */
+@font-face {
+    font-family: "Ultros Display Fallback";
+    src: local("Georgia"), local("Noto Serif"), local("Times New Roman");
+    size-adjust: 95%;
+}
 @layer base {
     *, ::before, ::after, ::backdrop, ::file-selector-button {
         box-sizing: border-box;
@@ -248,7 +262,35 @@
     z-index: 30;
 }
 .app-shell-content { grid-area: main; min-width: 0; padding: 1rem; }
-.site-footer { content-visibility: auto; contain-intrinsic-size: auto 22rem; }
+.site-footer {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 9rem;
+    margin-top: 2.5rem;
+    border-top: 1px solid var(--color-outline);
+    background: var(--color-background);
+    color: var(--color-text-muted);
+    font-size: .8125rem;
+    line-height: 1.5;
+    /* The page column starts after the fixed sidebar, so this does too. */
+    @media (min-width: 1024px) {
+        padding-inline-start: 240px;
+        .min-h-screen:has(> .app-shell-collapsed) + & { padding-inline-start: 56px; }
+    }
+    & > div { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .4rem 2rem; align-items: start; padding: 1.4rem 1rem; }
+    & strong { font: 400 1.05rem/1 "Ultros Display", "Ultros Display Fallback", serif; letter-spacing: .06em; color: var(--color-text); }
+    & p { max-width: 62ch; text-wrap: pretty; }
+    & nav { display: flex; flex-wrap: wrap; gap: .1rem 1.1rem; justify-content: end; }
+    & a { color: var(--color-text); text-underline-offset: .2em; }
+    & p a { text-decoration: underline; text-decoration-color: var(--color-outline); }
+    & nav a { padding-block: .1rem; }
+    & a:hover { text-decoration: underline; text-decoration-color: currentColor; }
+    & small { grid-column: 1 / -1; font-size: .75rem; }
+    @media (max-width: 880px) {
+        & > div { grid-template-columns: minmax(0,1fr); }
+        & nav { justify-content: start; }
+        & nav a { min-height: 44px; align-content: center; }
+    }
+}
 .skip-content {
     position: fixed;
     top: 1rem;
@@ -265,8 +307,8 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
     align-items: center;
     gap: .6rem;
 }
-.side-nav-brand { height: 56px; padding: 0 1rem; gap: normal; }
-.side-nav-brand-text { font-size: .95rem; font-weight: 800; letter-spacing: .08em; }
+.side-nav-brand { flex: none; height: 56px; padding: 0 1rem; gap: normal; }
+.side-nav-brand-text { font: 400 1.2rem/1 "Ultros Display", "Ultros Display Fallback", serif; letter-spacing: .14em; }
 .side-nav-collapse {
     align-items: center;
     justify-content: center;
@@ -286,20 +328,15 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
 .side-nav-info, .side-nav-footer { border-top: 1px solid var(--color-outline); }
 .side-nav-section-header {
     padding: .75rem .75rem .25rem;
-    font-size: .7rem;
-    font-weight: 700;
-    letter-spacing: .08em;
+    font-size: .75rem;
+    font-weight: 500;
     color: var(--color-text-muted);
 }
-.side-nav-item { padding: .5rem .75rem; font-size: .9rem; transition: background-color 120ms ease; }
+.side-nav-item { padding: .5rem .75rem; font-size: .9rem; color: color-mix(in srgb, var(--color-text) 80%, var(--color-background)); transition: background-color 120ms ease, color 120ms ease; }
 .side-nav-item[aria-current=page] { font-weight: 600; }
 .side-nav-item > svg { width: 1.1em; height: 1.1em; flex-shrink: 0; }
 .side-nav-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.side-nav-item-hero {
-    width: 100%;
-    border: 1px solid var(--color-outline);
-    background: color-mix(in srgb, var(--brand-ring) 10%, transparent);
-}
+button.side-nav-item { width: 100%; }
 .side-nav-kbd {
     margin-left: auto;
     padding: .05rem .25rem;
@@ -310,6 +347,7 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
     border: 1px solid var(--color-outline);
     border-radius: .25rem;
 }
+@media (max-width: 1023px) and (pointer: coarse) { .side-nav-kbd { display: none; } }
 .side-nav-badge {
     flex: none;
     width: .45rem;
@@ -324,6 +362,8 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
 .side-nav-version { margin-left: auto; font-family: monospace; font-size: .7rem; }
 .mobile-bar { display: none; }
 @media (min-width: 1024px) {
+    /* The search box is already on screen beside the open sidebar. */
+    .app-shell:not(.app-shell-collapsed) button.side-nav-item-hero { display: none; }
     .app-shell-collapsed :is(.side-nav-section-header, .side-nav-info, .side-nav-footer, .side-nav-kbd) { display: none; }
     .app-shell-collapsed .side-nav-brand {
         flex-direction: column;
@@ -375,10 +415,7 @@ a.skip-content:focus { transform: none; background: var(--color-background); col
         z-index: 45;
         padding: .3rem .15rem calc(.3rem + env(safe-area-inset-bottom));
         border-top: 1px solid var(--color-outline);
-        background: color-mix(in srgb, var(--color-background) 97%, transparent);
-    }
-    @media (prefers-reduced-transparency: reduce) {
-        .mobile-bar { background: var(--color-background); }
+        background: var(--color-background);
     }
     .mobile-bar-slot {
         flex: 1;

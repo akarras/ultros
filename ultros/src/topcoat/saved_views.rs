@@ -89,7 +89,7 @@ async fn view_row(cx: &Cx, classic: bool) -> ::topcoat::Result<impl View> {
         if classic{
             <div class="tc-view-pair" @title=$(|e:Event| title.set(e.data)) @url=$(|e:Event|url.set(e.data))
                 @local=$(|e:Event|local.set(e.data)) @label=$(|e:Event|label.set(e.data))>
-                <a class="tc-view-row" :href=$(url.get())>$(title.get())" ↗"</a>
+                <a class="tc-view-row" :href=$(url.get())>$(title.get())" ↗︎"</a>
                 <a data-topcoat-link="never" :href=$(local.get()) :aria-label=$(label.get())>"Open here"</a>
             </div>
         }else{

@@ -242,7 +242,7 @@ pub(super) async fn render(
         <section id="item-verdicts" aria-labelledby="tc-verdict-heading">
             <div class="tc-title">
                 <h2 id="tc-verdict-heading">"Sell & craft · "(quality(hq))</h2>
-                <a href=(format!("{full}#item-verdicts"))>"Advanced options ↗"</a>
+                <a href=(format!("{full}#item-verdicts"))>"Advanced options ↗︎"</a>
             </div>
             <div class="tc-verdicts">
                 <section id="tc-sell">

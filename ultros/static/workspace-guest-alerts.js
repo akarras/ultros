@@ -72,7 +72,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
         const list=one('ul',history);
         const [mark,clear]=history.querySelectorAll('.tc-title button');
         mark.hidden=!saved.some(row=>!row.read);
-        one('.tc-note',history).hidden=!!saved.length;
+        one('.tc-blank',history).hidden=!!saved.length;
         one('details',history).hidden=!saved.length;
         const current=new Set(saved.map(row=>row.id.Local));
         const change=async(id,remove=false)=>{
@@ -152,7 +152,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
         }
         const list=one('ul',rules);
         list.replaceChildren();
-        one(':scope > a',rules).hidden=!!rows.length;
+        one('.tc-blank',rules).hidden=!!rows.length;
         const change=async(id,remove)=>{
             await lock(()=>{
                 const rows=load(guestKey);

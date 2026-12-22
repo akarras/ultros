@@ -57,10 +57,17 @@ async fn heading(title: &str, wallet: Option<&GilDashboardResponse>) -> Option<S
                     <a href="#tc-ledger">"Ledger"</a>
                     <a href="#tc-characters">"Characters & uploads"</a>
                 </nav>
-            } else if wallet.is_none() {
-                <p class="tc-note"><a href="/login?next=/profile/gil">"Sign in with Discord"</a>" to see your balances and gil history."</p>
             }
         </header>
+        if wallet.is_none() {
+            (blank(
+                "FaCoinsSolid",
+                "See where your gil goes",
+                "Balances and gil history for your characters and retainers, kept private to you.",
+                "/login?next=/profile/gil",
+                "Sign in with Discord",
+            ))
+        }
     })
 }
 

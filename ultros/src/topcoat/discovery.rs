@@ -225,7 +225,7 @@ pub(super) async fn guide(cx: &Cx, site: &Site<'_>, slug: Option<&str>) -> Optio
         Some(page)
     } else {
         let content = view! {
-            <section><h1>"Help & guides"</h1><div class="tc-guide-grid">
+            <section><div class="tc-title"><h1>"Help & guides"</h1></div><div class="tc-guide-grid">
                 for topic in ultros_app::HELP_TOPICS {
                     <a (intent(cx, href!(routes::guide, topic: topic.slug)))><small>(topic.category)</small><h2>(topic.title)</h2><p>(topic.summary)</p></a>
                 }
@@ -280,14 +280,12 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
                 <ol aria-label=(format!("Top {count} search results"))>
                     for hit in results.into_iter().skip((page-1)*40).take(40) {
                         <li><a href=(&hit.url) data-topcoat-link=(result_intent(&hit.result_type))>
-                            <span>
-                                if let Some(id)=hit.icon_id.filter(|id|*id>0) {
-                                    <img loading="lazy" alt="" width="28" height="28" src=(icon(id))>
-                                }
-                                (destination(&hit.result_type))
-                            </span>
+                            if let Some(id)=hit.icon_id.filter(|id|*id>0) {
+                                <img loading="lazy" alt="" width="28" height="28" src=(icon(id))>
+                            }
+                            <span>(hit.title)</span>
                             <small>(hit.category.unwrap_or_default())</small>
-                            (hit.title)
+                            <small>(destination(&hit.result_type))</small>
                         </a></li>
                     }
                 </ol>
@@ -332,8 +330,8 @@ pub(super) async fn history(site: &Site<'_>) -> Option<Page> {
             <div class="tc-title">
                 <div><small>"On this device"</small><h1>"Viewing history"</h1></div>
                 <div class="tc-controls">
-                    <button hidden="hidden" type="button" id="tc-history-clear">"Clear history"</button>
-                    <button hidden="hidden" type="button" id="tc-history-cancel">"Cancel"</button>
+                    <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-clear">"Clear history"</button>
+                    <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-cancel">"Cancel"</button>
                 </div>
             </div>
             <p id="tc-history-status" class="tc-dim" role="status">"Viewing history is stored in this browser. Enable JavaScript to see it."</p>

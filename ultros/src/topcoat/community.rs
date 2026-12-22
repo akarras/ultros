@@ -63,9 +63,14 @@ async fn sign_in(site: &Site<'_>, title: &str, description: &str) -> Option<Page
         .finish();
     let page = markup! {
         <section class="tc-access">
-            <div class="tc-title"><div><small>"Saved"</small><h1>(title)</h1></div></div>
-            <p class="tc-note">(description)</p>
-            <a href=(next) class="tc-button">"Sign in with Discord"</a>
+            <div class="tc-title"><h1>(title)</h1></div>
+            (blank(
+                "BiGroupSolid",
+                "Trade together",
+                description,
+                &next,
+                "Sign in with Discord",
+            ))
         </section>
     };
     Some(site.page(title.into(), description.into(), page))
@@ -106,7 +111,7 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
     let body = view! {
         <section id="tc-groups" class="tc-access">
             <div class="tc-title">
-                <div><small>"Shared access"</small><h1>"Groups"</h1></div>
+                <h1>"Groups"</h1>
                 <nav class="tc-controls" aria-label="Group tools">
                     <a href="/list">"Shopping lists"</a>
                     <a href="#tc-new-group" class="tc-button">"New group"</a>
@@ -241,7 +246,7 @@ pub(super) async fn invite(
     let paused = list && ultros_server_core::lists_readonly::lists_readonly();
     let content = markup! {
         <section class="tc-access tc-invitation">
-            <div class="tc-title"><div><small>"Shared access"</small><h1>(title)</h1></div></div>
+            <div class="tc-title"><h1>(title)</h1></div>
             <p class="tc-note">(body)</p>
             if !status.is_empty(){<p role="status" class="tc-notice">(status)</p>}
             if paused{<p>"List changes are temporarily paused."</p>}

@@ -152,6 +152,15 @@ pub(super) struct Field<T> {
 }
 
 impl<T> Field<T> {
+    /// The amount behind a cell, for ordering text such as "2h".
+    pub fn number(&self, row: &T) -> Option<f64> {
+        match (self.read)(row) {
+            Cell::Integer(n) => Some(n as f64),
+            Cell::Decimal(n) => Some(n).filter(|n| n.is_finite()),
+            _ => None,
+        }
+    }
+
     pub fn format(&self, row: &T) -> String {
         match (self.column.kind, (self.read)(row)) {
             (Seconds, Cell::Decimal(n)) => {
@@ -206,7 +215,8 @@ fn optional(n: Option<impl Into<i128>>) -> Cell {
     n.map_or(Cell::Missing, number)
 }
 
-// Keep the first four fields in each schema as the compact default.
+// Keep the first four fields in each schema as the compact default. The full
+// flip scan opens with seven, enough to judge a trade without opening it.
 pub(super) const FLIPS: &[Field<PublicFlipRow>] = &[
     field("cost", "Buy", Gil, |r| number(r.buy_price)),
     field("price", "List at", Gil, |r| number(r.est_sale_price)),
@@ -244,11 +254,14 @@ pub(super) const DEALS: &[Field<flips::Deal>] = &[
     field("profit_per_day", "Profit/day", Net, |r| {
         number(r.data.profit_per_day)
     }),
+    field("roi", "Return", Percent, |r| {
+        number(r.data.return_on_investment)
+    }),
     field("daily_sales", "Sales/day", Velocity, |r| {
         r.daily_sales.map_or(Cell::Missing, decimal)
     }),
-    field("roi", "Return", Percent, |r| {
-        number(r.data.return_on_investment)
+    field("confidence", "Confidence", Text, |r| {
+        Cell::Label(r.confidence.to_owned())
     }),
     field("sales", "Recent sales", Number, |r| {
         number(r.data.inner.sale_summary.num_sold as u64)
@@ -267,9 +280,6 @@ pub(super) const DEALS: &[Field<flips::Deal>] = &[
             .sale_summary
             .avg_sale_duration
             .map_or(Cell::Missing, |s| decimal(s.as_seconds_f64()))
-    }),
-    field("confidence", "Confidence", Text, |r| {
-        Cell::Label(r.confidence.to_owned())
     }),
     field("quality", "Quality", Text, |r| {
         Cell::Label(quality(r.hq()).to_owned())
@@ -607,11 +617,12 @@ pub(super) fn market_columns() -> impl Iterator<Item = Column> {
 pub(super) fn select<T>(fields: &[Field<T>], q: &Query) -> Option<Vec<Column>> {
     let keys = q.get("metrics");
     if keys.is_empty() {
+        let compact = if flips::full(q) { 7 } else { 4 };
         return Some(
             fields
                 .iter()
                 .enumerate()
-                .filter(|(i, f)| *i < 4 || f.column.is_chart())
+                .filter(|(i, f)| *i < compact || f.column.is_chart())
                 .map(|(_, f)| f.column)
                 .collect(),
         );

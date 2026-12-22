@@ -17,7 +17,8 @@ module.exports = async function compareHistory(tab, world, scripting) {
     assert.ok(await tab.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
     assert.equal(await tab.$eval('#tc-against',el=>el.value), other);
     if (await tab.$('.tc-peer')) {
-        assert.equal(await tab.$eval('.tc-dashed',el=>el.textContent),other);
+        assert.equal(await tab.$eval('.tc-key .tc-alt',el=>el.textContent),other);
+        if (scripting) await tab.waitForSelector('.tc-plot[role=slider]');
         const labels = await tab.$$eval('.tc-chart-table li',list=>list.map(li=>li.textContent));
         assert.ok(labels.length > 0);
         assert.ok(labels.every(row=>row.includes(world+' ') && row.includes(other+' ')));

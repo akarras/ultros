@@ -21,7 +21,7 @@ use ultros_server_core::lists_readonly::lists_readonly;
 
 const GIT_HASH: &str = env!("GIT_HASH");
 
-fn write_escaped(out: &mut String, text: &str) {
+pub(super) fn write_escaped(out: &mut String, text: &str) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -261,6 +261,8 @@ async fn build_parts(
         r#"<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png"><link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png"><link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16x16.png"><link rel="manifest" href="/static/site.webmanifest">"#,
     );
     let _ = write!(prefix, "<script>{THEME_BOOTSTRAP_JS}</script>");
+    // The page title is the first thing painted, so fetch its face with the CSS.
+    prefix.push_str(r#"<link rel="preload" as="font" type="font/woff2" href="/static/workspace-display.woff2" crossorigin="anonymous">"#);
     let _ = write!(
         prefix,
         r#"<link rel="stylesheet" href="/static/workspace-foundation.css?v={GIT_HASH}"><link rel="stylesheet" href="/static/workspace.css?v={GIT_HASH}">"#
@@ -650,18 +652,7 @@ async fn build_parts(
     let help_link_attr = nav_link_attr(browse, "help", signed_in);
     let _ = write!(
         suffix,
-        r#"</div></div><footer class="site-footer bg-[color:var(--color-background)] border-t border-[color:var(--color-outline)] mt-12"><div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 space-y-8"><div class="flex flex-wrap justify-center items-center gap-x-8 gap-y-4"><a href="{DISCORD_INVITE}" class="btn-ghost opacity-80 hover:opacity-100">{}<span>Discord</span></a><a href="https://github.com/akarras/ultros" class="btn-ghost opacity-80 hover:opacity-100">{}<span>GitHub</span></a><a href="/api-docs" class="btn-ghost opacity-80 hover:opacity-100"{api_link_attr}>{}<span>API Docs</span></a><a href="/help" class="btn-ghost opacity-80 hover:opacity-100"{help_link_attr}>{}<span>Help</span></a><a href="/about" class="btn-ghost opacity-80 hover:opacity-100">{}<span>About</span></a></div><div class="divider opacity-50"></div><div class="text-center space-y-3 muted text-sm max-w-3xl mx-auto"><p>Ultros is built in the open. Suggestions, bug reports and contributions are welcome on Discord or GitHub.</p><p><a href="https://universalis.app/" class="text-[color:var(--color-text)] underline decoration-dotted hover:decoration-solid underline-offset-4">{}Universalis</a> · Market data powered by Universalis</p><p>Version: <a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" class="text-[color:var(--color-text)] font-mono underline decoration-dotted hover:decoration-solid underline-offset-4">{GIT_HASH}</a></p><p class="flex flex-wrap justify-center items-center gap-x-4 gap-y-1"><a href="/privacy" class="text-[color:var(--color-text)] underline decoration-dotted hover:decoration-solid underline-offset-4">Privacy Policy</a><span aria-hidden="true">·</span><a href="/cookie-policy" class="text-[color:var(--color-text)] underline decoration-dotted hover:decoration-solid underline-offset-4">Cookie Policy</a></p><p class="text-xs pt-4">FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd. © SQUARE ENIX</p></div></div></footer><div id="{SSR_END_SENTINEL_ID}" hidden></div></body></html>"#,
-        icons::svg("BsDiscord", Some("1.2em"), Some("1.2em"), None),
-        icons::svg("IoLogoGithub", Some("1.2em"), Some("1.2em"), None),
-        icons::svg("BsCodeSlash", Some("1.2em"), Some("1.2em"), None),
-        icons::svg("BsBook", Some("1.2em"), Some("1.2em"), None),
-        icons::svg("BsInfoCircle", Some("1.2em"), Some("1.2em"), None),
-        icons::svg(
-            "FaSpaghettiMonsterFlyingSolid",
-            Some("1.2em"),
-            Some("1.2em"),
-            Some("inline mr-1"),
-        ),
+        r#"</div></div><footer class="site-footer"><div><p><strong>Ultros</strong> is built in the open. Suggestions, bug reports and contributions are welcome on <a href="{DISCORD_INVITE}">Discord</a> or <a href="https://github.com/akarras/ultros">GitHub</a>. Market data comes from <a href="https://universalis.app/">Universalis</a>.</p><nav aria-label="About this site"><a href="/api-docs"{api_link_attr}>API docs</a><a href="/help"{help_link_attr}>Help</a><a href="/about">About</a><a href="/privacy">Privacy policy</a><a href="/cookie-policy">Cookie policy</a><a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" title="This version on GitHub">{GIT_HASH}</a></nav><small>FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd. © SQUARE ENIX</small></div></footer><div id="{SSR_END_SENTINEL_ID}" hidden></div></body></html>"#,
     );
 
     ShellParts {

@@ -47,6 +47,48 @@ pub(in crate::topcoat) async fn send(
         .into_response()
 }
 
+/// A view addressed directly by the browser. Check it exactly as the page
+/// does, because nothing else has.
+pub(super) struct Request {
+    pub q: Query,
+    pub levels: super::CrafterLevels,
+    pub world: String,
+}
+
+pub(super) fn request(
+    state: &WebState,
+    tool: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    stocked: bool,
+) -> Result<Request, Response> {
+    let reject = |why: &'static str| Err((StatusCode::BAD_REQUEST, why).into_response());
+    if !Rollout::configured().selected(headers) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let mut q = Query::parse(uri);
+    let levels = super::recipes::preferences(tool, &mut q, headers);
+    if (q.get("on-hand") == "1") != stocked
+        || !supports(tool, &q)
+        || q.get("full") == "1"
+        || !matches!(q.get("lang"), "" | "en")
+    {
+        return reject("Open an analyzer and reapply its filters.");
+    }
+    let Some(world) = state
+        .world_helper
+        .lookup_world_by_name(q.get("world"))
+        .and_then(|s| s.as_world())
+        .map(|world| world.name.clone())
+    else {
+        return reject("Choose a world in the analyzer.");
+    };
+    if super::signals::travel_options(state, &world, tool, &q).is_none() {
+        return reject("This world has no connected regions.");
+    }
+    Ok(Request { q, levels, world })
+}
+
 async fn export(
     state: &WebState,
     tool: &str,
@@ -54,36 +96,10 @@ async fn export(
     headers: &HeaderMap,
     stock: Option<super::Stock>,
 ) -> Response {
-    if !Rollout::configured().selected(headers) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let mut q = Query::parse(uri);
-    let levels = super::recipes::preferences(tool, &mut q, headers);
-    if (q.get("on-hand") == "1") != stock.is_some()
-        || !supports(tool, &q)
-        || q.get("full") == "1"
-        || !matches!(q.get("lang"), "" | "en")
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            "Open an analyzer and reapply its filters.",
-        )
-            .into_response();
-    }
-    let Some(world) = state
-        .world_helper
-        .lookup_world_by_name(q.get("world"))
-        .and_then(|s| s.as_world())
-    else {
-        return (StatusCode::BAD_REQUEST, "Choose a world in the analyzer.").into_response();
+    let Request { q, levels, world } = match request(state, tool, uri, headers, stock.is_some()) {
+        Ok(request) => request,
+        Err(response) => return response,
     };
-    if super::signals::travel_options(state, &world.name, tool, &q).is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            "This world has no connected regions.",
-        )
-            .into_response();
-    }
     let Ok(permit) = EXPORTS.try_acquire() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -96,7 +112,7 @@ async fn export(
         state,
         &q,
         tool,
-        &world.name,
+        &world,
         ResultWindow::Export,
         super::Pricing { levels, stock },
     )
@@ -110,7 +126,6 @@ async fn export(
     };
 
     let Table { columns, rows, .. } = table;
-    let world = world.name.clone();
     let mut columns = Some(columns.into_iter().map(|column| column.label).collect());
     let mut rows = rows.into_iter();
     let chunks = std::iter::from_fn(move || {

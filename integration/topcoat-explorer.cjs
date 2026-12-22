@@ -19,8 +19,8 @@ module.exports=async function explorer(tab,visit,world) {
     // A name comparison should lead to the filterable market table.
     await visit('/items?search=Iron+Ingot');
     const hits='#tc-search-results li';
-    assert.equal(await tab.$eval(hits+' a[href="/item/5057"] span',n=>n.textContent),'Market');
-    assert.equal(await tab.$eval(hits+' a[href^="/recipe/"] span',n=>n.textContent),'Recipe');
+    assert.equal(await tab.$eval(hits+' a[href="/item/5057"] small:last-child',n=>n.textContent),'Market');
+    assert.equal(await tab.$eval(hits+' a[href^="/recipe/"] small:last-child',n=>n.textContent),'Recipe');
     await submit('#tc-search-results nav a[href*="q=Iron"]');
     assert.equal(await tab.$eval('.tc-filters [name=q]',n=>n.value),'Iron Ingot');
     assert.equal(new URL(tab.url()).searchParams.has('search'),false);
