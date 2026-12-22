@@ -137,12 +137,46 @@ resume as soon as the part is gone.
 | `item_stats_window`, `sale_stats_window`, `item_quality_score`, `item_vendor_price`, `item_category_map` | `ALTER TABLE <t> DETACH PART '<part>'`. Every row is recomputed from `sales` or the game data on the next refresh (the 30- and 90-day windows refresh every six hours; restarting the leader runs every refresh at once). |
 | `world_kpi_5min`, `sales_hourly` | Detach as above. Refreshes only rewrite the last 50 h and 30 h, and these tables keep older buckets indefinitely, so older buckets from the detached part stay missing. To regenerate them, run the table's refresh `INSERT` from `rollups.rs` by hand with a wider `sold_date` bound. |
 | `sales` | Detach, then rebuild the affected months from Postgres with the parity check and backfill steps above. The part name starts with its `YYYYMM` partition. Clear the matching `_backfill_state` rows first. |
-| `listing_events`, `floor_changes`, `floor_anchors` | There is no Postgres copy. Detaching loses the rows in that part, which leaves gaps in listing ages and history. That is usually still better than a merge failing forever. Note the part's time range (`SELECT min(event_time), max(event_time) … WHERE _part = '…'` works if the damaged column is a different one) before detaching. |
+| `listing_events`, `floor_changes`, `floor_anchors` | There is no Postgres copy, so try [the lossless repair](#repair-a-single-flipped-bit) first. Detaching for good loses the rows in that part, which leaves gaps in listing ages and history. That is usually still better than a merge failing forever. Note the part's time range (`SELECT min(event_time), max(event_time) … WHERE _part = '…'` works if the damaged column is a different one) before detaching. |
 
 `system.detached_parts` also collects `broken-on-start` parts after an unclean
 server shutdown. ClickHouse detached them automatically. Check that their rows
 are covered elsewhere (for `sales`, the parity check) before removing them with
 `ALTER TABLE <t> DROP DETACHED PART '<name>' SETTINGS allow_drop_detached = 1`.
+
+### Repair a single flipped bit
+
+When the exception says `The mismatch is caused by single bit flip in data
+block at byte B, bit N`, ClickHouse has already tried that flip and found that
+undoing it makes the checksum match. The block can therefore be restored
+exactly, with no lost rows. Use this for tables that have no other copy.
+`checksum_on_read = 0` is not a substitute: a flip inside the compressed stream
+still fails to decompress.
+
+1. From the exception, note the part name, the file (`data.bin`, or
+   `<column>.bin` in a wide part), `compressed data header: <50 hex digits>`,
+   and the byte and bit.
+2. `ALTER TABLE <t> DETACH PART '<part>'`. Its rows are missing from queries
+   until step 5. If the part has merged into another since, start again from
+   the new exception.
+3. Find the detached copy:
+   `SELECT path FROM system.detached_parts WHERE table = '<t>' AND name = '<part>'`.
+   Copy that directory somewhere outside ClickHouse's data directory.
+4. Flip the bit back. The script refuses a file outside `detached/`, and a
+   header that is missing or not unique:
+
+   ```bash
+   docker exec -i <container> perl - <path>/data.bin <header> <byte> <bit> \
+     < scripts/unflip-clickhouse-block.pl
+   ```
+
+5. `ALTER TABLE <t> ATTACH PART '<part>'`. It comes back under a new name, so
+   look that up in `system.parts` and run `CHECK TABLE <t> PART '<new name>'`.
+   It must pass. If it fails, detach it again and restore the copy.
+
+Merges across the repaired part can stay blocked for about eight minutes
+(`old_parts_lifetime`) while ClickHouse clears the placeholder that `DETACH`
+left behind. `OPTIMIZE` reports `CANNOT_ASSIGN_OPTIMIZE` until then.
 
 ### Hardware
 
