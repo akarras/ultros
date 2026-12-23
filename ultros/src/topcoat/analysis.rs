@@ -3660,7 +3660,7 @@ async fn results(
                                         data-filter-col=(column.key)
                                         data-filter-val=(v)
                                         aria-current=(active.then_some("true"))
-                                        title=(if active { format!("Show all · remove {v} filter") } else { format!("Only show {v}") })
+                                        title=(match (is_en, active) { (true, true) => format!("Show all · remove {v} filter"), (true, false) => format!("Only show {v}"), (false, true) => format!("{}: {v}", td_string!(locale, grid_filter_clear)), (false, false) => format!("{}: {v}", td_string!(locale, grid_filter_apply)) })
                                         href=(href)>(v)</a>
                                 } else {
                                     (v)

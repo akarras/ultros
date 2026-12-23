@@ -487,7 +487,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const active = rule?.eq !== undefined && rule.eq.toLowerCase() === val.toLowerCase();
             if (active) link.setAttribute('aria-current', 'true');
             else link.removeAttribute('aria-current');
-            link.title = active ? 'Show all · remove ' + val + ' filter' : 'Only show ' + val;
+            link.title = loc() !== 'en' ? (active ? t('clear_filter', 'Show all') : t('apply_filter', 'Only show')) + ': ' + val
+                : active ? 'Show all · remove ' + val + ' filter' : 'Only show ' + val;
             const preview = new Map(rules);
             toggleRule(pack, preview, id, val);
             link.setAttribute('href', '?' + address(preview));

@@ -271,7 +271,7 @@ const fn shown<T>(
     key: &'static str,
     label: &'static str,
     kind: Kind,
-    read: fn(&T) -> Cell,
+    read: fn(&T, Locale, &'static xiv_gen::Data) -> Cell,
 ) -> Field<T> {
     Field {
         column: Column { key, label, kind },
@@ -1162,7 +1162,7 @@ mod tests {
             Some("listing_world")
         );
         // Shared market data columns pair market-world <-> market-datacenter.
-        let market: Vec<_> = market_columns().collect();
+        let market: Vec<_> = market_columns_in(Locale::en).collect();
         assert_eq!(
             market
                 .iter()
