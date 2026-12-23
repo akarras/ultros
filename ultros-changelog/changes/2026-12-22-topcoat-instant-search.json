@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Instant search suggestions",
+  "blurb": "Search suggestions in the market beta now filter locally as you type so results stay visible without flickering, keep your keyboard selection steady, and still fall back to server fuzzy matching for typos.",
+  "link": "/items",
+  "labs": true
+}

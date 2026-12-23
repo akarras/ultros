@@ -1798,6 +1798,73 @@ fn in_brief(tool: &str, key: &str) -> bool {
     }
 }
 
+/// Build `(active, href)` for a one-click world/DC filter cell.
+/// Clicking an inactive place filters to it (clearing its paired DC/world
+/// filter); clicking an active place clears the filter to show every match.
+fn place_toggle(tool: &str, q: &Query, column: Column, value: &str) -> Option<(bool, String)> {
+    use ultros_grid_core::metrics::{FilterOp, MetricFilter, MetricFilters};
+
+    let pair = column.toggle_pair()?;
+    if value.is_empty() || value == "—" {
+        return None;
+    }
+    let mut filters: MetricFilters = match q.get("gf") {
+        "" => MetricFilters::new(),
+        raw => serde_json::from_str(raw).ok()?,
+    };
+    let eq_matches = |filters: &MetricFilters, key: &str| {
+        filters
+            .get(key)
+            .is_some_and(|f| f.op == FilterOp::Eq && f.value.eq_ignore_ascii_case(value))
+    };
+    let mut next = q.clone();
+    next.0.remove("page");
+    let use_source =
+        tool == "flip-finder" && flips::full(q) && matches!(column.key, "source" | "dc");
+    let active = if use_source {
+        let active =
+            q.get("source").eq_ignore_ascii_case(value) || eq_matches(&filters, column.key);
+        filters.remove(column.key);
+        filters.remove(pair);
+        if active {
+            next.0.remove("source");
+        } else {
+            next.0.insert("source".into(), value.to_owned());
+        }
+        active
+    } else {
+        let active = eq_matches(&filters, column.key);
+        if active {
+            filters.remove(column.key);
+        } else {
+            filters.remove(pair);
+            filters.insert(
+                column.key.to_owned(),
+                MetricFilter {
+                    op: FilterOp::Eq,
+                    value: value.to_owned(),
+                },
+            );
+        }
+        active
+    };
+    if filters.is_empty() {
+        next.0.remove("gf");
+    } else {
+        next.0
+            .insert("gf".into(), serde_json::to_string(&filters).ok()?);
+    }
+    // A bare address may open a saved or default view instead of the unfiltered table.
+    if !next
+        .0
+        .keys()
+        .any(|k| !matches!(k.as_str(), "lang" | "world"))
+    {
+        next.0.insert("page".into(), "1".into());
+    }
+    Some((active, next.url(&[])))
+}
+
 async fn results(
     state: &WebState,
     api: &SsrApi,
@@ -2008,6 +2075,14 @@ async fn results(
                                     } else {
                                         <span class="tc-dim">"—"</span>
                                     }
+                                } else if let Some((active, href)) = place_toggle(tool, q, *column, v) {
+                                    <a class="tc-filter-toggle"
+                                        data-topcoat-link="never"
+                                        data-filter-col=(column.key)
+                                        data-filter-val=(v)
+                                        aria-current=(active.then_some("true"))
+                                        title=(if active { format!("Show all · remove {v} filter") } else { format!("Only show {v}") })
+                                        href=(href)>(v)</a>
                                 } else {
                                     (v)
                                 }
@@ -2341,5 +2416,68 @@ mod tests {
         assert!(!accepts("recipe-analyzer", "hq=true"));
         assert!(!accepts("trends", "rank=profit"));
         assert!(!accepts("trends", "window=56"));
+    }
+
+    #[test]
+    fn place_toggle_builds_clean_urls_for_all_trades_and_gf_analyzers() {
+        let all_q = Query::parse(&"/?scan=all&world=Gilgamesh&page=2".parse().unwrap());
+        let all_cols = columns::menu("flip-finder", &all_q);
+        let source = *all_cols.iter().find(|c| c.key == "source").unwrap();
+        let dc = *all_cols.iter().find(|c| c.key == "dc").unwrap();
+
+        // Activating a world on All trades uses ?source= and resets page.
+        let (active, href) = place_toggle("flip-finder", &all_q, source, "Sargatanas").unwrap();
+        assert!(!active);
+        let next = Query::parse(&format!("/{href}").parse().unwrap());
+        assert_eq!(next.get("source"), "Sargatanas");
+        assert_eq!(next.get("page"), "");
+        assert_eq!(next.get("gf"), "");
+
+        // Clicking the active world toggles it off (case-insensitively).
+        let (active, off_href) = place_toggle("flip-finder", &next, source, "sargatanas").unwrap();
+        assert!(active);
+        let cleared = Query::parse(&format!("/{off_href}").parse().unwrap());
+        assert_eq!(cleared.get("source"), "");
+        assert_eq!(cleared.get("scan"), "all");
+
+        // Clicking a DC while a world is active switches ?source= to the DC.
+        let (active, dc_href) = place_toggle("flip-finder", &next, dc, "Aether").unwrap();
+        assert!(!active);
+        let dc_q = Query::parse(&format!("/{dc_href}").parse().unwrap());
+        assert_eq!(dc_q.get("source"), "Aether");
+
+        // Quick picks and other analyzers use gf exact-match and swap paired columns cleanly.
+        let quick_q = Query::parse(&"/?world=Gilgamesh".parse().unwrap());
+        let (active, q_href) = place_toggle("flip-finder", &quick_q, source, "Cactuar").unwrap();
+        assert!(!active);
+        let q_world = Query::parse(&format!("/{q_href}").parse().unwrap());
+        assert_eq!(q_world.get("source"), "");
+        assert_eq!(
+            q_world.get("gf"),
+            r#"{"source":{"op":"eq","value":"Cactuar"}}"#
+        );
+
+        // Switching to DC on Quick picks removes source from gf and sets dc.
+        let (active, q_dc_href) = place_toggle("flip-finder", &q_world, dc, "Aether").unwrap();
+        assert!(!active);
+        let q_dc = Query::parse(&format!("/{q_dc_href}").parse().unwrap());
+        assert_eq!(q_dc.get("gf"), r#"{"dc":{"op":"eq","value":"Aether"}}"#);
+
+        // Clearing the last filter adds page=1 so a bare URL doesn't trigger saved defaults.
+        let (active, q_off_href) = place_toggle("flip-finder", &q_dc, dc, "Aether").unwrap();
+        assert!(active);
+        let q_off = Query::parse(&format!("/{q_off_href}").parse().unwrap());
+        assert_eq!(q_off.get("gf"), "");
+        assert_eq!(q_off.get("page"), "1");
+
+        // Non-place columns and missing dashes never become toggle links.
+        let scrip_source = columns::SCRIPS
+            .iter()
+            .find(|f| f.column.key == "source")
+            .unwrap()
+            .column;
+        assert!(place_toggle("scrip-sources", &quick_q, scrip_source, "Gathered").is_none());
+        assert!(place_toggle("flip-finder", &all_q, source, "—").is_none());
+        assert!(place_toggle("flip-finder", &all_q, source, "").is_none());
     }
 }

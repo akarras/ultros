@@ -280,6 +280,7 @@
 .tc-dock-body small, .tc-suggestions small { color: var(--tc-dim); white-space: nowrap; }
 .tc-suggestions .tc-hit-main { display: inline-flex; align-items: center; gap: .55rem; min-width: 0; }
 .tc-suggestions .tc-hit-main img { width: 24px; height: 24px; border-radius: 4px; flex: none; }
+.tc-suggestions[data-stale] a { opacity: .6; }
 .tc-suggest-empty { padding: .65rem .75rem; color: var(--tc-dim); font-size: var(--tc-label); margin: 0; }
 /* What else a row can do. The row itself keeps to one action. */
 #tc-page .tc-menu {

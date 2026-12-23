@@ -210,7 +210,7 @@ fn local_result(url: &str) -> bool {
     url.starts_with('/') && !url.starts_with("//") && !url.contains(['\\', '\n', '\r', '\t'])
 }
 
-const STATIC_TOOLS: &[(&str, &str, &str, &str)] = &[
+pub(super) const STATIC_TOOLS: &[(&str, &str, &str, &str)] = &[
     (
         "Flip Finder",
         "/flip-finder",

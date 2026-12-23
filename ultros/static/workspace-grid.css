@@ -1,4 +1,33 @@
 #tc-trades tbody tr { cursor: pointer; }
+#tc-trades .tc-filter-toggle {
+    display: inline-block;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+    font-weight: 400;
+    color: var(--tc-link);
+    text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent);
+    text-underline-offset: .22em;
+}
+#tc-trades .tc-filter-toggle:is(:hover, :focus-visible) {
+    text-decoration: underline solid currentColor;
+    text-underline-offset: .22em;
+}
+#tc-trades .tc-filter-toggle[aria-current="true"] {
+    padding: .08rem .42rem;
+    border-radius: .35rem;
+    background: var(--tc-tint);
+    border: 1px solid color-mix(in srgb, var(--tc-accent) 45%, var(--tc-line));
+    color: var(--tc-ink);
+    font-weight: 600;
+    text-decoration: none;
+}
+#tc-trades .tc-filter-toggle[aria-current="true"]:is(:hover, :focus-visible) {
+    border-color: var(--tc-link);
+    text-decoration: none;
+}
 #tc-results .tc-reveal { margin-block: .35rem; font-size: var(--tc-label); }
 .tc-reveal a { display: inline-flex; min-height: 28px; align-items: center; }
 #tc-trades #tc-search-match { scroll-margin-block: 7rem; color: var(--tc-link); font-weight: 650; }
@@ -632,6 +661,7 @@
         & tr > th:first-child { width: 99%; max-width: 0; min-width: 15rem; }
         /* A laptop with the sidebar open needs the room for names. */
         @media (max-width: 1360px) {
+            & tr > th:first-child { min-width: 13rem; }
             & tr > :not(:first-child) { padding-inline: .5rem; }
             & .tc-narrow > :not(:first-child) { padding-inline: .2rem; }
             & .tc-narrow input { min-width: 3.6rem; }

@@ -134,6 +134,9 @@ struct Cells {
     unit: &'static str,
     /// The direction of the first click on this heading.
     asc: bool,
+    /// Paired DC/world column key when clicking a cell toggles an exact filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pair: Option<&'static str>,
     class: Coded,
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<&'static str>,
@@ -153,6 +156,9 @@ struct Traces {
 struct Pack {
     rank: String,
     asc: bool,
+    /// Top-level URL param that mirrors a single clicked world/DC filter (e.g. Flip Finder's `source`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_param: Option<&'static str>,
     item: Vec<i32>,
     name: Coded,
     quality: Coded,
@@ -222,6 +228,7 @@ fn cells(index: usize, column: Column, table: &Table) -> Cells {
         label: column.label,
         unit: unit(column),
         asc: ascending(column.key, &Query::default()),
+        pair: column.toggle_pair(),
         class: Coded::new(texts.map(|text| column.class(text))),
         format,
         n,
@@ -249,6 +256,7 @@ impl Pack {
         Self {
             rank: rank.to_owned(),
             asc: ascending(rank, q),
+            source_param: (tool == "flip-finder" && flips::full(q)).then_some("source"),
             item: rows.iter().map(|r| r.item).collect(),
             name: Coded::new(rows.iter().map(Row::item_label)),
             quality: Coded::new(rows.iter().map(|r| list_quality(r.item, r.hq))),
@@ -292,18 +300,23 @@ impl Pack {
 /// Where the browser can read the whole of this view. Private stock and
 /// charts that load one page at a time stay with the paged table.
 pub(super) fn address(table: &Table, tool: &str, world: &str, q: &Query) -> Option<String> {
-    (table.total > 1 && table.subjects.is_empty() && q.get("on-hand") != "1").then(|| {
-        format!(
-            "/market-beta/{tool}/board{}",
-            q.url(&[
-                ("page", ""),
-                ("lang", ""),
-                ("full", ""),
-                ("col-widths", ""),
-                ("world", world)
-            ])
-        )
-    })
+    let narrowed = !q.get("gf").is_empty()
+        || (tool == "flip-finder" && flips::full(q) && !q.get("source").is_empty());
+    ((table.total > 1 || (table.total == 1 && narrowed))
+        && table.subjects.is_empty()
+        && q.get("on-hand") != "1")
+        .then(|| {
+            format!(
+                "/market-beta/{tool}/board{}",
+                q.url(&[
+                    ("page", ""),
+                    ("lang", ""),
+                    ("full", ""),
+                    ("col-widths", ""),
+                    ("world", world)
+                ])
+            )
+        })
 }
 
 pub(crate) async fn download(
@@ -488,5 +501,67 @@ mod tests {
         );
         table.total = 1;
         assert!(address(&table, "flip-finder", "Siren", &q).is_none());
+        // A single remaining row still loads the full board when narrowed by
+        // source or a column filter so toggling off needs no server round-trip.
+        let narrowed_source = Query(
+            [("scan", "all"), ("source", "Cactuar")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into(),
+        );
+        assert_eq!(
+            address(&table, "flip-finder", "Siren", &narrowed_source).as_deref(),
+            Some("/market-beta/flip-finder/board?scan=all&source=Cactuar&world=Siren")
+        );
+        let narrowed_gf = Query(
+            [(
+                "gf".to_owned(),
+                r#"{"source":{"op":"eq","value":"Cactuar"}}"#.to_owned(),
+            )]
+            .into(),
+        );
+        assert!(address(&table, "flip-finder", "Siren", &narrowed_gf).is_some());
+    }
+
+    #[test]
+    fn place_columns_carry_their_pair_and_all_trades_advertises_source_param() {
+        let q_all = Query([("scan".into(), "all".into())].into());
+        let cols = columns::menu("flip-finder", &q_all);
+        let find = |key| *cols.iter().find(|c| c.key == key).unwrap();
+        let table = Table {
+            revealed: None,
+            columns: vec![find("cost"), find("source"), find("dc")],
+            available: vec![],
+            subjects: vec![],
+            notice: None,
+            hidden_estimates: 0,
+            order: vec![vec![Some(1000.), None, None]],
+            rows: vec![Row {
+                item: 5057,
+                hq: Some(false),
+                meta: "NQ · Sargatanas".into(),
+                warning: String::new(),
+                values: vec!["1,000".into(), "Sargatanas".into(), "Aether".into()],
+                detail: "Buy on Sargatanas".into(),
+                listing_world: None,
+                action: None,
+                trace: None,
+            }],
+            total: 1,
+        };
+        let all_pack =
+            serde_json::to_value(Pack::new(&table, "flip-finder", "Gilgamesh", &q_all)).unwrap();
+        assert_eq!(all_pack["source_param"], "source");
+        assert!(all_pack["cols"][0].get("pair").is_none());
+        assert_eq!(all_pack["cols"][1]["pair"], "dc");
+        assert_eq!(all_pack["cols"][2]["pair"], "source");
+
+        let quick_pack = serde_json::to_value(Pack::new(
+            &table,
+            "flip-finder",
+            "Gilgamesh",
+            &Query::default(),
+        ))
+        .unwrap();
+        assert!(quick_pack.get("source_param").is_none());
     }
 }

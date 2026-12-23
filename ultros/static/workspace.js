@@ -202,24 +202,36 @@ function appearance(signal) {
 }
 
 // Keep partial searches out of page navigation and preload requests.
-// Hydrate only the inert panel on the first complete query.
+// Warm the local search module and immutable index on focus; fall back to
+// the isolated Topcoat shard only when needed.
 function suggestions(find, signal) {
-    let ready, timer, pending;
+    let ready, api, pending;
+    const load = () => ready ??= import('./workspace-search.js' + revision)
+        .then(({setup}) => {
+            if (signal.aborted) return null;
+            api = setup(find, state, signal);
+            return api;
+        })
+        .catch(() => { ready = null; return null; }); // Native GET still works.
     function update(text) {
-        if (!text && !pending) return;
-        clearTimeout(timer);
+        if (!text && !pending && !api) return;
         pending = text;
-        ready ??= Promise.all([import('./workspace-search.js' + revision),state()])
-            .then(([{setup},runtime]) => !signal.aborted && setup(find,runtime,signal))
-            .catch(() => { ready = null; }); // Native GET still works.
-        const at = performance.now();
-        ready.then(panel => {
+        if (api) {
+            if (!text) api.hide();
+            else api.search(text);
+            return;
+        }
+        load().then(panel => {
             if (!panel || signal.aborted || pending !== text) return;
-            panel.hide();
-            if (!text) return panel.show('');
-            timer = setTimeout(() => panel.show(text), Math.max(0,160 - (performance.now() - at)));
+            if (!text) panel.hide();
+            else panel.search(text);
         });
     }
+    const warm = () => {
+        load();
+        const text = find.value.trim();
+        if (text.length >= 2) update(text);
+    };
     const input = e => {
         const text = find.value.trim();
         update(!e.isComposing && text.length >= 2 ? text : '');
@@ -230,13 +242,13 @@ function suggestions(find, signal) {
         update('');
         find.blur();
     }, {signal});
-    signal.addEventListener('abort', () => clearTimeout(timer), {once:true});
-    find.addEventListener('input',input, {signal});
-    find.addEventListener('compositionend',input, {signal});
-    find.addEventListener('keydown',e => { if (e.key === 'Escape' && !e.isComposing) update(''); }, {signal});
+    find.addEventListener('focus', warm, {signal});
+    find.addEventListener('input', input, {signal});
+    find.addEventListener('compositionend', input, {signal});
+    find.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing) update(''); }, {signal});
     const outside = e => { if (!find.form.contains(e.target)) update(''); };
-    document.addEventListener('focusin',outside, {signal});
-    document.addEventListener('pointerdown',outside, {signal});
+    document.addEventListener('focusin', outside, {signal});
+    document.addEventListener('pointerdown', outside, {signal});
     addEventListener('pagehide', () => update(''), {signal});
 }
 
