@@ -3221,5 +3221,12 @@
     "gil_cat_other": "其他",
     "gil_transfer_to_pocket": "僱員 → 背包 ({{amount}})",
     "gil_transfer_to_retainer": "背包 → 僱員 ({{amount}})",
-    "gil_timeframe_aria": "時間範圍"
+    "gil_timeframe_aria": "時間範圍",
+  "topcoat_filters_applied": "已套用",
+  "topcoat_table_options": "表格選項",
+  "topcoat_previous_result": "上一個結果",
+  "topcoat_next_result": "下一個結果",
+  "topcoat_pin_result": "釘選",
+  "topcoat_pinned_result": "已釘選",
+  "topcoat_first_page": "前往第一頁"
 }

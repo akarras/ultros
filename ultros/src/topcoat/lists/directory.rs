@@ -384,7 +384,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                 if user.is_some(){
                     <nav class="tc-controls" aria-label=(shortcuts_aria)>
                         <a href="#tc-local-lists">(device_lists_label)</a>
-                        if writable{<a href="#tc-create-list" id="tc-account-create" class="tc-view-button" hidden="hidden">(new_account_list)</a>}
+                        if writable{<a href="#tc-create-list" id="tc-account-create" class="tc-view-button">(new_account_list)</a>}
                     </nav>
                 }
             </div>

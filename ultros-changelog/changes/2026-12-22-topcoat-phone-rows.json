@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "More results on a phone",
+  "blurb": "In the beta, analyzer results take about half the space on a phone. Each one leads with the profit, or whatever you sorted by, then what to pay and what to ask. Tap it for the rest. Filters now fold into one button. Retainer listings lead with the new price, and the ones that are already lowest are dimmed.",
+  "link": "/flip-finder",
+  "labs": true
+}

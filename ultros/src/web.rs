@@ -4854,6 +4854,10 @@ pub(crate) async fn start_web(
             "/static/item-names/{version}/{lang}/{block}",
             get(static_files::item_names),
         )
+        .route(
+            "/static/search-index/{version}/en.json",
+            get(crate::topcoat::serve_search_index),
+        )
         .route("/static/itemicon/fallback", get(fallback_item_icon))
         .route("/static/itemicon/{path}", get(get_item_icon))
         .route("/static/map/{file}", get(get_map))

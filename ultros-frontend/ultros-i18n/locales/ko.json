@@ -3221,5 +3221,12 @@
     "gil_cat_other": "기타",
     "gil_transfer_to_pocket": "집사 → 소지금 ({{amount}})",
     "gil_transfer_to_retainer": "소지금 → 집사 ({{amount}})",
-    "gil_timeframe_aria": "기간"
+    "gil_timeframe_aria": "기간",
+  "topcoat_filters_applied": "적용됨",
+  "topcoat_table_options": "표 설정",
+  "topcoat_previous_result": "이전 결과",
+  "topcoat_next_result": "다음 결과",
+  "topcoat_pin_result": "고정",
+  "topcoat_pinned_result": "고정됨",
+  "topcoat_first_page": "첫 페이지로 이동"
 }

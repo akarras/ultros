@@ -766,25 +766,25 @@ async fn report(
                                                     <small>(row.world)</small>
                                                 </td>
                                             }
-                                            <td data-column="Quantity"><span class="tc-times" aria-hidden="true">"×"</span>(i18n::gil_in(locale, row.offer.quantity))</td>
+                                            <td data-column="Qty"><span class="tc-times" aria-hidden="true">"×"</span>(i18n::gil_in(locale, row.offer.quantity))</td>
                                             <td data-column="Your price"><span class="tc-gil">(i18n::gil_in(locale, row.offer.price_per_unit))</span></td>
-                                            <td data-column="World low">
+                                            <td data-column="Lowest">
                                                 if let Some(best) = row.best {
                                                     <span class="tc-gil">(i18n::gil_in(locale, best))</span>
                                                 } else {<span class="tc-dim">"—"</span>}
                                             </td>
-                                            <td data-column="Target">
+                                            <td data-column="New price">
                                                 if let Some(target)=row.target() {
                                                     <span class="tc-gil tc-target">(i18n::gil_in(locale, target))</span>
                                                     if row.best.is_some_and(|best|best>1) {
-                                                        <button type="button" class="tc-copy-row" data-copy=(target) aria-label=(if is_en { format!("Copy target of {target} gil for {}",i18n::item_name_in(data_pack, row.offer.item_id)) } else { format!("{copy_verb} {} ({})",i18n::gil_in(locale, target),i18n::item_name_in(data_pack, row.offer.item_id)) })></button>
+                                                        <button type="button" class="tc-copy-row" data-copy=(target) aria-label=(if is_en { format!("Copy {target} gil, the new price for {}",i18n::item_name_in(data_pack, row.offer.item_id)) } else { format!("{copy_verb} {} ({})",i18n::gil_in(locale, target),i18n::item_name_in(data_pack, row.offer.item_id)) })></button>
                                                     }
                                                     <small class="tc-loss">"−"(i18n::gil_in(locale, row.offer.price_per_unit-target))</small>
                                                 } else if row.best.is_some() {
                                                     <span class="tc-gain">(if row.best==Some(row.offer.price_per_unit) {"Tied lowest"} else {"Lowest"})</span>
                                                 } else { <span class="tc-dim">"No rivals"</span> }
                                             </td>
-                                            <td data-column="Stack value"><span class="tc-gil">(i18n::gil_in(locale, row.total()))</span></td>
+                                            <td data-column="Stack"><span class="tc-gil">(i18n::gil_in(locale, row.total()))</span></td>
                                             (checked(locale, row.offer))
                                         </tr>
                                     }

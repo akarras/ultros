@@ -1,6 +1,7 @@
 // Real server, real browser. Gathered scrip rows come from the game pack,
 // so the column, ranking and paging checks run even on a new market.
 const assert = require('node:assert/strict');
+const {showTable} = require('./topcoat-phone-controls.cjs');
 const followPage = require('./topcoat-follow.cjs');
 
 // Exercise the inspector against the deterministic game-pack table. It
@@ -208,6 +209,7 @@ async function refreshResults(tab,go) {
 }
 
 async function noScriptLayout(tab) {
+    await showTable(tab);
     await tab.click('.tc-pick');
     await tab.click('#tc-columns input[name=metrics][value=cost]');
     await Promise.all([

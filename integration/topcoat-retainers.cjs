@@ -85,9 +85,9 @@ async function checkRetainers(tab, visit, base) {
         const shown=await tab.$$eval('#tc-retainer-report tr[data-item]',rows=>rows.map(row=>({
             seller:+row.dataset.retainer,item:+row.dataset.item,hq:row.dataset.hq==='true',
             market:row.querySelector('th a').href,
-            target:row.querySelector('[data-column=Target] button')?.dataset.copy || null,
+            target:row.querySelector('[data-column="New price"] button')?.dataset.copy || null,
             price:+row.querySelector('[data-column="Your price"] span').textContent.replaceAll(',',''),
-            lowest:+row.querySelector('[data-column="World low"] span').textContent.replaceAll(',',''),
+            lowest:+row.querySelector('[data-column=Lowest] span').textContent.replaceAll(',',''),
         })));
         assert.equal(shown.length,Math.min(40,result.undercuts.length));
         let previous=Infinity;

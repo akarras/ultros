@@ -2121,6 +2121,7 @@ pub(super) async fn render(
     let window_days = market::days(q, tool);
     let all_trades = tool == "flip-finder" && flips::full(q);
     let limits = applied_limits_in(locale, tool, q);
+    let narrowed = limits.len() + applied_count;
     let sort_choices = sorts_in(locale, tool);
     let limit_hint = if is_en {
         match tool {
@@ -2690,7 +2691,7 @@ pub(super) async fn render(
             }
             </div>
             <details id="tc-filter-fold">
-                <summary>(filters_summary_label)<span class="tc-dim">(filter_summary_in(locale,tool,q))</span></summary>
+                <summary>(filters_summary_label) if narrowed>0{<b class="tc-count">(narrowed)<span class="tc-sr">" "(td_string!(locale, topcoat_filters_applied))</span></b>}<span class="tc-dim">(filter_summary_in(locale,tool,q))</span></summary>
             <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls">
                 if !q.get("col-widths").is_empty(){<input type="hidden" name="col-widths" value=(q.get("col-widths"))>}
                 if research {<input type="hidden" name="research" value="1">}
@@ -3162,6 +3163,100 @@ fn results_note_in(locale: Locale, tool: &str, q: &Query) -> String {
     note
 }
 
+/// A phone row gives the figure it is ranked by a place beside the name. This
+/// one stands there when the ranking has no visible column of its own.
+fn headline(columns: &[Column]) -> Option<&'static str> {
+    [
+        "profit_per_day",
+        "profit",
+        "value",
+        "efficiency",
+        "pct_change",
+    ]
+    .into_iter()
+    .find(|key| columns.iter().any(|c| c.key == *key))
+    .or_else(|| columns.iter().rfind(|c| !c.is_chart()).map(|c| c.key))
+}
+
+/// The two amounts a phone row spells out under the name. The rest is one
+/// tap away, unless the reader picked the columns themselves.
+fn in_brief(tool: &str, key: &str) -> bool {
+    match tool {
+        "trends" => matches!(key, "price" | "vwap"),
+        "scrip-sources" => matches!(key, "cost" | "amount"),
+        "leve-analyzer" => matches!(key, "cost" | "reward"),
+        "venture-analyzer" => matches!(key, "qty" | "price"),
+        _ => matches!(key, "cost" | "price"),
+    }
+}
+
+/// Build `(active, href)` for a one-click world/DC filter cell.
+/// Clicking an inactive place filters to it (clearing its paired DC/world
+/// filter); clicking an active place clears the filter to show every match.
+fn place_toggle(tool: &str, q: &Query, column: Column, value: &str) -> Option<(bool, String)> {
+    use ultros_grid_core::metrics::{FilterOp, MetricFilter, MetricFilters};
+
+    let pair = column.toggle_pair()?;
+    if value.is_empty() || value == "—" {
+        return None;
+    }
+    let mut filters: MetricFilters = match q.get("gf") {
+        "" => MetricFilters::new(),
+        raw => serde_json::from_str(raw).ok()?,
+    };
+    let eq_matches = |filters: &MetricFilters, key: &str| {
+        filters
+            .get(key)
+            .is_some_and(|f| f.op == FilterOp::Eq && f.value.eq_ignore_ascii_case(value))
+    };
+    let mut next = q.clone();
+    next.0.remove("page");
+    let use_source =
+        tool == "flip-finder" && flips::full(q) && matches!(column.key, "source" | "dc");
+    let active = if use_source {
+        let active =
+            q.get("source").eq_ignore_ascii_case(value) || eq_matches(&filters, column.key);
+        filters.remove(column.key);
+        filters.remove(pair);
+        if active {
+            next.0.remove("source");
+        } else {
+            next.0.insert("source".into(), value.to_owned());
+        }
+        active
+    } else {
+        let active = eq_matches(&filters, column.key);
+        if active {
+            filters.remove(column.key);
+        } else {
+            filters.remove(pair);
+            filters.insert(
+                column.key.to_owned(),
+                MetricFilter {
+                    op: FilterOp::Eq,
+                    value: value.to_owned(),
+                },
+            );
+        }
+        active
+    };
+    if filters.is_empty() {
+        next.0.remove("gf");
+    } else {
+        next.0
+            .insert("gf".into(), serde_json::to_string(&filters).ok()?);
+    }
+    // A bare address may open a saved or default view instead of the unfiltered table.
+    if !next
+        .0
+        .keys()
+        .any(|k| !matches!(k.as_str(), "lang" | "world"))
+    {
+        next.0.insert("page".into(), "1".into());
+    }
+    Some((active, next.url(&[])))
+}
+
 async fn results(
     state: &WebState,
     api: &SsrApi,
@@ -3346,12 +3441,20 @@ async fn results(
     } else {
         [
             td_string!(locale, item_view_item_details),
-            td_string!(locale, analyzer_pin_view_to_world),
+            td_string!(locale, topcoat_pinned_result),
             td_string!(locale, analyzer_columns_window_selected),
             td_string!(locale, trends_col_pct_change),
         ]
     };
 
+    let headline = headline(&t.columns);
+    let lead = t
+        .columns
+        .iter()
+        .find(|c| c.key == rank && !c.is_chart())
+        .map(|c| c.key)
+        .or(headline);
+    let own_columns = !q.get("metrics").is_empty();
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
@@ -3363,8 +3466,10 @@ async fn results(
             <div class="tc-title">
                 <h2>(&matches_heading)</h2>
                 if t.total > 0 {
-                    <div class="tc-exports">
-                        <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) (crate::topcoat::intent(cx, market::toggle(q,&t.columns))) aria-label=(market_toggle_aria) title=(market_toggle_title)>
+                    // In a row beside the count, or behind one button on a phone.
+                    <button type="button" class="tc-view-button tc-view-options" popovertarget="tc-view-options" aria-haspopup="dialog">(if is_en {"Table"} else {td_string!(locale, topcoat_table_options)})</button>
+                    <div class="tc-exports" id="tc-view-options" popover="auto" role="group" aria-label=(td_string!(locale, topcoat_table_options))>
+                                                <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) (crate::topcoat::intent(cx, market::toggle(q,&t.columns))) aria-label=(market_toggle_aria) title=(market_toggle_title)>
                             (&market_toggle_label)
                         </a>
                         table_tools_in(locale:locale)
@@ -3453,7 +3558,7 @@ async fn results(
                     if is_en {
                         "This page is past the last result. "<a (crate::topcoat::intent(cx, q.url(&[("page","1")])))>"Go to the first page"</a>
                     } else {
-                        (td_string!(locale, cart_no_matches))" "<a (crate::topcoat::intent(cx, q.url(&[("page","1")])))>"#1"</a>
+                        (td_string!(locale, cart_no_matches))" "<a (crate::topcoat::intent(cx, q.url(&[("page","1")])))>(td_string!(locale, topcoat_first_page))</a>
                     }
                 </p>
             } else if t.total==0 && t.hidden_estimates>0 {
@@ -3493,7 +3598,7 @@ async fn results(
                 })</p>
             }
             else {
-                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label=(if is_en {"Analyzer results"} else {tool_title_in(locale, tool)})><table id="tc-trades" role="table"><thead role="rowgroup"><tr role="row">
+                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label=(if is_en {"Analyzer results"} else {tool_title_in(locale, tool)})><table id="tc-trades" role="table" data-headline=(headline) data-own=(own_columns.then_some("true"))><thead role="rowgroup"><tr role="row">
                 if rank=="item" {
                     <th role="columnheader" data-rank-label=(item_col_label) data-width-key="item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
                         <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])))>(item_col_label)</a>
@@ -3537,7 +3642,9 @@ async fn results(
                             if traces::is_chart(column.key) {
                                 chart_cell(key:column.key,label:column.label,trace:t.subjects[index].and_then(|s|history.at(s,column.key)))
                             } else {
-                            <td role="cell" data-field=(column.key) data-column=(column.label) class=(column.class_in(locale, v))>
+                            <td role="cell" data-field=(column.key) data-column=(column.label) class=(column.class_in(locale, v))
+                                data-brief=((Some(column.key)==headline || in_brief(tool,column.key)).then_some("true"))
+                                data-lead=((Some(column.key)==lead).then_some("true"))>
                                 if column.key=="trend" {
                                     if let Some(trace)=&row.trace {
                                         <svg class="tc-trace" viewBox="0 0 96 24" role="img" aria-label=(&trace.label)>
@@ -3547,6 +3654,14 @@ async fn results(
                                     } else {
                                         <span class="tc-dim">"—"</span>
                                     }
+                                } else if let Some((active, href)) = place_toggle(tool, q, *column, v) {
+                                    <a class="tc-filter-toggle"
+                                        data-topcoat-link="never"
+                                        data-filter-col=(column.key)
+                                        data-filter-val=(v)
+                                        aria-current=(active.then_some("true"))
+                                        title=(if active { format!("Show all · remove {v} filter") } else { format!("Only show {v}") })
+                                        href=(href)>(v)</a>
                                 } else {
                                     (v)
                                 }
@@ -3568,9 +3683,10 @@ async fn results(
                 <aside id="tc-inspect" aria-label=(if is_en {"Result details"} else {details_col_label}) hidden="hidden">
                     <div class="tc-inspect-heading">
                         <div class="tc-inspect-item" aria-live="polite"></div>
-                        <button type="button" title=(if is_en {"Previous result"} else {"↑"}) aria-label=(if is_en {"Previous result"} else {"↑"})>"↑"</button>
-                        <button type="button" title=(if is_en {"Next result"} else {"↓"}) aria-label=(if is_en {"Next result"} else {"↓"})>"↓"</button>
-                        <button type="button" aria-pressed="false">(if is_en {"Pin"} else {td_string!(locale, analyzer_pin_view_to_world)})</button>
+                        <button type="button" title=(td_string!(locale, topcoat_previous_result)) aria-label=(td_string!(locale, topcoat_previous_result))>"↑"</button>
+                        <button type="button" title=(td_string!(locale, topcoat_next_result)) aria-label=(td_string!(locale, topcoat_next_result))>"↓"</button>
+                        <button type="button" aria-pressed="false">(td_string!(locale, topcoat_pin_result))</button>
+                        <button type="button" class="tc-inspect-add">(td_string!(locale, add_to_list_tooltip))</button>
                         <button type="button" title=(if is_en {"Close details"} else {close_label}) aria-label=(if is_en {"Close details"} else {close_label})>(close_label)</button>
                     </div>
                     <div class="tc-inspect-body" tabindex="0" role="region" aria-label=(if is_en {"Calculation and comparison"} else {details_col_label})></div>
@@ -3636,6 +3752,50 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn phone_rows_lead_with_one_amount_and_spell_out_two_more() {
+        fn check<T>(tool: &str, fields: &[columns::Field<T>], lead: &str, brief: [&str; 2]) {
+            let q = Query::parse(&"/".parse().unwrap());
+            let shown = columns::select(fields, &q).unwrap();
+            assert_eq!(headline(&shown), Some(lead), "{tool}");
+            let keys = shown
+                .iter()
+                .map(|c| c.key)
+                .filter(|key| in_brief(tool, key));
+            assert_eq!(keys.collect::<Vec<_>>(), brief, "{tool}");
+        }
+        let trade = ["cost", "price"];
+        check("flip-finder", columns::FLIPS, "profit", trade);
+        check("flip-finder", columns::DEALS, "profit_per_day", trade);
+        check("vendor-resale", columns::RESALE, "profit", trade);
+        check("recipe-analyzer", columns::RECIPES, "profit", trade);
+        check("vendor-sell", columns::VENDOR, "profit", trade);
+        check("fc-crafting-analyzer", columns::FC, "profit", trade);
+        check(
+            "leve-analyzer",
+            columns::LEVES,
+            "profit",
+            ["cost", "reward"],
+        );
+        check(
+            "venture-analyzer",
+            columns::VENTURES,
+            "value",
+            ["qty", "price"],
+        );
+        check(
+            "scrip-sources",
+            columns::SCRIPS,
+            "efficiency",
+            ["cost", "amount"],
+        );
+        check("trends", columns::TRENDS, "pct_change", ["price", "vwap"]);
+        // Picked columns without a profit lead with the last one that has text.
+        let q = Query::parse(&"/?metrics=cost,level".parse().unwrap());
+        let picked = columns::select(columns::RECIPES, &q).unwrap();
+        assert_eq!(headline(&picked), Some("level"));
     }
 
     #[test]
@@ -3871,5 +4031,68 @@ mod tests {
                 .iter()
                 .any(|c| c.key == "profit" && c.label == td_string!(Locale::ja, profit))
         );
+    }
+
+    #[test]
+    fn place_toggle_builds_clean_urls_for_all_trades_and_gf_analyzers() {
+        let all_q = Query::parse(&"/?scan=all&world=Gilgamesh&page=2".parse().unwrap());
+        let all_cols = columns::menu("flip-finder", &all_q);
+        let source = *all_cols.iter().find(|c| c.key == "source").unwrap();
+        let dc = *all_cols.iter().find(|c| c.key == "dc").unwrap();
+
+        // Activating a world on All trades uses ?source= and resets page.
+        let (active, href) = place_toggle("flip-finder", &all_q, source, "Sargatanas").unwrap();
+        assert!(!active);
+        let next = Query::parse(&format!("/{href}").parse().unwrap());
+        assert_eq!(next.get("source"), "Sargatanas");
+        assert_eq!(next.get("page"), "");
+        assert_eq!(next.get("gf"), "");
+
+        // Clicking the active world toggles it off (case-insensitively).
+        let (active, off_href) = place_toggle("flip-finder", &next, source, "sargatanas").unwrap();
+        assert!(active);
+        let cleared = Query::parse(&format!("/{off_href}").parse().unwrap());
+        assert_eq!(cleared.get("source"), "");
+        assert_eq!(cleared.get("scan"), "all");
+
+        // Clicking a DC while a world is active switches ?source= to the DC.
+        let (active, dc_href) = place_toggle("flip-finder", &next, dc, "Aether").unwrap();
+        assert!(!active);
+        let dc_q = Query::parse(&format!("/{dc_href}").parse().unwrap());
+        assert_eq!(dc_q.get("source"), "Aether");
+
+        // Quick picks and other analyzers use gf exact-match and swap paired columns cleanly.
+        let quick_q = Query::parse(&"/?world=Gilgamesh".parse().unwrap());
+        let (active, q_href) = place_toggle("flip-finder", &quick_q, source, "Cactuar").unwrap();
+        assert!(!active);
+        let q_world = Query::parse(&format!("/{q_href}").parse().unwrap());
+        assert_eq!(q_world.get("source"), "");
+        assert_eq!(
+            q_world.get("gf"),
+            r#"{"source":{"op":"eq","value":"Cactuar"}}"#
+        );
+
+        // Switching to DC on Quick picks removes source from gf and sets dc.
+        let (active, q_dc_href) = place_toggle("flip-finder", &q_world, dc, "Aether").unwrap();
+        assert!(!active);
+        let q_dc = Query::parse(&format!("/{q_dc_href}").parse().unwrap());
+        assert_eq!(q_dc.get("gf"), r#"{"dc":{"op":"eq","value":"Aether"}}"#);
+
+        // Clearing the last filter adds page=1 so a bare URL doesn't trigger saved defaults.
+        let (active, q_off_href) = place_toggle("flip-finder", &q_dc, dc, "Aether").unwrap();
+        assert!(active);
+        let q_off = Query::parse(&format!("/{q_off_href}").parse().unwrap());
+        assert_eq!(q_off.get("gf"), "");
+        assert_eq!(q_off.get("page"), "1");
+
+        // Non-place columns and missing dashes never become toggle links.
+        let scrip_source = columns::SCRIPS
+            .iter()
+            .find(|f| f.column.key == "source")
+            .unwrap()
+            .column;
+        assert!(place_toggle("scrip-sources", &quick_q, scrip_source, "Gathered").is_none());
+        assert!(place_toggle("flip-finder", &all_q, source, "—").is_none());
+        assert!(place_toggle("flip-finder", &all_q, source, "").is_none());
     }
 }

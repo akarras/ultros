@@ -185,13 +185,13 @@ async fn offers(
                                             if offer.hq {<span class="tc-grade">(hq_label)</span>}
                                         </a><span class="tc-row-tools"><button (crate::topcoat::copy_action_in(cx,locale,data,offer.item_id))></button><button (crate::topcoat::add_action_in(cx,locale,data,offer.item_id))></button></span></div>
                                     </th>
-                                    <td data-column="Quantity"><span class="tc-times" aria-hidden="true">"×"</span>(i18n::gil_in(locale, offer.quantity))</td>
+                                    <td data-column="Qty"><span class="tc-times" aria-hidden="true">"×"</span>(i18n::gil_in(locale, offer.quantity))</td>
                                     <td data-column="Unit price">
                                         <span class="tc-gil">(i18n::gil_in(locale, offer.price_per_unit))</span>
                                         <button type="button" class="tc-copy-row" data-copy=(offer.price_per_unit)
                                             aria-label=(if is_en { format!("Copy unit price of {} gil for {}",offer.price_per_unit,i18n::item_name_in(data, offer.item_id)) } else { format!("{copy_verb} {} ({})",i18n::gil_in(locale, offer.price_per_unit),i18n::item_name_in(data, offer.item_id)) })></button>
                                     </td>
-                                    <td data-column="Total"><span class="tc-gil">(i18n::gil_in(locale, i64::from(offer.price_per_unit)*i64::from(offer.quantity)))</span></td>
+                                    <td data-column="Stack"><span class="tc-gil">(i18n::gil_in(locale, i64::from(offer.price_per_unit)*i64::from(offer.quantity)))</span></td>
                                     (dashboard::checked(locale, offer))
                                 </tr>
                             }

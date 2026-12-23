@@ -4,6 +4,7 @@
 
 const assert = require('node:assert/strict');
 const puppeteer = require('puppeteer');
+const {showTable, showFilters} = require('./topcoat-phone-controls.cjs');
 
 const base = new URL(process.env.BASE_URL || 'http://127.0.0.1:8080');
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname), 'Local server required');
@@ -82,12 +83,15 @@ async function run() {
                     await page.evaluate(() => localStorage.removeItem('ultros.craft.on_hand.v1'));
                 } else if (route === editor || route === resize) {
                     if (route === resize) {
+                        if (width <= 720) await showFilters(page);
                         await page.click('#tc-column-filters summary');
                         await page.waitForFunction(()=>document.querySelector('#tc-add-rule option[value=dates]')?.textContent==='Date range (local)');
                         await page.select('#tc-add-rule [name=field]', 'last_sale');
                         await page.select('#tc-add-rule [name=op]', 'dates');
+                        await showTable(page);
                         if (!await page.$eval('#tc-dense', n=>n.checked)) await page.click('#tc-dense');
                     }
+                    await showTable(page);
                     await page.click('#tc-results [popovertarget="tc-columns"]');
                     await page.waitForSelector('#tc-size-toggle', {visible:true});
                     await page.click('#tc-size-toggle');

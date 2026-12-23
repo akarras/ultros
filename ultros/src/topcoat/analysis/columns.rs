@@ -33,6 +33,9 @@ enum Kind {
     Percent,
     Change,
     Text,
+    /// A world or data center column whose cells toggle an exact filter.
+    /// Carries the paired DC/world column key to clear when switching level.
+    Place(&'static str),
 }
 
 impl Column {
@@ -67,7 +70,7 @@ impl Column {
             Shared(field) if field.is_text() => "tc-text",
             Shared(field) if field.unit() == Unit::Gil => "tc-gil",
             Shared(_) | Chart | Timestamp | Seconds | Number | Percent | Velocity | Change => "",
-            Text => "tc-text",
+            Text | Place(_) => "tc-text",
             Gil => "tc-gil",
             Net if value.starts_with('−') => "tc-gil tc-loss",
             Net if value == "0" => "tc-gil",
@@ -81,10 +84,20 @@ impl Column {
     pub(super) fn value_kind(self) -> ValueKind {
         if self.key == "travel" {
             ValueKind::Mixed
-        } else if matches!(self.kind, Text) || matches!(self.kind, Shared(f) if f.is_text()) {
+        } else if matches!(self.kind, Text | Place(_))
+            || matches!(self.kind, Shared(f) if f.is_text())
+        {
             ValueKind::Text
         } else {
             ValueKind::Number
+        }
+    }
+    pub(super) fn toggle_pair(self) -> Option<&'static str> {
+        match self.kind {
+            Place(pair) => Some(pair),
+            Shared(field) if field.id() == "market-world" => Some("market-datacenter"),
+            Shared(field) if field.id() == "market-datacenter" => Some("market-world"),
+            _ => None,
         }
     }
     pub(super) fn unit(self) -> Unit {
@@ -179,6 +192,7 @@ impl Cell {
 pub(super) struct Field<T> {
     pub column: Column,
     read: fn(&T, Locale, &'static xiv_gen::Data) -> Cell,
+    default: bool,
 }
 
 impl<T> Field<T> {
@@ -249,6 +263,20 @@ const fn field<T>(
     Field {
         column: Column { key, label, kind },
         read,
+        default: false,
+    }
+}
+
+const fn shown<T>(
+    key: &'static str,
+    label: &'static str,
+    kind: Kind,
+    read: fn(&T) -> Cell,
+) -> Field<T> {
+    Field {
+        column: Column { key, label, kind },
+        read,
+        default: true,
     }
 }
 
@@ -346,15 +374,26 @@ fn optional(n: Option<impl Into<i128>>) -> Cell {
     n.map_or(Cell::Missing, number)
 }
 
-// Keep the first four fields in each schema as the compact default. The full
-// flip scan opens with seven, enough to judge a trade without opening it.
+// Columns marked `shown` open by default when `metrics` is omitted.
+// Flip Finder keeps Buy on and Buy DC visible so players can click a world
+// or data center in place to see other deals there.
 pub(super) const FLIPS: &[Field<PublicFlipRow>] = &[
-    field("cost", "Buy", Gil, |r, _, _| number(r.buy_price)),
-    field("price", "List at", Gil, |r, _, _| number(r.est_sale_price)),
-    field("daily_sales", "Sales/day", Velocity, |r, _, _| {
+    shown("cost", "Buy", Gil, |r, _, _| number(r.buy_price)),
+    shown("price", "List at", Gil, |r, _, _| number(r.est_sale_price)),
+    shown("source", "Buy on", Place("dc"), |r, _, _| {
+        Cell::Label(r.buy_world.clone())
+    }),
+    shown("dc", "Buy DC", Place("source"), |r, _, _| {
+        if r.buy_dc.is_empty() {
+            Cell::Missing
+        } else {
+            Cell::Label(r.buy_dc.clone())
+        }
+    }),
+    shown("daily_sales", "Sales/day", Velocity, |r, _, _| {
         r.velocity_per_day.map_or(Cell::Missing, decimal)
     }),
-    field("profit", "Net profit", Net, |r, _, _| number(r.profit)),
+    shown("profit", "Net profit", Net, |r, _, _| number(r.profit)),
     field("roi", "Return", Percent, |r, _, _| decimal(r.roi_pct)),
     field("sales", "Recent sales", Number, |r, _, _| {
         number(r.recent_sales_count)
@@ -371,30 +410,33 @@ pub(super) const FLIPS: &[Field<PublicFlipRow>] = &[
     field("quality", "Quality", Text, |r, locale, _| {
         Cell::Label(quality_in(locale, r.hq).to_owned())
     }),
-    field("source", "Buy on", Text, |r, _, _| {
-        Cell::Label(r.buy_world.clone())
-    }),
 ];
 
 pub(super) const DEALS: &[Field<flips::Deal>] = &[
-    field("cost", "Buy", Gil, |r, _, _| {
+    shown("cost", "Buy", Gil, |r, _, _| {
         number(r.data.inner.cheapest_price)
     }),
-    field("price", "List at", Gil, |r, _, _| {
+    shown("price", "List at", Gil, |r, _, _| {
         number(r.data.inner.estimated_sale_price)
     }),
-    field("profit", "Profit", Net, |r, _, _| number(r.data.profit)),
-    field("profit_per_day", "Profit/day", Net, |r, _, _| {
+    shown("profit", "Profit", Net, |r, _, _| number(r.data.profit)),
+    shown("profit_per_day", "Profit/day", Net, |r, _, _| {
         number(r.data.profit_per_day)
     }),
-    field("roi", "Return", Percent, |r, _, _| {
+    shown("roi", "Return", Percent, |r, _, _| {
         number(r.data.return_on_investment)
     }),
-    field("daily_sales", "Sales/day", Velocity, |r, _, _| {
+    shown("daily_sales", "Sales/day", Velocity, |r, _, _| {
         r.daily_sales.map_or(Cell::Missing, decimal)
     }),
-    field("confidence", "Confidence", Text, |r, locale, _| {
+    shown("confidence", "Confidence", Text, |r, locale, _| {
         Cell::Label(confidence_str_in(locale, r.confidence).to_owned())
+    }),
+    shown("source", "Buy on", Place("dc"), |r, _, _| {
+        Cell::Label(r.source.0.clone())
+    }),
+    shown("dc", "Buy DC", Place("source"), |r, _, _| {
+        Cell::Label(r.source.1.clone())
     }),
     field("sales", "Recent sales", Number, |r, _, _| {
         number(r.data.inner.sale_summary.num_sold as u64)
@@ -416,12 +458,6 @@ pub(super) const DEALS: &[Field<flips::Deal>] = &[
     }),
     field("quality", "Quality", Text, |r, locale, _| {
         Cell::Label(quality_in(locale, r.hq()).to_owned())
-    }),
-    field("source", "Buy on", Text, |r, _, _| {
-        Cell::Label(r.source.0.clone())
-    }),
-    field("dc", "Buy DC", Text, |r, _, _| {
-        Cell::Label(r.source.1.clone())
     }),
     field("tax", "5% sale tax", Gil, |r, _, _| number(r.tax())),
     field("drift", "Recent drift", Change, |r, _, _| {
@@ -458,12 +494,12 @@ pub(super) const DEALS: &[Field<flips::Deal>] = &[
 ];
 
 pub(super) const RESALE: &[Field<PublicVendorResaleRow>] = &[
-    field("cost", "Vendor", Gil, |r, _, _| number(r.vendor_price)),
-    field("price", "Market", Gil, |r, _, _| number(r.market_price)),
-    field("daily_sales", "Sales/day", Velocity, |r, _, _| {
+    shown("cost", "Vendor", Gil, |r, _, _| number(r.vendor_price)),
+    shown("price", "Market", Gil, |r, _, _| number(r.market_price)),
+    shown("daily_sales", "Sales/day", Velocity, |r, _, _| {
         decimal(r.daily_sales)
     }),
-    field("profit", "Net profit", Net, |r, _, _| number(r.profit)),
+    shown("profit", "Net profit", Net, |r, _, _| number(r.profit)),
     field("roi", "Return", Percent, |r, _, _| number(r.roi_pct)),
     field("median", "Median sale", Gil, |r, _, _| {
         optional(r.median_sale_price)
@@ -483,14 +519,14 @@ pub(super) const RESALE: &[Field<PublicVendorResaleRow>] = &[
 ];
 
 pub(super) const RECIPES: &[Field<RecipeQuote>] = &[
-    field("cost", "Craft cost", Gil, |r, _, _| number(r.crafting_cost)),
-    field("price", "Sell", Gil, |r, _, _| {
+    shown("cost", "Craft cost", Gil, |r, _, _| number(r.crafting_cost)),
+    shown("price", "Sell", Gil, |r, _, _| {
         optional(r.line.map(|l| l.revenue))
     }),
-    field("daily_sales", "Sales/day", Velocity, |r, _, _| {
+    shown("daily_sales", "Sales/day", Velocity, |r, _, _| {
         decimal(r.daily_sales)
     }),
-    field("profit", "Profit", Net, |r, _, _| {
+    shown("profit", "Profit", Net, |r, _, _| {
         optional(r.line.map(|l| l.profit))
     }),
     field("roi", "Return", Percent, |r, _, _| {
@@ -519,16 +555,26 @@ pub(super) const RECIPES: &[Field<RecipeQuote>] = &[
     field("last_sale", "7d last sold", Timestamp, |r, _, _| {
         optional(r.last_sold)
     }),
-    field("listing_world", "Cheapest world", Text, |r, _, _| {
-        r.location
-            .as_ref()
-            .map_or(Cell::Missing, |p| Cell::Label(p.0.clone()))
-    }),
-    field("listing_dc", "Cheapest DC", Text, |r, _, _| {
-        r.location
-            .as_ref()
-            .map_or(Cell::Missing, |p| Cell::Label(p.1.clone()))
-    }),
+    field(
+        "listing_world",
+        "Cheapest world",
+        Place("listing_dc"),
+        |r, _, _| {
+            r.location
+                .as_ref()
+                .map_or(Cell::Missing, |p| Cell::Label(p.0.clone()))
+        },
+    ),
+    field(
+        "listing_dc",
+        "Cheapest DC",
+        Place("listing_world"),
+        |r, _, _| {
+            r.location
+                .as_ref()
+                .map_or(Cell::Missing, |p| Cell::Label(p.1.clone()))
+        },
+    ),
     field("trip_stops", "Shopping stops", Text, |r, _, _| {
         r.travel_locations
             .clone()
@@ -586,12 +632,12 @@ pub(super) const RECIPES: &[Field<RecipeQuote>] = &[
 ];
 
 pub(super) const LEVES: &[Field<PublicLeveRow>] = &[
-    field("qty", "Required", Number, |r, _, _| {
+    shown("qty", "Required", Number, |r, _, _| {
         number(r.quantity_required)
     }),
-    field("cost", "Cost", Gil, |r, _, _| number(r.best_cost)),
-    field("reward", "Reward¹", Gil, |r, _, _| number(r.total_revenue)),
-    field("profit", "Profit", Net, |r, _, _| number(r.profit)),
+    shown("cost", "Cost", Gil, |r, _, _| number(r.best_cost)),
+    shown("reward", "Reward¹", Gil, |r, _, _| number(r.total_revenue)),
+    shown("profit", "Profit", Net, |r, _, _| number(r.profit)),
     field("gil", "Gil reward", Gil, |r, _, _| number(r.gil_reward)),
     field("items", "Item rewards", Gil, |r, _, _| {
         number(r.expected_item_reward_value)
@@ -625,16 +671,16 @@ pub(super) const LEVES: &[Field<PublicLeveRow>] = &[
 ];
 
 pub(super) const VENTURES: &[Field<PublicVentureRow>] = &[
-    field("qty", "Qty", Number, |r, _, _| number(r.quantity)),
-    field("price", "Unit price", Gil, |r, _, _| number(r.unit_price)),
-    field("daily_sales", "Sales/day", Velocity, |r, _, _| {
+    shown("qty", "Qty", Number, |r, _, _| number(r.quantity)),
+    shown("price", "Unit price", Gil, |r, _, _| number(r.unit_price)),
+    shown("daily_sales", "Sales/day", Velocity, |r, _, _| {
         if r.recent_sales_count == 0 {
             Cell::Missing
         } else {
             decimal(r.daily_sales)
         }
     }),
-    field("value", "Net value", Net, |r, _, _| number(r.total_value)),
+    shown("value", "Net value", Net, |r, _, _| number(r.total_value)),
     field("average", "Recent mean", Gil, |r, _, _| optional(r.average)),
     field("basis", "Price from", Text, |r, locale, _| {
         Cell::Label(sale_basis_in(locale, r.price_basis).into_owned())
@@ -652,7 +698,7 @@ pub(super) const VENTURES: &[Field<PublicVentureRow>] = &[
 ];
 
 pub(super) const SCRIPS: &[Field<PublicScripRow>] = &[
-    field("source", "Source", Text, |r, locale, data| {
+    shown("source", "Source", Text, |r, locale, data| {
         Cell::Label(
             if let Some(job) = r.job {
                 crafter_job_name_in(data, job)
@@ -670,9 +716,9 @@ pub(super) const SCRIPS: &[Field<PublicScripRow>] = &[
             .to_owned(),
         )
     }),
-    field("cost", "Cost", Gil, |r, _, _| optional(r.craft_cost)),
-    field("amount", "Scrips", Number, |r, _, _| number(r.scrip_amount)),
-    field("efficiency", "Gil/scrip", Rate, |r, _, _| {
+    shown("cost", "Cost", Gil, |r, _, _| optional(r.craft_cost)),
+    shown("amount", "Scrips", Number, |r, _, _| number(r.scrip_amount)),
+    shown("efficiency", "Gil/scrip", Rate, |r, _, _| {
         r.gil_per_scrip.map_or(Cell::Missing, decimal)
     }),
     field("currency", "Currency", Text, |r, _, _| {
@@ -695,12 +741,12 @@ pub(super) const SCRIPS: &[Field<PublicScripRow>] = &[
 ];
 
 pub(super) const TRENDS: &[Field<PublicTrendRow>] = &[
-    field("price", "Current", Gil, |r, _, _| number(r.current_price)),
-    field("vwap", "VWAP", Gil, |r, _, _| number(r.vwap_window)),
-    field("sales_per_day", "Sales/day", Velocity, |r, _, _| {
+    shown("price", "Current", Gil, |r, _, _| number(r.current_price)),
+    shown("vwap", "VWAP", Gil, |r, _, _| number(r.vwap_window)),
+    shown("sales_per_day", "Sales/day", Velocity, |r, _, _| {
         decimal(r.sales_per_day)
     }),
-    field("pct_change", "vs VWAP", Change, |r, _, _| {
+    shown("pct_change", "vs VWAP", Change, |r, _, _| {
         decimal(r.pct_change_window)
     }),
     // Supplied by the Trends response itself. It has no scalar extractor
@@ -724,10 +770,10 @@ pub(super) const TRENDS: &[Field<PublicTrendRow>] = &[
 ];
 
 pub(super) const VENDOR: &[Field<Quote>] = &[
-    field("cost", "With tax", Gil, |r, _, _| number(r.cost)),
-    field("price", "NPC pays", Gil, |r, _, _| number(r.price)),
-    field("roi", "Return", Percent, |r, _, _| number(r.roi)),
-    field("profit", "Profit", Net, |r, _, _| number(r.profit())),
+    shown("cost", "With tax", Gil, |r, _, _| number(r.cost)),
+    shown("price", "NPC pays", Gil, |r, _, _| number(r.price)),
+    shown("roi", "Return", Percent, |r, _, _| number(r.roi)),
+    shown("profit", "Profit", Net, |r, _, _| number(r.profit())),
     field("listing", "Listed", Gil, |r, _, _| number(r.cost - r.tax)),
     field("tax", "Tax", Gil, |r, _, _| number(r.tax)),
     field("quality", "Quality", Text, |r, locale, _| {
@@ -736,10 +782,10 @@ pub(super) const VENDOR: &[Field<Quote>] = &[
 ];
 
 pub(super) const FC: &[Field<Quote>] = &[
-    field("cost", "Materials", Gil, |r, _, _| number(r.cost)),
-    field("price", "Market", Gil, |r, _, _| number(r.price)),
-    field("roi", "Return", Percent, |r, _, _| number(r.roi)),
-    field("profit", "Gross profit", Net, |r, _, _| number(r.profit())),
+    shown("cost", "Materials", Gil, |r, _, _| number(r.cost)),
+    shown("price", "Market", Gil, |r, _, _| number(r.price)),
+    shown("roi", "Return", Percent, |r, _, _| number(r.roi)),
+    shown("profit", "Gross profit", Net, |r, _, _| number(r.profit())),
     field("inputs", "Materials used", Number, |r, _, _| {
         optional(r.project.as_ref().map(|p| p.inputs as u64))
     }),
@@ -836,13 +882,11 @@ pub(super) fn select_in<T>(
 ) -> Option<Vec<Column>> {
     let keys = q.get("metrics");
     if keys.is_empty() {
-        let compact = if flips::full(q) { 7 } else { 4 };
         return Some(
             fields
                 .iter()
-                .enumerate()
-                .filter(|(i, f)| *i < compact || f.column.is_chart())
-                .map(|(_, f)| localize_column(locale, tool, f.column))
+                .filter(|f| f.default || f.column.is_chart())
+                .map(|f| localize_column(locale, tool, f.column))
                 .collect(),
         );
     }
@@ -1047,5 +1091,93 @@ mod tests {
         }
         assert!(Cell::Required.grid().is_unknown());
         assert_eq!(Cell::Integer(0).filter_value(), GridValue::Number(0.));
+    }
+
+    #[test]
+    fn flip_finder_defaults_include_paired_place_columns_and_non_place_columns_stay_plain() {
+        let quick = select(FLIPS, &Query::default()).unwrap();
+        let quick_keys: Vec<_> = quick.iter().map(|c| c.key).collect();
+        assert_eq!(
+            quick_keys,
+            ["cost", "price", "source", "dc", "daily_sales", "profit"]
+        );
+        let all = select(DEALS, &Query([("scan".into(), "all".into())].into())).unwrap();
+        let all_keys: Vec<_> = all.iter().map(|c| c.key).collect();
+        assert_eq!(
+            all_keys,
+            [
+                "cost",
+                "price",
+                "profit",
+                "profit_per_day",
+                "roi",
+                "daily_sales",
+                "confidence",
+                "source",
+                "dc"
+            ]
+        );
+        assert_eq!(
+            quick
+                .iter()
+                .find(|c| c.key == "source")
+                .unwrap()
+                .toggle_pair(),
+            Some("dc")
+        );
+        assert_eq!(
+            quick.iter().find(|c| c.key == "dc").unwrap().toggle_pair(),
+            Some("source")
+        );
+        // Scrips "source" is crafting job / Gathered, not a world.
+        let scrip_source = SCRIPS
+            .iter()
+            .find(|f| f.column.key == "source")
+            .unwrap()
+            .column;
+        assert_eq!(scrip_source.toggle_pair(), None);
+        // Recipes expose listing_world <-> listing_dc as optional toggleable columns.
+        let recipe_defaults: Vec<_> = select(RECIPES, &Query::default())
+            .unwrap()
+            .iter()
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(recipe_defaults, ["cost", "price", "daily_sales", "profit"]);
+        assert_eq!(
+            RECIPES
+                .iter()
+                .find(|f| f.column.key == "listing_world")
+                .unwrap()
+                .column
+                .toggle_pair(),
+            Some("listing_dc")
+        );
+        assert_eq!(
+            RECIPES
+                .iter()
+                .find(|f| f.column.key == "listing_dc")
+                .unwrap()
+                .column
+                .toggle_pair(),
+            Some("listing_world")
+        );
+        // Shared market data columns pair market-world <-> market-datacenter.
+        let market: Vec<_> = market_columns().collect();
+        assert_eq!(
+            market
+                .iter()
+                .find(|c| c.key == "market-world")
+                .unwrap()
+                .toggle_pair(),
+            Some("market-datacenter")
+        );
+        assert_eq!(
+            market
+                .iter()
+                .find(|c| c.key == "market-datacenter")
+                .unwrap()
+                .toggle_pair(),
+            Some("market-world")
+        );
     }
 }

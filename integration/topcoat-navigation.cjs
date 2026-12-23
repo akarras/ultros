@@ -11,6 +11,8 @@ module.exports = async function navigation(tab, visit, world) {
     const requests = [];
     const record = request => { if (runtime(request)) requests.push(request); };
     tab.on('request',record);
+    // The suite browses with Data Saver on, which turns preloading off.
+    const {identifier} = await tab.evaluateOnNewDocument(() => { delete navigator.connection; });
     try {
         await visit('/help');
         await tab.waitForSelector('#tc-appearance:not([hidden])');
@@ -152,6 +154,7 @@ module.exports = async function navigation(tab, visit, world) {
         }
     } finally {
         tab.off('request',record);
+        await tab.removeScriptToEvaluateOnNewDocument(identifier);
         await tab.setCookie({url:tab.url(),name:'TOPCOAT',value:'1',path:'/'});
     }
 };

@@ -89,6 +89,12 @@ module.exports=async function explorer(tab,visit,world) {
     const views='#tc-explorer .tc-title button[aria-haspopup=dialog]';
     await tab.waitForSelector(views);
     const mounted=await tab.$('#tc-site-nav');
+    // Rows far down the page only take their real height once they are near
+    // the screen, which moves the pager between measuring and clicking it.
+    await tab.$eval('.tc-grid-pager [rel=next]',async link=>{
+        link.scrollIntoView({block:'center',behavior:'instant'});
+        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    });
     await submit('.tc-grid-pager [rel=next]');
     assert.equal(new URL(tab.url()).searchParams.get('page'),'2');
     assert.ok(await tab.$('#tc-table-page'));

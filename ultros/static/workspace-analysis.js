@@ -187,11 +187,13 @@ export function inspector(helpers, runtime) {
     const body = one('.tc-inspect-body', panel);
     const actionsTemplate = one('#tc-inspect-actions', panel).content.firstElementChild;
     const comparison = one('#tc-comparison', panel).content.firstElementChild;
-    const [prev,next,pin,close] = all('.tc-inspect-heading button', panel);
+    const [prev,next,pin,add,close] = all('.tc-inspect-heading button', panel);
     prev.addEventListener('click', () => move(-1), {signal:lifetime});
     next.addEventListener('click', () => move(1), {signal:lifetime});
     pin.addEventListener('click', togglePin, {signal:lifetime});
     pin.hidden = rows.length < 2;
+    // Phone rows leave their own button out to stay short.
+    add.addEventListener('click', () => one('.tc-list-pick', selected())?.click(), {signal:lifetime});
     close.addEventListener('click', clear, {signal:lifetime});
 
     let marked, pinnedRow;
@@ -246,6 +248,16 @@ export function inspector(helpers, runtime) {
             body.append(caption.textContent, el('p','Choose a numeric column to compare values.'));
         }
     }
+    function figures(row) {
+        const list = el('dl', '', 'tc-inspect-figures');
+        for (const cell of all('td[data-field]', row)) {
+            const group = el('div'), value = el('dd', '', cell.className);
+            value.append(...[...cell.childNodes].map(node => node.cloneNode(true)));
+            group.append(el('dt', cell.dataset.column), value);
+            list.append(group);
+        }
+        return list;
+    }
     function inspect(row) {
         const trigger = one('.tc-inspect-open', row);
         opener = document.activeElement === trigger ? trigger : null;
@@ -291,6 +303,8 @@ export function inspector(helpers, runtime) {
         body.replaceChildren();
         if (pinned === row) body.append(el('strong','Pinned · Select another result to compare.'));
         else if (pinned) compare(row, pinned);
+        // Wide tables already show these in the row itself.
+        else body.append(figures(row));
         body.append(el('p', row.dataset.note));
         body.scrollTop = 0;
         source.reveal(row);

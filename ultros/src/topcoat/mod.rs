@@ -87,6 +87,8 @@ mod retainers;
 pub(crate) mod rollout;
 mod saved_views;
 pub(crate) use saved_views::saved_views_template_for_locale;
+mod search_index;
+pub(crate) use search_index::serve_search_index;
 mod shelf;
 pub(crate) mod shell;
 mod sources;
@@ -738,7 +740,7 @@ impl<'a> Site<'a> {
                 if server && parts[0]=="list" && parts.len()>1 {shopping_templates_in(account:parts[1]!="device",locale:locale)}
                 <form action="/items" method="get" data-tc-browse="true" role="search" class="tc-search">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
-                    <input id="tc-find" type="search" name="search" placeholder=(search_placeholder) aria-label=(search_aria) autocomplete="off" maxlength="160" value=(search)>
+                    <input id="tc-find" type="search" name="search" placeholder=(search_placeholder) aria-label=(search_aria) autocomplete="off" maxlength="160" value=(search) data-search-index=(if !plugin_page { search_index::search_index_url() } else { "" })>
                     <kbd class="tc-kbd" aria-hidden="true">"/"</kbd>
                     <button type="button" class="tc-search-cancel" aria-label=(cancel_aria)>(cancel_label)</button>
                     <button type="submit" aria-label=(search_submit_aria)>(search_label)</button>

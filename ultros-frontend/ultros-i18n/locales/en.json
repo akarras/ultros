@@ -3221,5 +3221,12 @@
     "gil_cat_other": "Other",
     "gil_transfer_to_pocket": "Retainer → Pocket ({{amount}})",
     "gil_transfer_to_retainer": "Pocket → Retainer ({{amount}})",
-    "gil_timeframe_aria": "Timeframe"
+    "gil_timeframe_aria": "Timeframe",
+  "topcoat_filters_applied": "applied",
+  "topcoat_table_options": "Table options",
+  "topcoat_previous_result": "Previous result",
+  "topcoat_next_result": "Next result",
+  "topcoat_pin_result": "Pin",
+  "topcoat_pinned_result": "Pinned",
+  "topcoat_first_page": "Go to the first page"
 }
