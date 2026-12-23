@@ -3,6 +3,17 @@
 const revision = new URL(import.meta.url).search;
 const [M, {html, load}] = await Promise.all([import('./workspace-market.js' + revision), import('./workspace-plot.js' + revision)]);
 const {DAY, gil, short, count, day, ago} = M;
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 const NS = 'http://www.w3.org/2000/svg';
 const time = text => Date.parse(text + 'Z') / 1000;
 const path = (name, d) => { const el = document.createElementNS(NS, 'path'); el.setAttribute('class', name); el.setAttribute('d', d); return el; };
@@ -54,7 +65,7 @@ export async function worlds({place, facts, high, signal}) {
         if (row.p && row.p <= top) picture.append(path('tc-listed', 'M0 ' + y(row.p) + 'H' + W));
         picture.append(path('tc-line', trace(row.points.filter(p => p.p <= top), x, y)));
         const gap = home?.p && row.p ? (home.p - row.p) / home.p : null;
-        const saving = row === home ? 'Your world' : !row.p ? 'None listed' : gap === null ? '' : gap > .005 ? 'Save ' + Math.round(gap * 100) + '%' : gap < -.005 ? Math.round(-gap * 100) + '% more' : 'Same price';
+        const saving = row === home ? t('home_world', 'Your world') : !row.p ? 'None listed' : gap === null ? '' : gap > .005 ? 'Save ' + Math.round(gap * 100) + '%' : gap < -.005 ? Math.round(-gap * 100) + '% more' : 'Same price';
         const stale = row.seen && facts.now - row.seen > DAY;
         const query = new URLSearchParams(location.search);
         query.set('world', row.name);
@@ -66,7 +77,7 @@ export async function worlds({place, facts, high, signal}) {
     };
     const FEW = 12, grid = html('ul', {class:'tc-world-grid'}, ...rows.slice(0, FEW).map(card));
     if (home && rows.indexOf(home) >= FEW) grid.append(card(home));
-    const all = html('button', {type:'button', class:'tc-plot-tool'}, 'Show all ' + rows.length + ' worlds');
+    const all = html('button', {type:'button', class:'tc-plot-tool'}, loc() === 'en' ? 'Show all ' + rows.length + ' worlds' : t('show_more', 'Show more') + ' (' + gil(rows.length) + ')');
     all.addEventListener('click', () => { grid.replaceChildren(...rows.map(card)); all.remove(); }, {signal});
     const input = html('input', {type:'number', min:'1', max:'999999', inputmode:'numeric', id:'tc-need', value:'1'}), plan = html('div', {class:'tc-plan', role:'status'});
     const names = new Map(facts.worlds.map(([id, name]) => [id, name]));
@@ -77,15 +88,16 @@ export async function worlds({place, facts, high, signal}) {
         for (const l of best.picked) { const s = stops.get(l.w) || {n:0, u:0, total:0}; s.n++; s.u += l.u; s.total += l.p * l.u; stops.set(l.w, s); }
         const got = best.picked.reduce((sum, l) => sum + l.u, 0);
         const single = facts.worlds.map(([id]) => ({id, ...M.shop(listings.filter(l => l.w === id), need)})).filter(s => !s.short && s.picked.length).sort((a, b) => a.total - b.total)[0];
-        plan.replaceChildren(html('p', {}, html('strong', {}, (best.short ? 'Only ' + gil(got) + ' listed: ' : 'Cheapest: ') + gil(best.total) + ' gil'),
+        const gilWord = t('gil', 'gil');
+        plan.replaceChildren(html('p', {}, html('strong', {}, (best.short ? 'Only ' + gil(got) + ' listed: ' : 'Cheapest: ') + gil(best.total) + ' ' + gilWord),
             ' for ' + count(got, 'unit') + ', ' + gil(best.total / got) + ' each, on ' + count(stops.size, 'world') + (got > need ? '. Stacks sell whole, so you get ' + gil(got - need) + ' extra' : '') + '.'),
-        html('ul', {}, ...[...stops].sort((a, b) => b[1].u - a[1].u).slice(0, 8).map(([id, s]) => html('li', {}, html('strong', {}, names.get(id) || 'Unknown world'), ': ' + count(s.n, 'stack') + ', ' + count(s.u, 'unit') + ', ' + gil(s.total) + ' gil')),
+        html('ul', {}, ...[...stops].sort((a, b) => b[1].u - a[1].u).slice(0, 8).map(([id, s]) => html('li', {}, html('strong', {}, names.get(id) || 'Unknown world'), ': ' + count(s.n, 'stack') + ', ' + count(s.u, 'unit') + ', ' + gil(s.total) + ' ' + gilWord)),
             ...(stops.size > 8 ? [html('li', {}, 'and ' + count(stops.size - 8, 'more world'))] : [])),
-        ...(single && stops.size > 1 ? [html('p', {}, 'One stop instead: ' + names.get(single.id) + ' for ' + gil(single.total) + ' gil, ' + gil(single.total - best.total) + ' more.')] : []));
+        ...(single && stops.size > 1 ? [html('p', {}, 'One stop instead: ' + names.get(single.id) + ' for ' + gil(single.total) + ' ' + gilWord + ', ' + gil(single.total - best.total) + ' more.')] : []));
     };
     input.addEventListener('input', buy, {signal});
     buy();
-    place.replaceChildren(html('div', {class:'tc-ask-head'}, html('label', {for:'tc-need'}, 'Units needed'), input), plan,
+    place.replaceChildren(html('div', {class:'tc-ask-head'}, html('label', {for:'tc-need'}, t('units', 'Units needed')), input), plan,
         html('p', {class:'tc-dim'}, 'Cheapest listing on each world, over 30 days of sales. Every chart shares one scale. Prices can change before you arrive.'), grid,
         ...(rows.length > FEW ? [all] : []));
 }
@@ -151,10 +163,10 @@ export async function sources({place, facts, high, signal}) {
             const last = prices.get(id)?.at(-1), market = last && at - last.t0 <= 15 * DAY ? last.p : null;
             const npc = vendor && (!market || vendor <= market), unit = npc ? vendor : market;
             return html('tr', {}, html('td', {}, html('a', {href:location.pathname.replace(/\d+$/, id) + location.search.replace(/([?&])(period|against|hq|page|view)=[^&]*/g, '$1')}, name)), html('td', {}, gil(quantity)),
-                html('td', {}, unit ? gil(unit) + (npc ? ' (NPC)' : '') : 'No recent sales'), html('td', {}, unit ? gil(unit * quantity) : '—'));
+                html('td', {}, unit ? gil(unit) + (npc ? ' (NPC)' : '') : t('history_no_listings', 'No recent sales')), html('td', {}, unit ? gil(unit * quantity) : '—'));
         });
-        out.push(html('details', {class:'tc-materials'}, html('summary', {}, 'Materials' + (best.recipe.yield > 1 ? ' for ' + best.recipe.yield : '')),
-            html('table', {}, html('thead', {}, html('tr', {}, ...['Material', 'Needed', 'Usual price', 'Total'].map(t => html('th', {scope:'col'}, t)))), html('tbody', {}, ...rows))),
+        out.push(html('details', {class:'tc-materials'}, html('summary', {}, 'Materials' + (best.recipe.yield > 1 ? ' for ' + gil(best.recipe.yield) : '')),
+            html('table', {}, html('thead', {}, html('tr', {}, ...[t('item', 'Material'), t('qty', 'Needed'), t('unit_price', 'Usual price'), t('total', 'Total')].map(h => html('th', {scope:'col'}, h)))), html('tbody', {}, ...rows))),
         html('p', {class:'tc-dim'}, 'Materials at their usual sale price or an NPC’s, whichever is lower. Your time and crafting level are not counted.'));
     }
     place.replaceChildren(...out);

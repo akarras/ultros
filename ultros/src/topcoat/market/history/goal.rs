@@ -67,6 +67,8 @@ impl Study {
     }
 
     pub(super) async fn goal_html(&self, panel: Option<&Panel>) -> Option<String> {
+        let locale = self.locale;
+        let is_en = locale == Locale::en;
         let active = self.active_goal();
         let summary = panel.map(|p| &p.guide);
         let measure = match self.mode {
@@ -77,6 +79,17 @@ impl Study {
         };
         let goal = self.goal.map(|n| n.to_string()).unwrap_or_default();
         let input_id = "tc-goal-price";
+        let clear_label = td_string!(locale, inbox_clear_all);
+        let alert_label = if is_en {
+            if self.quality == HqFilter::Nq {
+                "Any-quality alert ↗︎".to_owned()
+            } else {
+                "Create alert ↗︎".to_owned()
+            }
+        } else {
+            format!("{} ↗︎", td_string!(locale, item_view_price_alert_button))
+        };
+        let goal_unit = format!(" · {}", td_string!(locale, grid_unit_gil));
         Some(markup! {
             <div class="tc-goal">
                 <form method="get" data-tc-browse="true" action="#market-history" class="tc-goal-form">
@@ -85,24 +98,24 @@ impl Study {
                             <input type="hidden" name=(key) value=(value)>
                         }
                     }
-                    <label for=(input_id)>"Price goal"<span>" · gil/unit"</span></label>
+                    <label for=(input_id)>(if is_en{"Price goal"}else{td_string!(locale, lists_workspace_target_price)})<span>(if is_en{" · gil/unit"}else{&goal_unit})</span></label>
                     <input type="number" id=(input_id) name="goal" min="1" max="2147483647"
                         step="1" required="required" inputmode="numeric" value=(&goal)
                         data-study="goal" placeholder="1200">
-                    <button class="tc-view-button" type="submit">(if self.goal.is_some(){"Update"}else{"Set goal"})</button>
+                    <button class="tc-view-button" type="submit">(if self.goal.is_some(){if is_en{"Update"}else{td_string!(locale, save)}}else if is_en{"Set goal"}else{td_string!(locale, save)})</button>
                 </form>
                 if let Some(price)=self.goal {
                     <div class="tc-goal-actions">
-                        <a data-topcoat-link="intent" data-study="clear-goal" href=(self.link(&[("goal","")]))>"Clear"</a>
-                        <a class="tc-alert-goal" href=(format!("/alerts?tab=new&kind=price&item={}&market={}&price={price}{}",self.item,self.scope,if self.quality==HqFilter::Hq{"&hq=1"}else{""}))>(if self.quality==HqFilter::Nq{"Any-quality alert ↗︎"} else {"Create alert ↗︎"})</a>
+                        <a data-topcoat-link="intent" data-study="clear-goal" href=(self.link(&[("goal","")]))>(clear_label)</a>
+                        <a class="tc-alert-goal" href=(format!("/alerts?tab=new&kind=price&item={}&market={}&price={price}{}",self.item,self.scope,if self.quality==HqFilter::Hq{"&hq=1"}else{""}))>(alert_label)</a>
                     </div>
                     <div class="tc-goal-info" role="status" aria-atomic="true">
-                        <strong class="tc-gil">(gil(price))</strong>
+                        <strong class="tc-gil">(i18n::gil_in(locale, price))</strong>
                         if active.is_none() {
                             <span>"Goal hidden on "(if self.indexed(){"percentage"}else{"density"})" charts"</span>
                         } else if let Some(guide)=summary {
                             if guide.count>0 {
-                                <span><b>(gil(guide.hits as i64))" / "(gil(guide.count as i64))</b>" "(measure)" at or below goal"</span>
+                                <span><b>(i18n::gil_in(locale, guide.hits as i64))" / "(i18n::gil_in(locale, guide.count as i64))</b>" "(measure)" at or below goal"</span>
                             } else {
                                 <span>"No sale intervals to compare"</span>
                             }

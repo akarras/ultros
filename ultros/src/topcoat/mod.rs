@@ -3,7 +3,7 @@
 //! page, including its resource/error handling. Both sites share one session.
 use crate::web::{
     WebState,
-    agent::{item_category_name, item_name, world_name_by_id},
+    agent::{item_name, world_name_by_id},
 };
 use axum::http::{HeaderMap, Method, Uri, header};
 use futures::FutureExt;
@@ -38,7 +38,6 @@ use blanks::blank;
 mod catalog;
 pub(crate) use catalog::sets::save as save_set;
 mod column_controls;
-use column_controls::{column_picker, table_pager, table_tools};
 mod community;
 pub(crate) use community::actions::update as edit_access;
 pub(crate) mod controls;
@@ -50,17 +49,16 @@ use discovery::world_options;
 mod exchange;
 mod explorer;
 mod fields;
-use fields::rule_form;
 mod home;
-pub(super) mod i18n;
+pub(crate) mod i18n;
 mod shopping_controls;
 mod updates;
-use shopping_controls::shopping_templates;
-use updates::update_panel;
+use shopping_controls::shopping_templates_in;
+use updates::update_panel_in;
 mod inventory;
 pub(crate) use inventory::estimate as inventory_quote;
 mod list_picker;
-pub(crate) use list_picker::{import_template, list_picker_template};
+pub(crate) use list_picker::{import_template_for_locale, list_picker_template_for_locale};
 mod lists;
 pub(crate) use lists::device::recipes::{catalog as device_recipes, stacks as device_stacks};
 pub(crate) use lists::device::{configure as configure_device_lists, items as device_items};
@@ -73,12 +71,13 @@ use maps::map_view;
 mod market;
 mod moment;
 use moment::moment;
+mod pages;
 mod planning;
 pub(crate) mod routes;
 pub(crate) use planning::{adjust as plan_adjust, save as plan_save};
 mod plugin;
 mod preferences;
-use preferences::defaults;
+use preferences::defaults_in;
 pub(crate) use preferences::save::update as save_preferences;
 mod profile;
 mod reference;
@@ -87,17 +86,17 @@ mod report;
 mod retainers;
 pub(crate) mod rollout;
 mod saved_views;
-pub(crate) use saved_views::saved_views_template;
+pub(crate) use saved_views::saved_views_template_for_locale;
 mod shelf;
 pub(crate) mod shell;
 mod sources;
 mod stock_picker;
-pub(crate) use stock_picker::stock_template;
+pub(crate) use stock_picker::stock_template_for_locale;
 mod traces;
 mod verdicts;
 mod wallet;
 mod world_picker;
-pub(crate) use world_picker::picker_template;
+pub(crate) use world_picker::picker_template_for_locale;
 
 pub(crate) use analysis::board::download as whole_board;
 pub(crate) use analysis::export::download;
@@ -235,6 +234,9 @@ struct Site<'a> {
     path: &'a str,
     user: Option<&'a UserData>,
     zone: String,
+    pub(super) locale: ultros_app::i18n::Locale,
+    #[allow(dead_code)]
+    pub(super) data: &'static xiv_gen::Data,
 }
 
 impl Site<'_> {
@@ -318,6 +320,78 @@ impl Site<'_> {
     fn world(&self, id: i32) -> String {
         world_name_by_id(&self.state.world_helper, id)
     }
+
+    #[allow(dead_code)]
+    pub(super) fn item_name(&self, id: i32) -> &'static str {
+        i18n::item_name_in(self.data, id)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn item_category_name(&self, item: &xiv_gen::Item) -> Option<&'static str> {
+        i18n::item_category_name_in(self.data, item)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn craft_type_info(&self, craft_type: i32) -> (&'static str, &'static str) {
+        i18n::craft_type_info_in(self.data, craft_type)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn gil(&self, n: impl Into<i128>) -> String {
+        i18n::gil_in(self.locale, n)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn quality(&self, hq: bool) -> &'static str {
+        if hq {
+            ultros_app::i18n::td_string!(self.locale, lists_workspace_hq)
+        } else {
+            ultros_app::i18n::td_string!(self.locale, lists_workspace_nq)
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn date_short(&self, dt: chrono::DateTime<chrono::Utc>) -> String {
+        i18n::format_date_short(self.locale, dt)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn date_short_naive(&self, dt: chrono::NaiveDateTime) -> String {
+        i18n::format_date_short_naive(self.locale, dt)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn date_day(&self, dt: chrono::NaiveDate) -> String {
+        i18n::format_date_day(self.locale, dt)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn bcp47(&self) -> &'static str {
+        i18n::bcp47(self.locale)
+    }
+
+    pub(super) fn lang(&self) -> &'static str {
+        use leptos_i18n::Locale as _;
+        self.locale.as_str()
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn add_action(
+        &self,
+        cx: &::topcoat::context::Cx,
+        id: i32,
+    ) -> ::topcoat::view::Attributes {
+        add_action_in(cx, self.locale, self.data, id)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn copy_action(
+        &self,
+        cx: &::topcoat::context::Cx,
+        id: i32,
+    ) -> ::topcoat::view::Attributes {
+        copy_action_in(cx, self.locale, self.data, id)
+    }
 }
 
 async fn public_get<T: DeserializeOwned>(api: &SsrApi, path: &str) -> Option<T> {
@@ -333,19 +407,7 @@ async fn public_get<T: DeserializeOwned>(api: &SsrApi, path: &str) -> Option<T> 
 }
 
 fn gil(n: impl Into<i128>) -> String {
-    let n = n.into();
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::with_capacity(24);
-    if n < 0 {
-        out.push('−');
-    }
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    i18n::gil_in(ultros_app::i18n::Locale::en, n)
 }
 
 /// Use Topcoat's normal hover, focus and touch policy on read-only links for
@@ -367,17 +429,38 @@ fn intent(
 
 // Render the action once with its row, including when a shard replaces a
 // quote. The toolbar enables all actions only if a list picker is available.
-fn add_action(cx: &::topcoat::context::Cx, id: i32) -> ::topcoat::view::Attributes {
-    let label = format!("Add {} to a list", item_name(id));
+fn add_action_in(
+    cx: &::topcoat::context::Cx,
+    locale: ultros_app::i18n::Locale,
+    data: &'static xiv_gen::Data,
+    id: i32,
+) -> ::topcoat::view::Attributes {
+    let name = i18n::item_name_in(data, id);
+    let label = if locale == ultros_app::i18n::Locale::en {
+        format!("Add {name} to a list")
+    } else {
+        format!(
+            "{}: {name}",
+            ultros_app::i18n::td_string!(locale, add_to_list_tooltip)
+        )
+    };
     ::topcoat::view::attributes! {
         class="tc-list-pick" type="button" aria-haspopup="dialog" title=(&label) aria-label=(label)
     }
 }
 
 /// Compact per-row copy button placed beside the list picker in item tables.
-fn copy_action(cx: &::topcoat::context::Cx, id: i32) -> ::topcoat::view::Attributes {
-    let name = item_name(id);
-    let label = format!("Copy {name}");
+fn copy_action_in(
+    cx: &::topcoat::context::Cx,
+    locale: ultros_app::i18n::Locale,
+    data: &'static xiv_gen::Data,
+    id: i32,
+) -> ::topcoat::view::Attributes {
+    let name = i18n::item_name_in(data, id);
+    let label = format!(
+        "{} {name}",
+        ultros_app::i18n::td_string!(locale, api_docs_copy)
+    );
     ::topcoat::view::attributes! {
         class="tc-copy-row" type="button" data-copy=(name) title=(&label) aria-label=(label)
     }
@@ -407,36 +490,6 @@ fn list_quality(item: i32, selected: Option<bool>) -> &'static str {
     }
 }
 
-fn eligible_language(query: &Query, headers: &HeaderMap, region: &str) -> bool {
-    let saved_locale = cookie(headers, "i18n_pref_locale");
-    if matches!(region, "Japan" | "中国" | "한국")
-        && query.get("lang").is_empty()
-        && saved_locale.is_none()
-    {
-        return false;
-    }
-    let lang = if query.get("lang").is_empty() {
-        saved_locale
-            .as_deref()
-            .or_else(|| {
-                headers
-                    .get(header::ACCEPT_LANGUAGE)?
-                    .to_str()
-                    .ok()?
-                    .split([',', ';'])
-                    .next()
-            })
-            .unwrap_or("en")
-    } else {
-        query.get("lang")
-    };
-    lang == "*"
-        || lang
-            .split(['-', '_'])
-            .next()
-            .is_some_and(|base| base.eq_ignore_ascii_case("en"))
-}
-
 impl<'a> Site<'a> {
     fn new(doc: &'a crate::leptos::Document, uri: &'a Uri, headers: &'a HeaderMap) -> Self {
         Self::with_query(doc, uri, headers, Query::parse(uri))
@@ -459,6 +512,8 @@ impl<'a> Site<'a> {
             .and_then(|name| worlds.lookup_world_by_name(&name))
             .map(|scope| scope.get_name().to_owned())
             .unwrap_or_else(|| doc.region.clone());
+        let locale = i18n::resolve_locale(&query, headers, &doc.region);
+        let data = i18n::data_for_locale(locale);
         Self {
             state: &doc.state,
             api: &doc.api,
@@ -468,6 +523,8 @@ impl<'a> Site<'a> {
             headers,
             query,
             path: uri.path(),
+            locale,
+            data,
         }
     }
 
@@ -491,6 +548,9 @@ impl<'a> Site<'a> {
             .map(|scope| scope.get_name().to_owned())
             .unwrap_or_else(|| region.to_owned());
         let path = uri.path();
+        let query = Query::parse(uri);
+        let locale = i18n::resolve_locale(&query, headers, region);
+        let data = i18n::data_for_locale(locale);
         Self {
             state,
             api,
@@ -498,8 +558,10 @@ impl<'a> Site<'a> {
             zone,
             home,
             headers,
-            query: Query::parse(uri),
+            query,
             path,
+            locale,
+            data,
         }
     }
 
@@ -527,12 +589,8 @@ impl<'a> Site<'a> {
         if plugin_page && page.is_none() {
             return None;
         }
-        let static_document = q.get("full") != "1"
-            && matches!(
-                path,
-                "/about" | "/privacy" | "/cookie-policy" | "/bot" | "/changelog"
-            );
-        let server = page.is_some() || static_document;
+        let static_document = false;
+        let server = page.is_some();
         let search = if path == "/items" {
             q.get("search")
         } else {
@@ -582,71 +640,157 @@ impl<'a> Site<'a> {
                 _ => {}
             }
         }
+        let locale = self.locale;
+        let is_en = locale == ultros_app::i18n::Locale::en;
+        let search_placeholder = if is_en {
+            "Find items, recipes and tools"
+        } else {
+            ultros_app::i18n::td_string!(locale, create_alert_search_placeholder)
+        };
+        let search_aria = if is_en {
+            "Search Ultros"
+        } else {
+            ultros_app::i18n::td_string!(locale, search)
+        };
+        let cancel_label = ultros_app::i18n::td_string!(locale, cancel);
+        let cancel_aria = if is_en { "Cancel search" } else { cancel_label };
+        let search_label = ultros_app::i18n::td_string!(locale, search);
+        let search_submit_aria = if is_en { "Run search" } else { search_label };
+        let suggestions_aria = if is_en {
+            "Search suggestions"
+        } else {
+            ultros_app::i18n::td_string!(locale, search_results)
+        };
+        let menu_label = ultros_app::i18n::td_string!(locale, menu);
+        let world_title = if is_en {
+            "Home world and market defaults"
+        } else {
+            ultros_app::i18n::td_string!(locale, home_world)
+        };
+        let world_unset = if is_en {
+            "Set world"
+        } else {
+            ultros_app::i18n::td_string!(locale, a11y_choose_world)
+        };
+        let world_aria = if is_en {
+            home.map(|w| format!("Home world {w}, change market defaults"))
+                .unwrap_or_else(|| "Set world and market defaults".into())
+        } else {
+            home.map(|w| format!("{}: {w}", ultros_app::i18n::td_string!(locale, home_world)))
+                .unwrap_or_else(|| world_unset.to_owned())
+        };
+        let lists_label = ultros_app::i18n::td_string!(locale, lists);
+        let shopping_lists_heading = if is_en {
+            "Shopping lists"
+        } else {
+            ultros_app::i18n::td_string!(locale, list_shop_shopping_list)
+        };
+        let manage_lists_label = if is_en {
+            "Manage lists →".to_owned()
+        } else {
+            format!("{lists_label} →")
+        };
+        let on_hand_label = if is_en {
+            "On-hand materials"
+        } else {
+            ultros_app::i18n::td_string!(locale, on_hand_heading)
+        };
+        let classic_title = if is_en {
+            "Open this page in Classic and stay in the beta for other pages"
+        } else {
+            ultros_app::i18n::td_string!(locale, labs_topcoat_return)
+        };
+        let classic_aria = if is_en {
+            "Classic view for this page"
+        } else {
+            ultros_app::i18n::td_string!(locale, labs_topcoat_return)
+        };
+        let appearance_label = if is_en {
+            "Appearance"
+        } else {
+            ultros_app::i18n::td_string!(locale, theme_title)
+        };
+        let appearance_aria = if is_en {
+            "Change appearance"
+        } else {
+            appearance_label
+        };
+        let mode_label = ultros_app::i18n::td_string!(locale, theme_mode_label);
+        let dark_label = ultros_app::i18n::td_string!(locale, theme_mode_dark);
+        let light_label = ultros_app::i18n::td_string!(locale, theme_mode_light);
+        let system_label = ultros_app::i18n::td_string!(locale, theme_mode_system);
+        let palette_label = ultros_app::i18n::td_string!(locale, theme_palette_label);
+        let all_settings_label = if is_en {
+            "All settings →".to_owned()
+        } else {
+            format!("{} →", ultros_app::i18n::td_string!(locale, settings))
+        };
+        let alerts_label = ultros_app::i18n::td_string!(locale, alerts);
         let toolbar = view! {
-            <div class="tc-tools" data-viewer=(user.map(|u|u.id.to_string()).unwrap_or_default())
+            <div class="tc-tools" data-locale=(self.lang()) data-viewer=(user.map(|u|u.id.to_string()).unwrap_or_default())
                 data-device=(editor_bundle.unwrap_or_default())
                 data-readonly=(ultros_server_core::lists_readonly::lists_readonly().to_string())
                 data-changelog=(if server && path=="/changelog"{ultros_changelog::LATEST_CHANGELOG_DATE}else{""})>
                 #[key(id)]
                 for (id,kind) in panels {
-                    <template id=(id)>update_panel(kind:kind)</template>
+                    <template id=(id)>update_panel_in(kind:kind,locale:locale)</template>
                 }
-                if server && parts[0]=="list" && parts.len()>1 {shopping_templates(account:parts[1]!="device")}
+                if server && parts[0]=="list" && parts.len()>1 {shopping_templates_in(account:parts[1]!="device",locale:locale)}
                 <form action="/items" method="get" data-tc-browse="true" role="search" class="tc-search">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
-                    <input id="tc-find" type="search" name="search" placeholder="Find items, recipes and tools" aria-label="Search Ultros" autocomplete="off" maxlength="160" value=(search)>
+                    <input id="tc-find" type="search" name="search" placeholder=(search_placeholder) aria-label=(search_aria) autocomplete="off" maxlength="160" value=(search)>
                     <kbd class="tc-kbd" aria-hidden="true">"/"</kbd>
-                    <button type="button" class="tc-search-cancel" aria-label="Cancel search">"Cancel"</button>
-                    <button type="submit" aria-label="Run search">"Search"</button>
+                    <button type="button" class="tc-search-cancel" aria-label=(cancel_aria)>(cancel_label)</button>
+                    <button type="submit" aria-label=(search_submit_aria)>(search_label)</button>
                     if !plugin_page {
-                        <div id="tc-suggestions" class="tc-suggestions" role="listbox" aria-label="Search suggestions" hidden="hidden"></div>
+                        <div id="tc-suggestions" class="tc-suggestions" role="listbox" aria-label=(suggestions_aria) hidden="hidden"></div>
                         <template id="tc-search-panel">search_panel()</template>
                     }
                 </form>
-                if server { <a href="#tc-site-nav" class="tc-menu-jump">"Menu"</a> }
-                <a href="/settings" class="tc-world" data-home=(home.unwrap_or("")) title="Home world and market defaults" aria-label=(home.map(|w|format!("Home world {w}, change market defaults")).unwrap_or_else(||"Set world and market defaults".into()))><span class="tc-dot"></span>(home.unwrap_or("Set world"))</a>
+                if server { <a href="#tc-site-nav" class="tc-menu-jump">(menu_label)</a> }
+                <a href="/settings" class="tc-world" data-home=(home.unwrap_or("")) title=(world_title) aria-label=(world_aria)><span class="tc-dot"></span>(home.unwrap_or(world_unset))</a>
                 if server && !plugin_page {
-                    <template id="tc-defaults">defaults()</template>
+                    <template id="tc-defaults">defaults_in(locale:locale)</template>
                 }
                 if show_picker { <template id="tc-add-slot"></template> }
                 if plugin_page {
-                    <a href="/list">"Lists"</a>
+                    <a href="/list">(lists_label)</a>
                 } else {
                     <details class="tc-dock">
-                        <summary>"Lists"<span id="tc-count"></span></summary>
+                        <summary>(lists_label)<span id="tc-count"></span></summary>
                         if let Some(viewer)=user {
                             <template id="tc-account-panel">account_panel(viewer:viewer.id.to_string())</template>
                         }
-                        <div class="tc-dock-body"><h2>"Shopping lists"</h2><div id="tc-lists"></div><a href="/list">"Manage lists →"</a>
-                            if server {<button type="button" data-stock-open="true" hidden="hidden">"On-hand materials"</button>}
+                        <div class="tc-dock-body"><h2>(shopping_lists_heading)</h2><div id="tc-lists"></div><a href="/list">(manage_lists_label)</a>
+                            if server {<button type="button" data-stock-open="true" hidden="hidden">(on_hand_label)</button>}
                         </div>
                     </details>
                 }
-                if server && !plugin_page { <a class="tc-mode" href=(&renderer_href) title="Open this page in Classic and stay in the beta for other pages" aria-label="Classic view for this page">"Classic"<span>" view"</span></a> }
+                if server && !plugin_page { <a class="tc-mode" href=(&renderer_href) title=(classic_title) aria-label=(classic_aria)>"Classic"<span>" view"</span></a> }
                 else if q.get("full")=="1" { <a class="tc-mode" href=(&renderer_href)>"Beta view"</a> }
                 if server {
                     <details id="tc-appearance" class="tc-dock" hidden="hidden">
-                        <summary aria-label="Change appearance" title="Appearance">
+                        <summary aria-label=(appearance_aria) title=(appearance_label)>
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                                 <circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"></path>
                             </svg>
                         </summary>
                         <div class="tc-dock-body">
-                            <h2>"Appearance"</h2>
+                            <h2>(appearance_label)</h2>
                             <div class="tc-controls">
-                                <label>"Mode"<select id="tc-theme-mode">
-                                    <option value="dark">"Dark"</option><option value="light">"Light"</option><option value="system">"System"</option>
+                                <label>(mode_label)<select id="tc-theme-mode">
+                                    <option value="dark">(dark_label)</option><option value="light">(light_label)</option><option value="system">(system_label)</option>
                                 </select></label>
-                                <label>"Palette"<select id="tc-theme-palette">
+                                <label>(palette_label)<select id="tc-theme-palette">
                                     for palette in ultros_app::workspace::ThemePalette::ALL {
                                         <option value=(palette.as_str())>(palette.label())</option>
                                     }
                                 </select></label>
                             </div>
-                            <a href="/settings">"All settings →"</a>
+                            <a href="/settings">(all_settings_label)</a>
                         </div>
                     </details>
-                    <a href="/alerts" class="tc-account">"Alerts" if !plugin_page {<span class="tc-unread" data-badge="true"></span>}</a>
+                    <a href="/alerts" class="tc-account">(alerts_label) if !plugin_page {<span class="tc-unread" data-badge="true"></span>}</a>
                     if let Some(account)=user { <a href="/profile" class="tc-account">(&account.username)</a> }
                 }
             </div>
@@ -658,6 +802,37 @@ impl<'a> Site<'a> {
             static_document,
         })
     }
+}
+
+/// Render a pre-built Topcoat `Page` inside the streaming workspace shell with
+/// an explicit HTTP status (for example `StatusCode::NOT_FOUND` from the Axum
+/// fallback).
+pub(crate) async fn stream_page_with_status(
+    doc: &crate::leptos::Document,
+    status: axum::http::StatusCode,
+    uri: &Uri,
+    headers: &HeaderMap,
+    page: Page,
+) -> Option<axum::response::Response> {
+    let site = Site::new(doc, uri, headers);
+    let frame = site.frame(Some(page)).await?;
+    Some(shell::stream_status(doc, status, uri, headers, frame).await)
+}
+
+/// Render Topcoat's native 404 Not Found document directly for eligible
+/// fallback requests without booting Leptos.
+pub(crate) async fn not_found_response(
+    doc: &crate::leptos::Document,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Option<axum::response::Response> {
+    let query = Query::parse(uri);
+    if query.get("full") == "1" {
+        return None;
+    }
+    let site = Site::with_query(doc, uri, headers, query);
+    let page = pages::not_found(&site).await?;
+    stream_page_with_status(doc, axum::http::StatusCode::NOT_FOUND, uri, headers, page).await
 }
 
 #[cfg(test)]

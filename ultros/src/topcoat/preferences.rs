@@ -3,12 +3,14 @@
 //! part of a player's configuration.
 use super::*;
 use ::topcoat::{
-    context::{Cx, context},
-    router::request::headers,
+    context::{Cx, context, try_context},
+    router::request::{self, headers},
     runtime::{shard, signal},
     view::{HoistView, View, ViewExt, component, view},
 };
+use leptos_i18n::Locale as _;
 use ultros_app::{
+    i18n::{Locale, td_string},
     recipe_report::CrafterLevels,
     workspace::{
         DALAMUD_COOKIE, MARKET_BETA_EXIT, MARKET_BETA_GAPS, MARKET_BETA_SUMMARY, ThemeMode,
@@ -19,9 +21,54 @@ use ultros_app::{
 pub(crate) mod save;
 
 const SAVE: &str = "/market-beta/preferences";
-const MODES: [(&str, &str); 3] = [("dark", "Dark"), ("light", "Light"), ("system", "System")];
+
+fn crafter_label(data: &'static xiv_gen::Data, craft_type: i32) -> String {
+    let (_, raw) = i18n::craft_type_info_in(data, craft_type);
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn shard_locale(cx: &Cx) -> Locale {
+    let hdrs = headers(cx);
+    let mut req_query = Query::parse(request::uri(cx));
+    if req_query.get("lang").is_empty()
+        && let Some(referer) = hdrs
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| raw.parse::<axum::http::Uri>().ok())
+    {
+        let ref_query = Query::parse(&referer);
+        if !ref_query.get("lang").is_empty() {
+            req_query = ref_query;
+        }
+    }
+    let region = try_context::<String>(cx)
+        .map(String::as_str)
+        .unwrap_or("North-America");
+    i18n::resolve_locale(&req_query, hdrs, region)
+}
+
+#[component]
+async fn language_select(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
+    let selected_lang = locale.as_str();
+    let label = td_string!(locale, language);
+    Ok(view! {
+        <label>(label)
+            <select name="language" aria-describedby="tc-locale-hint">
+                for (code,native,name) in language_options() {
+                    <option value=(code) selected=(code==selected_lang)>(native) if native!=name {" · "(name)}</option>
+                }
+            </select>
+        </label>
+    })
+}
 
 pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option<Page> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let preference = |name: &str| cookie(site.headers, name);
     let level: CrafterLevels = preference("CRAFTER_LEVELS")
         .and_then(|s| s.parse().ok())
@@ -47,64 +94,237 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
             .is_some_and(setup_available);
     let saved = site.query.get("saved");
     let title = if welcome {
-        "Welcome to Ultros"
+        td_string!(locale, welcome_heading)
     } else {
-        "Settings"
+        td_string!(locale, settings)
     };
     let section = if welcome { "welcome" } else { "worlds" };
+    let browser_eyebrow = if is_en {
+        "This browser"
+    } else {
+        td_string!(locale, guest_alert_device_label)
+    };
+    let account_link_label = if is_en {
+        "Account & characters →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, profile_settings))
+    };
+    let welcome_intro = if is_en {
+        "Pick your home world to see local prices and find items to bring back from other worlds. You can change these choices in Settings."
+    } else {
+        td_string!(locale, welcome_why_home_world_body)
+    };
+    let settings_aria = td_string!(locale, settings);
+    let tab_market = if is_en {
+        "Market"
+    } else {
+        td_string!(locale, analyzer_picker_group_market)
+    };
+    let tab_appearance = if is_en {
+        "Appearance"
+    } else {
+        td_string!(locale, theme_title)
+    };
+    let tab_crafters = if is_en {
+        "Crafters"
+    } else {
+        td_string!(locale, crafter_levels_title)
+    };
+    let tab_ads = if is_en {
+        "Ads"
+    } else {
+        td_string!(locale, ads_label)
+    };
+    let tab_labs = td_string!(locale, labs_title);
+    let saved_badge = td_string!(locale, side_nav_saved);
+    let market_lang_heading = if is_en {
+        "Market & language"
+    } else {
+        td_string!(locale, world_settings)
+    };
+    let market_help = if is_en {
+        "Your home world is where you sell. Your price zone determines where Ultros looks for deals."
+    } else {
+        td_string!(locale, settings_tool_context)
+    };
+    let locale_hint = td_string!(locale, language_desc);
+    let market_submit = if welcome {
+        if is_en {
+            "Start exploring"
+        } else {
+            td_string!(locale, welcome_continue_cta)
+        }
+    } else if is_en {
+        "Save market & language"
+    } else {
+        td_string!(locale, save)
+    };
+    let skip_label = td_string!(locale, welcome_skip_for_now);
+    let explore_link = if is_en {
+        "Explore items →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, item_explorer_title_main))
+    };
+    let mode_legend = td_string!(locale, theme_mode_label);
+    let localized_modes = [
+        ("dark", td_string!(locale, theme_mode_dark)),
+        ("light", td_string!(locale, theme_mode_light)),
+        ("system", td_string!(locale, theme_mode_system)),
+    ];
+    let palette_legend = if is_en {
+        "Color palette"
+    } else {
+        td_string!(locale, theme_palette_label)
+    };
+    let save_appearance_btn = if is_en {
+        "Save appearance"
+    } else {
+        td_string!(locale, save)
+    };
+    let crafter_heading = if is_en {
+        "Crafter levels"
+    } else {
+        td_string!(locale, crafter_levels_title)
+    };
+    let crafter_help = if is_en {
+        "Limit recipes to your job levels. Set a job to 0 to leave it out."
+    } else {
+        td_string!(locale, crafter_levels_help)
+    };
+    let crafters = [
+        ("carpenter", crafter_label(site.data, 0), level.carpenter),
+        ("blacksmith", crafter_label(site.data, 1), level.blacksmith),
+        ("armorer", crafter_label(site.data, 2), level.armorer),
+        ("goldsmith", crafter_label(site.data, 3), level.goldsmith),
+        (
+            "leatherworker",
+            crafter_label(site.data, 4),
+            level.leatherworker,
+        ),
+        ("weaver", crafter_label(site.data, 5), level.weaver),
+        ("alchemist", crafter_label(site.data, 6), level.alchemist),
+        ("culinarian", crafter_label(site.data, 7), level.culinarian),
+    ];
+    let save_levels_btn = if is_en {
+        "Save levels"
+    } else {
+        td_string!(locale, save)
+    };
+    let recipe_analyzer_link = if is_en {
+        "Recipe analyzer →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, recipe_analyzer))
+    };
+    let ads_heading = if is_en {
+        "Advertising"
+    } else {
+        td_string!(locale, ad_settings)
+    };
+    let ads_help = if is_en {
+        "Ads help cover server costs. You can hide them on this browser."
+    } else {
+        td_string!(locale, ad_disclaimer_body)
+    };
+    let ads_pref_label = if is_en {
+        "Ad preference"
+    } else {
+        td_string!(locale, ads_label)
+    };
+    let show_ads_opt = if is_en {
+        "Show ads"
+    } else {
+        td_string!(locale, ads_enabled)
+    };
+    let hide_ads_opt = if is_en {
+        "Hide ads"
+    } else {
+        td_string!(locale, ads_disabled)
+    };
+    let save_ads_btn = if is_en {
+        "Save ad preference"
+    } else {
+        td_string!(locale, save)
+    };
+    let privacy_link = if is_en {
+        "Privacy policy"
+    } else {
+        td_string!(locale, privacy_policy_title)
+    };
+    let return_classic = td_string!(locale, labs_topcoat_return);
+    let dalamud_heading = if is_en {
+        "Dalamud plugin"
+    } else {
+        td_string!(locale, labs_dalamud)
+    };
+    let dalamud_help = if is_en {
+        "Show plugin setup links when available. Device pairing is a separate step."
+    } else {
+        td_string!(locale, labs_dalamud_description)
+    };
+    let plugin_tools_label = if is_en {
+        "Plugin tools"
+    } else {
+        td_string!(locale, plugin_nav)
+    };
+    let off_label = td_string!(locale, toolbar_pill_off);
+    let on_label = td_string!(locale, toolbar_pill_on);
+    let save_plugin_btn = if is_en {
+        "Save plugin setting"
+    } else {
+        td_string!(locale, save)
+    };
+    let setup_dalamud_link = if is_en {
+        "Set up Dalamud →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, labs_dalamud_setup))
+    };
     let cx = &Cx::new();
     let content = view! {
         <section id="tc-preferences" data-setup=(welcome.to_string())>
             <div class="tc-title">
-                <div><small>"This browser"</small><h1>(title)</h1></div>
-                if !welcome {<a href="/profile">"Account & characters →"</a>}
+                <div><small>(browser_eyebrow)</small><h1>(title)</h1></div>
+                if !welcome {<a href="/profile">(account_link_label)</a>}
             </div>
             if welcome{
-                <p>"Pick your home world to see local prices and find items to bring back from other worlds. You can change these choices in Settings."</p>
+                <p>(welcome_intro)</p>
             }else{
-                <nav class="tc-tabs" aria-label="Settings">
-                    <a href="#worlds">"Market"</a><a href="#appearance">"Appearance"</a>
-                    <a href="#levels">"Crafters"</a><a href="#ads">"Ads"</a><a href="#labs">"Labs"</a>
+                <nav class="tc-tabs" aria-label=(settings_aria)>
+                    <a href="#worlds">(tab_market)</a><a href="#appearance">(tab_appearance)</a>
+                    <a href="#levels">(tab_crafters)</a><a href="#ads">(tab_ads)</a><a href="#labs">(tab_labs)</a>
                 </nav>
             }
             <form id="worlds" class="tc-preference" action=(SAVE) method="post">
                 <input type="hidden" name="section" value=(section)>
                 <div class="tc-title">
-                    <h2>"Market & language"</h2>
-                    if saved=="worlds"{ <span role="status">"Saved"</span> }
+                    <h2>(market_lang_heading)</h2>
+                    if saved=="worlds"{ <span role="status">(saved_badge)</span> }
                 </div>
                 <div class="tc-controls">
-                    market_fields(state:site.state,home:home,region:region,welcome:welcome)
-                    <label>"Language"
-                        <select name="language" aria-describedby="tc-locale-hint">
-                            for (code,native,name) in language_options() {
-                                <option value=(code) selected=(code=="en")>(native) if native!=name {" · "(name)}</option>
-                            }
-                        </select>
-                    </label>
+                    market_fields(state:site.state,home:home,region:region,welcome:welcome,locale:locale)
+                    language_select(locale:locale)
                 </div>
-                <p>"Your home world is where you sell. Your price zone determines where Ultros looks for deals."</p>
-                <p id="tc-locale-hint">"Languages other than English open the translated classic site."</p>
+                <p>(market_help)</p>
+                <p id="tc-locale-hint">(locale_hint)</p>
                 <div class="tc-controls">
-                    <button type="submit">(if welcome {"Start exploring"}else{"Save market & language"})</button>
-                    if welcome { <a href="/">"Skip for now"</a> } else { <a href="/items">"Explore items →"</a> }
+                    <button type="submit">(market_submit)</button>
+                    if welcome { <a href="/">(skip_label)</a> } else { <a href="/items">(explore_link)</a> }
                 </div>
             </form>
             if !welcome {
                 <form id="appearance" class="tc-preference" action=(SAVE) method="post">
                     <input type="hidden" name="section" value="appearance">
                     <div class="tc-title">
-                        <h2>"Appearance"</h2>
-                        if saved=="appearance"{<span role="status">"Saved"</span>}
+                        <h2>(tab_appearance)</h2>
+                        if saved=="appearance"{<span role="status">(saved_badge)</span>}
                     </div>
                     <fieldset class="tc-theme-modes">
-                        <legend>"Mode"</legend>
-                        for (key,label) in MODES {
+                        <legend>(mode_legend)</legend>
+                        for (key,label) in localized_modes {
                             <label><input type="radio" name="mode" value=(key) checked=(mode.as_str()==key)>(label)</label>
                         }
                     </fieldset>
                     <fieldset class="tc-theme-grid">
-                        <legend>"Color palette"</legend>
+                        <legend>(palette_legend)</legend>
                         for p in ThemePalette::ALL {
                             <label class="palette-option">
                                 <input type="radio" name="palette" value=(p.as_str()) checked=(p==palette)>
@@ -116,45 +336,40 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                         }
                     </fieldset>
                     <p role="status" id="tc-theme-status"></p>
-                    <div class="tc-controls"><button type="submit">"Save appearance"</button></div>
+                    <div class="tc-controls"><button type="submit">(save_appearance_btn)</button></div>
                 </form>
                 <form id="levels" class="tc-preference" action=(SAVE) method="post">
                     <input type="hidden" name="section" value="levels">
-                    <div class="tc-title"><h2>"Crafter levels"</h2>
-                        if saved=="levels"{<span role="status">"Saved"</span>}
+                    <div class="tc-title"><h2>(crafter_heading)</h2>
+                        if saved=="levels"{<span role="status">(saved_badge)</span>}
                     </div>
-                    <p>"Limit recipes to your job levels. Set a job to 0 to leave it out."</p>
+                    <p>(crafter_help)</p>
                     <div class="tc-controls">
-                        for (key,label,n) in [
-                            ("carpenter","Carpenter",level.carpenter),("blacksmith","Blacksmith",level.blacksmith),
-                            ("armorer","Armorer",level.armorer),("goldsmith","Goldsmith",level.goldsmith),
-                            ("leatherworker","Leatherworker",level.leatherworker),("weaver","Weaver",level.weaver),
-                            ("alchemist","Alchemist",level.alchemist),("culinarian","Culinarian",level.culinarian)
-                        ] {
+                        for (key,label,n) in crafters {
                             <label>(label)<input required="required" type="number" min="0" max="100" name=(key) value=(n.clamp(0,100))></label>
                         }
                     </div>
                     <div class="tc-controls">
-                        <button type="submit">"Save levels"</button>
-                        <a href="/recipe-analyzer">"Recipe analyzer →"</a>
+                        <button type="submit">(save_levels_btn)</button>
+                        <a href="/recipe-analyzer">(recipe_analyzer_link)</a>
                     </div>
                 </form>
                 <form id="ads" class="tc-preference" action=(SAVE) method="post">
                     <input type="hidden" name="section" value="ads">
-                    <div class="tc-title"><h2>"Advertising"</h2>
-                        if saved=="ads"{<span role="status">"Saved"</span>}
+                    <div class="tc-title"><h2>(ads_heading)</h2>
+                        if saved=="ads"{<span role="status">(saved_badge)</span>}
                     </div>
-                    <p>"Ads help cover server costs. You can hide them on this browser."</p>
+                    <p>(ads_help)</p>
                     <div class="tc-controls">
-                        <label>"Ad preference"
-                            <select name="hidden"><option value="false" selected=(!hidden)>"Show ads"</option><option value="true" selected=(hidden)>"Hide ads"</option></select>
+                        <label>(ads_pref_label)
+                            <select name="hidden"><option value="false" selected=(!hidden)>(show_ads_opt)</option><option value="true" selected=(hidden)>(hide_ads_opt)</option></select>
                         </label>
-                        <button type="submit">"Save ad preference"</button><a href="/privacy">"Privacy policy"</a>
+                        <button type="submit">(save_ads_btn)</button><a href="/privacy">(privacy_link)</a>
                     </div>
                 </form>
                 <div class="tc-preference" id="labs" tabindex="-1">
-                    <div class="tc-title"><h2>"Labs"</h2>
-                        if saved=="plugin"{<span role="status">"Saved"</span>}
+                    <div class="tc-title"><h2>(tab_labs)</h2>
+                        if saved=="plugin"{<span role="status">(saved_badge)</span>}
                     </div>
                     <form action=(SAVE) method="post" data-testid="market-beta-setting" class="market-beta-setting">
                         <input type="hidden" name="section" value="classic">
@@ -163,7 +378,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                             <button type="submit" class="market-beta-switch" role="switch" aria-checked="true"
                                 aria-labelledby="market-beta-title" aria-describedby="market-beta-action market-beta-help">
                                 <span class="market-beta-track" aria-hidden="true"></span>
-                                <span id="market-beta-action">"Return to classic Ultros"</span>
+                                <span id="market-beta-action">(return_classic)</span>
                             </button>
                         </div>
                         <p>(MARKET_BETA_SUMMARY)</p>
@@ -175,25 +390,28 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                     </form>
                     <form action=(SAVE) method="post" data-testid="dalamud-labs-setting">
                         <input type="hidden" name="section" value="plugin">
-                        <h3>"Dalamud plugin"</h3>
-                        <p>"Show plugin setup links when available. Device pairing is a separate step."</p>
+                        <h3>(dalamud_heading)</h3>
+                        <p>(dalamud_help)</p>
                         <div class="tc-controls">
-                            <label>"Plugin tools"<select name="enabled">
-                                <option value="false" selected=(!labs)>"Off"</option><option value="true" selected=(labs)>"On"</option>
+                            <label>(plugin_tools_label)<select name="enabled">
+                                <option value="false" selected=(!labs)>(off_label)</option><option value="true" selected=(labs)>(on_label)</option>
                             </select></label>
-                            <button type="submit">"Save plugin setting"</button>
-                            if plugin {<a href="/plugin">"Set up Dalamud →"</a>}
+                            <button type="submit">(save_plugin_btn)</button>
+                            if plugin {<a href="/plugin">(setup_dalamud_link)</a>}
                         </div>
                     </form>
                 </div>
             }
         </section>
     }.single().await.ok()?.render(cx);
-    Some(site.page(
-        title.into(),
-        "Set your preferred Ultros market, language, appearance and crafting levels.".into(),
-        content,
-    ))
+    let page_desc = if is_en {
+        "Set your preferred Ultros market, language, appearance and crafting levels."
+    } else if welcome {
+        td_string!(locale, welcome_page_desc)
+    } else {
+        td_string!(locale, settings_tool_summary)
+    };
+    Some(site.page(title.into(), page_desc.into(), content))
 }
 
 #[component]
@@ -203,19 +421,39 @@ async fn market_fields(
     home: &str,
     region: &str,
     welcome: bool,
+    locale: Locale,
 ) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let home_label = if is_en {
+        "Home world"
+    } else {
+        td_string!(locale, home_world)
+    };
+    let home_empty = if welcome {
+        td_string!(locale, a11y_choose_world)
+    } else if is_en {
+        "Not set"
+    } else {
+        td_string!(locale, none)
+    };
+    let zone_label = td_string!(locale, region_menu_label);
+    let zone_empty = if is_en {
+        "Automatic"
+    } else {
+        td_string!(locale, grid_filter_any)
+    };
     let home_options = super::discovery::world_options_html(&state.world_helper, home);
     let zone_options = super::discovery::market_options_html(&state.world_helper, region, false);
     Ok(view! {
-        <label>"Home world"
+        <label>(home_label)
             <select name="home" data-value=(home) data-place="true" required=(welcome)>
-                <option value="">(if welcome{"Choose a world"}else{"Not set"})</option>
+                <option value="">(home_empty)</option>
                 (::topcoat::view::Unescaped::new_unchecked(home_options))
             </select>
         </label>
-        <label>"Price zone"
+        <label>(zone_label)
             <select name="zone" data-value=(region) data-place="true">
-                <option value="">"Automatic"</option>
+                <option value="">(zone_empty)</option>
                 (::topcoat::view::Unescaped::new_unchecked(zone_options))
             </select>
         </label>
@@ -223,15 +461,31 @@ async fn market_fields(
 }
 
 #[component]
-pub(super) async fn defaults(cx: &Cx) -> ::topcoat::Result<impl View> {
+pub(super) async fn defaults_in(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
     let opened = signal(cx, || false);
+    let is_en = locale == Locale::en;
+    let heading = if is_en {
+        "Market defaults"
+    } else {
+        td_string!(locale, home_world)
+    };
+    let close_label = if is_en {
+        "Close"
+    } else {
+        td_string!(locale, grid_close)
+    };
+    let all_settings = if is_en {
+        "All settings →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, settings))
+    };
     Ok(HoistView::new(view! {
         <dialog id="tc-worlds" aria-labelledby="tc-world-heading" @toggle=$(|_e| { if !opened.get() { opened.set(true); } })>
-            <div class="tc-title"><h2 id="tc-world-heading">"Market defaults"</h2>
-                <form method="dialog"><button>"Close"</button></form>
+            <div class="tc-title"><h2 id="tc-world-heading">(heading)</h2>
+                <form method="dialog"><button>(close_label)</button></form>
             </div>
             market_defaults(open:$(opened.get()))
-            <a href="/settings">"All settings →"</a>
+            <a href="/settings">(all_settings)</a>
         </dialog>
     }))
 }
@@ -241,6 +495,7 @@ pub(super) async fn market_defaults(cx: &Cx, open: bool) -> ::topcoat::Result<im
     // Read defaults from this request. No market or cookie data is trusted
     // from the caller, and a closed dialog costs no directory lookup.
     let fields = open.then(|| {
+        let locale = shard_locale(cx);
         let state = context::<WebState>(cx);
         let read = |key| {
             cookie(headers(cx), key)
@@ -252,17 +507,70 @@ pub(super) async fn market_defaults(cx: &Cx, open: bool) -> ::topcoat::Result<im
                 })
                 .unwrap_or_default()
         };
-        (state, read("HOME_WORLD"), read("PRICE_ZONE"))
+        (locale, state, read("HOME_WORLD"), read("PRICE_ZONE"))
     });
     Ok(view! {
-        if let Some((state,home,zone))=fields {
-            <p>"Your home world sets the default for analyzers. The price zone controls item and gear prices."</p>
+        if let Some((locale, state, home, zone))=fields {
+            let is_en = locale == Locale::en;
+            let defaults_help = if is_en {
+                "Your home world sets the default for analyzers. The price zone controls item and gear prices."
+            } else {
+                td_string!(locale, settings_tool_context)
+            };
+            let save_defaults = if is_en {
+                "Save defaults"
+            } else {
+                td_string!(locale, save)
+            };
+            <p>(defaults_help)</p>
             <form id="tc-world-form" class="tc-controls" action="/settings">
-                market_fields(state:state,home:&home,region:&zone,welcome:false)
-                <button>"Save defaults"</button>
+                market_fields(state:state,home:&home,region:&zone,welcome:false,locale:locale)
+                <button>(save_defaults)</button>
             </form>
         } else {
             <p role="status">"Loading worlds…"</p>
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn language_select_marks_active_locale_and_crafters_localize() {
+        let cx = &Cx::new();
+        let en_html = view! { language_select(locale: Locale::en) }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+        let ja_html = view! { language_select(locale: Locale::ja) }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+        assert!(
+            en_html.contains(r#"<option value="en" selected"#),
+            "{en_html}"
+        );
+        assert!(
+            !en_html.contains(r#"<option value="ja" selected"#),
+            "{en_html}"
+        );
+        assert!(
+            ja_html.contains(r#"<option value="ja" selected"#),
+            "{ja_html}"
+        );
+        assert!(
+            !ja_html.contains(r#"<option value="en" selected"#),
+            "{ja_html}"
+        );
+
+        let en_crp = crafter_label(i18n::data_for_locale(Locale::en), 0);
+        let ja_crp = crafter_label(i18n::data_for_locale(Locale::ja), 0);
+        assert_eq!(en_crp, "Carpenter");
+        assert!(!ja_crp.is_empty());
+        assert_ne!(ja_crp, en_crp);
+    }
 }

@@ -1,4 +1,7 @@
 // Live prices and chart inspection are scoped to Topcoat's current page.
+const i18n = () => globalThis.__ultrosI18n;
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+
 export function market({one,all,revision,read,storageSet,signal}) {
     const key = 'ultros.market.live.v1';
 
@@ -15,7 +18,7 @@ export function market({one,all,revision,read,storageSet,signal}) {
                 watchItem({one,all,exploreChart,signal,remember:value=>storageSet(key,value)});
                 button.removeEventListener('click',start);
             } catch {
-                if (!signal.aborted) one('#tc-live-status',live).textContent = 'Live prices unavailable';
+                if (!signal.aborted) one('#tc-live-status',live).textContent = t('offline', 'Live prices unavailable');
             } finally { button.disabled = false; }
         };
         button.addEventListener('click',start,{signal});
@@ -41,7 +44,7 @@ export function market({one,all,revision,read,storageSet,signal}) {
             import('./workspace-market.js'+revision).catch(()=>{});
             import('./workspace-plot.js'+revision)
                 .then(({exploreChart})=>{ if (!signal.aborted && chart.isConnected) exploreChart(one,all,chart,signal); })
-                .catch(()=>{ one('#tc-point',chart)?.replaceChildren('Open Chart values for readings'); });
+                .catch(()=>{ one('#tc-point',chart)?.replaceChildren(t('history_unavailable', 'Open Chart values for readings')); });
         }
         signal.addEventListener('abort',stop,{once:true});
         size?.observe(chart);

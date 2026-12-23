@@ -16,9 +16,30 @@ use axum::{
 const ACTION: &str = "/market-beta/retainers";
 
 pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<Page> {
-    let title = "Manage retainers";
-    let description = "Track your retainers, set their order and group them by character.";
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
+    let title = if is_en {
+        "Manage retainers"
+    } else {
+        td_string!(locale, retainers_edit_title)
+    };
+    let description = if is_en {
+        "Track your retainers, set their order and group them by character."
+    } else {
+        td_string!(locale, retainers_base_path_description)
+    };
     let Some(user) = user else {
+        let blank_title = if is_en {
+            "Find your retainers"
+        } else {
+            td_string!(locale, retainers_empty_title)
+        };
+        let blank_body = if is_en {
+            "Search by name, set their order and group them by character."
+        } else {
+            td_string!(locale, retainers_empty_body)
+        };
+        let sign_in_label = td_string!(locale, sign_in_discord);
         return Some(site.page(
             title.into(),
             description.into(),
@@ -26,10 +47,10 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                 <div class="tc-title"><h1>(title)</h1></div>
                 (blank(
                     "FaUserTieSolid",
-                    "Find your retainers",
-                    "Search by name, set their order and group them by character.",
+                    blank_title,
+                    blank_body,
                     "/login?next=/retainers/edit",
-                    "Sign in with Discord",
+                    sign_in_label,
                 ))
             },
         ));
@@ -67,33 +88,153 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
         .collect::<std::collections::HashSet<_>>();
     let matches = matches.ok()?;
     let status = match q.get("status") {
-        "tracked" => "Retainer added.",
-        "removed" => "Retainer removed from your tracked listings.",
-        "assigned" => "Character assignment updated.",
-        "reordered" => "Retainer order saved.",
-        "changed" => "The signed-in account changed. Check the account name and try again.",
-        "stale" => "Your retainers changed in another tab. Check the current order and try again.",
-        "error" => "Couldn’t save this change. Review the current assignments and try again.",
+        "tracked" => {
+            if is_en {
+                "Retainer added."
+            } else {
+                td_string!(locale, retainers_add_title)
+            }
+        }
+        "removed" => {
+            if is_en {
+                "Retainer removed from your tracked listings."
+            } else {
+                td_string!(locale, retainers_unclaim)
+            }
+        }
+        "assigned" => {
+            if is_en {
+                "Character assignment updated."
+            } else {
+                td_string!(locale, retainers_assign_character)
+            }
+        }
+        "reordered" => {
+            if is_en {
+                "Retainer order saved."
+            } else {
+                td_string!(locale, a11y_order_updated)
+            }
+        }
+        "changed" => {
+            if is_en {
+                "The signed-in account changed. Check the account name and try again."
+            } else {
+                td_string!(locale, list_account_changed_help)
+            }
+        }
+        "stale" => {
+            if is_en {
+                "Your retainers changed in another tab. Check the current order and try again."
+            } else {
+                td_string!(locale, list_account_changed_help)
+            }
+        }
+        "error" => {
+            if is_en {
+                "Couldn’t save this change. Review the current assignments and try again."
+            } else {
+                td_string!(locale, retainers_assign_error)
+            }
+        }
         _ => "",
+    };
+    let tabs_aria = if is_en {
+        "My retainers"
+    } else {
+        td_string!(locale, retainers_title)
+    };
+    let listings_tab = if is_en {
+        "My listings"
+    } else {
+        td_string!(locale, retainers_all_listings_tab)
+    };
+    let undercuts_tab = td_string!(locale, retainers_undercuts_tab);
+    let manage_tab = if is_en {
+        "Manage"
+    } else {
+        td_string!(locale, retainers_edit_tab)
+    };
+    let add_retainer_label = if is_en {
+        "Add a retainer"
+    } else {
+        td_string!(locale, retainers_add_title)
+    };
+    let link_char_label = if is_en {
+        "Link a character"
+    } else {
+        td_string!(locale, add_character)
+    };
+    let unassigned_label = td_string!(locale, retainers_unassigned);
+    let move_up_label = td_string!(locale, a11y_move_up);
+    let move_down_label = td_string!(locale, a11y_move_down);
+    let see_undercuts = if is_en {
+        "See undercuts"
+    } else {
+        td_string!(locale, retainers_undercuts_tab)
+    };
+    let belongs_to = if is_en {
+        "Belongs to"
+    } else {
+        td_string!(locale, retainers_assign_character)
+    };
+    let no_char_label = td_string!(locale, retainers_no_character);
+    let save_label = td_string!(locale, save);
+    let unclaim_label = if is_en {
+        "Stop following"
+    } else {
+        td_string!(locale, retainers_unclaim)
+    };
+    let confirm_remove = if is_en {
+        "Confirm removal"
+    } else {
+        td_string!(locale, retainers_unclaim)
+    };
+    let search_name_label = if is_en {
+        "Name starts with"
+    } else {
+        td_string!(locale, retainers_search_placeholder)
+    };
+    let world_label = td_string!(locale, world);
+    let all_worlds_label = if is_en {
+        "All worlds"
+    } else {
+        td_string!(locale, chart_filter_all)
+    };
+    let search_btn = td_string!(locale, search);
+    let no_found = if is_en {
+        "No retainers found. Check the spelling or try another world."
+    } else {
+        td_string!(locale, retainers_no_found)
+    };
+    let tracked_badge = if is_en {
+        "Tracked"
+    } else {
+        td_string!(locale, retainers_owned)
+    };
+    let track_btn = if is_en {
+        "Track"
+    } else {
+        td_string!(locale, retainers_claim)
     };
     let cx = &Cx::new();
     let content = view! {
         <div class="tc-title">
             <h1>(title)</h1>
-            <nav class="tc-tabs" aria-label="My retainers">
-                <a href="/retainers/listings">"My listings"</a>
-                <a href="/retainers/undercuts">"Undercuts"</a>
-                <a href="/retainers/edit" aria-current="true">"Manage"</a>
+            <nav class="tc-tabs" aria-label=(tabs_aria)>
+                <a href="/retainers/listings">(listings_tab)</a>
+                <a href="/retainers/undercuts">(undercuts_tab)</a>
+                <a href="/retainers/edit" aria-current="true">(manage_tab)</a>
             </nav>
         </div>
         if !status.is_empty(){<p class="tc-note" role="status">(status)</p>}
         <div id="tc-manage">
             <section class="tc-preference" id="tc-following">
-                <div class="tc-title"><h2>(tracking.len())" followed"</h2>
-                    <div class="tc-links"><a class="tc-to-track" href="#tc-track">"Add a retainer"</a><a href="/profile#tc-linked">"Link a character"</a></div></div>
+                <div class="tc-title"><h2>(site.gil(tracking.len() as i64))(if is_en { " followed" } else { "" })</h2>
+                    <div class="tc-links"><a class="tc-to-track" href="#tc-track">(add_retainer_label)</a><a href="/profile#tc-linked">(link_char_label)</a></div></div>
                 if groups.is_empty(){
-                    <p>"Search by name and world to start tracking prices and undercuts. You can add a character later."</p>
-                }else{
+                    <p>(if is_en { "Search by name and world to start tracking prices and undercuts. You can add a character later." } else { td_string!(locale, retainers_add_to_start) })</p>
+                }else if is_en {
                     <p>"Drag or use the arrows to match the order in game. Listings follow it."</p>
                 }
                 for (group,rows) in &groups{
@@ -103,7 +244,7 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                         if let Some(c)=group{
                             (c.name())<span>" · "(site.world(c.world_id()))</span>
                             if observed{<small>"In game · Unverified"</small>}
-                        }else{"Unassigned"}
+                        }else{(unassigned_label)}
                     </h3>
                     <ol class="tc-roster">
                         for (index,(o,r)) in rows.iter().enumerate(){
@@ -115,36 +256,36 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                                         <input type="hidden" name="id" value=(o.id)>
                                         <input type="hidden" name="order" value=(&order)>
                                         <input type="hidden" name="target" value="0">
-                                        <button name="action" type="submit" value="up" disabled=(index==0) aria-label=(format!("Move {} up",r.name))>"↑"</button>
-                                        <button name="action" type="submit" value="down" disabled=(index+1==rows.len()) aria-label=(format!("Move {} down",r.name))>"↓"</button>
+                                        <button name="action" type="submit" value="up" disabled=(index==0) aria-label=(if is_en { format!("Move {} up",r.name) } else { format!("{move_up_label}: {}",r.name) })>"↑"</button>
+                                        <button name="action" type="submit" value="down" disabled=(index+1==rows.len()) aria-label=(if is_en { format!("Move {} down",r.name) } else { format!("{move_down_label}: {}",r.name) })>"↓"</button>
                                     </form>
                                 }
                                 <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
                                 <details class="tc-menu" name="row-menu">
-                                    <summary aria-label=(format!("More for {} on {}",r.name,site.world(r.world_id)))></summary>
+                                    <summary aria-label=(if is_en { format!("More for {} on {}",r.name,site.world(r.world_id)) } else { format!("{} · {}",r.name,site.world(r.world_id)) })></summary>
                                     <div>
-                                        <a href=(format!("/retainers/undercuts?retainer={}",r.id))>"See undercuts"</a>
+                                        <a href=(format!("/retainers/undercuts?retainer={}",r.id))>(see_undercuts)</a>
                                         if !characters.is_empty() || o.character_id.is_some(){
                                             <form class="tc-assign" method="post" action=(ACTION)>
                                                 <input type="hidden" name="viewer" value=(user.id)>
                                                 <input type="hidden" name="id" value=(o.id)>
-                                                <label>"Belongs to"
-                                                    <select name="character" aria-label=(format!("Character for {} on {}",r.name,site.world(r.world_id)))>
-                                                        <option value="0">(if observed{"Observed character"}else{"No character"})</option>
+                                                <label>(belongs_to)
+                                                    <select name="character" aria-label=(format!("{belongs_to}: {}",r.name))>
+                                                        <option value="0">(if observed && is_en {"Observed character"}else{no_char_label})</option>
                                                         for c in &characters{
                                                             <option value=(c.id) selected=(Some(c.id)==o.character_id)>(&c.first_name)" "(&c.last_name)" · "(site.world(c.world_id))</option>
                                                         }
                                                     </select>
                                                 </label>
-                                                <button type="submit" name="action" value="assign" aria-label=(format!("Save character for {}",r.name))>"Save"</button>
+                                                <button type="submit" name="action" value="assign" aria-label=(format!("{save_label}: {}",r.name))>(save_label)</button>
                                             </form>
                                         }
                                         <details>
-                                            <summary>"Stop following"</summary>
+                                            <summary>(unclaim_label)</summary>
                                             <form method="post" action=(ACTION)>
                                                 <input type="hidden" name="viewer" value=(user.id)>
                                                 <input type="hidden" name="id" value=(o.id)>
-                                                <button type="submit" name="action" value="remove">"Confirm removal"</button>
+                                                <button type="submit" name="action" value="remove">(confirm_remove)</button>
                                             </form>
                                         </details>
                                     </div>
@@ -155,39 +296,43 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                 }
             </section>
             <section id="tc-track" class="tc-preference">
-                <h2>"Add a retainer"</h2>
+                <h2>(add_retainer_label)</h2>
                 <form class="tc-controls" action="/retainers/edit#tc-track" method="get">
-                    <label>"Name starts with"<input type="search" required="required" name="q" value=(name) maxlength="40"></label>
-                    <label>"World"
+                    <label>(search_name_label)<input type="search" required="required" name="q" value=(name) maxlength="40"></label>
+                    <label>(world_label)
                         <select name="world" data-place="true">
-                            <option value="">"All worlds"</option>
+                            <option value="">(all_worlds_label)</option>
                             world_options(site:site,selected:world.map(|w|w.name.as_str()).unwrap_or(""))
                         </select>
                     </label>
-                    <button>"Search"</button>
+                    <button>(search_btn)</button>
                 </form>
                 if !name.is_empty(){
-                    if matches.is_empty(){<p>"No retainers found. Check the spelling or try another world."</p>}
+                    if matches.is_empty(){<p>(no_found)</p>}
                     if matches.len()>25{<p>"First 25 results. Add a world or more letters to narrow the search."</p>}
                     <ul class="tc-char-list">
                         for r in matches.iter().take(25){
                             <li>
                                 <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
-                                if tracking.contains(&r.id){<span class="tc-dim">"Tracked"</span>}
+                                if tracking.contains(&r.id){<span class="tc-dim">(tracked_badge)</span>}
                                 else {
                                     <form method="post" action=(ACTION)>
                                         <input type="hidden" name="viewer" value=(user.id)>
                                         <input type="hidden" name="id" value=(r.id)>
                                         <input type="hidden" name="q" value=(name)>
                                         <input type="hidden" name="world" value=(q.get("world"))>
-                                        <button type="submit" name="action" value="track" aria-label=(format!("Track {} on {}",r.name,site.world(r.world_id)))>"Track"</button>
+                                        <button type="submit" name="action" value="track" aria-label=(if is_en { format!("Track {} on {}",r.name,site.world(r.world_id)) } else { format!("{track_btn}: {} ({})",r.name,site.world(r.world_id)) })>(track_btn)</button>
                                     </form>
                                 }
                             </li>
                         }
                     </ul>
                 }
-                <p>"Only retainers seen on a market board appear in search. "<a href="/plugin">"Manage in-game imports →"</a></p>
+                if is_en {
+                    <p>"Only retainers seen on a market board appear in search. "<a href="/plugin">"Manage in-game imports →"</a></p>
+                } else {
+                    <p><a href="/plugin">(td_string!(locale, plugin_heading))" →"</a></p>
+                }
             </section>
         </div>
     }.single().await.ok()?.render(cx);

@@ -1,5 +1,8 @@
 // The HTML forms work before this small enhancement runs. Do not embed any
 // account content in local storage, timers or analytics.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 for (const btn of document.querySelectorAll('.tc-copy-access')) {
     const link=btn.closest('li').querySelector('a.tc-invite-link');
     const status=btn.closest('section').querySelector('.tc-copy-status');
@@ -7,9 +10,9 @@ for (const btn of document.querySelectorAll('.tc-copy-access')) {
     btn.addEventListener('click',async()=>{
         try{
             await navigator.clipboard.writeText(link.href);
-            status.textContent='Invite link copied.';
-            btn.textContent='Copied';
-            setTimeout(()=>{btn.textContent='Copy link';},2000);
+            status.textContent=loc()==='en'?'Invite link copied.':t('copied_toast','Copied to clipboard!');
+            btn.textContent=t('copied','Copied');
+            setTimeout(()=>{btn.textContent=loc()==='en'?'Copy link':t('copy','Copy');},2000);
         }catch{
             link.textContent=link.href;
             window.getSelection()?.selectAllChildren(link);

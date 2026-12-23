@@ -10,6 +10,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use ultros_api_types::list::List;
+use ultros_app::i18n::{Locale, td_string};
 use ultros_db::lists::ListProgress;
 
 const PAGE: usize = 50;
@@ -33,15 +34,33 @@ impl Entry {
 }
 
 /// What opening the list would tell you first.
-fn left(progress: &ListProgress) -> String {
-    let items = format!(
+fn left_in(locale: Locale, progress: &ListProgress) -> String {
+    if locale == Locale::en {
+        let items = format!(
+            "{} {}",
+            i18n::gil_in(locale, progress.items),
+            if progress.items == 1 { "item" } else { "items" }
+        );
+        return match progress.wanted - progress.acquired {
+            0 => format!("{items} · all acquired"),
+            left => format!("{items} · {} left to buy", i18n::gil_in(locale, left)),
+        };
+    }
+    let items_text = format!(
         "{} {}",
-        gil(progress.items),
-        if progress.items == 1 { "item" } else { "items" }
+        i18n::gil_in(locale, progress.items),
+        td_string!(locale, items)
     );
     match progress.wanted - progress.acquired {
-        0 => format!("{items} · all acquired"),
-        left => format!("{items} · {} left to buy", gil(left)),
+        0 => format!("{items_text} · {}", td_string!(locale, list_view_done)),
+        left => format!(
+            "{items_text} · {}",
+            td_string!(
+                locale,
+                list_view_count_remaining,
+                count = i18n::gil_in(locale, left)
+            )
+        ),
     }
 }
 
@@ -50,13 +69,25 @@ fn revision(name: &str, version: Option<&[u8]>) -> String {
     project::stamp(format!("{version}:{name}").as_bytes())
 }
 
-fn status(value: &str) -> &'static str {
+fn status_in(locale: Locale, value: &str) -> &'static str {
+    if locale == Locale::en {
+        return match value {
+            "created" => "List created. Open it to add items or recipes.",
+            "deleted" => "List deleted.",
+            "left" => "Direct access removed. Group and role access still apply.",
+            "changed" => {
+                "The list or account changed. Review the current list before trying again."
+            }
+            "failed" => "Couldn’t confirm this change. Review your lists before trying again.",
+            _ => "",
+        };
+    }
     match value {
-        "created" => "List created. Open it to add items or recipes.",
-        "deleted" => "List deleted.",
-        "left" => "Direct access removed. Group and role access still apply.",
-        "changed" => "The list or account changed. Review the current list before trying again.",
-        "failed" => "Couldn’t confirm this change. Review your lists before trying again.",
+        "created" => td_string!(locale, online_connected),
+        "deleted" => td_string!(locale, list_view_delete_list),
+        "left" => td_string!(locale, leave_list),
+        "changed" => td_string!(locale, list_account_changed_help),
+        "failed" => td_string!(locale, list_shop_update_failed),
         _ => "",
     }
 }
@@ -134,29 +165,256 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
             progress.get(&entry.grant.list.id),
         )
     });
-    let notice = status(q.get("status"));
+    let locale = site.locale;
+    let notice = status_in(locale, q.get("status"));
     let count = rows.len();
     let total = entries.len();
+    let heading = if locale == Locale::en {
+        "Shopping lists"
+    } else {
+        td_string!(locale, lists_page_title)
+    };
+    let shortcuts_aria = if locale == Locale::en {
+        "List shortcuts"
+    } else {
+        td_string!(locale, lists)
+    };
+    let device_lists_label = if locale == Locale::en {
+        "Device lists"
+    } else {
+        td_string!(locale, guest_workspace_directory_label)
+    };
+    let new_account_list = if locale == Locale::en {
+        "New account list"
+    } else {
+        td_string!(locale, online_new)
+    };
+    let cancel_label = if locale == Locale::en {
+        "Cancel"
+    } else {
+        td_string!(locale, cancel)
+    };
+    let delete_list_label = if locale == Locale::en {
+        "Delete list"
+    } else {
+        td_string!(locale, list_view_delete_list)
+    };
+    let leave_list_label = if locale == Locale::en {
+        "Leave list"
+    } else {
+        td_string!(locale, leave_list)
+    };
+    let confirm_delete_label = if locale == Locale::en {
+        "Type DELETE to confirm".to_owned()
+    } else {
+        format!("{} (DELETE)", td_string!(locale, lists_shop_confirm_route))
+    };
+    let cant_manage = if locale == Locale::en {
+        "This list can’t be managed from this account."
+    } else {
+        td_string!(locale, list_account_changed_help)
+    };
+    let accounts_heading = if locale == Locale::en {
+        if total == 1 {
+            "1 list".to_owned()
+        } else if total > 0 {
+            format!("{total} lists")
+        } else {
+            "Your lists".to_owned()
+        }
+    } else if total > 0 {
+        format!("{} ({})", td_string!(locale, lists), site.gil(total as u64))
+    } else {
+        td_string!(locale, lists).to_owned()
+    };
+    let filter_lists = if locale == Locale::en {
+        "Filter lists"
+    } else {
+        td_string!(locale, analyzer_add_filter)
+    };
+    let filter_placeholder = if locale == Locale::en {
+        "List, market or owner"
+    } else {
+        td_string!(locale, search)
+    };
+    let find_btn = if locale == Locale::en {
+        "Find"
+    } else {
+        td_string!(locale, search)
+    };
+    let clear_btn = if locale == Locale::en {
+        "Clear"
+    } else {
+        td_string!(locale, list_view_clear_world_exclusions)
+    };
+    let redeem_summary = if locale == Locale::en {
+        "Redeem invite"
+    } else {
+        td_string!(locale, lists_redeem_invite_label)
+    };
+    let invite_code_label = if locale == Locale::en {
+        "List invite code"
+    } else {
+        td_string!(locale, lists_invite_code_placeholder)
+    };
+    let accept_invite_btn = if locale == Locale::en {
+        "Accept invitation"
+    } else {
+        td_string!(locale, lists_accept_invite_heading)
+    };
+    let no_account_lists = if locale == Locale::en {
+        "No account lists yet. Make one below, or keep a private list on this device."
+    } else {
+        td_string!(locale, online_empty)
+    };
+    let no_matches_msg = if locale == Locale::en {
+        "No lists match this search. "
+    } else {
+        td_string!(locale, search_no_results)
+    };
+    let show_all_lists = if locale == Locale::en {
+        "Show all lists"
+    } else {
+        td_string!(locale, lists_back_to_lists_link)
+    };
+    let acquired_label = if locale == Locale::en {
+        "Acquired"
+    } else {
+        td_string!(locale, list_view_acquired)
+    };
+    let share_label = if locale == Locale::en {
+        "Share"
+    } else {
+        td_string!(locale, lists_share_list)
+    };
+    let name_market_label = if locale == Locale::en {
+        "Name & market"
+    } else {
+        td_string!(locale, list_view_settings)
+    };
+    let activity_label = if locale == Locale::en {
+        "Activity"
+    } else {
+        td_string!(locale, list_view_activity_heading)
+    };
+    let delete_ellipsis = if locale == Locale::en {
+        "Delete…"
+    } else {
+        td_string!(locale, delete)
+    };
+    let leave_ellipsis = if locale == Locale::en {
+        "Leave…"
+    } else {
+        td_string!(locale, leave_list)
+    };
+    let list_name_placeholder = if locale == Locale::en {
+        "List name"
+    } else {
+        td_string!(locale, guest_workspace_name)
+    };
+    let market_label = if locale == Locale::en {
+        "Market"
+    } else {
+        td_string!(locale, list_recovery_scope)
+    };
+    let choose_market = if locale == Locale::en {
+        "Choose market"
+    } else {
+        td_string!(locale, a11y_choose_world)
+    };
+    let all_worlds_suffix = if locale == Locale::en {
+        "All worlds"
+    } else {
+        td_string!(locale, region)
+    };
+    let dc_suffix = if locale == Locale::en {
+        "DC"
+    } else {
+        td_string!(locale, datacenter)
+    };
+    let create_list_btn = if locale == Locale::en {
+        "Create list"
+    } else {
+        td_string!(locale, create_list)
+    };
+    let saved_on_device = if locale == Locale::en {
+        "Saved on this device"
+    } else {
+        td_string!(locale, guest_workspace_saved)
+    };
+    let import_backup_label = if locale == Locale::en {
+        "Import a backup"
+    } else {
+        td_string!(locale, online_restore)
+    };
+    let open_device_lists = if locale == Locale::en {
+        "Open device lists"
+    } else {
+        td_string!(locale, guest_workspace_directory_label)
+    };
+    let new_device_list = if locale == Locale::en {
+        "New device list"
+    } else {
+        td_string!(locale, guest_workspace_new_name)
+    };
+    let create_on_device = if locale == Locale::en {
+        "Create on device"
+    } else {
+        td_string!(locale, guest_workspace_create)
+    };
+    let restore_backup = if locale == Locale::en {
+        "Restore a backup"
+    } else {
+        td_string!(locale, online_restore)
+    };
+    let device_warning = if locale == Locale::en {
+        "Only this browser has a copy. Download a backup before clearing site data."
+    } else {
+        td_string!(locale, guest_workspace_backup_warning)
+    };
+    let page_desc = if locale == Locale::en {
+        "Manage device, account and shared shopping lists."
+    } else {
+        td_string!(locale, lists_tool_summary)
+    };
     let content = markup! {
         <section id="tc-directory">
             <div class="tc-title">
-                <h1>"Shopping lists"</h1>
+                <h1>(heading)</h1>
                 if user.is_some(){
-                    <nav class="tc-controls" aria-label="List shortcuts">
-                        <a href="#tc-local-lists">"Device lists"</a>
-                        if writable{<a href="#tc-create-list" id="tc-account-create" class="tc-view-button" hidden="hidden">"New account list"</a>}
+                    <nav class="tc-controls" aria-label=(shortcuts_aria)>
+                        <a href="#tc-local-lists">(device_lists_label)</a>
+                        if writable{<a href="#tc-create-list" id="tc-account-create" class="tc-view-button" hidden="hidden">(new_account_list)</a>}
                     </nav>
                 }
             </div>
             if !notice.is_empty(){<p class="tc-note" role="status">(notice)</p>}
             if let Some((entry,list,owner))=review {
                 <section id="tc-list-review" aria-labelledby="tc-review-heading">
-                    <h2 id="tc-review-heading">(if owner{"Delete “"}else{"Leave “"})(&list.name)"”?"</h2>
-                    <p class="tc-dim">(&entry.market)" · "(access(&entry.grant))" · List #"(list.id)</p>
+                    <h2 id="tc-review-heading">(if owner {
+                        if locale == Locale::en {
+                            format!("Delete “{}”?", list.name)
+                        } else {
+                            format!("{}: {}", td_string!(locale, list_view_delete_list), list.name)
+                        }
+                    } else if locale == Locale::en {
+                        format!("Leave “{}”?", list.name)
+                    } else {
+                        format!("{}: {}", td_string!(locale, leave_list), list.name)
+                    })</h2>
+                    <p class="tc-dim">(&entry.market)" · "(access_in(locale, &entry.grant))" · #"(list.id)</p>
                     if owner{
-                        <p>"This permanently removes the list, shopping progress and recipes for everyone with access. It can’t be undone."</p>
+                        <p>(if locale == Locale::en {
+                            "This permanently removes the list, shopping progress and recipes for everyone with access. It can’t be undone.".to_owned()
+                        } else {
+                            td_string!(locale, list_delete_confirm_body, name = list.name.as_str())
+                        })</p>
                     }else{
-                        <p>"Remove your direct access to this list. Other members keep their access. You may still see the list through a group or role."</p>
+                        <p>(if locale == Locale::en {
+                            "Remove your direct access to this list. Other members keep their access. You may still see the list through a group or role."
+                        } else {
+                            td_string!(locale, leave_list_confirm)
+                        })</p>
                     }
                     <form id="tc-manage-list" method="post" action=(format!("/market-beta/list/{}/manage",list.id)) class="tc-controls">
                         <input type="hidden" name="viewer" value=(viewer)>
@@ -164,76 +422,82 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                         <input type="hidden" name="action" value=(if owner{"delete"}else{"leave"})>
                         if owner{
                             <input type="hidden" name="revision" value=(&stamp)>
-                            <label>"Type DELETE to confirm"<input name="confirm" required="required" pattern="DELETE" autocomplete="off" maxlength="6"></label>
+                            <label>(&confirm_delete_label)<input name="confirm" required="required" pattern="DELETE" autocomplete="off" maxlength="6"></label>
                         }
-                        <a href=(q.url(&[("manage",""),("status","")]))>"Cancel"</a>
-                        <button type="submit">(if owner{"Delete list"}else{"Leave list"})</button>
+                        <a href=(q.url(&[("manage",""),("status","")]))>(cancel_label)</a>
+                        <button type="submit">(if owner{delete_list_label}else{leave_list_label})</button>
                         <output></output>
                     </form>
                     <noscript><p>"Before confirming, sync any offline changes in the "<a href=(format!("/list/{}?full=1",list.id))>"full editor"</a>"."</p></noscript>
                 </section>
             }else if manage.is_some(){
-                <p class="tc-note" role="status">"This list can’t be managed from this account."</p>
+                <p class="tc-note" role="status">(cant_manage)</p>
             }
             if user.is_some(){
                 <div class="tc-title" id="tc-accounts">
-                    <h2>(if total==1{"1 list".to_owned()}else if total>0{format!("{total} lists")}else{"Your lists".to_owned()})</h2>
+                    <h2>(&accounts_heading)</h2>
                     if total>8 || !needle.is_empty(){
-                        <form class="tc-controls" method="get" action="/list#tc-accounts" role="search" aria-label="Account lists">
-                            <label>"Filter lists"<input name="find" type="search" value=(find) placeholder="List, market or owner" maxlength="120"></label>
-                            <button>"Find"</button>
-                            if !needle.is_empty(){<a href="/list#tc-accounts">"Clear"</a>}
+                        <form class="tc-controls" method="get" action="/list#tc-accounts" role="search" aria-label=(heading)>
+                            <label>(filter_lists)<input name="find" type="search" value=(find) placeholder=(filter_placeholder) maxlength="120"></label>
+                            <button>(find_btn)</button>
+                            if !needle.is_empty(){<a href="/list#tc-accounts">(clear_btn)</a>}
                         </form>
                     }
                     if writable {
                         <details id="tc-list-join">
-                            <summary>"Redeem invite"</summary>
+                            <summary>(redeem_summary)</summary>
                             <form method="post" action=(community::ACTION) class="tc-controls">
                                 <input type="hidden" name="viewer" value=(viewer)>
-                                <label>"List invite code"
+                                <label>(invite_code_label)
                                     <input name="token" required="required" maxlength="128" autocomplete="off"
                                         autocapitalize="none" spellcheck="false" pattern="(?:[A-Za-z0-9_]|-){1,128}"
                                         title="Enter the code at the end of the list invitation link.">
                                 </label>
-                                <button name="action" value="accept-list">"Accept invitation"</button>
+                                <button name="action" value="accept-list">(accept_invite_btn)</button>
                             </form>
                             <p class="tc-dim">"Use the code after /list/invite/ in the link your friend sent."</p>
                         </details>
                     }
                 </div>
                 if total==0{
-                    <p class="tc-note">"No account lists yet. Make one below, or keep a private list on this device."</p>
+                    <p class="tc-note">(no_account_lists)</p>
                 }else if count==0{
-                    <p class="tc-note">"No lists match this search. "<a href="/list#tc-accounts">"Show all lists"</a></p>
+                    <p class="tc-note">(no_matches_msg)(if locale != Locale::en { " " } else { "" })<a href="/list#tc-accounts">(show_all_lists)</a></p>
                 }else{
-                    <ul class="tc-directory-rows tc-cards" aria-label="Account and shared shopping lists">
+                    <ul class="tc-directory-rows tc-cards" aria-label=(heading)>
                         for (entry,list,id,owner,done) in visible {
                             <li data-account-list=(id)>
                                 <div class="tc-directory-main">
                                     <a href=(format!("/list/{id}")) aria-describedby=(format!("tc-list-meta-{id}"))>(&list.name)</a>
-                                    <small id=(format!("tc-list-meta-{id}"))>(&entry.market)" · "(access(&entry.grant))
+                                    <small id=(format!("tc-list-meta-{id}"))>(&entry.market)" · "(access_in(locale, &entry.grant))
                                         if !owner{
-                                            if let Some(name)=&entry.grant.owner_name {" · Shared by "(name)}
-                                            if !entry.direct {" · Group access"}
+                                            if let Some(name)=&entry.grant.owner_name {
+                                                " · "(if locale == Locale::en {
+                                                    format!("Shared by {name}")
+                                                } else {
+                                                    td_string!(locale, list_shared_by, name = name.as_str())
+                                                })
+                                            }
+                                            if !entry.direct {" · "(if locale == Locale::en { "Group access" } else { td_string!(locale, online_invite_group) })}
                                         }
                                     </small>
                                     if let Some(done)=done {
-                                        <small class="tc-list-progress"><span>(left(done))</span>
-                                            <progress aria-label="Acquired" value=(done.acquired) max=(done.wanted)></progress>
+                                        <small class="tc-list-progress"><span>(left_in(locale, done))</span>
+                                            <progress aria-label=(acquired_label) value=(done.acquired) max=(done.wanted)></progress>
                                         </small>
                                     }
                                 </div>
                                 <details class="tc-menu" name="row-menu">
-                                    <summary aria-label=(format!("More for {} · #{}",list.name,id))></summary>
+                                    <summary aria-label=(format!("{} · {} · #{}", td_string!(locale, online_more), list.name, id))></summary>
                                     <div>
                                         if writable && owner {
-                                            <a href=(format!("/list/{id}?share=1"))>"Share"</a>
-                                            <a href=(format!("/list/{id}?mode=build#tc-list-settings"))>"Name & market"</a>
+                                            <a href=(format!("/list/{id}?share=1"))>(share_label)</a>
+                                            <a href=(format!("/list/{id}?mode=build#tc-list-settings"))>(name_market_label)</a>
                                         }
-                                        <a href=(format!("/list/{id}?mode=activity"))>"Activity"</a>
+                                        <a href=(format!("/list/{id}?mode=activity"))>(activity_label)</a>
                                         if writable && (owner || entry.direct) {
                                             <a class="tc-review-link" href=(format!("{}#tc-list-review",q.url(&[("manage",&id.to_string()),("status","")])) )>
-                                                (if owner{"Delete…"}else{"Leave…"})
+                                                (if owner{delete_ellipsis}else{leave_ellipsis})
                                             </a>
                                         }
                                     </div>
@@ -242,61 +506,73 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                         }
                     </ul>
                     if count>PAGE{
-                        <nav class="tc-pager" aria-label="Account list pages">
-                            if page>1 {<a href=(format!("{}#tc-accounts",q.url(&[("page",&(page-1).to_string()),("manage",""),("status","")])))>"← Previous"</a>}
-                            <span>"Page "(page)" of "(count.div_ceil(PAGE))</span>
-                            if page*PAGE<count{<a href=(format!("{}#tc-accounts",q.url(&[("page",&(page+1).to_string()),("manage",""),("status","")])))>"Next →"</a>}
+                        <nav class="tc-pager" aria-label=(heading)>
+                            if page>1 {<a href=(format!("{}#tc-accounts",q.url(&[("page",&(page-1).to_string()),("manage",""),("status","")])))>(if locale == Locale::en { "← Previous" } else { "←" })</a>}
+                            <span>(if locale == Locale::en {
+                                format!("Page {page} of {}", count.div_ceil(PAGE))
+                            } else {
+                                format!("{} / {}", site.gil(page as u64), site.gil(count.div_ceil(PAGE) as u64))
+                            })</span>
+                            if page*PAGE<count{<a href=(format!("{}#tc-accounts",q.url(&[("page",&(page+1).to_string()),("manage",""),("status","")])))>(if locale == Locale::en { "Next →" } else { "→" })</a>}
                         </nav>
                     }
                 }
                 if user.is_some() && writable {
                     <form id="tc-create-list" class="tc-controls tc-write" hidden="hidden">
-                        <label>"New account list"<input name="title" required="required" maxlength="100" placeholder="List name"></label>
-                        <label>"Market"<select name="scope" data-place="true" required="required">
+                        <label>(new_account_list)<input name="title" required="required" maxlength="100" placeholder=(list_name_placeholder)></label>
+                        <label>(market_label)<select name="scope" data-place="true" required="required">
                             if let Some(w)=site.home.and_then(|n|site.state.world_helper.lookup_world_by_name(n)).and_then(|r|r.as_world()) {
                                 <option value=(format!("World-{}",w.id))>(&w.name)</option>
-                            }else{<option value="">"Choose market"</option>}
+                            }else{<option value="">(choose_market)</option>}
                             for region in &site.state.world_helper.world_data().regions {
-                                <optgroup label=(&region.name)><option value=(format!("Region-{}",region.id))>(&region.name)" · All worlds"</option>
+                                <optgroup label=(&region.name)><option value=(format!("Region-{}",region.id))>(&region.name)" · "(all_worlds_suffix)</option>
                                 for dc in &region.datacenters {
-                                    <option value=(format!("Datacenter-{}",dc.id))>(&dc.name)" · DC"</option>
+                                    <option value=(format!("Datacenter-{}",dc.id))>(&dc.name)" · "(dc_suffix)</option>
                                     for w in &dc.worlds {<option value=(format!("World-{}",w.id))>(&w.name)</option>}
                                 }
                                 </optgroup>
                             }
                         </select></label>
-                        <button>"Create list"</button><output></output>
+                        <button>(create_list_btn)</button><output></output>
                     </form>
                 }
             }
-            <div class="tc-title" id="tc-local-lists"><h2>"Saved on this device"</h2>if device::bundle().is_none(){<a href="/list?full=1">"Import a backup"</a>}</div>
-            <div class="tc-links" id="tc-devices"><a href="/list?full=1">"Open device lists"</a></div>
+            <div class="tc-title" id="tc-local-lists"><h2>(saved_on_device)</h2>if device::bundle().is_none(){<a href="/list?full=1">(import_backup_label)</a>}</div>
+            <div class="tc-links" id="tc-devices"><a href="/list?full=1">(open_device_lists)</a></div>
             if device::bundle().is_some(){
                 <div id="tc-device-actions" hidden="hidden">
                     <form id="tc-create-device" class="tc-controls">
-                        <label>"New device list"<input name="title" autocomplete="off" required="required" maxlength="100" placeholder="List name"></label>
-                        <button type="submit">"Create on device"</button>
-                        <label class="tc-import-file">"Restore a backup"<input type="file" accept="application/json,.json" name="backup"></label>
+                        <label>(new_device_list)<input name="title" autocomplete="off" required="required" maxlength="100" placeholder=(list_name_placeholder)></label>
+                        <button type="submit">(create_on_device)</button>
+                        <label class="tc-import-file">(restore_backup)<input type="file" accept="application/json,.json" name="backup"></label>
                     </form>
-                    <p class="tc-dim" role="status">"Only this browser has a copy. Download a backup before clearing site data."</p>
+                    <p class="tc-dim" role="status">(device_warning)</p>
                 </div>
             }
             if user.is_none(){
                 (blank(
                     "AiOrderedListOutlined",
-                    "Shop from any device",
-                    "Sign in to open your saved lists anywhere and share them with friends.",
+                    if locale == Locale::en {
+                        "Shop from any device"
+                    } else {
+                        td_string!(locale, lists_empty_title)
+                    },
+                    if locale == Locale::en {
+                        "Sign in to open your saved lists anywhere and share them with friends."
+                    } else {
+                        td_string!(locale, lists_empty_body)
+                    },
                     "/login?next=/list",
-                    "Sign in with Discord",
+                    if locale == Locale::en {
+                        "Sign in with Discord"
+                    } else {
+                        td_string!(locale, sign_in_discord)
+                    },
                 ))
             }
         </section>
     };
-    Some(site.page(
-        "Shopping lists".into(),
-        "Manage device, account and shared shopping lists.".into(),
-        content,
-    ))
+    Some(site.page(heading.into(), page_desc.into(), content))
 }
 
 #[derive(serde::Deserialize)]

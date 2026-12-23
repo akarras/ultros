@@ -46,15 +46,43 @@ pub(super) fn login_path(q: &Query) -> String {
     format!("/login{}", Query::default().url(&[("next", &next)]))
 }
 
-pub(super) fn requires_account(q: &Query) -> Option<&'static str> {
-    KINDS
-        .iter()
-        .find_map(|(kind, label)| (*kind != "price" && *kind == q.get("kind")).then_some(*label))
+fn kind_label(locale: Locale, key: &str) -> &'static str {
+    if locale == Locale::en {
+        return KINDS
+            .iter()
+            .find_map(|&(k, label)| (k == key).then_some(label))
+            .unwrap_or("Price target");
+    }
+    match key {
+        "price" => td_string!(locale, alert_kind_item_price),
+        "median" => td_string!(locale, alert_kind_below_median),
+        "stock" => td_string!(locale, alert_kind_back_in_stock),
+        "list" => td_string!(locale, list_subscribe_price_targets_mode),
+        "update" => td_string!(locale, list_subscribe_updates_mode),
+        "undercut" => td_string!(locale, alert_kind_undercut),
+        "sale" => td_string!(locale, alert_kind_sold),
+        _ => td_string!(locale, alert_kind_item_price),
+    }
 }
 
-fn destination_name(endpoint: &Endpoint) -> &str {
+#[allow(dead_code)]
+pub(super) fn requires_account(q: &Query) -> Option<&'static str> {
+    requires_account_in(Locale::en, q)
+}
+
+pub(super) fn requires_account_in(locale: Locale, q: &Query) -> Option<&'static str> {
+    KINDS.iter().find_map(|&(kind, _)| {
+        (kind != "price" && kind == q.get("kind")).then(|| kind_label(locale, kind))
+    })
+}
+
+fn destination_name_in(locale: Locale, endpoint: &Endpoint) -> &str {
     if matches!(endpoint.method, EndpointMethod::InApp {}) {
-        "Ultros inbox"
+        if locale == Locale::en {
+            "Ultros inbox"
+        } else {
+            td_string!(locale, endpoints_method_in_app)
+        }
     } else {
         &endpoint.name
     }
@@ -70,6 +98,8 @@ struct Summary {
 }
 
 fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission]) -> Summary {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let market_rule = |item_id, selector, hq_only: bool, condition: String, price| {
         let market = site
             .state
@@ -77,16 +107,18 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
             .lookup_selector(selector)
             .map(|w| w.get_name().to_owned())
             .unwrap_or_default();
+        let quality_label = if hq_only {
+            td_string!(locale, hq_only)
+        } else {
+            td_string!(locale, lists_workspace_any_quality)
+        };
         Summary {
-            title: item_name(item_id).to_owned(),
+            title: site.item_name(item_id).to_owned(),
             check: condition,
             price,
             item: Some(item_id),
             path: item_path(item_id, &market, hq_only),
-            market: format!(
-                "{market} · {}",
-                if hq_only { "HQ only" } else { "Any quality" }
-            ),
+            market: format!("{market} · {quality_label}"),
         }
     };
     match *trigger {
@@ -99,7 +131,7 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
             item_id,
             world_selector,
             hq_only,
-            "At or below".into(),
+            if is_en { "At or below" } else { "≤" }.into(),
             Some(price_threshold),
         ),
         AlertTrigger::BelowMedian {
@@ -111,7 +143,11 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
             item_id,
             world_selector,
             hq_only,
-            format!("{percent_below}% below the 30-day median"),
+            if is_en {
+                format!("{percent_below}% below the 30-day median")
+            } else {
+                td_string!(locale, alerts_below_median_rule, percent = percent_below)
+            },
             None,
         ),
         AlertTrigger::BackInStock {
@@ -122,7 +158,7 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
             item_id,
             world_selector,
             hq_only,
-            "Back in stock".into(),
+            td_string!(locale, alert_kind_back_in_stock).into(),
             None,
         ),
         AlertTrigger::ListItemThreshold { list_id } | AlertTrigger::ListUpdate { list_id } => {
@@ -131,34 +167,65 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
                     .iter()
                     .find(|row| row.list.id == list_id)
                     .map(|row| row.list.name.clone())
-                    .unwrap_or_else(|| format!("List #{list_id}")),
+                    .unwrap_or_else(|| {
+                        if is_en {
+                            format!("List #{list_id}")
+                        } else {
+                            td_string!(locale, lists_workspace_list_fallback, id = list_id)
+                        }
+                    }),
                 check: if matches!(trigger, AlertTrigger::ListUpdate { .. }) {
-                    "List changes"
-                } else {
+                    if is_en {
+                        "List changes"
+                    } else {
+                        td_string!(locale, list_subscribe_updates_mode)
+                    }
+                } else if is_en {
                     "Target prices"
+                } else {
+                    td_string!(locale, list_subscribe_price_targets_mode)
                 }
                 .into(),
                 path: format!("/list/{list_id}"),
-                market: "Shopping list".into(),
+                market: td_string!(locale, list_shop_shopping_list).into(),
                 price: None,
                 item: None,
             }
         }
         AlertTrigger::RetainerUndercut { margin_percent } => Summary {
-            title: "Retainer undercuts".into(),
-            check: match margin_percent {
-                0 => "Any undercut".to_owned(),
-                margin => format!("Undercut by more than {margin}%"),
+            title: td_string!(locale, alerts_retainer_undercut_rule).into(),
+            check: if is_en {
+                match margin_percent {
+                    0 => "Any undercut".to_owned(),
+                    margin => format!("Undercut by more than {margin}%"),
+                }
+            } else {
+                td_string!(locale, alerts_margin_percent, margin = margin_percent)
             },
-            market: "My retainers".into(),
+            market: if is_en {
+                "My retainers"
+            } else {
+                td_string!(locale, retainers_title)
+            }
+            .into(),
             path: "/retainers/undercuts".into(),
             price: None,
             item: None,
         },
         AlertTrigger::RetainerSold {} => Summary {
-            title: "Retainer sales".into(),
-            check: "Sale detected".into(),
-            market: "My retainers".into(),
+            title: td_string!(locale, alerts_retainer_sold_rule).into(),
+            check: if is_en {
+                "Sale detected"
+            } else {
+                td_string!(locale, alert_kind_sold)
+            }
+            .into(),
+            market: if is_en {
+                "My retainers"
+            } else {
+                td_string!(locale, retainers_title)
+            }
+            .into(),
             path: "/retainers/listings".into(),
             price: None,
             item: None,
@@ -167,7 +234,27 @@ fn describe(site: &Site<'_>, trigger: &AlertTrigger, lists: &[ListWithPermission
 }
 
 /// How often a rule may speak up, rather than how long it then keeps quiet.
+#[allow(dead_code)]
 fn pace(seconds: i32) -> String {
+    pace_in(Locale::en, seconds)
+}
+
+fn pace_in(locale: Locale, seconds: i32) -> String {
+    if locale != Locale::en {
+        return if seconds >= 3600 && seconds % 3600 == 0 {
+            td_string!(
+                locale,
+                market_history_interval_hours,
+                value = seconds / 3600
+            )
+        } else {
+            td_string!(
+                locale,
+                market_history_interval_minutes,
+                value = (seconds / 60).max(1)
+            )
+        };
+    }
     let every = INTERVALS
         .iter()
         .find(|(value, _)| *value == seconds)
@@ -181,23 +268,59 @@ fn pace(seconds: i32) -> String {
     format!("at most every {every}")
 }
 
+fn interval_label(locale: Locale, seconds: i32, en_label: &'static str) -> String {
+    if locale == Locale::en {
+        return en_label.to_owned();
+    }
+    if seconds >= 3600 && seconds % 3600 == 0 {
+        td_string!(
+            locale,
+            market_history_interval_hours,
+            value = seconds / 3600
+        )
+    } else {
+        td_string!(
+            locale,
+            market_history_interval_minutes,
+            value = seconds / 60
+        )
+    }
+}
+
 #[component]
 async fn destinations(
     cx: &Cx,
+    locale: Locale,
     targets: &[Endpoint],
     selected: Option<&[i32]>,
 ) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let send_to = if is_en {
+        "Send to"
+    } else {
+        td_string!(locale, alert_drawer_deliver_to)
+    };
+    let disabled_suffix = if is_en {
+        "Disabled"
+    } else {
+        td_string!(locale, alerts_status_disabled)
+    };
+    let manage_dests = if is_en {
+        "Manage destinations"
+    } else {
+        td_string!(locale, alerts_tab_endpoints)
+    };
     Ok(view! {
         <fieldset class="tc-choose-destinations">
-            <legend>"Send to"</legend>
+            <legend>(send_to)</legend>
             for endpoint in targets{
                 <label>
                     <input type="checkbox" name="endpoint" value=(endpoint.id)
                         checked=(selected.map(|rows|rows.contains(&endpoint.id)).unwrap_or_else(||matches!(endpoint.method,EndpointMethod::InApp{})))>
-                    <span>(destination_name(endpoint)) if endpoint.disabled_reason.is_some(){" · Disabled"}</span>
+                    <span>(destination_name_in(locale, endpoint)) if endpoint.disabled_reason.is_some(){" · "(disabled_suffix)}</span>
                 </label>
             }
-            <a href="/alerts?tab=destinations">"Manage destinations"</a>
+            <a href="/alerts?tab=destinations">(manage_dests)</a>
         </fieldset>
     })
 }
@@ -211,6 +334,8 @@ pub(super) async fn rule_table(
     targets: &[Endpoint],
     lists: &[ListWithPermission],
 ) -> ::topcoat::Result<impl View> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let edit = site.query.get("edit").parse::<i32>().ok();
     let enabled = rules.iter().filter(|row| row.enabled).count();
     let mut ordered = rules.iter().collect::<Vec<_>>();
@@ -225,19 +350,77 @@ pub(super) async fn rule_table(
             (rule, describe(site, &rule.trigger, lists), selected)
         })
         .collect::<Vec<_>>();
+    let on_label = if is_en {
+        "on"
+    } else {
+        td_string!(locale, alerts_status_enabled)
+    };
+    let paused_lower = if is_en {
+        "paused"
+    } else {
+        td_string!(locale, alerts_status_disabled)
+    };
+    let filter_label = if is_en {
+        "Filter rules"
+    } else {
+        td_string!(locale, search)
+    };
+    let empty_title = if is_en {
+        "Let the price come to you"
+    } else {
+        td_string!(locale, alerts_empty_title)
+    };
+    let empty_body = if is_en {
+        "Pick an item and a price, or hear about sales, undercuts and list changes."
+    } else {
+        td_string!(locale, alerts_empty_body)
+    };
+    let empty_cta = if is_en {
+        "Create an alert"
+    } else {
+        td_string!(locale, alert_drawer_submit)
+    };
+    let switch_on = if is_en {
+        "On"
+    } else {
+        td_string!(locale, toolbar_pill_on)
+    };
+    let switch_paused = td_string!(locale, gil_status_paused);
+    let edit_link = if is_en {
+        "Edit"
+    } else {
+        td_string!(locale, list_item_row_edit_item_aria)
+    };
+    let delete_label = td_string!(locale, delete);
+    let confirm_delete = if is_en {
+        "Confirm deletion"
+    } else {
+        td_string!(locale, gil_action_confirm_delete)
+    };
+    let unit_price_label = if is_en {
+        "Unit price · gil"
+    } else {
+        td_string!(locale, alert_drawer_threshold_label)
+    };
+    let save_changes = if is_en {
+        "Save changes"
+    } else {
+        td_string!(locale, save)
+    };
+    let cancel_label = td_string!(locale, cancel);
     Ok(view! {
         <section id="tc-rules">
             <div class="tc-title">
-                <h2>(enabled)" on" if rules.len()>enabled{" · "(rules.len()-enabled)" paused"}</h2>
-                if rules.len()>1{<label class="tc-rule-filter" hidden="hidden">"Filter rules"<input type="search" placeholder="Item, market, list…"></label>}
+                <h2>(enabled)" "(on_label) if rules.len()>enabled{" · "(rules.len()-enabled)" "(paused_lower)}</h2>
+                if rules.len()>1{<label class="tc-rule-filter" hidden="hidden">(filter_label)<input type="search" placeholder="Item, market, list…"></label>}
             </div>
             if rules.is_empty(){
                 (blank(
                     "BsBell",
-                    "Let the price come to you",
-                    "Pick an item and a price, or hear about sales, undercuts and list changes.",
+                    empty_title,
+                    empty_body,
                     "/alerts?tab=new",
-                    "Create an alert",
+                    empty_cta,
                 ))
             }
             <ul class="tc-roster tc-notifications">
@@ -247,33 +430,33 @@ pub(super) async fn rule_table(
                         else{<span class="tc-initial" aria-hidden="true">(community::initial(&summary.title))</span>}
                         <div>
                             <strong><a href=(&summary.path)>(&summary.title)</a></strong>
-                            <p>(&summary.check) if let Some(price)=summary.price{" "<span class="tc-gil">(gil(price))</span>}</p>
-                            <small>(&summary.market)" · "(pace(rule.cooldown_seconds))
-                                if !selected.is_empty(){" · to "(selected.iter().map(|ep|destination_name(ep)).collect::<Vec<_>>().join(", "))}
+                            <p>(&summary.check) if let Some(price)=summary.price{" "<span class="tc-gil">(site.gil(price))</span>}</p>
+                            <small>(&summary.market)" · "(pace_in(locale, rule.cooldown_seconds))
+                                if !selected.is_empty(){" · "(if is_en { "to " } else { "" })(selected.iter().map(|ep|destination_name_in(locale, ep)).collect::<Vec<_>>().join(", "))}
                             </small>
-                            if let Some(at)=rule.last_fired_at{<small>"Last alert "(moment(at.to_utc()))</small>}
+                            if let Some(at)=rule.last_fired_at{<small>(if is_en { "Last alert " } else { "" })(moment_in(locale, at.to_utc()))</small>}
                             if rule.enabled{
                                 if selected.is_empty(){<small class="tc-loss">"Nowhere to send it. Edit this rule to choose a destination."</small>}
-                                else if selected.iter().all(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">"Delivery is off for every destination."</small>}
-                                else if selected.iter().any(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">"One destination stopped working."</small>}
+                                else if selected.iter().all(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">(td_string!(locale, endpoints_disabled_notice))</small>}
+                                else if selected.iter().any(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">(td_string!(locale, endpoints_delivery_failed))</small>}
                             }
                         </div>
                         <div class="tc-controls">
                             <form method="post" action=(ACTION)>
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <input type="hidden" name="id" value=(rule.id)>
-                                <button class="tc-switch" role="switch" aria-checked=(rule.enabled.to_string()) aria-label=(format!("{}, {}",summary.title,summary.check)) name="action" value=(if rule.enabled{"pause"}else{"resume"})>(if rule.enabled{"On"}else{"Paused"})</button>
+                                <button class="tc-switch" role="switch" aria-checked=(rule.enabled.to_string()) aria-label=(format!("{}, {}",summary.title,summary.check)) name="action" value=(if rule.enabled{"pause"}else{"resume"})>(if rule.enabled{switch_on}else{switch_paused})</button>
                             </form>
                             <details class="tc-menu" name="row-menu">
                                 <summary aria-label=(format!("More for {}",summary.title))></summary>
                                 <div>
-                                    <a href=(format!("?tab=rules&edit={}#rule-{}",rule.id,rule.id))>"Edit"</a>
+                                    <a href=(format!("?tab=rules&edit={}#rule-{}",rule.id,rule.id))>(edit_link)</a>
                                     <details>
-                                        <summary>"Delete"</summary>
+                                        <summary>(delete_label)</summary>
                                         <form method="post" action=(ACTION)>
                                             <input type="hidden" name="viewer" value=(viewer)>
                                             <input type="hidden" name="id" value=(rule.id)>
-                                            <button name="action" value="delete" class="tc-revoke">"Confirm deletion"</button>
+                                            <button name="action" value="delete" class="tc-revoke">(confirm_delete)</button>
                                         </form>
                                     </details>
                                 </div>
@@ -284,12 +467,12 @@ pub(super) async fn rule_table(
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <input type="hidden" name="id" value=(rule.id)>
                                 if let Some(price)=summary.price{
-                                    <label>"Unit price · gil"<input type="number" name="price" min="1" max="2147483647" value=(price) required="required"></label>
+                                    <label>(unit_price_label)<input type="number" name="price" min="1" max="2147483647" value=(price) required="required"></label>
                                 }
                                 <label>"Wait between alerts · seconds"<input type="number" name="cooldown" min="60" max="86400" value=(rule.cooldown_seconds) required="required"></label>
-                                destinations(targets:targets,selected:Some(&rule.endpoint_ids[..]))
-                                <button name="action" value="update">"Save changes"</button>
-                                <a href="?tab=rules">"Cancel"</a>
+                                destinations(locale:locale,targets:targets,selected:Some(&rule.endpoint_ids[..]))
+                                <button name="action" value="update">(save_changes)</button>
+                                <a href="?tab=rules">(cancel_label)</a>
                             </form>
                         }
                     </li>
@@ -309,6 +492,8 @@ pub(super) async fn create_rule(
     lists: &[ListWithPermission],
     zone: &str,
 ) -> ::topcoat::Result<impl View> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let q = &site.query;
     let guest = viewer == 0;
     let selected = q.get("kind");
@@ -344,9 +529,11 @@ pub(super) async fn create_rule(
     let hq = can_hq && q.get("hq") == "1";
     let search = q.get("find").trim();
     let matches = if !search.is_empty() && search.len() <= 400 && item_kind {
+        let lang = ultros_app::social_card::game_language(locale);
         site.state
             .search_service
-            .search(search)
+            .search_in_locale_blocking(lang, search.to_owned(), 24)
+            .await
             .into_iter()
             .filter_map(|hit| hit.url.strip_prefix("/item/")?.parse::<i32>().ok())
             .take(12)
@@ -357,21 +544,105 @@ pub(super) async fn create_rule(
     let worlds = site.state.world_helper.world_data();
     let ready = (!item_kind || item_id.is_some())
         && (!matches!(kind, "list" | "update") || !lists.is_empty());
+    let change_item = if is_en {
+        "Change item"
+    } else {
+        td_string!(locale, create_alert_change_item)
+    };
+    let alert_type_aria = td_string!(locale, alert_kind_label);
+    let find_item_label = if is_en {
+        "Find item"
+    } else {
+        td_string!(locale, create_alert_item_label)
+    };
+    let find_item_placeholder = if is_en {
+        "Item name"
+    } else {
+        td_string!(locale, create_alert_search_placeholder)
+    };
+    let search_btn = td_string!(locale, search);
+    let no_items_msg = if is_en {
+        "No matching items. Try part of the item name."
+    } else {
+        td_string!(locale, lists_workspace_no_items)
+    };
+    let market_label = if is_en {
+        "Market"
+    } else {
+        td_string!(locale, alert_drawer_world_label)
+    };
+    let region_suffix = td_string!(locale, region);
+    let dc_suffix = if is_en {
+        "DC"
+    } else {
+        td_string!(locale, datacenter)
+    };
+    let price_label = if is_en {
+        "Max gil per unit"
+    } else {
+        td_string!(locale, alert_drawer_threshold_label)
+    };
+    let pct_below_label = if is_en {
+        "% below median"
+    } else {
+        td_string!(locale, below_median_alert_percent_label)
+    };
+    let hq_only_label = td_string!(locale, hq_only);
+    let shopping_list_label = td_string!(locale, list_shop_shopping_list);
+    let undercut_margin_label = if is_en {
+        "Undercut margin · %"
+    } else {
+        td_string!(locale, undercut_alert_margin_label)
+    };
+    let submit_btn = if guest {
+        if is_en {
+            "Save in this browser"
+        } else {
+            td_string!(locale, alert_drawer_submit)
+        }
+    } else {
+        td_string!(locale, alert_drawer_submit)
+    };
+    let cancel_label = td_string!(locale, cancel);
+    let hint_text: String = if is_en {
+        match kind {
+            "stock" => "A listing appears after 10 minutes or more without stock.",
+            "median" => "30-day median per quality.",
+            "list" => {
+                "Follow target prices on every item in this list, including items added later."
+            }
+            "update" => "Notify me when the list or its items change.",
+            "undercut" => "Watch tracked retainers. A margin of 0% reports any undercut.",
+            "sale" => "Notify me when a removed listing matches a sale for a tracked retainer.",
+            _ => "New or updated listings at this price or less.",
+        }
+        .to_owned()
+    } else {
+        match kind {
+            "stock" => td_string!(locale, back_in_stock_alert_description, minutes = 10),
+            "median" => td_string!(locale, below_median_alert_description).to_owned(),
+            "list" => td_string!(locale, list_subscribe_description).to_owned(),
+            "update" => td_string!(locale, list_update_subscribe_description).to_owned(),
+            "undercut" => td_string!(locale, undercut_alert_description).to_owned(),
+            "sale" => td_string!(locale, sold_alert_description).to_owned(),
+            _ => td_string!(locale, item_view_price_alert_tooltip).to_owned(),
+        }
+    };
     Ok(view! {
         <section id="tc-create-alert" class="tc-preference">
             if let Some(id)=chosen{
                 <div class="tc-alert-item">
                     <h2><img src=(icon(id)) width="32" height="32" alt="">
-                        <a id="tc-alert-item" href=(item_path(id,&market,hq))>(item_name(id))</a>
+                        <a id="tc-alert-item" href=(item_path(id,&market,hq))>(site.item_name(id))</a>
                     </h2>
-                    <a id="tc-alert-change" href=(q.url(&[("item",""),("find",""),("price",""),("status","")]))>"Change item"</a>
+                    <a id="tc-alert-change" href=(q.url(&[("item",""),("find",""),("price",""),("status","")]))>(change_item)</a>
                 </div>
             }
             if !guest{
-                <nav aria-label="Alert type" class="tc-alert-kinds" data-item=(chosen.is_some().to_string())>
-                    for (key,label) in KINDS{
+                <nav aria-label=(alert_type_aria) class="tc-alert-kinds" data-item=(chosen.is_some().to_string())>
+                    for (key,_) in KINDS{
                         if chosen.is_none() || matches!(key,"price"|"stock"|"median"){
-                            <a href=(q.url(&[("kind",key),("find",""),("status","")])) aria-current=((kind==key).to_string())>(label)</a>
+                            <a href=(q.url(&[("kind",key),("find",""),("status","")])) aria-current=((kind==key).to_string())>(kind_label(locale, key))</a>
                         }
                     }
                 </nav>
@@ -383,19 +654,19 @@ pub(super) async fn create_rule(
                     <input type="hidden" name="market" value=(&market)>
                     if q.get("hq")=="1"{<input type="hidden" name="hq" value="1">}
                     if interval!=3600{<input type="hidden" name="cooldown" value=(interval)>}
-                    <label>"Find item"<input type="search" value=(search) name="find" placeholder="Item name" required="required" maxlength="100"></label>
-                    <button>"Search"</button>
+                    <label>(find_item_label)<input type="search" value=(search) name="find" placeholder=(find_item_placeholder) required="required" maxlength="100"></label>
+                    <button>(search_btn)</button>
                 </form>
                 if !search.is_empty(){
                     <div class="tc-access-tags">
                         for id in &matches{
-                            <a href=(q.url(&[("item",&id.to_string()),("find","")]))><img alt="" width="24" height="24" src=(icon(*id))>(item_name(*id))</a>
+                            <a href=(q.url(&[("item",&id.to_string()),("find","")]))><img alt="" width="24" height="24" src=(icon(*id))>(site.item_name(*id))</a>
                         }
                     </div>
-                    if matches.is_empty(){<p role="status">"No matching items. Try part of the item name."</p>}
+                    if matches.is_empty(){<p role="status">(no_items_msg)</p>}
                 }
             }
-            if matches!(kind,"list"|"update")&&lists.is_empty(){<p><a href="/list">"Create an account list"</a>" before adding a list alert."</p>}
+            if matches!(kind,"list"|"update")&&lists.is_empty(){<p><a href="/list">(if is_en { "Create an account list" } else { td_string!(locale, create_list) })</a>(if is_en { " before adding a list alert." } else { "" })</p>}
             if ready{
                 <form class="tc-controls tc-rule-form" method="post" action=(ACTION) id="tc-new-rule" data-guest=(guest.to_string()) data-item=(chosen.is_some().to_string())>
                     <input type="hidden" name="viewer" value=(viewer)>
@@ -403,11 +674,11 @@ pub(super) async fn create_rule(
                     if item_kind{
                         if let Some(id)=item_id{
                             <input type="hidden" name="item" value=(id)>
-                            <label>"Market"<select name="market" data-place="true" required="required">
+                            <label>(market_label)<select name="market" data-place="true" required="required">
                                 for region in &worlds.regions{
-                                    <option value=(&region.name) data-scope=(format!("Region:{}",region.id)) selected=(region.name==market)>(&region.name)" · Region"</option>
+                                    <option value=(&region.name) data-scope=(format!("Region:{}",region.id)) selected=(region.name==market)>(&region.name)" · "(region_suffix)</option>
                                     for dc in &region.datacenters{
-                                        <option value=(&dc.name) data-scope=(format!("Datacenter:{}",dc.id)) selected=(dc.name==market)>(&dc.name)" · DC"</option>
+                                        <option value=(&dc.name) data-scope=(format!("Datacenter:{}",dc.id)) selected=(dc.name==market)>(&dc.name)" · "(dc_suffix)</option>
                                         for w in &dc.worlds{
                                             <option value=(&w.name) data-scope=(format!("World:{}",w.id)) selected=(w.name==market)>(&w.name)</option>
                                         }
@@ -415,46 +686,38 @@ pub(super) async fn create_rule(
                                 }
                             </select></label>
                             if kind=="price"{
-                                <label>"Max gil per unit"<input type="number" inputmode="numeric" name="price" min="1" max="2147483647" value=(goal.map(|n|n.to_string()).unwrap_or_default()) required="required"></label>
+                                <label>(price_label)<input type="number" inputmode="numeric" name="price" min="1" max="2147483647" value=(goal.map(|n|n.to_string()).unwrap_or_default()) required="required"></label>
                             }else if kind=="median"{
-                                <label>"% below median"<input type="number" inputmode="numeric" min=(*BELOW_MEDIAN_PERCENT_RANGE.start()) max=(*BELOW_MEDIAN_PERCENT_RANGE.end()) name="percent" value="20" required="required"></label>
+                                <label>(pct_below_label)<input type="number" inputmode="numeric" min=(*BELOW_MEDIAN_PERCENT_RANGE.start()) max=(*BELOW_MEDIAN_PERCENT_RANGE.end()) name="percent" value="20" required="required"></label>
                             }
                             if can_hq{
-                                <label class="tc-alert-check"><input type="checkbox" name="hq" value="1" checked=(hq)>"HQ only"</label>
+                                <label class="tc-alert-check"><input type="checkbox" name="hq" value="1" checked=(hq)>(hq_only_label)</label>
                             }
                         }
                     }else if matches!(kind,"list"|"update"){
-                        <label>"Shopping list"<select name="list" required="required">
+                        <label>(shopping_list_label)<select name="list" required="required">
                             for entry in lists{<option value=(entry.list.id) selected=(selected_list==Some(entry.list.id))>(&entry.list.name)</option>}
                         </select></label>
                     }else if kind=="undercut"{
-                        <label>"Undercut margin · %"<input type="number" name="percent" min="0" max="200" required="required" value="0"></label>
+                        <label>(undercut_margin_label)<input type="number" name="percent" min="0" max="200" required="required" value="0"></label>
                     }
                     <label>"Wait between alerts"<select name="cooldown">
                         for (value,label) in INTERVALS{
-                            <option value=(value) selected=(value==interval)>(label)</option>
+                            <option value=(value) selected=(value==interval)>(interval_label(locale, value, label))</option>
                         }
                     </select></label>
                     <p class="tc-alert-hint">
-                    if can_hq{<span class="tc-alert-any">"NQ and HQ · "</span><span class="tc-alert-hq">"HQ only · "</span>}
-                    (match kind{
-                        "stock"=>"A listing appears after 10 minutes or more without stock.",
-                        "median"=>"30-day median per quality.",
-                        "list"=>"Follow target prices on every item in this list, including items added later.",
-                        "update"=>"Notify me when the list or its items change.",
-                        "undercut"=>"Watch tracked retainers. A margin of 0% reports any undercut.",
-                        "sale"=>"Notify me when a removed listing matches a sale for a tracked retainer.",
-                        _=>"New or updated listings at this price or less.",
-                    })</p>
+                    if can_hq{<span class="tc-alert-any">(if is_en { "NQ and HQ · ".to_owned() } else { format!("{} / {} · ", site.quality(false), site.quality(true)) })</span><span class="tc-alert-hq">(hq_only_label)" · "</span>}
+                    (hint_text)</p>
                     if kind=="median"{
-                        <output id="tc-alert-median" aria-label="Current prices in gil per unit" data-min-sales=(BELOW_MEDIAN_MIN_SAMPLES)>"Needs a reliable sales history for each quality."</output>
+                        <output id="tc-alert-median" aria-label="Current prices in gil per unit" data-min-sales=(BELOW_MEDIAN_MIN_SAMPLES)>(if is_en { "Needs a reliable sales history for each quality." } else { td_string!(locale, below_median_alert_baseline_thin) })</output>
                         <template id="tc-median-panel">median_panel(item:chosen.unwrap_or_default())</template>
                     }
-                    if !guest{destinations(targets:targets,selected:None)}
+                    if !guest{destinations(locale:locale,targets:targets,selected:None)}
                     <div class="tc-controls tc-alert-actions">
-                        <button name="action" value="create" disabled=(guest)>(if guest{"Save in this browser"}else{"Create alert"})</button>
-                        <a href="/alerts?tab=rules">"Cancel"</a>
-                        if !guest && chosen.is_some(){<a class="tc-alert-all" href="/alerts?tab=new">"All alert types"</a>}
+                        <button name="action" value="create" disabled=(guest)>(submit_btn)</button>
+                        <a href="/alerts?tab=rules">(cancel_label)</a>
+                        if !guest && chosen.is_some(){<a class="tc-alert-all" href="/alerts?tab=new">(if is_en { "All alert types" } else { alert_type_aria })</a>}
                     </div>
                 </form>
             }

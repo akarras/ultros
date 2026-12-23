@@ -1,5 +1,10 @@
 // The classic editor owns this format. Never replace unreadable data with
 // an empty object. A saved count is shared by NQ and HQ ingredients.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const key = 'ultros.craft.on_hand.v1';
 const permission = 'ultros.stock.pricing.v1';
 const max = 2147483647;
@@ -63,13 +68,18 @@ function loadStyles() {
     }
     return ready;
 }
-let stockControls;
+let stockControls, stockLocale;
 async function stockDialog(){
+    const lang = loc();
+    if (stockLocale !== lang) stockControls = null;
     if (stockControls) await loadStyles();
     const rev = new URL(import.meta.url).search;
+    const controlUrl = new URL('./workspace-controls/stock.html' + rev, import.meta.url);
+    if (lang !== 'en') controlUrl.searchParams.set('lang', lang);
+    stockLocale = lang;
     stockControls ??= Promise.all([
         import('./workspace-runtime.js'+rev),
-        fetch(new URL('./workspace-controls/stock.html'+rev,import.meta.url),{redirect:'error'}),
+        fetch(controlUrl,{redirect:'error'}),
         loadStyles(),
     ]).then(async ([runtime,response])=>({
         runtime, template:await runtime.template(response,'tc-stock-dialog'),
@@ -129,7 +139,7 @@ export async function edit(button) {
     });
     dialog.showModal();
     let page=0, serial=0, request, timer;
-    const labelFor=id=>known.get(id)||'Item #'+id;
+    const labelFor=id=>known.get(id)||t('item','Item')+' #'+id;
     function row(id){
         const label=document.importNode(rowTemplate,true);
         one('img',label).src='/static/itemicon/'+id+'?size=Small';
@@ -155,7 +165,8 @@ export async function edit(button) {
         const visible=ids.slice(page*pageSize,(page+1)*pageSize);
         try{
             if(query.length>=2){
-                const res=await fetch('/api/v1/search?q='+encodeURIComponent(query),{signal});
+                const searchUrl='/api/v1/search?q='+encodeURIComponent(query)+(loc()!=='en'?'&lang='+encodeURIComponent(loc()):'');
+                const res=await fetch(searchUrl,{signal});
                 if(!res.ok)throw new Error();
                 const matches=await res.json();
                 const found=new Set();
@@ -169,7 +180,8 @@ export async function edit(button) {
             }else{
                 const missing=visible.filter(id=>!known.has(id));
                 if(missing.length){
-                    const res=await fetch('/market-beta/device-items',{method:'POST',headers:{'Content-Type':'application/json'},
+                    const itemsUrl='/market-beta/device-items'+(loc()!=='en'?'?lang='+encodeURIComponent(loc()):'');
+                    const res=await fetch(itemsUrl,{method:'POST',headers:{'Content-Type':'application/json'},
                         signal,body:JSON.stringify({ids:missing.map(Number)})});
                     if(res.ok)for(const r of await res.json())known.set(String(r.id),r.name);
                 }
@@ -207,7 +219,7 @@ export async function edit(button) {
         e.preventDefault();
         if(!changes.size){dialog.close();return;}
         if([...changes.values()].some(v=>!Number.isInteger(v)||v<0||v>max)){
-            send(status,'problem','Enter whole quantities between 0 and '+max+'.');
+            send(status,'problem','Enter whole quantities between 0 and '+fmtNum(max)+'.');
             return;
         }
         try {
@@ -275,7 +287,7 @@ export function pricing(signal) {
     let updated=false,request=0;
     let start=one('[data-stock-start]',panel);
     if(results){
-        start=el('button','Apply on-hand items');
+        start=el('button',loc()==='en'?'Apply on-hand items':t('on_hand','On-hand items'));
         start.type='button';
         start.dataset.stockStart='true';
         editButton.after(start);
@@ -284,7 +296,7 @@ export function pricing(signal) {
         if(!start)return;
         const data=read();
         const n=Object.keys(data).length;
-        editButton.textContent='On hand'+(n?' · '+n:'');
+        editButton.textContent=(loc()==='en'?'On hand':t('on_hand','On-hand items'))+(n?' · '+fmtNum(n):'');
         if(!n){
             start.hidden=true;
             note.textContent='Add materials to deduct them from crafting costs.';
@@ -292,7 +304,7 @@ export function pricing(signal) {
         }
         if(n>4096){
             start.hidden=true;
-            note.textContent='Apply up to 4,096 materials per calculation.';
+            note.textContent='Apply up to '+fmtNum(4096)+' materials per calculation.';
             return;
         }
         start.hidden=false;
@@ -303,7 +315,7 @@ export function pricing(signal) {
         ++request;
         const visible=one('#tc-craft-quote');
         if(original&&visible&&original!==visible)visible.replaceWith(original);
-        if(start)start.textContent='Apply on-hand items';
+        if(start)start.textContent=loc()==='en'?'Apply on-hand items':t('on_hand','On-hand items');
         updated=false;
     }
     async function run(data){
@@ -358,7 +370,7 @@ export function pricing(signal) {
         if(e.key===key||!e.key){
             if(updated||start?.disabled){
                 note.textContent='Stock changed in another tab. ';
-                note.append(control('Refresh estimates',resetEstimate));
+                note.append(control(loc()==='en'?'Refresh estimates':t('refresh','Refresh'),resetEstimate));
             }else resetEstimate();
         }
     },{signal});

@@ -4431,6 +4431,24 @@ async fn listings_redirect(Path((world, id)): Path<(String, i32)>) -> Redirect {
     Redirect::permanent(&format!("/item/{world}/{id}"))
 }
 
+fn redirect_with_query(path: &str, uri: &axum::http::Uri) -> Redirect {
+    match uri.query() {
+        Some(query) if !query.is_empty() => Redirect::permanent(&format!("{path}?{query}")),
+        _ => Redirect::permanent(path),
+    }
+}
+
+async fn analyzer_redirect(uri: axum::http::Uri) -> Redirect {
+    redirect_with_query("/flip-finder", &uri)
+}
+
+async fn analyzer_world_redirect(Path(world): Path<String>, uri: axum::http::Uri) -> Redirect {
+    let encoded = url::form_urlencoded::byte_serialize(world.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    redirect_with_query(&format!("/flip-finder/{encoded}"), &uri)
+}
+
 /// Returns the test-only auth routes when the `test-auth` feature is enabled;
 /// an empty router otherwise. Compile-time gated so prod binaries are clean.
 #[cfg(feature = "test-auth")]
@@ -4829,7 +4847,11 @@ pub(crate) async fn start_web(
             get(static_files::workspace_control),
         )
         .route(
-            "/static/item-names/{version}/en/{block}",
+            "/static/workspace-i18n/{file}",
+            get(static_files::workspace_i18n),
+        )
+        .route(
+            "/static/item-names/{version}/{lang}/{block}",
             get(static_files::item_names),
         )
         .route("/static/itemicon/fallback", get(fallback_item_icon))
@@ -4864,6 +4886,8 @@ pub(crate) async fn start_web(
         .route("/sitemap.xml", get(sitemap_index))
         .route("/sitemap/pages.xml", get(generic_pages_sitemap))
         .route("/listings/{world}/{item}", get(listings_redirect))
+        .route("/analyzer", get(analyzer_redirect))
+        .route("/analyzer/{world}", get(analyzer_world_redirect))
         .merge(agent::discovery_router())
         .merge(agent::agent_router(agent_limiter.clone()))
         .merge(test_auth_routes())
@@ -4876,17 +4900,91 @@ pub(crate) async fn start_web(
         // whole app, and a scanner that gives up on an unknown path would
         // otherwise cancel the render and tear the owner down under it
         // (GlitchTip #7382, #7383) — see `ssr_drain`.
-        .fallback(crate::ssr_drain::detach_fallback(
-            leptos_axum::file_and_error_handler_with_context::<WebState, _>(
-                move || {
-                    provide_context(LocalWorldData(Ok(worlds.clone())));
-                    provide_context(ssr_api.clone());
-                },
-                // The file/404 fallback doesn't have per-request bootstrap data; an
-                // empty script tag is harmless and the client falls back to HTTP.
-                |options| shell_with_ads(options, String::new(), false, false),
-            ),
-        ))
+        // Topcoat-selected GET/HEAD 404s render directly through Topcoat
+        // without booting Leptos once `site_root` misses a static file.
+        .fallback({
+            let fallback_ssr_api = ssr_api.clone();
+            let leptos_fallback = crate::ssr_drain::detach_fallback(
+                leptos_axum::file_and_error_handler_with_context::<WebState, _>(
+                    move || {
+                        provide_context(LocalWorldData(Ok(worlds.clone())));
+                        provide_context(ssr_api.clone());
+                    },
+                    // The file/404 fallback doesn't have per-request bootstrap data; an
+                    // empty script tag is harmless and the client falls back to HTTP.
+                    |options| shell_with_ads(options, String::new(), false, false),
+                ),
+            );
+            move |uri: axum::http::Uri,
+                  State(state): State<WebState>,
+                  req: axum::http::Request<axum::body::Body>| {
+                let leptos_fallback = leptos_fallback.clone();
+                let ssr_api = fallback_ssr_api.clone();
+                async move {
+                    if matches!(
+                        req.method(),
+                        &axum::http::Method::GET | &axum::http::Method::HEAD
+                    ) && crate::topcoat::Rollout::configured().selected(req.headers())
+                    {
+                        let static_hit = match axum::http::Request::builder()
+                            .method(axum::http::Method::HEAD)
+                            .uri(uri.clone())
+                            .body(axum::body::Body::empty())
+                        {
+                            Ok(probe) => tower::ServiceExt::oneshot(
+                                tower_http::services::ServeDir::new(
+                                    &*state.leptos_options.site_root,
+                                ),
+                                probe,
+                            )
+                            .await
+                            .is_ok_and(|res| res.status() != axum::http::StatusCode::NOT_FOUND),
+                            Err(_) => false,
+                        };
+                        if !static_hit {
+                            use axum::extract::FromRequestParts;
+                            let (mut parts, body) = req.into_parts();
+                            let region = Option::<Region>::from_request_parts(&mut parts, &state)
+                                .await
+                                .ok()
+                                .flatten()
+                                .unwrap_or(Region::NorthAmerica)
+                                .to_string();
+                            let user = AuthDiscordUser::from_request_parts(&mut parts, &state)
+                                .await
+                                .ok()
+                                .map(|u| UserData {
+                                    id: u.id,
+                                    username: u.name,
+                                    avatar: u.avatar_url,
+                                });
+                            let doc = crate::leptos::Document::for_topcoat_status(
+                                state.clone(),
+                                ssr_api,
+                                user,
+                                region,
+                                Some(ultros_app::workspace::MarketBeta(true)),
+                            );
+                            if let Some(mut res) =
+                                crate::topcoat::not_found_response(&doc, &uri, &parts.headers).await
+                            {
+                                if parts.method == axum::http::Method::HEAD {
+                                    *res.body_mut() = axum::body::Body::empty();
+                                }
+                                return res;
+                            }
+                            return leptos_fallback(
+                                uri,
+                                State(state),
+                                axum::http::Request::from_parts(parts, body),
+                            )
+                            .await;
+                        }
+                    }
+                    leptos_fallback(uri, State(state), req).await
+                }
+            }
+        })
         .with_state(state.clone())
         .route_layer(middleware::from_fn(track_metrics))
         .layer(middleware::from_fn(redirect_legacy_book_host))
@@ -5401,6 +5499,67 @@ mod search_route_tests {
             fallback_hits
                 .iter()
                 .any(|r| r.result_type == "item" && r.url == "/item/5057")
+        );
+    }
+}
+
+#[cfg(test)]
+mod analyzer_redirect_tests {
+    use super::{analyzer_redirect, analyzer_world_redirect};
+    use axum::{
+        Router,
+        body::Body,
+        http::{Request, StatusCode, header},
+        routing::get,
+    };
+    use tower::ServiceExt;
+
+    fn router() -> Router {
+        Router::new()
+            .route("/analyzer", get(analyzer_redirect))
+            .route("/analyzer/{world}", get(analyzer_world_redirect))
+    }
+
+    async fn redirect_location(uri: &str) -> (StatusCode, String) {
+        let response = router()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        (response.status(), location)
+    }
+
+    #[tokio::test]
+    async fn analyzer_redirects_permanently_and_preserves_query_and_world() {
+        assert_eq!(
+            redirect_location("/analyzer").await,
+            (StatusCode::PERMANENT_REDIRECT, "/flip-finder".to_owned())
+        );
+        assert_eq!(
+            redirect_location("/analyzer?lang=ja&profit=1000").await,
+            (
+                StatusCode::PERMANENT_REDIRECT,
+                "/flip-finder?lang=ja&profit=1000".to_owned()
+            )
+        );
+        assert_eq!(
+            redirect_location("/analyzer/Gilgamesh?lang=ja").await,
+            (
+                StatusCode::PERMANENT_REDIRECT,
+                "/flip-finder/Gilgamesh?lang=ja".to_owned()
+            )
+        );
+        assert_eq!(
+            redirect_location("/analyzer/%E7%BA%A2%E7%8E%89%E6%B5%B7?lang=cn").await,
+            (
+                StatusCode::PERMANENT_REDIRECT,
+                "/flip-finder/%E7%BA%A2%E7%8E%89%E6%B5%B7?lang=cn".to_owned()
+            )
         );
     }
 }

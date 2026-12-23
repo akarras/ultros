@@ -1,5 +1,26 @@
 // Server links and forms cover public planning. Only paid listing snapshots
 // and on-hand stock need a private POST. The clipboard gets a public URL.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _nf = new Map();
+const fmtNum = (n, opts) => {
+    if (i18n()?.fmtNum) return i18n().fmtNum(n, opts);
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _nf.get(k);
+    if (!f) { if (_nf.size > 16) _nf.clear(); _nf.set(k, f = new Intl.NumberFormat(tag, opts)); }
+    return f.format(n);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+
 export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) {
     const panel=one('#tc-plan');
     const note=one('#tc-plan-message');
@@ -76,7 +97,7 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
             e.preventDefault();
             try {
                 await navigator.clipboard.writeText(share.href);
-                notice('Plan link copied. Private stock and purchase checkmarks stay here.');
+                notice(t('copied_toast', 'Plan link copied. Private stock and purchase checkmarks stay here.'));
             }catch{notice('Use Copy link on Share to copy the public plan.');}
         });
     }
@@ -123,8 +144,10 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
                 if(refresh)refresh.hidden=!count && purchases!=='true';
                 if(clear)clear.hidden=!count;
                 status.textContent=problem() || (count
-                    ? count+(count===1?' stack':' stacks')+' marked bought. Saved in this tab at the price paid.'
-                    : checks.length?'Check a stack when you buy it to keep its price while replanning.':'');
+                    ? (loc() === 'en'
+                        ? fmtNum(count)+(count===1?' stack':' stacks')+' marked bought. Saved in this tab at the price paid.'
+                        : t('bought', 'Bought')+': '+fmtNum(count))
+                    : checks.length?(loc() === 'en' ? 'Check a stack when you buy it to keep its price while replanning.' : ''):'');
             });
             effect(()=>{
                 const paid=held();
@@ -141,8 +164,8 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
                     summary.hidden=!spent;
                     if(spent){
                         const [used,left]=all('strong',summary);
-                        used.textContent=spent.toLocaleString();
-                        left.textContent=(BigInt(summary.dataset.total)-spent).toLocaleString();
+                        used.textContent=fmtNum(spent);
+                        left.textContent=fmtNum(BigInt(summary.dataset.total)-spent);
                     }
                 }
                 // Public links never receive a price or stack ID. Updating
@@ -184,7 +207,7 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
                     }
                 }
                 for(const li of all('.tc-craft-order li',report))lines.push(li.innerText);
-                try{await navigator.clipboard.writeText(lines.join('\n'));copied.textContent='Shopping steps copied.';}
+                try{await navigator.clipboard.writeText(lines.join('\n'));copied.textContent=t('copied_toast', 'Shopping steps copied.');}
                 catch{copied.textContent='Clipboard unavailable. Select the steps to copy manually.';}
             });
         }
@@ -192,7 +215,7 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
 
     if (privateTarget) {
         async function load(saved) {
-            notice('Recalculating purchases…');
+            notice(t('refreshing', 'Recalculating purchases…'));
             try{
                 const doc=await snapshot('tc-pricing',endpoint,JSON.stringify({
                     purchases:[...held().values()],stock:saved
@@ -201,22 +224,22 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
                 if(!section)throw new Error();
                 privateTarget.replaceChildren(section);
                 bind();
-                notice(useStock?'Saved stock applied. Shared allocations take priority.':'');
+                notice(useStock?(loc() === 'en' ? 'Saved stock applied. Shared allocations take priority.' : t('on_hand', 'On hand')+' · '+t('saved', 'Saved')):'');
                 const hash=location.hash.slice(1);
                 if(hash)document.getElementById(hash)?.scrollIntoView();
-            }catch{notice('Unable to apply saved quantities. Refresh or reset private inputs to continue.');}
+            }catch{notice(t('error', 'Unable to apply saved quantities. Refresh or reset private inputs to continue.'));}
         }
         if(!useStock)void load({});
         else import('./workspace-inventory.js'+revision).then(api=>{
             const data=api.read();
             if(api.allowed())void load(data);
             else{
-                const action=el('button','Review on-hand items','tc-button');
+                const action=el('button',t('on_hand', 'Review on-hand items'),'tc-button');
                 action.type='button';
                 action.addEventListener('click',()=>api.consent(data,()=>load(data),notice));
                 privateTarget.append(action);
             }
-        }).catch(()=>notice('Could not read your saved materials. Reset private inputs to continue.'));
+        }).catch(()=>notice(t('error', 'Could not read your saved materials. Reset private inputs to continue.')));
     }else bind();
 
     const stockStart=one('#tc-plan-stock');

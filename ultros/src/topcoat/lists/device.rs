@@ -10,6 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::sync::OnceLock;
+use ultros_app::i18n::{Locale, td_string};
 
 static BUNDLE: OnceLock<&str> = OnceLock::new();
 
@@ -57,19 +58,41 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, id: &str) -> Option<Page
     {
         return None;
     }
+    let locale = site.locale;
+    let heading = if locale == Locale::en {
+        "Device list"
+    } else {
+        td_string!(locale, guest_workspace_directory_label)
+    };
+    let all_lists = if locale == Locale::en {
+        "All lists"
+    } else {
+        td_string!(locale, guest_workspace_back)
+    };
+    let opening = if locale == Locale::en {
+        "Opening the list saved in this browser…"
+    } else {
+        td_string!(locale, guest_workspace_opening)
+    };
+    let full_editor = if locale == Locale::en {
+        "Open the full editor →"
+    } else {
+        td_string!(locale, online_open)
+    };
+    let desc = if locale == Locale::en {
+        "A shopping list saved in this browser."
+    } else {
+        td_string!(locale, guest_workspace_saved)
+    };
     let content = markup! {
         <section id="tc-device" data-home=(site.home.unwrap_or(""))>
-            <div class="tc-title"><h1>"Device list"</h1><a href="/list">"All lists"</a></div>
-            <p role="status">"Opening the list saved in this browser…"</p>
+            <div class="tc-title"><h1>(heading)</h1><a href="/list">(all_lists)</a></div>
+            <p role="status">(opening)</p>
             <noscript>"Turn on JavaScript to read device storage."</noscript>
-            <a href=(format!("{}?full=1",site.path))>"Open the full editor →"</a>
+            <a href=(format!("{}?full=1",site.path))>(full_editor)</a>
         </section>
     };
-    Some(site.page(
-        "Device list".into(),
-        "A shopping list saved in this browser.".into(),
-        content,
-    ))
+    Some(site.page(heading.into(), desc.into(), content))
 }
 
 #[derive(serde::Deserialize)]
@@ -84,6 +107,7 @@ pub(crate) struct Lookup {
 /// quantity, acquired count, target price, nor local identity is part of it.
 pub(crate) async fn items(
     State(state): State<WebState>,
+    uri: Uri,
     headers: HeaderMap,
     Json(input): Json<Lookup>,
 ) -> Response {
@@ -109,6 +133,8 @@ pub(crate) async fn items(
     } else {
         None
     };
+    let locale = request_locale(&uri, &headers);
+    let localized = i18n::data_for_locale(locale);
     let catalog = &xiv_gen_db::data().items;
     let rows = input
         .ids
@@ -119,7 +145,7 @@ pub(crate) async fn items(
                 .as_ref()
                 .map(|quotes| quotes.find_matching_listings(id));
             Some(serde_json::json!({
-                "id":id,"name":item_name(id),"canHq":item.can_be_hq,
+                "id":id,"name":i18n::item_name_in(localized, id),"canHq":item.can_be_hq,
                 "nq":price.as_ref().and_then(|p|p.lq),"hq":price.and_then(|p|p.hq),
             }))
         })
@@ -127,7 +153,7 @@ pub(crate) async fn items(
     (
         [
             (header::CACHE_CONTROL, "private, no-store"),
-            (header::VARY, "Cookie"),
+            (header::VARY, "Cookie, Accept-Language"),
         ],
         Json(rows),
     )

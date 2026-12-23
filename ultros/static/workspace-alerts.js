@@ -2,6 +2,10 @@
 // browser cannot install a worker or get permission to deliver Web Push.
 // Market changes rerun the shard. Percent and quality stay local even
 // while the market is loading, so edits never request another baseline.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
 export const priceCap=(median,percent)=>Math.floor(median*(100-percent)/100);
 
 function showMedians(output,{send,mount},signal){
@@ -21,7 +25,7 @@ function showMedians(output,{send,mount},signal){
             const cap=priceCap(Number(median),f.percent.valueAsNumber);
             const [label,amount]=row.querySelector('[data-cap]').children;
             label.textContent=cap?' · Alert up to ':' · No positive price qualifies';
-            amount.textContent=cap?cap.toLocaleString('en'):'';
+            amount.textContent=cap?fmtNum(cap):'';
         }
     }
     const observer=new MutationObserver(sync);
@@ -47,7 +51,7 @@ function filterRules(filter,{one,all},{signal,effect}){
             row.hidden=!text.includes(needle);
             if(!row.hidden)matched++;
         }
-        one('.tc-filtered').textContent=needle?matched+' of '+rows.length+' rules':'';
+        one('.tc-filtered').textContent=needle?fmtNum(matched)+' of '+fmtNum(rows.length)+' rules':'';
     });
     input.addEventListener('input',()=>query.set(input.value));
     filter.hidden=false;

@@ -12,6 +12,7 @@ use std::{
 use ultros_api_types::{
     cheapest_listings::CheapestListings, recent_sales::RecentSales, trends::ConfidenceBand,
 };
+use ultros_app::i18n::{Locale, td_string};
 use ultros_calc::{
     analysis::{derived_confidence, price_drift_pct, sale_tax},
     flip::{CalculatedProfitData, ProfitTable, confidence_rank},
@@ -291,6 +292,8 @@ pub(super) async fn calculate(
             });
         // Discard cheap constraints before building the more expensive summary,
         // pricing and quality data for each trade.
+        let locale = q.locale;
+        let loc_data = q.data;
         let mut sales = sales;
         let db = xiv_gen_db::data();
         sales.sales.retain(|sale| {
@@ -302,7 +305,9 @@ pub(super) async fn calculate(
                         .get(&xiv_gen::ItemId(id))
                         .is_some_and(|item| item.item_search_category == cat)
                 })
-                && (filters.terms.is_empty() || filters.matches_name(item_name(id)))
+                && (filters.terms.is_empty()
+                    || filters.matches_name(i18n::item_name_in(loc_data, id))
+                    || (locale != Locale::en && filters.matches_name(item_name(id))))
         });
         let all = ProfitTable::new(
             sales,
@@ -397,51 +402,102 @@ pub(super) async fn calculate(
         let grid = columns::grid(columns::DEALS, &q, "flip-finder", Deal::item)?;
         let (offset, limit) = window.bounds(Some(SIZE));
         let (page, total) = grid.page(rows, offset, limit, |a, b| a.order().cmp(&b.order()));
-        let mut table = render_rows(page, total, &q, columns::DEALS, |r, values| {
-            let item = r.item();
-            let hq = r.hq();
-            let source = &r.source.0;
-            let mut meta = format!("{} · {source}", super::quality(hq));
-            if r.data.price_fallback {
-                meta.push_str(" · Estimate fallback");
-            }
-            let evidence = if r.estimated {
-                "estimated from recent sales"
-            } else {
-                "30-day data"
-            };
-            let tax = if filters.skip_tax {
-                "tax excluded".to_string()
-            } else {
-                format!("{} gil tax", gil(r.tax()))
-            };
-            let detail = format!(
-                "Buy on {source} and list on {world} · {tax} · {} recent sales · {} confidence ({evidence}) · {}% return",
-                r.data.inner.sale_summary.num_sold, r.confidence, r.data.return_on_investment
-            );
-            Row {
-                item,
-                hq: Some(hq),
-                warning: if r.flagged {
-                    " · Flagged".to_owned()
-                } else {
-                    String::new()
-                },
-                meta,
-                values,
-                detail,
-                trace: None,
-                listing_world: None,
-                action: Some((
+        let mut table = render_rows(
+            page,
+            total,
+            &q,
+            "flip-finder",
+            columns::DEALS,
+            |r, values| {
+                let is_en = locale == Locale::en;
+                let item = r.item();
+                let hq = r.hq();
+                let source = &r.source.0;
+                let mut meta = format!("{} · {source}", quality_in(locale, hq));
+                if r.data.price_fallback {
+                    meta.push_str(if is_en {
+                        " · Estimate fallback"
+                    } else {
+                        td_string!(locale, market_fallback_badge)
+                    });
+                }
+                let detail = if is_en {
+                    let evidence = if r.estimated {
+                        "estimated from recent sales"
+                    } else {
+                        "30-day data"
+                    };
+                    let tax = if filters.skip_tax {
+                        "tax excluded".to_string()
+                    } else {
+                        format!("{} gil tax", gil(r.tax()))
+                    };
                     format!(
-                        "/item/{world}/{item}?compare-buy-from={source}&quality={}#tc-trade",
-                        if hq { "hq" } else { "nq" }
-                    ),
-                    "Verify trade",
-                )),
-            }
-        })?;
-        table.notice = notes.message(lacking_data);
+                        "Buy on {source} and list on {world} · {tax} · {} recent sales · {} confidence ({evidence}) · {}% return",
+                        r.data.inner.sale_summary.num_sold,
+                        r.confidence,
+                        r.data.return_on_investment
+                    )
+                } else {
+                    let route = td_string!(
+                        locale,
+                        top_opportunities_route,
+                        source = source.as_str(),
+                        home = world.as_str()
+                    );
+                    let tax = if filters.skip_tax {
+                        td_string!(locale, analyzer_tax_disabled).to_owned()
+                    } else {
+                        format!(
+                            "{} {}",
+                            i18n::gil_in(locale, r.tax()),
+                            td_string!(locale, analyzer_col_tax)
+                        )
+                    };
+                    let sales_text = td_string!(
+                        locale,
+                        analyzer_n_sales,
+                        count = r.data.inner.sale_summary.num_sold
+                    );
+                    format!(
+                        "{route} · {tax} · {sales_text} · {} · {}% {}",
+                        confidence_str_in(locale, r.confidence),
+                        r.data.return_on_investment,
+                        td_string!(locale, roi)
+                    )
+                };
+                Row {
+                    item,
+                    hq: Some(hq),
+                    warning: if r.flagged {
+                        if is_en {
+                            " · Flagged".to_owned()
+                        } else {
+                            format!(" · {}", td_string!(locale, market_listing_suspicious))
+                        }
+                    } else {
+                        String::new()
+                    },
+                    meta,
+                    values,
+                    detail,
+                    trace: None,
+                    listing_world: None,
+                    action: Some((
+                        format!(
+                            "/item/{world}/{item}?compare-buy-from={source}&quality={}#tc-trade",
+                            if hq { "hq" } else { "nq" }
+                        ),
+                        if is_en {
+                            "Verify trade"
+                        } else {
+                            td_string!(locale, item_compare_action)
+                        },
+                    )),
+                }
+            },
+        )?;
+        table.notice = notes.message_in(locale, lacking_data);
         Some(table)
     };
     tokio::task::spawn_blocking(rank_trades).await.ok()?
@@ -466,45 +522,77 @@ impl Degraded {
         !self.partners.is_empty() || self.quality || self.seven || self.window
     }
 
+    #[cfg(test)]
     fn message(&self, lacking_data: usize) -> Option<String> {
+        self.message_in(Locale::en, lacking_data)
+    }
+
+    fn message_in(&self, locale: Locale, lacking_data: usize) -> Option<String> {
+        let is_en = locale == Locale::en;
         let mut notes = Vec::new();
         if !self.partners.is_empty() {
-            notes.push(format!(
-                "Listings from {} are unavailable right now. Trades there are missing.",
-                self.partners.join(", ")
-            ));
+            let joined = self.partners.join(", ");
+            notes.push(if is_en {
+                format!(
+                    "Listings from {joined} are unavailable right now. Trades there are missing."
+                )
+            } else {
+                td_string!(
+                    locale,
+                    connected_regions_load_failed,
+                    regions = joined.as_str()
+                )
+            });
         }
         if self.quality {
             notes.push(
-                "Market quality data is unavailable right now. Confidence uses recent sales and flagged prices are not detected."
-                    .to_owned(),
+                if is_en {
+                    "Market quality data is unavailable right now. Confidence uses recent sales and flagged prices are not detected."
+                } else {
+                    td_string!(locale, market_history_unavailable)
+                }
+                .to_owned(),
             );
         }
         if self.seven {
-            notes
-                .push("Seven-day history is unavailable. Sales rates use recent sales.".to_owned());
+            notes.push(
+                if is_en {
+                    "Seven-day history is unavailable. Sales rates use recent sales."
+                } else {
+                    td_string!(locale, market_recent_fallback_title)
+                }
+                .to_owned(),
+            );
         }
         if self.window {
             notes.push(
-                "Sale history for this window is unavailable. Sale prices use listing estimates."
-                    .to_owned(),
+                if is_en {
+                    "Sale history for this window is unavailable. Sale prices use listing estimates."
+                } else {
+                    td_string!(locale, recipe_analyzer_sale_stats_unavailable)
+                }
+                .to_owned(),
             );
         }
         if lacking_data > 0 {
-            notes.push(format!(
-                "{} {} 30-day data for the volume or confidence minimum. {} kept, with confidence from recent sales.",
-                gil(lacking_data as u64),
-                if lacking_data == 1 {
-                    "trade lacks"
-                } else {
-                    "trades lack"
-                },
-                if lacking_data == 1 {
-                    "It is"
-                } else {
-                    "They are"
-                },
-            ));
+            let formatted = i18n::gil_in(locale, lacking_data as u64);
+            notes.push(if is_en {
+                format!(
+                    "{formatted} {} 30-day data for the volume or confidence minimum. {} kept, with confidence from recent sales.",
+                    if lacking_data == 1 {
+                        "trade lacks"
+                    } else {
+                        "trades lack"
+                    },
+                    if lacking_data == 1 {
+                        "It is"
+                    } else {
+                        "They are"
+                    },
+                )
+            } else {
+                td_string!(locale, analyzer_rows_lacking_data, count = formatted.as_str())
+            });
         }
         (!notes.is_empty()).then(|| notes.join(" "))
     }
@@ -544,34 +632,102 @@ pub(super) fn all_link(q: &Query) -> String {
 
 /// Limits of the full scan that a reader can drop with one click. They
 /// leave the form folded, so the trades stay near the top of the page.
-pub(super) fn limits(q: &Query) -> Vec<(&'static str, String)> {
+pub(super) fn limits_in(locale: Locale, q: &Query) -> Vec<(&'static str, String)> {
+    let is_en = locale == Locale::en;
     let amount = |key: &str| match q.get(key).parse::<i64>() {
-        Ok(n) => gil(n),
-        Err(_) => q.get(key).to_owned(),
+        Ok(n) => i18n::gil_in(locale, n),
+        Err(_) => {
+            if key == "confidence" && !is_en {
+                confidence_str_in(locale, q.get(key)).to_owned()
+            } else {
+                q.get(key).to_owned()
+            }
+        }
     };
-    [
-        ("min-buy", "Buy ≥ ", " gil"),
-        ("ppd", "Profit/day ≥ ", " gil"),
-        ("last-sold", "Sold within ", ""),
-        ("next", "Sells within ", ""),
-        ("min-volume", "30d sales ≥ ", ""),
-        ("drift", "Drift ≥ ", "%"),
-        ("confidence", "", " confidence or better"),
-        ("source", "Buy on ", ""),
-    ]
-    .into_iter()
-    .filter(|(key, ..)| !q.get(key).is_empty())
-    .map(|(key, label, unit)| (key, format!("{label}{}{unit}", amount(key))))
-    .collect()
+    let gil_suffix = if is_en {
+        " gil".to_owned()
+    } else {
+        format!(" {}", td_string!(locale, grid_unit_gil))
+    };
+    let specs: [(&'static str, String, String); 8] = if is_en {
+        [
+            ("min-buy", "Buy ≥ ".into(), gil_suffix.clone()),
+            ("ppd", "Profit/day ≥ ".into(), gil_suffix),
+            ("last-sold", "Sold within ".into(), String::new()),
+            ("next", "Sells within ".into(), String::new()),
+            ("min-volume", "30d sales ≥ ".into(), String::new()),
+            ("drift", "Drift ≥ ".into(), "%".into()),
+            ("confidence", String::new(), " confidence or better".into()),
+            ("source", "Buy on ".into(), String::new()),
+        ]
+    } else {
+        [
+            (
+                "min-buy",
+                td_string!(locale, analyzer_min_buy_gte).into(),
+                gil_suffix.clone(),
+            ),
+            (
+                "ppd",
+                td_string!(locale, analyzer_profit_per_day_gte).into(),
+                gil_suffix,
+            ),
+            (
+                "last-sold",
+                td_string!(locale, analyzer_last_sold_lte).into(),
+                String::new(),
+            ),
+            (
+                "next",
+                td_string!(locale, analyzer_next_sale_lte).into(),
+                String::new(),
+            ),
+            (
+                "min-volume",
+                format!("{} ", td_string!(locale, analyzer_volume_gte)),
+                String::new(),
+            ),
+            (
+                "drift",
+                format!("{} ", td_string!(locale, analyzer_drift_gte)),
+                "%".into(),
+            ),
+            (
+                "confidence",
+                format!("{} ", td_string!(locale, analyzer_confidence_gte)),
+                String::new(),
+            ),
+            (
+                "source",
+                format!("{} ", td_string!(locale, item_compare_buy_on)),
+                String::new(),
+            ),
+        ]
+    };
+    specs
+        .into_iter()
+        .filter(|(key, ..)| !q.get(key).is_empty())
+        .map(|(key, label, unit)| (key, format!("{label}{}{unit}", amount(key))))
+        .collect()
 }
 
-pub(super) fn summary(q: &Query) -> String {
+pub(super) fn summary_in(locale: Locale, q: &Query) -> String {
+    let is_en = locale == Locale::en;
     let mut parts = Vec::new();
-    parts.push(if q.get("cross") == "1" {
-        "Connected regions".to_owned()
-    } else {
-        "Home region".to_owned()
-    });
+    parts.push(
+        if q.get("cross") == "1" {
+            if is_en {
+                "Connected regions"
+            } else {
+                td_string!(locale, connected_regions_enable)
+            }
+        } else if is_en {
+            "Home region"
+        } else {
+            td_string!(locale, analyzer_scope_region)
+        }
+        .to_owned(),
+    );
     if !q.get("source").is_empty() {
         parts.push(q.get("source").to_owned());
     }
@@ -579,32 +735,60 @@ pub(super) fn summary(q: &Query) -> String {
         .iter()
         .skip(1)
         .find(|(k, _)| *k == q.get("revenue"));
-    if let Some((_, name)) = label {
-        parts.push(format!("{}d {name}", market::days(q, "flip-finder")));
+    if let Some(&(key, _)) = label {
+        let name = recipes::signal_label_in(locale, key);
+        let days = market::days(q, "flip-finder");
+        parts.push(if is_en {
+            format!("{days}d {name}")
+        } else {
+            td_string!(locale, market_stat_window, stat = name, days = days)
+        });
     } else {
-        parts.push("Conservative price".to_owned());
+        parts.push(
+            if is_en {
+                "Conservative price"
+            } else {
+                td_string!(locale, market_conservative_estimate)
+            }
+            .to_owned(),
+        );
     }
     if q.get("tax") == "0" {
-        parts.push("No sale tax".into());
+        parts.push(
+            if is_en {
+                "No sale tax"
+            } else {
+                td_string!(locale, analyzer_tax_disabled)
+            }
+            .into(),
+        );
     }
-    for (key, unit) in [
-        ("ppd", "gil/day"),
-        ("min-buy", "gil buy"),
-        ("min-volume", "sales in 30d"),
-        ("drift", "% drift"),
-    ] {
-        if !q.get(key).is_empty() {
-            parts.push(format!("{}+ {unit}", q.get(key)));
+    if is_en {
+        for (key, unit) in [
+            ("ppd", "gil/day"),
+            ("min-buy", "gil buy"),
+            ("min-volume", "sales in 30d"),
+            ("drift", "% drift"),
+        ] {
+            if !q.get(key).is_empty() {
+                parts.push(format!("{}+ {unit}", q.get(key)));
+            }
         }
-    }
-    if !q.get("confidence").is_empty() {
-        parts.push(format!("{} confidence or better", q.get("confidence")));
-    }
-    if !q.get("last-sold").is_empty() {
-        parts.push(format!("Last sale within {}", q.get("last-sold")));
-    }
-    if !q.get("next").is_empty() {
-        parts.push(format!("Sale interval under {}", q.get("next")));
+        if !q.get("confidence").is_empty() {
+            parts.push(format!("{} confidence or better", q.get("confidence")));
+        }
+        if !q.get("last-sold").is_empty() {
+            parts.push(format!("Last sale within {}", q.get("last-sold")));
+        }
+        if !q.get("next").is_empty() {
+            parts.push(format!("Sale interval under {}", q.get("next")));
+        }
+    } else {
+        for (key, text) in limits_in(locale, q) {
+            if key != "source" {
+                parts.push(text);
+            }
+        }
     }
     parts.join(" · ")
 }
@@ -612,10 +796,12 @@ pub(super) fn summary(q: &Query) -> String {
 #[component]
 pub(super) async fn controls(
     cx: &Cx,
+    locale: Locale,
     q: &Query,
     state: &WebState,
     name: &str,
 ) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
     let home = state
         .world_helper
         .lookup_world_by_name(name)
@@ -629,19 +815,150 @@ pub(super) async fn controls(
         "Month" => "30d",
         _ => q.get("last-sold"),
     };
+    let strategy_heading = if is_en {
+        "Trade strategy"
+    } else {
+        td_string!(locale, options)
+    };
+    let buy_on_label = if is_en {
+        "Buy on"
+    } else {
+        td_string!(locale, item_compare_buy_on)
+    };
+    let any_source = if is_en {
+        "Any source"
+    } else {
+        td_string!(locale, grid_filter_any)
+    };
+    let any_world_suffix = if is_en {
+        "any world"
+    } else {
+        td_string!(locale, analyzer_scope_region)
+    };
+    let dc_suffix = if is_en {
+        "DC"
+    } else {
+        td_string!(locale, analyzer_scope_datacenter)
+    };
+    let cross_label = if is_en {
+        if partners.len() == 1 {
+            "Include Oceania".to_owned()
+        } else {
+            "Include connected regions".to_owned()
+        }
+    } else if partners.len() == 1 {
+        td_string!(locale, connected_regions_include, region = partners[0])
+    } else {
+        td_string!(locale, connected_regions_enable).to_owned()
+    };
+    let sell_price_label = if is_en {
+        "Sell price"
+    } else {
+        td_string!(locale, recipe_analyzer_revenue_label)
+    };
+    let conservative_label = if is_en {
+        "Conservative"
+    } else {
+        td_string!(locale, market_conservative_estimate)
+    };
+    let window_label = if is_en {
+        "Sale window"
+    } else {
+        td_string!(locale, trends_window_label)
+    };
+    let tax_label = if is_en {
+        "Sale tax"
+    } else {
+        td_string!(locale, analyzer_tax_calculation)
+    };
+    let include_tax = if is_en {
+        "Include 5%"
+    } else {
+        td_string!(locale, calculation_tax_on)
+    };
+    let exclude_tax = if is_en {
+        "Exclude"
+    } else {
+        td_string!(locale, calculation_tax_off)
+    };
+    let min_buy_label = if is_en {
+        "Min buy"
+    } else {
+        td_string!(locale, analyzer_filter_min_buy_label)
+    };
+    let min_ppd_label = if is_en {
+        "Min profit/day"
+    } else {
+        td_string!(locale, analyzer_filter_profit_per_day_min_label)
+    };
+    let min_drift_label = if is_en {
+        "Min drift %"
+    } else {
+        td_string!(locale, analyzer_filter_drift_min_label)
+    };
+    let min_conf_label = if is_en {
+        "Min confidence"
+    } else {
+        td_string!(locale, analyzer_filter_confidence_min_label)
+    };
+    let min_vol_label = if is_en {
+        "Min 30d sales"
+    } else {
+        td_string!(locale, analyzer_filter_volume_min_label)
+    };
+    let last_sold_label = if is_en {
+        "Last sold within"
+    } else {
+        td_string!(locale, analyzer_last_sold_within)
+    };
+    let avg_time_label = if is_en {
+        "Avg sale time under"
+    } else {
+        td_string!(locale, analyzer_filter_max_sale_time_label)
+    };
+    let outliers_label = if is_en {
+        "Filter recent mean outliers"
+    } else {
+        td_string!(locale, filter_outliers)
+    };
+    let apply_strategy = if is_en {
+        "Apply strategy"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let gil_ph = if is_en {
+        "Gil"
+    } else {
+        td_string!(locale, grid_unit_gil)
+    };
+    let any_ph = if is_en {
+        "Any"
+    } else {
+        td_string!(locale, grid_filter_any)
+    };
+    let note_1 = if is_en {
+        "Conservative uses the lower of the recent median and a credible local listing. Missing sale prices use this estimate. Sales/day uses 7 days of sales or recent trades when history is thin."
+    } else {
+        td_string!(locale, market_conservative_note)
+    };
+    let note_2 = if is_en {
+        "Buy on filters where the cheapest offer was found. Only purchases can use connected regions. Sale estimates stay on your selected world."
+    } else {
+        td_string!(locale, flip_finder_tool_context)
+    };
     Ok(view! {
         <details id="tc-model">
-            <summary>"Trade strategy"<span>(summary(q))</span></summary>
+            <summary>(strategy_heading)<span>(summary_in(locale, q))</span></summary>
             <input type="hidden" name="scan" value="all">
             <div class="tc-controls">
-                <label>"Buy on"<select name="source" data-place="true">
-                    <option value="">"Any source"</option>
+                <label>(buy_on_label)<select name="source" data-place="true">
+                    <option value="">(any_source)</option>
                     for area in &state.world_helper.world_data().regions {
                         if area.name==home || partners.contains(&area.name.as_str()) || home.is_empty() {
                             <optgroup label=(&area.name)>
-                            <option value=(&area.name) selected=(q.get("source")==area.name)>(format!("{} · any world",area.name))</option>
+                            <option value=(&area.name) selected=(q.get("source")==area.name)>(format!("{} · {any_world_suffix}",area.name))</option>
                             for dc in &area.datacenters {
-                                <option value=(&dc.name) selected=(q.get("source")==dc.name)>(format!("{} · DC",dc.name))</option>
+                                <option value=(&dc.name) selected=(q.get("source")==dc.name)>(format!("{} · {dc_suffix}",dc.name))</option>
                                 for w in &dc.worlds {
                                     if w.name!=name {<option value=(&w.name) selected=(q.get("source")==w.name)>(format!("{} · {}",w.name,dc.name))</option>}
                                 }
@@ -651,44 +968,58 @@ pub(super) async fn controls(
                     }
                 </select></label>
                 if !partners.is_empty(){
-                    <label class="tc-toggle"><input type="checkbox" name="cross" value="1" checked=(q.get("cross")=="1")>(if partners.len()==1 {"Include Oceania"}else{"Include connected regions"})</label>
+                    <label class="tc-toggle"><input type="checkbox" name="cross" value="1" checked=(q.get("cross")=="1")>(cross_label)</label>
                     for region in &partners {
                         if partners.len()>1 || q.get(region)=="false" {
-                            <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(format!("Skip {region}"))</label>
+                            let skip_label = if is_en {
+                                format!("Skip {region}")
+                            } else {
+                                td_string!(locale, connected_regions_exclude, region = *region)
+                            };
+                            <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(skip_label)</label>
                         }
                     }
                 }
-                <label>"Sell price"<select name="revenue">
-                    <option value="listing-min">"Conservative"</option>
-                    for &(key,label) in recipes::SIGNALS.iter().skip(1) {
-                        <option value=(key) selected=(q.get("revenue")==key)>(label)</option>
+                <label>(sell_price_label)<select name="revenue">
+                    <option value="listing-min">(conservative_label)</option>
+                    for &(key, _) in recipes::SIGNALS.iter().skip(1) {
+                        <option value=(key) selected=(q.get("revenue")==key)>(recipes::signal_label_in(locale, key))</option>
                     }
                 </select></label>
-                <label>"Sale window"<select name="window">
+                <label>(window_label)<select name="window">
                     for n in [1u16,7,30,90] {
-                        <option value=(n) selected=(days==n)>(n)(if n==1{" day"}else{" days"})</option>
+                        let day_opt = if is_en {
+                            format!("{n}{}", if n == 1 { " day" } else { " days" })
+                        } else {
+                            td_string!(locale, market_history_interval_days, value = n)
+                        };
+                        <option value=(n) selected=(days==n)>(day_opt)</option>
                     }
                 </select></label>
-                <label>"Sale tax"<select name="tax">
-                    <option value="1">"Include 5%"</option><option value="0" selected=(q.get("tax")=="0")>"Exclude"</option>
+                <label>(tax_label)<select name="tax">
+                    <option value="1">(include_tax)</option><option value="0" selected=(q.get("tax")=="0")>(exclude_tax)</option>
                 </select></label>
-                <label>"Min buy"<input name="min-buy" type="number" min="0" max="4294967295" value=(q.get("min-buy")) placeholder="Gil"></label>
-                <label>"Min profit/day"<input name="ppd" type="number" min="-2147483648" max="2147483647" value=(q.get("ppd")) placeholder="Gil"></label>
-                <label>"Min drift %"<input name="drift" type="number" step="any" value=(q.get("drift")) placeholder="Any"></label>
-                <label>"Min confidence"<select name="confidence">
-                    <option value="">"Any"</option>
-                    for (value,label) in [("low","Low"),("medium","Medium"),("high","High")] {
+                <label>(min_buy_label)<input name="min-buy" type="number" min="0" max="4294967295" value=(q.get("min-buy")) placeholder=(gil_ph)></label>
+                <label>(min_ppd_label)<input name="ppd" type="number" min="-2147483648" max="2147483647" value=(q.get("ppd")) placeholder=(gil_ph)></label>
+                <label>(min_drift_label)<input name="drift" type="number" step="any" value=(q.get("drift")) placeholder=(any_ph)></label>
+                <label>(min_conf_label)<select name="confidence">
+                    <option value="">(any_ph)</option>
+                    for (value,label) in [
+                        ("low", confidence_str_in(locale, "Low")),
+                        ("medium", confidence_str_in(locale, "Medium")),
+                        ("high", confidence_str_in(locale, "High")),
+                    ] {
                         <option value=(value) selected=(q.get("confidence")==value)>(label)</option>
                     }
                 </select></label>
-                <label>"Min 30d sales"<input name="min-volume" type="number" min="0" max="4294967295" value=(q.get("min-volume")) placeholder="Any"></label>
-                <label>"Last sold within"<input name="last-sold" maxlength="48" value=(last) title="Up to 90 days" placeholder="7d or 12h"></label>
-                <label>"Avg sale time under"<input name="next" maxlength="48" value=(q.get("next")) title="Up to 90 days" placeholder="1d or 2h"></label>
-                <label class="tc-toggle"><input type="checkbox" name="outliers" value="1" checked=(q.get("outliers")=="1")>"Filter recent mean outliers"</label>
-                <button>"Apply strategy"</button>
+                <label>(min_vol_label)<input name="min-volume" type="number" min="0" max="4294967295" value=(q.get("min-volume")) placeholder=(any_ph)></label>
+                <label>(last_sold_label)<input name="last-sold" maxlength="48" value=(last) title=(if is_en { "Up to 90 days" } else { td_string!(locale, analyzer_last_sold_within_desc) }) placeholder=(if is_en { "7d or 12h" } else { "7d, 12h" })></label>
+                <label>(avg_time_label)<input name="next" maxlength="48" value=(q.get("next")) title=(if is_en { "Up to 90 days" } else { td_string!(locale, analyzer_sale_time_prediction_desc) }) placeholder=(if is_en { "1d or 2h" } else { "1d, 2h" })></label>
+                <label class="tc-toggle"><input type="checkbox" name="outliers" value="1" checked=(q.get("outliers")=="1")>(outliers_label)</label>
+                <button>(apply_strategy)</button>
             </div>
-            <p>"Conservative uses the lower of the recent median and a credible local listing. Missing sale prices use this estimate. Sales/day uses 7 days of sales or recent trades when history is thin."</p>
-            <p>"Buy on filters where the cheapest offer was found. Only purchases can use connected regions. Sale estimates stay on your selected world."</p>
+            <p>(note_1)</p>
+            <p>(note_2)</p>
         </details>
     })
 }

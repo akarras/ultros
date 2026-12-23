@@ -27,7 +27,7 @@ pub(crate) async fn estimate(
         [
             (header::CACHE_CONTROL, "private, no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::VARY, "Cookie"),
+            (header::VARY, "Cookie, Accept-Language"),
         ],
         response,
     )
@@ -80,8 +80,8 @@ pub(super) async fn quote(
         "recipe-analyzer" | "fc-crafting-analyzer" => {
             analysis::with_stock(state, api, kind, headers, uri, stock).await
         }
-        "craft" => verdicts::with_stock(state, uri, stock).await,
-        "basket" => basket::with_stock(state, uri, stock).await,
+        "craft" => verdicts::with_stock_in(state, uri, headers, stock).await,
+        "basket" => basket::with_stock_in(state, uri, headers, stock).await,
         _ => None,
     }
 }

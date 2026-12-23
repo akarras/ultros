@@ -13,6 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::collections::BTreeSet;
 use ultros_api_types::websocket::{ClientMessage, FilterPredicate, SocketMessageType};
 use ultros_api_types::world_helper::AnySelector;
+use ultros_app::i18n::Locale;
 
 const ROOM: &str = "tc-list-room";
 const SNAPSHOT: &str = "x-ultros-list";
@@ -80,6 +81,7 @@ fn exclusions(raw: &[String]) -> Option<BTreeSet<i64>> {
 /// Review another itinerary without changing the current one. All shopping
 /// needs, prices and travel restrictions still come from the authorized list.
 /// Only this tab's purchased and unavailable listing ids travel in the POST.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::topcoat) async fn review_trip(
     state: &WebState,
     user: u64,
@@ -88,6 +90,7 @@ pub(in crate::topcoat) async fn review_trip(
     headers: &HeaderMap,
     stamp: &str,
     raw: Vec<String>,
+    locale: Locale,
 ) -> Result<String, StatusCode> {
     let Some(skip) = exclusions(&raw) else {
         return Err(StatusCode::BAD_REQUEST);
@@ -139,7 +142,7 @@ pub(in crate::topcoat) async fn review_trip(
     if room.version != stamp {
         return Err(StatusCode::CONFLICT);
     }
-    routes::quote(state, id, items, trip, ids, skip)
+    routes::quote(state, id, items, trip, ids, skip, locale)
         .await
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }

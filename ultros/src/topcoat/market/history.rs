@@ -15,6 +15,7 @@ use ultros_api_types::{
 use ultros_app::{
     ChartView,
     chart_query::{Overlays, RangePreset, dynamic_default_preset, resolve_range},
+    i18n::{Locale, td_string},
 };
 use ultros_charts::{
     charts::{ChartMode, grid::GridSort},
@@ -29,12 +30,40 @@ mod tests;
 
 // Chart readings are stored in hundredths. Keep the same precision in
 // the cursor, the text-only table and the difference between markets.
+#[cfg_attr(not(test), allow(dead_code))]
 fn gil_hundredths(value: i128) -> String {
-    let whole = gil(value / 100);
+    gil_hundredths_in(Locale::en, value)
+}
+
+fn gil_hundredths_in(locale: Locale, value: i128) -> String {
+    let whole = i18n::gil_in(locale, value / 100);
     match value % 100 {
         0 => whole,
         cents if cents % 10 == 0 => format!("{whole}.{}", cents / 10),
         cents => format!("{whole}.{cents:02}"),
+    }
+}
+
+fn mode_label(locale: Locale, mode: ChartMode) -> &'static str {
+    if locale == Locale::en {
+        return mode.label();
+    }
+    match mode {
+        ChartMode::Price => td_string!(locale, chart_mode_price),
+        ChartMode::Candles => td_string!(locale, chart_mode_candles),
+        ChartMode::Range => td_string!(locale, chart_mode_range),
+        ChartMode::Density => td_string!(locale, chart_mode_density),
+    }
+}
+
+fn group_label(locale: Locale, level: GroupLevel) -> &'static str {
+    if locale == Locale::en {
+        return level.label();
+    }
+    match level {
+        GroupLevel::Region => td_string!(locale, chart_color_region),
+        GroupLevel::Datacenter => td_string!(locale, chart_color_datacenter),
+        GroupLevel::World => td_string!(locale, chart_color_world),
     }
 }
 
@@ -103,6 +132,7 @@ pub(super) fn compare_listing(q: &Query, hq: bool, price: i32) -> String {
 }
 
 struct Study {
+    locale: Locale,
     query: Query,
     scope: String,
     item: i32,
@@ -150,7 +180,20 @@ fn explicit_window(q: &Query) -> Option<(i64, i64)> {
 }
 
 impl Study {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new(
+        q: &Query,
+        scope: &str,
+        item: i32,
+        zones: Arc<WorldHelper>,
+        latest: Option<i64>,
+        now: i64,
+    ) -> Option<Self> {
+        Self::new_in(Locale::en, q, scope, item, zones, latest, now)
+    }
+
+    fn new_in(
+        locale: Locale,
         q: &Query,
         scope: &str,
         item: i32,
@@ -221,6 +264,7 @@ impl Study {
             }
         }
         let mut study = Self {
+            locale,
             query,
             scope: scope.into(),
             item,
@@ -341,26 +385,49 @@ fn format_time(at: i64, layout: &str) -> String {
         .unwrap_or_default()
 }
 
-fn duration(value: i64) -> String {
-    for (step, unit) in [(86_400, "d"), (3_600, "h"), (60, "min")] {
-        if value >= step && value % step == 0 {
-            return format!("{} {unit}", value / step);
+fn duration_in(locale: Locale, value: i64) -> String {
+    if locale == Locale::en {
+        for (step, unit) in [(86_400, "d"), (3_600, "h"), (60, "min")] {
+            if value >= step && value % step == 0 {
+                return format!("{} {unit}", value / step);
+            }
         }
+        return format!("{value} s");
     }
-    format!("{value} s")
+    if value >= 86_400 && value % 86_400 == 0 {
+        td_string!(locale, market_history_interval_days, value = value / 86_400)
+    } else if value >= 3_600 && value % 3_600 == 0 {
+        td_string!(locale, market_history_interval_hours, value = value / 3_600)
+    } else if value >= 60 && value % 60 == 0 {
+        td_string!(locale, market_history_interval_minutes, value = value / 60)
+    } else {
+        format!("{value} s")
+    }
 }
 
 impl Study {
-    fn layers(&self) -> Vec<(&'static str, bool, String)> {
+    fn layers(&self) -> Vec<(&'static str, &'static str, bool, String)> {
+        let locale = self.locale;
+        let is_en = locale == Locale::en;
         let mut layers = Vec::new();
         if self.grid {
             layers.push((
                 "Separate scales",
+                if is_en {
+                    "Separate scales"
+                } else {
+                    td_string!(locale, chart_scale_per_cell)
+                },
                 self.cellscale,
                 self.link(&[("cellscale", if self.cellscale { "" } else { "true" })]),
             ));
             layers.push((
                 "Largest move first",
+                if is_en {
+                    "Largest move first"
+                } else {
+                    td_string!(locale, chart_sort_change)
+                },
                 self.sort == GridSort::Change,
                 self.link(&[(
                     "sort",
@@ -373,13 +440,24 @@ impl Study {
             ));
         } else {
             let o = self.overlays;
-            let mut toggle = |label, active, next: Overlays| {
-                layers.push((label, active, self.link(&[("overlays", &next.to_string())])));
-            };
+            let mut toggle =
+                |study_key: &'static str, label: &'static str, active, next: Overlays| {
+                    layers.push((
+                        study_key,
+                        label,
+                        active,
+                        self.link(&[("overlays", &next.to_string())]),
+                    ));
+                };
             if self.mode != ChartMode::Density {
                 if !self.indexed() {
                     toggle(
                         "Average",
+                        if is_en {
+                            "Average"
+                        } else {
+                            td_string!(locale, chart_toggle_market_avg)
+                        },
                         o.market_average,
                         Overlays {
                             market_average: !o.market_average,
@@ -388,6 +466,7 @@ impl Study {
                     );
                     toggle(
                         "Trend",
+                        td_string!(locale, chart_legend_trend),
                         o.trend,
                         Overlays {
                             trend: !o.trend,
@@ -397,6 +476,11 @@ impl Study {
                 }
                 toggle(
                     "Volume",
+                    if is_en {
+                        "Volume"
+                    } else {
+                        td_string!(locale, chart_legend_quantity)
+                    },
                     o.quantity,
                     Overlays {
                         quantity: !o.quantity,
@@ -406,6 +490,11 @@ impl Study {
                 if self.mode == ChartMode::Price {
                     toggle(
                         "% change",
+                        if is_en {
+                            "% change"
+                        } else {
+                            td_string!(locale, chart_percent_change)
+                        },
                         o.percent_change,
                         Overlays {
                             percent_change: !o.percent_change,
@@ -416,6 +505,11 @@ impl Study {
             }
             toggle(
                 "Patches",
+                if is_en {
+                    "Patches"
+                } else {
+                    td_string!(locale, chart_toggle_patches)
+                },
                 o.patches,
                 Overlays {
                     patches: !o.patches,
@@ -425,6 +519,11 @@ impl Study {
             if self.has_floor() {
                 layers.push((
                     "Listing floor",
+                    if is_en {
+                        "Listing floor"
+                    } else {
+                        td_string!(locale, a11y_floor)
+                    },
                     self.floor,
                     self.link(&[("floor", if self.floor { "false" } else { "" })]),
                 ));
@@ -432,6 +531,7 @@ impl Study {
             if self.has_pressure() {
                 layers.push((
                     "Undercuts",
+                    td_string!(locale, retainers_undercuts_tab),
                     self.pressure,
                     self.link(&[("pressure", if self.pressure { "false" } else { "" })]),
                 ));
@@ -441,12 +541,14 @@ impl Study {
     }
 
     async fn controls(&self, from: i64, to: i64) -> Option<String> {
+        let locale = self.locale;
+        let is_en = locale == Locale::en;
         let q = &self.query;
         let mode = self.mode;
         let quality = match self.quality {
-            HqFilter::Hq => "HQ",
-            HqFilter::Nq => "NQ",
-            HqFilter::Any => "All qualities",
+            HqFilter::Hq => td_string!(locale, lists_workspace_hq),
+            HqFilter::Nq => td_string!(locale, lists_workspace_nq),
+            HqFilter::Any => td_string!(locale, all_qualities),
         };
         let custom = self.preset.is_none();
         let date = |ts| format_time(ts, "%Y-%m-%dT%H:%M:%S");
@@ -457,28 +559,68 @@ impl Study {
             ChartMode::Range,
             ChartMode::Density,
         ];
-        let views = [("overlay", "Overlay"), ("grid", "Grid")];
-        let windows = [
-            (RangePreset::Week, "7D"),
-            (RangePreset::Month, "1M"),
-            (RangePreset::Year, "1Y"),
-            (RangePreset::All, "All"),
+        let views = [
+            ("overlay", td_string!(locale, chart_view_overlay)),
+            ("grid", td_string!(locale, chart_view_grid)),
         ];
+        let windows = [
+            (
+                RangePreset::Week,
+                if is_en {
+                    "7D"
+                } else {
+                    td_string!(locale, chart_range_7d)
+                },
+            ),
+            (
+                RangePreset::Month,
+                if is_en {
+                    "1M"
+                } else {
+                    td_string!(locale, chart_range_1mo)
+                },
+            ),
+            (
+                RangePreset::Year,
+                if is_en {
+                    "1Y"
+                } else {
+                    td_string!(locale, chart_range_1y)
+                },
+            ),
+            (RangePreset::All, td_string!(locale, chart_range_all)),
+        ];
+        let heading = if is_en {
+            "Market history"
+        } else {
+            td_string!(locale, market_history_aria)
+        };
+        let classic_label = if is_en {
+            "Classic view ↗︎".to_owned()
+        } else {
+            format!("{} ↗︎", td_string!(locale, labs_topcoat_return))
+        };
+        let options_label = if is_en {
+            "Chart options"
+        } else {
+            td_string!(locale, chart_toolbar_overlays)
+        };
+        let hq_only_label = td_string!(locale, hq_only);
         Some(markup! {
             <header class="tc-study-head">
                 <div>
-                    <h2 tabindex="-1">"Market history"</h2>
+                    <h2 tabindex="-1">(heading)</h2>
                     <span>(&self.scope) if let Some(peer)=self.peer(){" + "(peer)} " · "(quality)</span>
                 </div>
                 <div>
                     <a data-topcoat-link="intent" href=(self.compact())>"Quick comparison"</a>
-                    <a href=(self.classic())>"Classic view ↗︎"</a>
+                    <a href=(self.classic())>(classic_label)</a>
                 </div>
             </header>
             <div class="tc-study-bar">
                 <nav aria-label="Chart type" class="tc-switch">
                     for kind in modes {
-                        <a data-topcoat-link="intent" data-study=(kind.to_string()) href=(self.link(&[("mode",&kind.to_string()),("view",if q.get("view")=="grid" && kind!=ChartMode::Density{"grid"}else{"overlay"})])) aria-current=((mode==kind).to_string())>(kind.label())</a>
+                        <a data-topcoat-link="intent" data-study=(kind.to_string()) href=(self.link(&[("mode",&kind.to_string()),("view",if q.get("view")=="grid" && kind!=ChartMode::Density{"grid"}else{"overlay"})])) aria-current=((mode==kind).to_string())>(mode_label(locale, kind))</a>
                     }
                 </nav>
                 <div class="tc-windows">
@@ -503,12 +645,12 @@ impl Study {
                 </div>
             </div>
             <details class="tc-study-options">
-                <summary>"Chart options"<span>(layers.iter().filter(|(_,on,_)|*on).map(|(label,_,_)|*label).collect::<Vec<_>>().join(" · "))</span></summary>
+                <summary>(options_label)<span>(layers.iter().filter(|(_,_,on,_)|*on).map(|(_,label,_,_)|*label).collect::<Vec<_>>().join(" · "))</span></summary>
                 <div class="tc-study-rows">
                 if mode!=ChartMode::Density && self.levels.len()>1 {
                     <nav class="tc-switch" aria-label="Group prices by">
                         for level in &self.levels {
-                            <a data-topcoat-link="intent" data-study=(level.to_string()) href=(self.link(&[("group",&level.to_string()),("show",""),("against","")])) aria-current=((*level==self.group).to_string())>(level.label())</a>
+                            <a data-topcoat-link="intent" data-study=(level.to_string()) href=(self.link(&[("group",&level.to_string()),("show",""),("against","")])) aria-current=((*level==self.group).to_string())>(group_label(locale, *level))</a>
                         }
                     </nav>
                 }
@@ -522,11 +664,11 @@ impl Study {
                     </nav>
                 }
                 <nav class="tc-study-toggles" aria-label="Chart options">
-                    for (label,active,url) in &layers{
-                        <a data-topcoat-link="intent" data-study=(label) aria-current=(active.to_string()) href=(url)>(label)</a>
+                    for (study_key,label,active,url) in &layers{
+                        <a data-topcoat-link="intent" data-study=(study_key) aria-current=(active.to_string()) href=(url)>(label)</a>
                     }
                     if q.get("quality").is_empty() || !q.get("hq").is_empty() {
-                        <a data-topcoat-link="intent" data-study="hq" href=(self.link(&[("hq",if self.quality==HqFilter::Hq{""}else{"true"})])) aria-current=((self.quality==HqFilter::Hq).to_string())>"HQ only"</a>
+                        <a data-topcoat-link="intent" data-study="hq" href=(self.link(&[("hq",if self.quality==HqFilter::Hq{""}else{"true"})])) aria-current=((self.quality==HqFilter::Hq).to_string())>(hq_only_label)</a>
                     }
                 </nav>
                 </div>
@@ -586,6 +728,8 @@ impl Study {
     }
 
     async fn render(&self, panel: Option<plots::Panel>, now: i64) -> Option<String> {
+        let locale = self.locale;
+        let is_en = locale == Locale::en;
         let (from, to) = self
             .window
             .or_else(|| panel.as_ref()?.domain)
@@ -604,9 +748,9 @@ impl Study {
                         if self.active_goal().is_none(){
                             <span>"Goal hidden in this view"</span>
                         } else if let Some(p)=detail.filter(|p| p.guide.count>0) {
-                            <span>(gil(p.guide.hits as i64))" / "(gil(p.guide.count as i64))" at or below "<strong class="tc-gil">(gil(goal))</strong></span>
+                            <span>(i18n::gil_in(locale, p.guide.hits as i64))" / "(i18n::gil_in(locale, p.guide.count as i64))" at or below "<strong class="tc-gil">(i18n::gil_in(locale, goal))</strong></span>
                         } else {
-                            <span>"Goal "<strong class="tc-gil">(gil(goal))</strong></span>
+                            <span>"Goal "<strong class="tc-gil">(i18n::gil_in(locale, goal))</strong></span>
                         }
                     }
                 </span>
@@ -626,10 +770,16 @@ impl Study {
         } else if let Some(panel) = panel {
             html.push_str(&self.panel(&panel).await?);
         } else {
+            let unavail = if is_en {
+                "History is temporarily unavailable. "
+            } else {
+                td_string!(locale, market_history_unavailable)
+            };
+            let retry_label = td_string!(locale, connected_regions_retry);
             html.push_str(&markup! {
-                <p class="tc-note" role="status">"History is temporarily unavailable. "
-                    <a data-topcoat-link="intent" href=(self.link(&[])) data-study="retry">"Retry"</a>" or "
-                    <a data-topcoat-link="intent" href=(self.compact())>"check recent sales"</a>"."
+                <p class="tc-note" role="status">(unavail) if !is_en{" "}
+                    <a data-topcoat-link="intent" href=(self.link(&[])) data-study="retry">(retry_label)</a>" · "
+                    <a data-topcoat-link="intent" href=(self.compact())>(if is_en{"check recent sales"}else{td_string!(locale, sale_history)})</a>
                 </p>
             });
         }
@@ -653,7 +803,9 @@ pub(super) fn prepare(
     latest: Option<i64>,
 ) -> Option<impl std::future::Future<Output = String> + Send + 'static + use<>> {
     let api = site.api.clone();
-    let study = Study::new(
+    let locale = site.locale;
+    let study = Study::new_in(
+        locale,
         q,
         scope,
         id,
@@ -661,12 +813,12 @@ pub(super) fn prepare(
         latest,
         Utc::now().timestamp(),
     )?;
-    Some(async move {
-        study
-            .html(&api)
-            .await
-            .unwrap_or_else(|| "<p>Unable to render this chart.</p>".into())
-    })
+    let fallback = if locale == Locale::en {
+        "<p>Unable to render this chart.</p>".to_owned()
+    } else {
+        format!("<p>{}</p>", td_string!(locale, market_history_unavailable))
+    };
+    Some(async move { study.html(&api).await.unwrap_or(fallback) })
 }
 
 #[cfg(test)]

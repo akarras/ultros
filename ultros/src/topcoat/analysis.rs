@@ -25,8 +25,17 @@ use quotes::Quote;
 use signals::{category_control, controls as price_controls};
 use traces::chart_cell;
 pub(super) mod recipes;
+use column_controls::{column_picker_in, table_pager_in, table_tools_in};
+use fields::rule_form_in;
 use inventory::Stock;
-use std::{sync::LazyLock, time::Duration};
+use leptos_i18n::Locale as _;
+use std::{
+    borrow::Cow,
+    sync::{LazyLock, OnceLock},
+    time::Duration,
+};
+use ultros_api_types::trends::ConfidenceBand;
+use ultros_app::i18n::{Locale, td_string};
 use ultros_grid_core::metrics::GridValue;
 
 /// Both interactive results and CSV exports calculate with this exact input.
@@ -86,12 +95,256 @@ impl Row {
 
     // A market feed can be ahead of the names pack. Preserve the item
     // identity in the table, add-to-list controls and CSV in that case.
-    fn item_label(&self) -> std::borrow::Cow<'static, str> {
-        match item_name(self.item).trim() {
+    #[cfg(test)]
+    fn item_label(&self) -> Cow<'static, str> {
+        self.item_label_in(xiv_gen_db::data())
+    }
+
+    fn item_label_in(&self, data: &'static xiv_gen::Data) -> Cow<'static, str> {
+        match i18n::item_name_in(data, self.item).trim() {
             "" | "Unknown Item" => format!("#{}", self.item).into(),
             name => name.into(),
         }
     }
+}
+
+fn tool_title_in(locale: Locale, tool: &str) -> &'static str {
+    if locale == Locale::en {
+        return TOOLS
+            .iter()
+            .find(|(key, _)| *key == tool)
+            .map_or("", |(_, title)| *title);
+    }
+    match tool {
+        "flip-finder" => td_string!(locale, flip_finder),
+        "vendor-resale" => td_string!(locale, vendor_resale),
+        "vendor-sell" => td_string!(locale, vendor_sell),
+        "recipe-analyzer" => td_string!(locale, recipe_analyzer),
+        "fc-crafting-analyzer" => td_string!(locale, fc_crafting),
+        "leve-analyzer" => td_string!(locale, leve_analyzer),
+        "trends" => td_string!(locale, market_trends),
+        "scrip-sources" => td_string!(locale, scrip_sources),
+        "venture-analyzer" => td_string!(locale, venture_analyzer),
+        _ => "",
+    }
+}
+
+fn quality_in(locale: Locale, hq: bool) -> &'static str {
+    if locale == Locale::en {
+        quality(hq)
+    } else if hq {
+        td_string!(locale, lists_workspace_hq)
+    } else {
+        td_string!(locale, lists_workspace_nq)
+    }
+}
+
+fn yes_no_in(locale: Locale, value: bool) -> &'static str {
+    if locale == Locale::en {
+        if value { "Yes" } else { "No" }
+    } else if value {
+        td_string!(locale, toolbar_pill_on)
+    } else {
+        td_string!(locale, toolbar_pill_off)
+    }
+}
+
+fn confidence_band_in(locale: Locale, band: ConfidenceBand) -> &'static str {
+    if locale == Locale::en {
+        return match band {
+            ConfidenceBand::High => "High",
+            ConfidenceBand::Medium => "Medium",
+            ConfidenceBand::Low => "Low",
+            ConfidenceBand::Unusable => "Unusable",
+            ConfidenceBand::Unknown => "Unknown",
+        };
+    }
+    match band {
+        ConfidenceBand::High => td_string!(locale, market_high),
+        ConfidenceBand::Medium => td_string!(locale, market_medium),
+        ConfidenceBand::Low => td_string!(locale, market_low),
+        ConfidenceBand::Unusable => td_string!(locale, confidence_band_unusable),
+        ConfidenceBand::Unknown => td_string!(locale, market_unknown),
+    }
+}
+
+fn confidence_str_in(locale: Locale, raw: &str) -> &str {
+    if locale == Locale::en {
+        return raw;
+    }
+    match raw {
+        "High" | "high" => td_string!(locale, market_high),
+        "Medium" | "medium" => td_string!(locale, market_medium),
+        "Low" | "low" => td_string!(locale, market_low),
+        "Unusable" | "unusable" => td_string!(locale, confidence_band_unusable),
+        "Unknown" | "unknown" => td_string!(locale, market_unknown),
+        other => other,
+    }
+}
+
+fn sold_bucket_in(locale: Locale, raw: &str) -> String {
+    if locale == Locale::en {
+        return raw.to_owned();
+    }
+    match raw {
+        "Day" => td_string!(locale, market_window_days, days = 1),
+        "Week" => td_string!(locale, market_window_days, days = 7),
+        "Month" => td_string!(locale, market_window_days, days = 30),
+        other => other.to_owned(),
+    }
+}
+
+fn crafter_job_craft_type(code: &str) -> Option<i32> {
+    let (abbr, _) = crate::web::agent::normalize_crafter_job(code)?;
+    Some(match abbr {
+        "CRP" => 0,
+        "BSM" => 1,
+        "ARM" => 2,
+        "GSM" => 3,
+        "LTW" => 4,
+        "WVR" => 5,
+        "ALC" => 6,
+        "CUL" => 7,
+        _ => return None,
+    })
+}
+
+fn crafter_job_abbr_in<'a>(data: &'static xiv_gen::Data, code: &'a str) -> &'a str {
+    if std::ptr::eq(data, xiv_gen_db::data()) {
+        return crate::web::agent::normalize_crafter_job(code).map_or(code, |(abbr, _)| abbr);
+    }
+    crafter_job_craft_type(code)
+        .map(|ct| i18n::craft_type_info_in(data, ct).0)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(code)
+}
+
+fn crafter_job_name_in<'a>(data: &'static xiv_gen::Data, code: &'a str) -> &'a str {
+    if std::ptr::eq(data, xiv_gen_db::data()) {
+        return crate::web::agent::normalize_crafter_job(code).map_or(code, |(_, full)| full);
+    }
+    crafter_job_craft_type(code)
+        .map(|ct| i18n::craft_type_info_in(data, ct).1)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(code)
+}
+
+fn venture_job_label_in(locale: Locale, data: &'static xiv_gen::Data, key: &str) -> &'static str {
+    let en_label = VENTURE_JOBS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, label)| *label);
+    if locale == Locale::en {
+        return en_label;
+    }
+    type VentureJobIds = (
+        Option<xiv_gen::ClassJobCategoryId>,
+        Option<xiv_gen::ClassJobId>,
+        Option<xiv_gen::ClassJobId>,
+        Option<xiv_gen::ClassJobId>,
+    );
+    static IDS: OnceLock<VentureJobIds> = OnceLock::new();
+    let &(combat, btn, min, fsh) = IDS.get_or_init(|| {
+        let en = xiv_gen_db::data();
+        let combat = en
+            .class_job_categorys
+            .iter()
+            .find(|(_, c)| c.name == "Disciples of War or Magic")
+            .map(|(id, _)| *id);
+        let find_job = |abbr: &str| {
+            en.class_jobs
+                .iter()
+                .find(|(_, j)| j.abbreviation == abbr)
+                .map(|(id, _)| *id)
+        };
+        (combat, find_job("BTN"), find_job("MIN"), find_job("FSH"))
+    });
+    match key {
+        "Disciples of War or Magic" => combat
+            .and_then(|id| data.class_job_categorys.get(&id))
+            .map(|c| c.name.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(en_label),
+        "BTN" => btn
+            .and_then(|id| data.class_jobs.get(&id))
+            .map(|j| j.name.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(en_label),
+        "MIN" => min
+            .and_then(|id| data.class_jobs.get(&id))
+            .map(|j| j.name.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(en_label),
+        "FSH" => fsh
+            .and_then(|id| data.class_jobs.get(&id))
+            .map(|j| j.name.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(en_label),
+        _ => en_label,
+    }
+}
+
+fn leve_name_in<'a>(data: &'static xiv_gen::Data, leve_id: i32, fallback: &'a str) -> &'a str {
+    if std::ptr::eq(data, xiv_gen_db::data()) {
+        return fallback;
+    }
+    data.leves
+        .get(&xiv_gen::LeveId(leve_id))
+        .map(|l| l.name.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback)
+}
+
+fn leve_job_in<'a>(data: &'static xiv_gen::Data, leve_id: i32, fallback: &'a str) -> &'a str {
+    if std::ptr::eq(data, xiv_gen_db::data()) {
+        return fallback;
+    }
+    data.leves
+        .get(&xiv_gen::LeveId(leve_id))
+        .and_then(|l| {
+            data.class_job_categorys
+                .get(&xiv_gen::ClassJobCategoryId(l.class_job_category))
+        })
+        .map(|c| c.name.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback)
+}
+
+fn venture_task_job_in<'a>(
+    data: &'static xiv_gen::Data,
+    task_id: i32,
+    fallback: &'a str,
+) -> &'a str {
+    if std::ptr::eq(data, xiv_gen_db::data()) {
+        return fallback;
+    }
+    data.retainer_tasks
+        .get(&xiv_gen::RetainerTaskId(task_id))
+        .and_then(|t| {
+            data.class_job_categorys
+                .get(&xiv_gen::ClassJobCategoryId(t.class_job_category))
+        })
+        .map(|c| c.name.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback)
+}
+
+fn item_category_in(
+    data: &'static xiv_gen::Data,
+    item_id: i32,
+    fallback: Option<String>,
+) -> String {
+    if std::ptr::eq(data, xiv_gen_db::data()) {
+        return fallback.unwrap_or_default();
+    }
+    let key = xiv_gen::ItemId(item_id);
+    data.items
+        .get(&key)
+        .or_else(|| xiv_gen_db::data().items.get(&key))
+        .and_then(|item| i18n::item_category_name_in(data, item))
+        .map(str::to_owned)
+        .or(fallback)
+        .unwrap_or_default()
 }
 
 /// The market service pads missing hours with zero. Start a new segment
@@ -101,7 +354,12 @@ struct PriceTrace {
     label: String,
 }
 
+#[cfg(test)]
 fn price_trace(points: &[u32]) -> Option<PriceTrace> {
+    price_trace_in(Locale::en, points)
+}
+
+fn price_trace_in(locale: Locale, points: &[u32]) -> Option<PriceTrace> {
     use std::fmt::Write;
 
     if points.len() != 24 {
@@ -136,38 +394,111 @@ fn price_trace(points: &[u32]) -> Option<PriceTrace> {
         connected = true;
         count += 1;
     }
-    let label = format!(
-        "Hourly VWAP in gil for {count} of 24 hours. First {}, last {}, low {}, high {}.",
-        gil(first),
-        gil(last),
-        gil(low),
-        gil(high)
-    );
+    let label = if locale == Locale::en {
+        format!(
+            "Hourly VWAP in gil for {count} of 24 hours. First {}, last {}, low {}, high {}.",
+            gil(first),
+            gil(last),
+            gil(low),
+            gil(high)
+        )
+    } else {
+        format!(
+            "{} ({count}/24h): {} → {} ({} {}, {} {})",
+            td_string!(locale, trends_col_vwap),
+            i18n::gil_in(locale, first),
+            i18n::gil_in(locale, last),
+            td_string!(locale, grid_filter_min),
+            i18n::gil_in(locale, low),
+            td_string!(locale, grid_filter_max),
+            i18n::gil_in(locale, high),
+        )
+    };
     Some(PriceTrace { path, label })
 }
 
+#[cfg(test)]
 fn partial_warning(missing: usize) -> String {
-    match missing {
-        0 => String::new(),
-        1 => " · Partial · 1 unpriced input".to_owned(),
-        n => format!(" · Partial · {n} unpriced inputs"),
-    }
+    partial_warning_in(Locale::en, missing)
 }
 
-fn sale_basis(basis: &str) -> &str {
+fn partial_warning_in(locale: Locale, missing: usize) -> String {
+    if missing == 0 {
+        return String::new();
+    }
+    if locale == Locale::en {
+        return match missing {
+            1 => " · Partial · 1 unpriced input".to_owned(),
+            n => format!(" · Partial · {n} unpriced inputs"),
+        };
+    }
+    format!(
+        " · {} · {}",
+        td_string!(locale, lists_estimate_incomplete),
+        td_string!(locale, analyzer_cost_unpriced, n = missing)
+    )
+}
+
+fn sale_basis_in<'a>(locale: Locale, basis: &'a str) -> Cow<'a, str> {
+    if locale == Locale::en {
+        return match basis {
+            "nq_listing" => Cow::Borrowed("Lowest NQ listing"),
+            other => Cow::Borrowed(other),
+        };
+    }
     match basis {
-        "nq_listing" => "Lowest NQ listing",
-        other => other,
+        "nq_listing" => Cow::Owned(format!(
+            "{} ({})",
+            td_string!(locale, market_listing_basis),
+            td_string!(locale, lists_workspace_nq)
+        )),
+        "Lowest HQ listing" => Cow::Owned(format!(
+            "{} ({})",
+            td_string!(locale, market_listing_basis),
+            td_string!(locale, lists_workspace_hq)
+        )),
+        "Lowest NQ listing" => Cow::Owned(format!(
+            "{} ({})",
+            td_string!(locale, market_listing_basis),
+            td_string!(locale, lists_workspace_nq)
+        )),
+        "Lowest listing" => Cow::Borrowed(td_string!(locale, market_listing_basis)),
+        "Listing fallback" => Cow::Borrowed(td_string!(locale, market_listing_fallback)),
+        "Mean sale" => Cow::Borrowed(td_string!(locale, market_stat_sale_avg)),
+        "Median sale" => Cow::Borrowed(td_string!(locale, market_stat_sale_median)),
+        "Lowest sale" => Cow::Borrowed(td_string!(locale, market_stat_sale_min)),
+        other => Cow::Borrowed(other),
     }
 }
 
-fn acquisition(method: &str) -> &str {
+fn acquisition_in<'a>(locale: Locale, method: &'a str) -> Cow<'a, str> {
+    if locale == Locale::en {
+        return Cow::Borrowed(match method {
+            "buy_hq" => "Buy HQ",
+            "buy_nq" => "Buy NQ",
+            "craft_hq_estimate" => "Estimate for crafting HQ",
+            "craft" => "Craft",
+            other => other,
+        });
+    }
     match method {
-        "buy_hq" => "Buy HQ",
-        "buy_nq" => "Buy NQ",
-        "craft_hq_estimate" => "Estimate for crafting HQ",
-        "craft" => "Craft",
-        other => other,
+        "buy_hq" => Cow::Owned(format!(
+            "{} {}",
+            td_string!(locale, craft_choice_buy),
+            td_string!(locale, lists_workspace_hq)
+        )),
+        "buy_nq" => Cow::Owned(format!(
+            "{} {}",
+            td_string!(locale, craft_choice_buy),
+            td_string!(locale, lists_workspace_nq)
+        )),
+        "craft_hq_estimate" => Cow::Owned(format!(
+            "{} {}",
+            td_string!(locale, craft_choice_craft),
+            td_string!(locale, lists_workspace_hq)
+        )),
+        "craft" => Cow::Borrowed(td_string!(locale, craft_choice_craft)),
+        other => Cow::Borrowed(other),
     }
 }
 
@@ -201,20 +532,22 @@ impl Table {
 fn table<T: market::Reference>(
     data: AgentEnvelope<Vec<T>>,
     q: &market::Scan,
+    tool: &str,
     fields: &'static [Field<T>],
     map: impl Fn(T, Vec<String>) -> Row,
 ) -> Option<Table> {
     let total = data.total_matches.unwrap_or(data.data.len());
-    render_rows(data.data, total, q, fields, map)
+    render_rows(data.data, total, q, tool, fields, map)
 }
 
 fn located_table<T: market::Reference>(
     data: LocatedRows<T>,
     q: &market::Scan,
+    tool: &str,
     fields: &'static [Field<T>],
     map: impl Fn(T, Vec<String>) -> Row,
 ) -> Option<Table> {
-    let mut table = table(data.response, q, fields, map)?;
+    let mut table = table(data.response, q, tool, fields, map)?;
     table.revealed = data.position;
     Some(table)
 }
@@ -223,10 +556,13 @@ fn render_rows<T: market::Reference>(
     data: Vec<T>,
     total: usize,
     q: &market::Scan,
+    tool: &str,
     fields: &'static [Field<T>],
     map: impl Fn(T, Vec<String>) -> Row,
 ) -> Option<Table> {
-    let mut selected = columns::select(fields, q)?;
+    let locale = q.locale;
+    let loc_data = q.data;
+    let mut selected = columns::select_in(locale, tool, fields, q)?;
     // Sparkline history covers only the visible page. CSV exports carry
     // all and only the selected scalar fields, in the same order.
     if q.export {
@@ -236,9 +572,12 @@ fn render_rows<T: market::Reference>(
         .iter()
         .map(|col| fields.iter().find(|f| f.column.key == col.key))
         .collect::<Vec<_>>();
-    let mut available = fields.iter().map(|f| f.column).collect::<Vec<_>>();
+    let mut available = fields
+        .iter()
+        .map(|f| columns::localize_column(locale, tool, f.column))
+        .collect::<Vec<_>>();
     if market::expanded(q) {
-        available.extend(columns::market_columns());
+        available.extend(columns::market_columns_in(locale));
     }
     let mut subjects = Vec::new();
     let mut order = Vec::new();
@@ -256,7 +595,7 @@ fn render_rows<T: market::Reference>(
                         .iter()
                         .zip(&native)
                         .map(|(c, field)| match (field, &q.snapshot, subject) {
-                            (Some(field), _, _) => field.number(&r),
+                            (Some(field), _, _) => field.number(&r, locale, loc_data),
                             (None, Some(snapshot), Some(subject)) => {
                                 match snapshot.measure(subject, c.key) {
                                     GridValue::Number(n) => Some(n),
@@ -276,7 +615,7 @@ fn render_rows<T: market::Reference>(
                         return String::new();
                     }
                     if let Some(field) = field {
-                        return field.format(&r);
+                        return field.format_in(locale, loc_data, &r);
                     }
                     match (&q.snapshot, subject) {
                         (Some(snapshot), Some(subject)) => snapshot.format(subject, c.key).0,
@@ -298,6 +637,59 @@ fn render_rows<T: market::Reference>(
         rows,
         total,
     })
+}
+
+fn sorts_in(locale: Locale, tool: &str) -> Vec<(&'static str, &'static str)> {
+    let base = sorts(tool);
+    if locale == Locale::en {
+        return base.to_vec();
+    }
+    base.iter()
+        .map(|&(key, fallback)| {
+            let label = match (tool, key) {
+                ("scrip-sources", "efficiency") => td_string!(locale, scrip_sources_cost_per_scrip),
+                ("scrip-sources", "cost") => td_string!(locale, cost),
+                ("scrip-sources", "amount") => td_string!(locale, scrip_sources_scrips),
+                ("trends", "gil_volume") => td_string!(locale, market_pulse_gil_volume),
+                ("trends", "unit_volume") => td_string!(locale, market_history_units_traded),
+                ("trends", "pct_change") => td_string!(locale, trends_col_pct_change),
+                ("trends", "sales_per_day") => td_string!(locale, analyzer_col_sales_per_day),
+                ("trends", "price") => td_string!(locale, trends_col_price),
+                ("trends", "vwap") => td_string!(locale, trends_col_vwap),
+                ("vendor-resale", "cost") => td_string!(locale, vendor_resale_vendor_price),
+                ("vendor-resale" | "fc-crafting-analyzer", "price") => {
+                    td_string!(locale, market_price)
+                }
+                ("vendor-resale", "sale_time") => td_string!(locale, avg_sale_time),
+                ("flip-finder", "cost") => td_string!(locale, buy_price),
+                ("flip-finder" | "recipe-analyzer", "price") => {
+                    td_string!(locale, market_sale_estimate)
+                }
+                ("recipe-analyzer", "cost") => td_string!(locale, cost_per_unit),
+                ("recipe-analyzer", "profit_per_day") => {
+                    td_string!(locale, analyzer_col_profit_per_day)
+                }
+                ("recipe-analyzer", "units") => td_string!(locale, recipe_analyzer_col_volume),
+                ("venture-analyzer", "value") => td_string!(locale, profit),
+                ("venture-analyzer", "price") => td_string!(locale, unit_price),
+                ("venture-analyzer", "qty") => td_string!(locale, cart_qty),
+                ("leve-analyzer", "reward") => td_string!(locale, revenue),
+                ("leve-analyzer", "gil") => td_string!(locale, calculation_fixed_gil),
+                ("vendor-sell", "roi") => td_string!(locale, vendor_sell_col_margin),
+                ("vendor-sell", "price") => td_string!(locale, vendor_sell_col_vendor_price),
+                ("fc-crafting-analyzer", "cost") => td_string!(locale, total_cost),
+                (_, "profit") => td_string!(locale, profit),
+                (_, "roi") => td_string!(locale, roi),
+                (_, "daily_sales") => td_string!(locale, analyzer_col_sales_per_day),
+                (_, "sales") => td_string!(locale, market_stat_sales),
+                (_, "cost") => td_string!(locale, cost),
+                (_, "level") => td_string!(locale, level),
+                (_, "average") => td_string!(locale, avg_price),
+                _ => fallback,
+            };
+            (key, label)
+        })
+        .collect()
 }
 
 fn sorts(tool: &str) -> &'static [(&'static str, &'static str)] {
@@ -392,6 +784,21 @@ fn scrip_label(key: &str) -> Option<&'static str> {
         .iter()
         .find(|(value, _)| *value == key)
         .map(|(_, label)| *label)
+}
+
+fn scrip_label_in(locale: Locale, key: &str) -> Option<&'static str> {
+    if locale == Locale::en {
+        return scrip_label(key);
+    }
+    Some(match key {
+        "OrangeCrafters" => td_string!(locale, scrip_sources_orange_crafters),
+        "PurpleCrafters" => td_string!(locale, scrip_sources_purple_crafters),
+        "OrangeGatherers" => td_string!(locale, scrip_sources_orange_gatherers),
+        "PurpleGatherers" => td_string!(locale, scrip_sources_purple_gatherers),
+        "WhiteCrafters" => td_string!(locale, scrip_sources_white_crafters),
+        "WhiteGatherers" => td_string!(locale, scrip_sources_white_gatherers),
+        _ => return None,
+    })
 }
 
 // An advanced grid link must never quietly lose filters because another
@@ -680,9 +1087,12 @@ async fn calculate(
     world: &str,
     window: ResultWindow,
     pricing: Pricing,
+    locale: Locale,
 ) -> Option<Table> {
-    let scan = market::Scan::load(state, q, tool, world, window).await?;
+    let scan = market::Scan::load(state, q, tool, world, window, locale).await?;
     let q = &scan;
+    let is_en = locale == Locale::en;
+    let loc_data = q.data;
     let mut filters = table_filter(tool, q);
     signals::prepare(state, world, q, tool, &mut filters).await?;
     // Market links and CSV exports should open the actual listing, including
@@ -695,9 +1105,15 @@ async fn calculate(
             .filter(|name| name != world)
     };
     let tax_note = if filters.skip_tax {
-        "tax excluded"
-    } else {
+        if is_en {
+            "tax excluded"
+        } else {
+            td_string!(locale, analyzer_tax_disabled)
+        }
+    } else if is_en {
         "includes 5% tax"
+    } else {
+        td_string!(locale, analyzer_tax_enabled)
     };
     let limit = Some(SIZE);
     let min_profit = q.get("profit").parse::<i32>().ok();
@@ -755,25 +1171,55 @@ async fn calculate(
             .await
             .ok()?,
             q,
+            tool,
             columns::FLIPS,
             |r, values| Row {
                 item: r.item_id,
                 hq: Some(r.hq),
                 warning: String::new(),
-                meta: format!("{} · {}", quality(r.hq), r.buy_world),
+                meta: format!("{} · {}", quality_in(locale, r.hq), r.buy_world),
                 values,
-                detail: format!(
-                    "Buy on {} and list on {}. {:.1}% return after 5% tax · {} recent sales · {}",
-                    r.buy_world,
-                    r.sell_world,
-                    r.roi_pct,
-                    r.recent_sales_count,
-                    if r.vwap_30d > 0 {
-                        format!("30-day VWAP {} gil", gil(r.vwap_30d))
+                detail: if is_en {
+                    format!(
+                        "Buy on {} and list on {}. {:.1}% return after 5% tax · {} recent sales · {}",
+                        r.buy_world,
+                        r.sell_world,
+                        r.roi_pct,
+                        r.recent_sales_count,
+                        if r.vwap_30d > 0 {
+                            format!("30-day VWAP {} gil", gil(r.vwap_30d))
+                        } else {
+                            "30-day VWAP unavailable".to_owned()
+                        }
+                    )
+                } else {
+                    let route = td_string!(
+                        locale,
+                        top_opportunities_route,
+                        source = r.buy_world.as_str(),
+                        home = r.sell_world.as_str()
+                    );
+                    let sales = td_string!(locale, analyzer_n_sales, count = r.recent_sales_count);
+                    let vwap = if r.vwap_30d > 0 {
+                        let price = i18n::gil_in(locale, r.vwap_30d);
+                        format!(
+                            "{}: {}",
+                            td_string!(locale, analyzer_col_vwap_30d),
+                            td_string!(locale, lists_workspace_gil, price = price.as_str())
+                        )
                     } else {
-                        "30-day VWAP unavailable".to_owned()
-                    }
-                ),
+                        format!(
+                            "{}: {}",
+                            td_string!(locale, analyzer_col_vwap_30d),
+                            td_string!(locale, market_unknown)
+                        )
+                    };
+                    format!(
+                        "{route} · {:.1}% {} · {sales} · {vwap}",
+                        r.roi_pct,
+                        td_string!(locale, roi)
+                    )
+                },
                 trace: None,
                 listing_world: None,
                 action: Some((
@@ -783,7 +1229,11 @@ async fn calculate(
                         r.buy_world,
                         if r.hq { "hq" } else { "nq" }
                     ),
-                    "Verify trade",
+                    if is_en {
+                        "Verify trade"
+                    } else {
+                        td_string!(locale, item_compare_action)
+                    },
                 )),
             },
         ),
@@ -809,19 +1259,30 @@ async fn calculate(
             .await
             .ok()?,
             q,
+            tool,
             columns::RESALE,
             |r, values| Row {
                 item: r.item_id,
                 hq: None,
                 warning: String::new(),
-                meta: r.category.unwrap_or_default(),
+                meta: item_category_in(loc_data, r.item_id, r.category),
                 values,
-                detail: format!(
-                    "{}% return · {} recent sales · {} · {tax_note}",
-                    r.roi_pct,
-                    r.recent_sales_count,
-                    sale_basis(r.price_basis)
-                ),
+                detail: if is_en {
+                    format!(
+                        "{}% return · {} recent sales · {} · {tax_note}",
+                        r.roi_pct,
+                        r.recent_sales_count,
+                        sale_basis_in(locale, r.price_basis)
+                    )
+                } else {
+                    format!(
+                        "{}% {} · {} · {} · {tax_note}",
+                        r.roi_pct,
+                        td_string!(locale, roi),
+                        td_string!(locale, analyzer_n_sales, count = r.recent_sales_count),
+                        sale_basis_in(locale, r.price_basis)
+                    )
+                },
                 trace: None,
                 listing_world: None,
                 action: None,
@@ -847,36 +1308,56 @@ async fn calculate(
             .await
             .ok()?,
             q,
+            tool,
             columns::LEVES,
-            |r, values| Row {
-                item: r.item_id,
-                hq: Some(r.hq),
-                warning: String::new(),
-                meta: format!(
-                    "{} {} · {}{}",
-                    r.job,
-                    r.level,
-                    quality(r.hq),
-                    if r.price_fallback {
-                        " · Listing fallback"
+            |r, values| {
+                let job_label = leve_job_in(loc_data, r.leve_id, &r.job);
+                let leve_label = leve_name_in(loc_data, r.leve_id, &r.leve_name);
+                Row {
+                    item: r.item_id,
+                    hq: Some(r.hq),
+                    warning: String::new(),
+                    meta: format!(
+                        "{job_label} {} · {}{}",
+                        r.level,
+                        quality_in(locale, r.hq),
+                        if r.price_fallback {
+                            if is_en {
+                                " · Listing fallback"
+                            } else {
+                                td_string!(locale, market_listing_fallback_badge)
+                            }
+                        } else {
+                            ""
+                        }
+                    ),
+                    values,
+                    detail: if is_en {
+                        format!(
+                            "{leve_label} · {} · {} gil plus an estimated {} gil in item rewards",
+                            acquisition_in(locale, r.best_method),
+                            gil(r.gil_reward),
+                            gil(r.expected_item_reward_value)
+                        )
                     } else {
-                        ""
-                    }
-                ),
-                values,
-                detail: format!(
-                    "{} · {} · {} gil plus an estimated {} gil in item rewards",
-                    r.leve_name,
-                    acquisition(r.best_method),
-                    gil(r.gil_reward),
-                    gil(r.expected_item_reward_value)
-                ),
-                trace: None,
-                listing_world: r
-                    .listing
-                    .filter(|_| matches!(r.best_method, "buy_nq" | "buy_hq"))
-                    .and_then(|offer| listing_world(offer.world_id)),
-                action: None,
+                        let gil_rew = i18n::gil_in(locale, r.gil_reward);
+                        let item_rew = i18n::gil_in(locale, r.expected_item_reward_value);
+                        format!(
+                            "{leve_label} · {} · {}: {} · {}: {}",
+                            acquisition_in(locale, r.best_method),
+                            td_string!(locale, calculation_fixed_gil),
+                            td_string!(locale, lists_workspace_gil, price = gil_rew.as_str()),
+                            td_string!(locale, calculation_reward_value),
+                            td_string!(locale, lists_workspace_gil, price = item_rew.as_str()),
+                        )
+                    },
+                    trace: None,
+                    listing_world: r
+                        .listing
+                        .filter(|_| matches!(r.best_method, "buy_nq" | "buy_hq"))
+                        .and_then(|offer| listing_world(offer.world_id)),
+                    action: None,
+                }
             },
         ),
         "venture-analyzer" => located_table(
@@ -895,18 +1376,37 @@ async fn calculate(
             .await
             .ok()?,
             q,
+            tool,
             columns::VENTURES,
             |r, values| Row {
                 item: r.item_id,
                 hq: Some(r.hq),
                 warning: String::new(),
-                meta: format!("{} · Lv {} · {}", r.job_category, r.level, quality(r.hq)),
-                values,
-                detail: format!(
-                    "{} recent sales · {} · {tax_note}",
-                    r.recent_sales_count,
-                    sale_basis(r.price_basis)
+                meta: format!(
+                    "{} · {} {} · {}",
+                    venture_task_job_in(loc_data, r.task_id, &r.job_category),
+                    if is_en {
+                        "Lv"
+                    } else {
+                        td_string!(locale, venture_analyzer_lv)
+                    },
+                    r.level,
+                    quality_in(locale, r.hq)
                 ),
+                values,
+                detail: if is_en {
+                    format!(
+                        "{} recent sales · {} · {tax_note}",
+                        r.recent_sales_count,
+                        sale_basis_in(locale, r.price_basis)
+                    )
+                } else {
+                    format!(
+                        "{} · {} · {tax_note}",
+                        td_string!(locale, analyzer_n_sales, count = r.recent_sales_count),
+                        sale_basis_in(locale, r.price_basis)
+                    )
+                },
                 trace: None,
                 listing_world: r.listing_world.and_then(listing_world),
                 action: None,
@@ -937,31 +1437,40 @@ async fn calculate(
             .await
             .ok()?,
             q,
+            tool,
             columns::SCRIPS,
             |r, values| Row {
                 item: r.item_id,
                 hq: None,
-                warning: partial_warning(r.missing as usize),
+                warning: partial_warning_in(locale, r.missing as usize),
                 meta: {
-                    let mut text = scrip_label(&r.scrip_type)
+                    let mut text = scrip_label_in(locale, &r.scrip_type)
                         .unwrap_or(&r.scrip_type)
                         .to_owned();
                     if let Some(ingredient) = r.ingredient {
                         text.push_str(&format!(
                             " · {} {}",
-                            item_name(ingredient.item_id),
-                            quality(ingredient.hq)
+                            i18n::item_name_in(loc_data, ingredient.item_id),
+                            quality_in(locale, ingredient.hq)
                         ));
                     }
                     if r.fallback {
-                        text.push_str(" · Listing fallback");
+                        text.push_str(if is_en {
+                            " · Listing fallback"
+                        } else {
+                            td_string!(locale, market_listing_fallback_badge)
+                        });
                     }
                     text
                 },
                 values,
                 detail: if r.acquisition == "gathered" {
-                    "Gathered at maximum collectability. No crafting cost.".into()
-                } else {
+                    if is_en {
+                        "Gathered at maximum collectability. No crafting cost.".into()
+                    } else {
+                        td_string!(locale, scrip_sources_gatherers_unsupported_body).to_owned()
+                    }
+                } else if is_en {
                     format!(
                         "{} at maximum collectability · {} · {} crystals · {} subcrafts",
                         r.job.unwrap_or("Crafted"),
@@ -981,13 +1490,41 @@ async fn calculate(
                             "excludes"
                         },
                     )
+                } else {
+                    let job_name = r
+                        .job
+                        .map(|j| crafter_job_name_in(loc_data, j))
+                        .unwrap_or_else(|| td_string!(locale, craft_choice_craft));
+                    let crystals = if q.get("crystals") == "1" {
+                        td_string!(locale, lists_workspace_crystals)
+                    } else {
+                        td_string!(locale, recipe_breakdown_crystals_excluded)
+                    };
+                    let subcrafts = format!(
+                        "{}: {}",
+                        td_string!(locale, recipe_analyzer_filter_subcrafts_label),
+                        yes_no_in(locale, q.get("subcrafts") == "1")
+                    );
+                    format!(
+                        "{job_name} · {} · {crystals} · {subcrafts}",
+                        td_string!(locale, scrip_sources_assumption_high_reward)
+                    )
                 },
                 trace: None,
                 listing_world: None,
                 action: r
                     .recipe_id
                     .zip(scrip_planner.as_ref())
-                    .map(|(id, options)| (format!("/recipe/{id}{options}"), "Plan craft")),
+                    .map(|(id, options)| {
+                        (
+                            format!("/recipe/{id}{options}"),
+                            if is_en {
+                                "Plan craft"
+                            } else {
+                                td_string!(locale, craft_targets_open_plan)
+                            },
+                        )
+                    }),
             },
         ),
         "trends" => table(
@@ -1005,20 +1542,36 @@ async fn calculate(
             .await
             .ok()?,
             q,
+            tool,
             columns::TRENDS,
             |r, values| Row {
                 item: r.item_id,
                 hq: Some(r.hq),
                 warning: String::new(),
-                meta: format!("{} · {}", quality(r.hq), r.category.unwrap_or_default()),
-                values,
-                detail: format!(
-                    "{} units · {} gil traded in this window",
-                    gil(r.unit_volume_window),
-                    gil(r.gil_volume_window)
+                meta: format!(
+                    "{} · {}",
+                    quality_in(locale, r.hq),
+                    item_category_in(loc_data, r.item_id, r.category)
                 ),
+                values,
+                detail: if is_en {
+                    format!(
+                        "{} units · {} gil traded in this window",
+                        gil(r.unit_volume_window),
+                        gil(r.gil_volume_window)
+                    )
+                } else {
+                    let gil_vol = i18n::gil_in(locale, r.gil_volume_window);
+                    format!(
+                        "{}: {} · {}: {}",
+                        td_string!(locale, market_history_units_traded),
+                        i18n::gil_in(locale, r.unit_volume_window),
+                        td_string!(locale, market_pulse_gil_volume),
+                        td_string!(locale, lists_workspace_gil, price = gil_vol.as_str()),
+                    )
+                },
                 trace: if hourly {
-                    price_trace(&r.sparkline_24h)
+                    price_trace_in(locale, &r.sparkline_24h)
                 } else {
                     None
                 },
@@ -1033,10 +1586,18 @@ async fn calculate(
         if !missing.is_empty() {
             let existing = table.notice.take().unwrap_or_default();
             table.notice = Some(
-                format!(
-                    "{existing} Market data unavailable for {}. A dash means no observation.",
-                    missing.join(", ")
-                )
+                if is_en {
+                    format!(
+                        "{existing} Market data unavailable for {}. A dash means no observation.",
+                        missing.join(", ")
+                    )
+                } else {
+                    format!(
+                        "{existing} {} ({})",
+                        td_string!(locale, market_history_unavailable),
+                        missing.join(", ")
+                    )
+                }
                 .trim()
                 .to_owned(),
             );
@@ -1045,56 +1606,120 @@ async fn calculate(
     Some(table)
 }
 
-/// Removing one constraint keeps the other filters, column rules and layout.
+#[cfg(test)]
 fn applied_limits(tool: &str, q: &Query) -> Vec<(&'static str, String)> {
+    applied_limits_in(Locale::en, tool, q)
+}
+
+/// Removing one constraint keeps the other filters, column rules and layout.
+fn applied_limits_in(locale: Locale, tool: &str, q: &Query) -> Vec<(&'static str, String)> {
+    let is_en = locale == Locale::en;
+    let loc_data = i18n::data_for_locale(locale);
     let mut limits = Vec::new();
     if !q.get("q").trim().is_empty() {
         limits.push(("q", format!("“{}”", q.get("q").trim())));
     }
     if let Some((job, _)) = crate::web::agent::normalize_crafter_job(q.get("job")) {
-        limits.push(("job", format!("Job · {job}")));
+        let job_label = if is_en {
+            "Job"
+        } else {
+            td_string!(locale, recipe_analyzer_filter_job_label)
+        };
+        limits.push((
+            "job",
+            format!("{job_label} · {}", crafter_job_abbr_in(loc_data, job)),
+        ));
     }
     if !q.get("retainer-job").is_empty() {
         let jobs = VENTURE_JOBS
             .iter()
             .filter(|(key, _)| q.get("retainer-job").split(',').any(|j| j == *key))
-            .map(|(_, job)| *job)
+            .map(|(key, _)| venture_job_label_in(locale, loc_data, key))
             .collect::<Vec<_>>();
         limits.push(("retainer-job", jobs.join(", ")));
     }
-    if let Some(name) = signals::category_name(q.get("category")) {
+    if let Some(name) = signals::category_name_in(locale, q.get("category")) {
         limits.push(("category", name.to_owned()));
     }
-    if let Some(label) = scrip_label(q.get("scrip")) {
+    if let Some(label) = scrip_label_in(locale, q.get("scrip")) {
         limits.push(("scrip", label.to_owned()));
     }
     if !q.get("quality").is_empty() {
-        limits.push(("quality", q.get("quality").to_uppercase()));
+        let q_text = match q.get("quality") {
+            "hq" => quality_in(locale, true).to_owned(),
+            "nq" => quality_in(locale, false).to_owned(),
+            other => other.to_uppercase(),
+        };
+        limits.push(("quality", q_text));
     }
     let default_profit = matches!(
         tool,
         "vendor-resale" | "vendor-sell" | "fc-crafting-analyzer"
     );
     if default_profit && q.0.get("profit").is_some_and(String::is_empty) {
-        limits.push(("profit", "Includes losses".into()));
-    }
-    for (key, label, unit) in [
-        ("min-level", "Level ≥", ""),
-        ("max-level", "Level ≤", ""),
-        (
+        limits.push((
             "profit",
-            if tool == "venture-analyzer" {
-                "Value ≥"
+            if is_en {
+                "Includes losses"
             } else {
-                "Profit ≥"
-            },
-            " gil",
-        ),
-        ("max-cost", "Cost ≤", " gil"),
-        ("sales", "Sales ≥", ""),
-        ("vel", "Sales/day ≥", ""),
-        ("roi", "≥", "% ROI"),
-        ("max-roi", "≤", "% ROI"),
+                td_string!(locale, grid_view_unrestricted)
+            }
+            .into(),
+        ));
+    }
+    let gil_unit = if is_en {
+        " gil".to_owned()
+    } else {
+        format!(" {}", td_string!(locale, grid_unit_gil))
+    };
+    let roi_unit = if is_en {
+        "% ROI".to_owned()
+    } else {
+        format!("% {}", td_string!(locale, roi))
+    };
+    let min_level_label = if is_en {
+        "Level ≥".to_owned()
+    } else {
+        format!("{} ≥", td_string!(locale, level))
+    };
+    let max_level_label = if is_en {
+        "Level ≤".to_owned()
+    } else {
+        format!("{} ≤", td_string!(locale, level))
+    };
+    let profit_label = if is_en {
+        if tool == "venture-analyzer" {
+            "Value ≥".to_owned()
+        } else {
+            "Profit ≥".to_owned()
+        }
+    } else {
+        format!("{} ≥", td_string!(locale, profit))
+    };
+    let max_cost_label = if is_en {
+        "Cost ≤".to_owned()
+    } else {
+        format!("{} ≤", td_string!(locale, cost))
+    };
+    let sales_label = if is_en {
+        "Sales ≥".to_owned()
+    } else {
+        format!("{} ≥", td_string!(locale, market_stat_sales))
+    };
+    let vel_label = if is_en {
+        "Sales/day ≥".to_owned()
+    } else {
+        format!("{} ≥", td_string!(locale, analyzer_col_sales_per_day))
+    };
+    for (key, label, unit) in [
+        ("min-level", min_level_label.as_str(), ""),
+        ("max-level", max_level_label.as_str(), ""),
+        ("profit", profit_label.as_str(), gil_unit.as_str()),
+        ("max-cost", max_cost_label.as_str(), gil_unit.as_str()),
+        ("sales", sales_label.as_str(), ""),
+        ("vel", vel_label.as_str(), ""),
+        ("roi", "≥", roi_unit.as_str()),
+        ("max-roi", "≤", roi_unit.as_str()),
     ] {
         let value = q.get(key);
         if value.is_empty() || (key == "profit" && default_profit && value == "1") {
@@ -1102,51 +1727,79 @@ fn applied_limits(tool: &str, q: &Query) -> Vec<(&'static str, String)> {
         }
         let amount = value
             .parse::<i64>()
-            .map(gil)
+            .map(|n| i18n::gil_in(locale, n))
             .unwrap_or_else(|_| value.to_owned());
         limits.push((key, format!("{label} {amount}{unit}")));
     }
     if !q.get("sold").is_empty() && !flips::full(q) {
         limits.push((
             "sold",
-            format!("Sold in the past {}", q.get("sold").to_ascii_lowercase()),
+            if is_en {
+                format!("Sold in the past {}", q.get("sold").to_ascii_lowercase())
+            } else {
+                format!(
+                    "{}: {}",
+                    td_string!(locale, market_last_sold),
+                    sold_bucket_in(locale, q.get("sold"))
+                )
+            },
         ));
     }
     if tool == "flip-finder" && flips::full(q) {
-        limits.extend(flips::limits(q));
+        limits.extend(flips::limits_in(locale, q));
     }
     if tool != "recipe-analyzer" && q.get("suspicious") == "1" {
-        limits.push(("suspicious", "Includes flagged prices".into()));
+        limits.push((
+            "suspicious",
+            if is_en {
+                "Includes flagged prices"
+            } else {
+                td_string!(locale, vendor_resale_suspicious_chip)
+            }
+            .into(),
+        ));
     }
     limits
 }
 
-/// The folded summary shows pricing and rank next to the removable limits.
+#[cfg(test)]
 fn filter_summary(tool: &str, q: &Query) -> String {
-    let choices = sorts(tool);
+    filter_summary_in(Locale::en, tool, q)
+}
+
+/// The folded summary shows pricing and rank next to the removable limits.
+fn filter_summary_in(locale: Locale, tool: &str, q: &Query) -> String {
+    let is_en = locale == Locale::en;
+    let choices = sorts_in(locale, tool);
+    let default_rank = if is_en {
+        "Profit after tax"
+    } else {
+        td_string!(locale, item_compare_profit_after_tax)
+    };
     let rank = choices
         .iter()
         .find(|(k, _)| *k == q.get("rank"))
         .or_else(|| choices.first())
         .map(|(_, label)| *label)
-        .unwrap_or("Profit after tax");
-    let rank = columns::extra_sort(tool, active_rank(tool, q), q)
+        .unwrap_or(default_rank);
+    let rank = columns::extra_sort_in(locale, tool, active_rank(tool, q), q)
         .map(|c| c.label)
         .unwrap_or(rank);
     let rank = if tool == "flip-finder" && q.get("tax") != "0" && active_rank(tool, q) == "profit" {
-        "Profit after tax"
+        default_rank
     } else {
         rank
     };
     let mut parts = vec![if q.get("dir").is_empty() {
         rank.to_owned()
     } else {
-        format!(
-            "{} {}",
+        let base = if is_en {
             rank.trim_start_matches("Lowest ")
-                .trim_start_matches("Most "),
-            if q.get("dir") == "asc" { "↑" } else { "↓" }
-        )
+                .trim_start_matches("Most ")
+        } else {
+            rank
+        };
+        format!("{base} {}", if q.get("dir") == "asc" { "↑" } else { "↓" })
     }];
     if signals::supports(tool)
         && (tool == "leve-analyzer"
@@ -1154,31 +1807,63 @@ fn filter_summary(tool: &str, q: &Query) -> String {
             || q.get("revenue").starts_with("sale-")
             || q.get("cost-basis").starts_with("sale-"))
     {
-        parts.push(signals::label(q, tool));
+        parts.push(signals::label_in(locale, q, tool));
     }
     if tool == "leve-analyzer" && q.get("hq") == "any" {
-        parts.push("Cheaper quality · Base gil".into());
+        parts.push(
+            if is_en {
+                "Cheaper quality · Base gil"
+            } else {
+                td_string!(locale, market_cheapest_quality)
+            }
+            .into(),
+        );
     }
     if q.get("reward") == "any" {
-        parts.push("Cheaper quality".into());
+        parts.push(
+            if is_en {
+                "Cheaper quality"
+            } else {
+                td_string!(locale, market_cheapest_quality)
+            }
+            .into(),
+        );
     }
     if q.get("tax") == "0" && tool != "flip-finder" {
-        parts.push("Before tax".into());
+        parts.push(
+            if is_en {
+                "Before tax"
+            } else {
+                td_string!(locale, analyzer_pre_tax)
+            }
+            .into(),
+        );
     }
     if tool == "recipe-analyzer" && !show_suspicious(tool, q) {
-        parts.push("Flagged prices hidden".into());
+        parts.push(
+            if is_en {
+                "Flagged prices hidden"
+            } else {
+                td_string!(locale, analyzer_listing_hide_suspicious)
+            }
+            .into(),
+        );
     }
     if tool == "recipe-analyzer" {
-        parts.push(recipe_summary(q));
+        parts.push(recipe_summary_in(locale, q));
     }
     if tool == "trends" {
         let days = q.get("window").parse::<u8>().unwrap_or(30);
-        parts.push(format!("{days} days"));
+        parts.push(if is_en {
+            format!("{days} days")
+        } else {
+            td_string!(locale, market_history_interval_days, value = days)
+        });
     }
     if (signals::purchase_scope(tool) || tool == "recipe-analyzer")
         && !q.get("scrip").ends_with("Gatherers")
     {
-        parts.push(
+        parts.push(if is_en {
             match q.get("buy") {
                 "" if matches!(tool, "vendor-sell" | "fc-crafting-analyzer") => "World",
                 "connected" => "Connected regions",
@@ -1186,61 +1871,134 @@ fn filter_summary(tool: &str, q: &Query) -> String {
                 "world" => "World",
                 _ => "Data center",
             }
-            .to_owned(),
-        );
+            .to_owned()
+        } else {
+            match q.get("buy") {
+                "" if matches!(tool, "vendor-sell" | "fc-crafting-analyzer") => {
+                    td_string!(locale, analyzer_scope_world).to_owned()
+                }
+                "connected" => td_string!(
+                    locale,
+                    analyzer_scope_connected_regions,
+                    region = td_string!(locale, analyzer_scope_region)
+                ),
+                "region" => td_string!(locale, analyzer_scope_region).to_owned(),
+                "world" => td_string!(locale, analyzer_scope_world).to_owned(),
+                _ => td_string!(locale, analyzer_scope_datacenter).to_owned(),
+            }
+        });
     }
     if tool == "scrip-sources" && !q.get("scrip").ends_with("Gatherers") {
         parts.push(
-            if q.get("prices") == "listings" {
-                "Listings only"
+            if is_en {
+                if q.get("prices") == "listings" {
+                    "Listings only"
+                } else {
+                    "Listings + NPCs"
+                }
+            } else if q.get("prices") == "listings" {
+                td_string!(locale, market_picker_group_listings)
             } else {
-                "Listings + NPCs"
+                td_string!(locale, vendor_resale_filter_prices_label)
             }
             .to_owned(),
         );
     }
-    for (key, label) in [
-        ("crystals", "Crystals"),
-        ("subcrafts", "Subcrafts"),
-        ("hq", "HQ"),
+    for (key, en_label, loc_label) in [
+        (
+            "crystals",
+            "Crystals",
+            td_string!(locale, job_set_detail_materials_crystals),
+        ),
+        (
+            "subcrafts",
+            "Subcrafts",
+            td_string!(locale, recipe_analyzer_filter_subcrafts_label),
+        ),
+        ("hq", "HQ", quality_in(locale, true)),
     ] {
         if q.get(key) == "1" {
-            parts.push(label.to_owned());
+            parts.push(if is_en { en_label } else { loc_label }.to_owned());
         }
     }
     if tool == "flip-finder" && flips::full(q) {
-        parts.push(flips::summary(q));
+        parts.push(flips::summary_in(locale, q));
     }
     parts.join(" · ")
 }
 
-fn recipe_summary(q: &Query) -> String {
-    let signal = |key| {
-        recipes::SIGNALS
-            .iter()
-            .find(|(value, _)| *value == q.get(key))
-            .map_or(recipes::SIGNALS[0].1, |(_, label)| *label)
-    };
+fn recipe_summary_in(locale: Locale, q: &Query) -> String {
+    let is_en = locale == Locale::en;
+    let signal = |key| recipes::signal_label_in(locale, q.get(key));
     let days = q.get("window").parse::<u16>().unwrap_or(7);
     let mut parts = if signal("cost-basis") == signal("revenue") {
-        vec![format!("{} for materials and sales", signal("revenue"))]
-    } else {
+        if is_en {
+            vec![format!("{} for materials and sales", signal("revenue"))]
+        } else {
+            vec![signal("revenue").to_owned()]
+        }
+    } else if is_en {
         vec![
             format!("Materials · {}", signal("cost-basis")),
             format!("Sell · {}", signal("revenue")),
         ]
+    } else {
+        vec![
+            format!(
+                "{} · {}",
+                td_string!(locale, recipe_analyzer_cost_basis_label),
+                signal("cost-basis")
+            ),
+            format!(
+                "{} · {}",
+                td_string!(locale, recipe_analyzer_revenue_label),
+                signal("revenue")
+            ),
+        ]
     };
-    parts.push(format!("{days}d"));
+    parts.push(if is_en {
+        format!("{days}d")
+    } else {
+        td_string!(locale, market_window_days, days = days)
+    });
     match q.get("sell-scope") {
-        "datacenter" => parts.push("DC sale estimate".into()),
-        "region" => parts.push("Regional sale estimate".into()),
+        "datacenter" => parts.push(
+            if is_en {
+                "DC sale estimate"
+            } else {
+                td_string!(locale, analyzer_scope_datacenter)
+            }
+            .into(),
+        ),
+        "region" => parts.push(
+            if is_en {
+                "Regional sale estimate"
+            } else {
+                td_string!(locale, analyzer_scope_region)
+            }
+            .into(),
+        ),
         _ => {}
     }
     if q.get("sold-only") == "1" {
-        parts.push("Sold only".into());
+        parts.push(
+            if is_en {
+                "Sold only"
+            } else {
+                td_string!(locale, recipe_analyzer_filter_sold_label)
+            }
+            .into(),
+        );
     }
     if q.get("partial") == "1" {
-        parts.push("Partial estimates".into());
+        parts.push(
+            if is_en {
+                "Partial estimates"
+            } else {
+                td_string!(locale, lists_estimate_incomplete)
+            }
+            .into(),
+        );
     }
     if !q.get("last-sold").is_empty() {
         let duration = q.get("last-sold").trim();
@@ -1249,13 +2007,34 @@ fn recipe_summary(q: &Query) -> String {
         } else {
             ""
         };
-        parts.push(format!("Sold within {duration}{unit}"));
+        parts.push(if is_en {
+            format!("Sold within {duration}{unit}")
+        } else {
+            format!(
+                "{} {duration}{unit}",
+                td_string!(locale, analyzer_last_sold_lte).trim_end()
+            )
+        });
     }
     if q.get("outliers") == "1" {
-        parts.push("Filter outliers".into());
+        parts.push(
+            if is_en {
+                "Filter outliers"
+            } else {
+                td_string!(locale, filter_outliers)
+            }
+            .into(),
+        );
     }
     if q.get("all-levels") == "1" {
-        parts.push("All crafter levels".into());
+        parts.push(
+            if is_en {
+                "All crafter levels"
+            } else {
+                td_string!(locale, crafter_levels_title)
+            }
+            .into(),
+        );
     }
     parts.join(" · ")
 }
@@ -1266,7 +2045,10 @@ pub(super) async fn render(
     path_world: Option<&str>,
     zone: &str,
 ) -> Option<Page> {
-    let &(tool, title) = TOOLS.iter().find(|(key, _)| *key == tool)?;
+    let &(tool, _) = TOOLS.iter().find(|(key, _)| *key == tool)?;
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
+    let title = tool_title_in(locale, tool);
     let mut query = site.query.clone();
     flips::open_view(tool, &mut query);
     // The filter form lists what this address asked for, defaults included.
@@ -1274,9 +2056,9 @@ pub(super) async fn render(
     legacy::translate(tool, &mut query, path_world)?;
     let world = path_world.or(site.home);
     let levels = recipes::preferences(tool, &mut query, site.headers);
-    let schema = columns::menu(tool, &query);
+    let schema = columns::menu_in(locale, tool, &query);
     let specs = columns::specs(&schema);
-    let applied = fields::Filters::read(&query, &specs, &[])?;
+    let applied = fields::Filters::read_in(locale, &query, &specs, &[])?;
     // Last sold is a text bucket on Quick picks but a duration on All
     // trades. Carrying the column predicate across would change its meaning.
     let drop_bucket =
@@ -1288,7 +2070,7 @@ pub(super) async fn render(
     } else {
         String::new()
     };
-    let chips = applied.chips(&specs);
+    let chips = applied.chips_in(locale, &specs);
     let applied_count = chips.len();
     let problem = applied.problem;
     let query = applied.query;
@@ -1305,7 +2087,7 @@ pub(super) async fn render(
         return choose::market(site, tool, title, q, zone).await;
     }
     let name = site.worlds().find(|w| w.eq_ignore_ascii_case(world))?;
-    let presets = legacy::starting_views(tool);
+    let presets = legacy::starting_views_in(tool, locale);
     let job_filter = matches!(tool, "recipe-analyzer" | "scrip-sources" | "leve-analyzer");
     let partners = signals::travel_options(site.state, name, tool, q)?;
     let selected_job = crate::web::agent::normalize_crafter_job(q.get("job"));
@@ -1338,31 +2120,546 @@ pub(super) async fn render(
     let research = market::expanded(q);
     let window_days = market::days(q, tool);
     let all_trades = tool == "flip-finder" && flips::full(q);
-    let limits = applied_limits(tool, q);
-    let limit_hint = match tool {
-        "flip-finder" if all_trades => "Cost, ROI, sales & category",
-        "flip-finder" => "Cost, ROI & sales",
-        "scrip-sources" => "Cost, NPCs & subcrafts",
-        "trends" => "Sales & category",
-        "venture-analyzer" => "Jobs, levels, sales & tax",
-        "leve-analyzer" => "Levels, cost & sales",
-        "vendor-resale" => "Cost, ROI, sales, category & tax",
-        "vendor-sell" => "Cost, ROI & category",
-        "fc-crafting-analyzer" => "Cost, ROI & sales",
-        _ => "Levels, cost, ROI & sales",
+    let limits = applied_limits_in(locale, tool, q);
+    let sort_choices = sorts_in(locale, tool);
+    let limit_hint = if is_en {
+        match tool {
+            "flip-finder" if all_trades => "Cost, ROI, sales & category",
+            "flip-finder" => "Cost, ROI & sales",
+            "scrip-sources" => "Cost, NPCs & subcrafts",
+            "trends" => "Sales & category",
+            "venture-analyzer" => "Jobs, levels, sales & tax",
+            "leve-analyzer" => "Levels, cost & sales",
+            "vendor-resale" => "Cost, ROI, sales, category & tax",
+            "vendor-sell" => "Cost, ROI & category",
+            "fc-crafting-analyzer" => "Cost, ROI & sales",
+            _ => "Levels, cost, ROI & sales",
+        }
+    } else {
+        td_string!(locale, options)
     };
+    let explicit_lang =
+        ultros_app::social_card::parse_locale(q.get("lang")).map(|_| locale.as_str());
     let reset = format!(
-        "/{tool}/{name}?page=1{}",
-        if all_trades { "&scan=all" } else { "" }
+        "/{tool}/{name}?page=1{}{}",
+        if all_trades { "&scan=all" } else { "" },
+        explicit_lang.map_or(String::new(), |code| format!("&lang={code}"))
     );
     let stock_tool = recipe || tool == "fc-crafting-analyzer";
     let use_stock = stock_tool && q.get("on-hand") == "1";
     let stock_url = format!(
         "/market-beta/inventory/{tool}{}",
-        q.url(&[("lang", ""), ("world", name), ("on-hand", "1")])
+        q.url(&[("world", name), ("on-hand", "1")])
     );
     let normal_url = q.url(&[("on-hand", ""), ("page", "")]);
     let velocity = !matches!(tool, "vendor-sell" | "scrip-sources");
+
+    let saved_views_label = if is_en {
+        "Saved views"
+    } else {
+        td_string!(locale, analyzer_saved_views)
+    };
+    let advanced_aria = if is_en {
+        "Advanced table · Classic"
+    } else {
+        td_string!(locale, labs_topcoat_return)
+    };
+    let advanced_title = if is_en {
+        "Open this view in Classic"
+    } else {
+        td_string!(locale, labs_topcoat_return)
+    };
+    let filters_summary_label = if is_en {
+        "Filters & sort"
+    } else {
+        td_string!(locale, analyzer_add_filter)
+    };
+    let world_field_label = if matches!(
+        tool,
+        "flip-finder" | "recipe-analyzer" | "vendor-resale" | "venture-analyzer"
+    ) {
+        if is_en {
+            "Sell on"
+        } else {
+            td_string!(locale, item_compare_sell_on)
+        }
+    } else if is_en {
+        "World"
+    } else {
+        td_string!(locale, world)
+    };
+    let item_label = if is_en {
+        "Item"
+    } else {
+        td_string!(locale, item)
+    };
+    let item_placeholder = if is_en {
+        "Item name"
+    } else {
+        td_string!(locale, analyzer_filter_name_label)
+    };
+    let scrip_field_label = if is_en {
+        "Scrip"
+    } else {
+        td_string!(locale, scrip_sources_scrip_type)
+    };
+    let any_label = if is_en {
+        "Any"
+    } else {
+        td_string!(locale, lists_workspace_any)
+    };
+    let all_scrips_label = if is_en {
+        "All scrips"
+    } else {
+        td_string!(locale, lists_workspace_any)
+    };
+    let job_field_label = if is_en {
+        "Job"
+    } else {
+        td_string!(locale, recipe_analyzer_filter_job_label)
+    };
+    let all_jobs_label = if is_en {
+        "All jobs"
+    } else {
+        td_string!(locale, lists_workspace_any)
+    };
+    let buy_field_label = if tool == "fc-crafting-analyzer" {
+        if is_en {
+            "Price in"
+        } else {
+            td_string!(locale, recipe_analyzer_sell_scope_label)
+        }
+    } else if is_en {
+        "Buy in"
+    } else {
+        td_string!(locale, recipe_analyzer_buy_from_label)
+    };
+    let scope_dc = if is_en {
+        "Data center"
+    } else {
+        td_string!(locale, analyzer_scope_datacenter)
+    };
+    let scope_world = if is_en {
+        "World"
+    } else {
+        td_string!(locale, analyzer_scope_world)
+    };
+    let scope_region = if is_en {
+        "Region"
+    } else {
+        td_string!(locale, analyzer_scope_region)
+    };
+    let connected_label = if is_en {
+        if partners.len() == 1 {
+            "Region + Oceania".to_owned()
+        } else {
+            "Connected regions".to_owned()
+        }
+    } else {
+        td_string!(
+            locale,
+            analyzer_scope_connected_regions,
+            region = td_string!(locale, analyzer_scope_region)
+        )
+    };
+    let quality_field_label = if is_en {
+        "Quality"
+    } else {
+        td_string!(locale, analyzer_quality_label)
+    };
+    let hq_label = quality_in(locale, true);
+    let nq_label = quality_in(locale, false);
+    let leve_hq_label = if is_en {
+        "HQ · double gil".to_owned()
+    } else {
+        format!("{hq_label} ×2")
+    };
+    let leve_any_label = if is_en {
+        "Cheaper · base gil"
+    } else {
+        td_string!(locale, market_cheapest_quality)
+    };
+    let min_profit_label = if tool == "venture-analyzer" {
+        if is_en {
+            "Min value"
+        } else {
+            td_string!(locale, venture_analyzer_filter_profit_min_label)
+        }
+    } else if is_en {
+        "Min profit"
+    } else {
+        td_string!(locale, analyzer_filter_profit_min_label)
+    };
+    let gil_placeholder = if is_en {
+        "Gil"
+    } else {
+        td_string!(locale, grid_unit_gil)
+    };
+    let period_label = if is_en {
+        "Period"
+    } else {
+        td_string!(locale, trends_window_label)
+    };
+    let rank_label = if is_en {
+        "Rank by"
+    } else {
+        td_string!(locale, cart_sort_by)
+    };
+    let more_columns_label = if is_en {
+        "More columns"
+    } else {
+        td_string!(locale, analyzer_columns_button)
+    };
+    let order_label = if is_en {
+        "Order"
+    } else {
+        td_string!(locale, cart_sort_by)
+    };
+    let order_default = if is_en {
+        "Default"
+    } else {
+        td_string!(locale, list_view_sort_default)
+    };
+    let order_desc = if is_en {
+        "High first"
+    } else {
+        td_string!(locale, grid_query_descending)
+    };
+    let order_asc = if is_en {
+        "Low first"
+    } else {
+        td_string!(locale, grid_query_ascending)
+    };
+    let apply_btn = if is_en {
+        "Apply"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let reset_btn = if is_en {
+        "Reset"
+    } else {
+        td_string!(locale, api_docs_reset_filters)
+    };
+    let reset_title = if is_en {
+        "Reset all filters, pricing and columns for this market"
+    } else {
+        td_string!(locale, api_docs_reset_filters)
+    };
+    let presets_btn = if is_en {
+        "Presets"
+    } else {
+        td_string!(locale, grid_view_recommended)
+    };
+    let more_filters_label = if tool == "scrip-sources" {
+        if is_en {
+            "Craft filters"
+        } else {
+            td_string!(locale, options)
+        }
+    } else if is_en {
+        "More filters"
+    } else {
+        td_string!(locale, options)
+    };
+    let max_cost_label = if is_en {
+        "Max cost"
+    } else {
+        td_string!(locale, analyzer_filter_buy_max_label)
+    };
+    let min_sales_label = if is_en {
+        "Min sales"
+    } else {
+        td_string!(locale, analyzer_filter_sales_min_label)
+    };
+    let min_roi_label = if is_en {
+        "Min ROI %"
+    } else {
+        td_string!(locale, analyzer_filter_roi_min_label)
+    };
+    let min_vel_label = if is_en {
+        "Min sales/day"
+    } else {
+        td_string!(locale, analyzer_filter_velocity_min_label)
+    };
+    let max_roi_label = if is_en {
+        "Max ROI %".to_owned()
+    } else {
+        format!(
+            "{} ({})",
+            td_string!(locale, roi),
+            td_string!(locale, grid_filter_max)
+        )
+    };
+    let last_sold_label = if is_en {
+        "Last sold"
+    } else {
+        td_string!(locale, market_last_sold)
+    };
+    let prices_field_label = if is_en {
+        "Prices"
+    } else {
+        td_string!(locale, vendor_resale_filter_prices_label)
+    };
+    let crystals_label = if is_en {
+        "Crystals"
+    } else {
+        td_string!(locale, job_set_detail_materials_crystals)
+    };
+    let subcrafts_label = if is_en {
+        "Subcrafts"
+    } else {
+        td_string!(locale, recipe_analyzer_filter_subcrafts_label)
+    };
+    let exclude_label = if is_en {
+        "Exclude"
+    } else {
+        td_string!(locale, toolbar_pill_off)
+    };
+    let include_label = if is_en {
+        "Include"
+    } else {
+        td_string!(locale, toolbar_pill_on)
+    };
+    let min_level_label = if is_en {
+        "Min level".to_owned()
+    } else {
+        format!(
+            "{} ({})",
+            td_string!(locale, level),
+            td_string!(locale, grid_filter_min)
+        )
+    };
+    let max_level_label = if is_en {
+        "Max level".to_owned()
+    } else {
+        format!(
+            "{} ({})",
+            td_string!(locale, level),
+            td_string!(locale, grid_filter_max)
+        )
+    };
+    let sale_tax_label = if is_en {
+        "Sale tax"
+    } else {
+        td_string!(locale, vendor_resale_tax_calculation_title)
+    };
+    let tax_include_label = if is_en {
+        "Include 5%"
+    } else {
+        td_string!(locale, analyzer_tax_enabled)
+    };
+    let show_flagged_label = if is_en {
+        "Include flagged prices"
+    } else {
+        td_string!(locale, analyzer_show_suspicious)
+    };
+    let apply_filters_btn = if is_en {
+        "Apply filters"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let recipe_model_heading = if is_en {
+        "Pricing & crafting"
+    } else {
+        td_string!(locale, options)
+    };
+    let ing_cost_label = if is_en {
+        "Ingredient cost"
+    } else {
+        td_string!(locale, recipe_analyzer_cost_basis_label)
+    };
+    let sell_price_label = if is_en {
+        "Sell price"
+    } else {
+        td_string!(locale, recipe_analyzer_revenue_label)
+    };
+    let sale_est_label = if is_en {
+        "Sale estimate"
+    } else {
+        td_string!(locale, recipe_analyzer_sell_scope_label)
+    };
+    let home_world_opt = if is_en {
+        "Home world"
+    } else {
+        td_string!(locale, analyzer_scope_world)
+    };
+    let sale_window_label = if is_en {
+        "Sale window"
+    } else {
+        td_string!(locale, trends_window_label)
+    };
+    let last_sold_within_label = if is_en {
+        "Last sold within"
+    } else {
+        td_string!(locale, analyzer_last_sold_within)
+    };
+    let last_sold_within_title = if is_en {
+        "Days or a duration up to 90 days"
+    } else {
+        td_string!(locale, analyzer_last_sold_within_desc)
+    };
+    let ingredients_label = if is_en {
+        "Ingredients"
+    } else {
+        td_string!(locale, recipe_breakdown_ingredients)
+    };
+    let cheapest_opt = if is_en {
+        "Cheapest"
+    } else {
+        td_string!(locale, lists_workspace_any)
+    };
+    let require_hq_opt = if is_en {
+        "Require HQ"
+    } else {
+        td_string!(locale, recipe_analyzer_filter_require_hq_label)
+    };
+    let sold_in_window_label = if is_en {
+        "Sold in window"
+    } else {
+        td_string!(locale, recipe_analyzer_filter_sold_label)
+    };
+    let outliers_label = if is_en {
+        "Filter sales outliers"
+    } else {
+        td_string!(locale, filter_outliers)
+    };
+    let ignore_levels_label = if is_en {
+        "Ignore saved levels"
+    } else {
+        td_string!(locale, crafter_levels_title)
+    };
+    let include_partial_label = if is_en {
+        "Include partial estimates"
+    } else {
+        td_string!(locale, lists_estimate_incomplete)
+    };
+    let hide_flagged_label = if is_en {
+        "Hide flagged prices"
+    } else {
+        td_string!(locale, analyzer_listing_hide_suspicious)
+    };
+    let apply_pricing_btn = if is_en {
+        "Apply pricing"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let recipe_model_note = if is_en {
+        "Prices are per unit. Missing ingredient sales use listings. Sales/day uses the 7-day rate or recent sales with outliers filtered. Recipes without sales in the selected window show costs only. Set a profit or return minimum to hide them. Partial estimates skip materials with unknown prices."
+    } else {
+        td_string!(locale, recipe_analyzer_calc_details)
+    };
+    let unapplied_status = if is_en {
+        "Results still use the previous filters."
+    } else {
+        td_string!(locale, grid_query_partial)
+    };
+    let apply_changes_btn = if is_en {
+        "Apply changes"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let undo_edits_btn = if is_en {
+        "Undo edits"
+    } else {
+        td_string!(locale, list_shop_undo)
+    };
+    let presets_title = if is_en {
+        "Starting views"
+    } else {
+        td_string!(locale, grid_view_recommended)
+    };
+    let close_label = if is_en {
+        "Close"
+    } else {
+        td_string!(locale, grid_close)
+    };
+    let presets_aria = if is_en {
+        "Analyzer presets"
+    } else {
+        td_string!(locale, grid_view_recommended)
+    };
+    let applied_filters_aria = if is_en {
+        "Applied filters"
+    } else {
+        td_string!(locale, analyzer_add_filter)
+    };
+    let remove_filter_prefix = if is_en {
+        "Remove filter"
+    } else {
+        td_string!(locale, aria_remove_filter)
+    };
+    let col_filter_summary = if is_en {
+        if research {
+            "Filter by column · Market data".to_owned()
+        } else {
+            "Filter by column".to_owned()
+        }
+    } else if research {
+        format!(
+            "{} · {}",
+            td_string!(locale, grid_query_filter),
+            td_string!(locale, analyzer_picker_group_market)
+        )
+    } else {
+        td_string!(locale, grid_query_filter).to_owned()
+    };
+    let add_market_filters_link = if is_en {
+        "Add sales and listings filters"
+    } else {
+        td_string!(locale, market_picker_group_history)
+    };
+    let col_filter_note = if is_en {
+        "Filters apply to all results and exports, including hidden columns. Leave a range end blank for no limit. Use 1.5k for 1,500."
+    } else {
+        td_string!(locale, grid_query_partial)
+    };
+    let applied_col_filters_aria = if is_en {
+        "Applied column filters"
+    } else {
+        td_string!(locale, grid_query_filter)
+    };
+    let clear_col_filters_label = if is_en {
+        "Clear column filters"
+    } else {
+        td_string!(locale, cart_clear_filters)
+    };
+    let on_hand_btn = if is_en {
+        "On hand"
+    } else {
+        td_string!(locale, craft_step_on_hand)
+    };
+    let market_only_link = if is_en {
+        "Use market prices only"
+    } else {
+        td_string!(locale, market_price)
+    };
+    let apply_stock_link = if is_en {
+        "Apply on-hand items"
+    } else {
+        td_string!(locale, recipe_analyzer_filter_use_on_hand_label)
+    };
+    let stock_note = if use_stock {
+        if is_en {
+            "Waiting for on-hand quantities from this browser."
+        } else {
+            td_string!(locale, loading)
+        }
+    } else if is_en {
+        "On-hand items excluded."
+    } else {
+        td_string!(locale, on_hand_heading)
+    };
+    let stock_noscript = if is_en {
+        "Enable JavaScript to use inventory, or choose market prices only."
+    } else {
+        td_string!(locale, tooltip_use_on_hand)
+    };
+    let settings_label = if is_en {
+        "Settings"
+    } else {
+        td_string!(locale, settings)
+    };
+
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
@@ -1370,24 +2667,30 @@ pub(super) async fn render(
     let cx = &Cx::new();
     let content = view! {
         <section id="tc-analysis">
-            <div class="tc-title"><div><h1>(title)<i>" · "</i><span>(name)</span></h1><p class="tc-deck">(choose::purpose(tool))</p></div>
-                <a href=(advanced) aria-label="Advanced table · Classic" title="Open this view in Classic">"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗︎"</a>
-                <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">"Saved views"</button>
+            <div class="tc-title"><div><h1>(title)<i>" · "</i><span>(name)</span></h1><p class="tc-deck">(choose::purpose_in(locale, tool))</p></div>
+                if is_en {
+                    <a href=(advanced) aria-label=(advanced_aria) title=(advanced_title)>"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗︎"</a>
+                } else {
+                    <a href=(advanced) aria-label=(advanced_aria) title=(advanced_title)>(advanced_aria)" ↗︎"</a>
+                }
+                <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">(saved_views_label)</button>
             </div>
             <div class="tc-tool-bar">
-            analysis_tabs(tool:tool,world:Some(name),q:q)
+            analysis_tabs(locale:locale,tool:tool,world:Some(name),q:q)
             if tool=="flip-finder" {
                 <div class="tc-flip-modes">
-                    <nav aria-label="Trade scan" class="tc-tabs">
-                        <a (crate::topcoat::intent(cx, if all_trades {flips::quick_link(q)}else{q.url(&[])})) aria-current=((!all_trades).to_string())>"Quick picks"</a>
-                        <a (crate::topcoat::intent(cx, &all_link)) aria-current=(all_trades.to_string())>"All trades"</a>
+                    <nav aria-label=(if is_en {"Trade scan"} else {title}) class="tc-tabs">
+                        <a (crate::topcoat::intent(cx, if all_trades {flips::quick_link(q)}else{q.url(&[])})) aria-current=((!all_trades).to_string())>(if is_en {"Quick picks"} else {td_string!(locale, grid_view_recommended)})</a>
+                        <a (crate::topcoat::intent(cx, &all_link)) aria-current=(all_trades.to_string())>(if is_en {"All trades"} else {td_string!(locale, grid_view_unrestricted)})</a>
                     </nav>
-                    <span>(if drop_bucket {"All trades measures time since sale and removes the Last sold column filter."}else if all_trades {"Switching to Quick picks keeps only basic filters."}else{"Choose a buying world in All trades."})</span>
+                    if is_en {
+                        <span>(if drop_bucket {"All trades measures time since sale and removes the Last sold column filter."}else if all_trades {"Switching to Quick picks keeps only basic filters."}else{"Choose a buying world in All trades."})</span>
+                    }
                 </div>
             }
             </div>
             <details id="tc-filter-fold">
-                <summary>"Filters & sort"<span class="tc-dim">(filter_summary(tool,q))</span></summary>
+                <summary>(filters_summary_label)<span class="tc-dim">(filter_summary_in(locale,tool,q))</span></summary>
             <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls">
                 if !q.get("col-widths").is_empty(){<input type="hidden" name="col-widths" value=(q.get("col-widths"))>}
                 if research {<input type="hidden" name="research" value="1">}
@@ -1395,263 +2698,295 @@ pub(super) async fn render(
                 if use_stock{<input type="hidden" name="on-hand" value="1">}
                 if !q.get("gf").is_empty(){<input type="hidden" name="gf" value=(q.get("gf"))>}
                 if !q.get("metrics").is_empty() {<input type="hidden" name="metrics" value=(q.get("metrics"))>}
-                <label>(if matches!(tool,"flip-finder"|"recipe-analyzer"|"vendor-resale"|"venture-analyzer"){"Sell on"}else{"World"})<select name="world" data-place="true" autocomplete="off" required="required">
+                <label>(world_field_label)<select name="world" data-place="true" autocomplete="off" required="required">
                     world_options(site:site,selected:name)
                 </select></label>
-                <label class="tc-item-filter">"Item"<input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder="Item name" autocomplete="off"></label>
+                <label class="tc-item-filter">(item_label)<input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder=(item_placeholder) autocomplete="off"></label>
                 if tool=="scrip-sources" {
-                    <label>"Scrip"<select name="scrip">
-                        <option value="">"All scrips"</option>
-                        for &(key,label) in SCRIPS {
-                            <option value=(key) selected=(q.get("scrip")==key)>(label)</option>
+                    <label>(scrip_field_label)<select name="scrip">
+                        <option value="">(all_scrips_label)</option>
+                        for &(key, _) in SCRIPS {
+                            <option value=(key) selected=(q.get("scrip")==key)>(scrip_label_in(locale, key).unwrap_or(key))</option>
                         }
                     </select></label>
                 }
                 if job_filter{
-                    <label>"Job"<select name="job">
-                        <option value="">"All jobs"</option>
-                        for job in ["CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL"]{<option selected=(job_code==Some(job))>(job)</option>}
+                    <label>(job_field_label)<select name="job">
+                        <option value="">(all_jobs_label)</option>
+                        for job in ["CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL"]{<option value=(job) selected=(job_code==Some(job))>(crafter_job_abbr_in(site.data, job))</option>}
                     </select></label>
                 }
                 if job_filter || quote_filter {
-                    <label>(if tool=="fc-crafting-analyzer" {"Price in"} else {"Buy in"})<select name="buy">
-                        for (key,label) in [("datacenter","Data center"), ("world","World"), ("region","Region")] {
+                    <label>(buy_field_label)<select name="buy">
+                        for (key,label) in [("datacenter",scope_dc), ("world",scope_world), ("region",scope_region)] {
                             <option value=(key) selected=(q.get("buy")==key || (quote_filter && q.get("buy").is_empty() && key=="world"))>(label)</option>
                         }
                         if !partners.is_empty(){
-                            <option value="connected" selected=(q.get("buy")=="connected")>
-                                (if partners.len()==1{"Region + Oceania"}else{"Connected regions"})
-                            </option>
+                            <option value="connected" selected=(q.get("buy")=="connected")>(&connected_label)</option>
                         }
                     </select></label>
                     if q.get("buy")=="connected"{
                         for region in &partners {
                             if partners.len()>1 || q.get(region)=="false" {
-                                <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(format!("Skip {region}"))</label>
+                                let skip_label = if is_en {
+                                    format!("Skip {region}")
+                                } else {
+                                    td_string!(locale, connected_regions_exclude, region = *region)
+                                };
+                                <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(skip_label)</label>
                             }
                         }
                     }
                     if tool=="leve-analyzer" {
-                        <label>"Quality"<select name="hq">
-                            <option value="0">"NQ"</option>
-                            <option value="1" selected=(q.get("hq")=="1")>"HQ · double gil"</option>
-                            <option value="any" selected=(q.get("hq")=="any")>"Cheaper · base gil"</option>
+                        <label>(quality_field_label)<select name="hq">
+                            <option value="0">(nq_label)</option>
+                            <option value="1" selected=(q.get("hq")=="1")>(&leve_hq_label)</option>
+                            <option value="any" selected=(q.get("hq")=="any")>(leve_any_label)</option>
                         </select></label>
                     }
                 }
                 if matches!(tool, "vendor-sell"|"flip-finder"|"trends"){
-                    <label>"Quality"<select name="quality">
-                        for (key,label) in [("","Any"), ("nq","NQ"), ("hq","HQ")] {
+                    <label>(quality_field_label)<select name="quality">
+                        for (key,label) in [("",any_label), ("nq",nq_label), ("hq",hq_label)] {
                             <option value=(key) selected=(q.get("quality")==key)>(label)</option>
                         }
                     </select></label>
                 }
                 if !matches!(tool,"trends"|"scrip-sources") {
-                    <label>(if tool=="venture-analyzer"{"Min value"}else{"Min profit"})<input type="number" name="profit" value=(if (tool=="vendor-resale" || quote_filter) && !q.0.contains_key("profit"){"1"}else{q.get("profit")}) min="-2147483648" max="2147483647" placeholder=(if quote_filter || tool=="vendor-resale"{"Any"}else{"Gil"})></label>
+                    <label>(min_profit_label)<input type="number" name="profit" value=(if (tool=="vendor-resale" || quote_filter) && !q.0.contains_key("profit"){"1"}else{q.get("profit")}) min="-2147483648" max="2147483647" placeholder=(if quote_filter || tool=="vendor-resale"{any_label}else{gil_placeholder})></label>
                 }
                 if tool=="trends" {
-                    <label>"Period"<select name="window">
+                    <label>(period_label)<select name="window">
                         for days in ["7","30","90"] {
-                            <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="30")>(days)" days"</option>
+                            let day_opt = if is_en {
+                                format!("{days} days")
+                            } else {
+                                td_string!(locale, market_history_interval_days, value = days)
+                            };
+                            <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="30")>(day_opt)</option>
                         }
                     </select></label>
                 }
-                if !sorts(tool).is_empty(){
-                    <label>"Rank by"<select name="rank">
-                        for &(k,v) in sorts(tool){<option value=(k) selected=(q.get("rank")==k)>(v)</option>}
-                        <optgroup label="More columns">
+                if !sort_choices.is_empty(){
+                    <label>(rank_label)<select name="rank">
+                        for &(k,v) in &sort_choices {<option value=(k) selected=(q.get("rank")==k)>(v)</option>}
+                        <optgroup label=(more_columns_label)>
                             for col in &schema {
-                                if !sorts(tool).iter().any(|(id,_)|*id==col.key) {
+                                if !sort_choices.iter().any(|(id,_)|*id==col.key) {
                                     <option value=(col.key) selected=(active_rank(tool,q)==col.key)>(col.label)</option>
                                 }
                             }
                         </optgroup>
                     </select></label>
-                    <label>"Order"<select name="dir">
-                        <option value="">"Default"</option>
-                        <option value="desc" selected=(q.get("dir")=="desc")>"High first"</option>
-                        <option value="asc" selected=(q.get("dir")=="asc")>"Low first"</option>
+                    <label>(order_label)<select name="dir">
+                        <option value="">(order_default)</option>
+                        <option value="desc" selected=(q.get("dir")=="desc")>(order_desc)</option>
+                        <option value="asc" selected=(q.get("dir")=="asc")>(order_asc)</option>
                     </select></label>
                 }
-                <button type="submit">"Apply"</button><a (crate::topcoat::intent(cx, &reset)) title="Reset all filters, pricing and columns for this market">"Reset"</a>
-                <button type="button" class="tc-starting-views" popovertarget="tc-presets" aria-haspopup="dialog">"Presets"</button>
+                <button type="submit">(apply_btn)</button><a (crate::topcoat::intent(cx, &reset)) title=(reset_title)>(reset_btn)</a>
+                <button type="button" class="tc-starting-views" popovertarget="tc-presets" aria-haspopup="dialog">(presets_btn)</button>
                 <div class="tc-analysis-options">
                     <details id="tc-limits">
-                        <summary>(if tool=="scrip-sources"{"Craft filters"}else{"More filters"})<span>(limit_hint)</span></summary>
+                        <summary>(more_filters_label)<span>(limit_hint)</span></summary>
                         <div class="tc-controls">
                             if !matches!(tool,"trends"|"venture-analyzer") {
-                                <label>"Max cost"<input type="number" name="max-cost" min="0" max="4294967295" value=(q.get("max-cost")) placeholder="Gil"></label>
+                                <label>(max_cost_label)<input type="number" name="max-cost" min="0" max="4294967295" value=(q.get("max-cost")) placeholder=(gil_placeholder)></label>
                             }
                             if buy_filter || tool=="flip-finder" {
-                                <label>"Min sales"<input type="number" name="sales" min="0" max=(if tool=="flip-finder" && !all_trades {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder="Any"></label>
+                                <label>(min_sales_label)<input type="number" name="sales" min="0" max=(if tool=="flip-finder" && !all_trades {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder=(any_label)></label>
                             }
-                            if buy_filter || quote_filter || all_trades {<label>"Min ROI %"<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder="Any"></label>}
+                            if buy_filter || quote_filter || all_trades {<label>(min_roi_label)<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder=(any_label)></label>}
                             if velocity {
-                                <label>"Min sales/day"<input type="number" name="vel" min="0" step="any" value=(q.get("vel")) placeholder="Any"></label>
+                                <label>(min_vel_label)<input type="number" name="vel" min="0" step="any" value=(q.get("vel")) placeholder=(any_label)></label>
                             }
-                            if all_trades || matches!(tool,"vendor-sell"|"vendor-resale"|"trends"){category_control(q:q)}
+                            if all_trades || matches!(tool,"vendor-sell"|"vendor-resale"|"trends"){category_control(locale:locale,q:q)}
                             if tool=="flip-finder"{
-                                <label>"Max ROI %"<input type="number" name="max-roi" min="0" step="any" value=(q.get("max-roi")) placeholder="Any"></label>
-                                if !all_trades {<label>"Last sold"<select name="sold">
-                                    for (key,label) in [("", "Any time"), ("Day","Past day"), ("Week","Past week"), ("Month","Past month")] {
-                                        <option value=(key) selected=(q.get("sold")==key)>(label)</option>
+                                <label>(&max_roi_label)<input type="number" name="max-roi" min="0" step="any" value=(q.get("max-roi")) placeholder=(any_label)></label>
+                                if !all_trades {<label>(last_sold_label)<select name="sold">
+                                    for (key, en_label) in [("", "Any time"), ("Day","Past day"), ("Week","Past week"), ("Month","Past month")] {
+                                        let sold_opt = if is_en {
+                                            en_label.to_owned()
+                                        } else if key.is_empty() {
+                                            any_label.to_owned()
+                                        } else {
+                                            sold_bucket_in(locale, key)
+                                        };
+                                        <option value=(key) selected=(q.get("sold")==key)>(sold_opt)</option>
                                     }
                                 </select></label>}
                             }
                             if tool=="scrip-sources" {
-                                <label>"Prices"<select name="prices">
-                                    <option value="mixed">"Listings + NPCs"</option>
-                                    <option value="listings" selected=(q.get("prices")=="listings")>"Listings only"</option>
+                                <label>(prices_field_label)<select name="prices">
+                                    <option value="mixed">(if is_en {"Listings + NPCs"} else {td_string!(locale, vendor_resale_filter_prices_label)})</option>
+                                    <option value="listings" selected=(q.get("prices")=="listings")>(if is_en {"Listings only"} else {td_string!(locale, market_picker_group_listings)})</option>
                                 </select></label>
-                                <label>"Crystals"<select name="crystals">
-                                    <option value="0">"Exclude"</option>
-                                    <option value="1" selected=(q.get("crystals")=="1")>"Include"</option>
+                                <label>(crystals_label)<select name="crystals">
+                                    <option value="0">(exclude_label)</option>
+                                    <option value="1" selected=(q.get("crystals")=="1")>(include_label)</option>
                                 </select></label>
-                                <label>"Subcrafts"<select name="subcrafts">
-                                    <option value="0">"Exclude"</option><option value="1" selected=(q.get("subcrafts")=="1")>"Include"</option>
+                                <label>(subcrafts_label)<select name="subcrafts">
+                                    <option value="0">(exclude_label)</option><option value="1" selected=(q.get("subcrafts")=="1")>(include_label)</option>
                                 </select></label>
                             }
                             if tool=="venture-analyzer" {
                                 <fieldset class="tc-jobs">
-                                    <legend>"Retainer jobs · "(if q.get("retainer-job").is_empty() {"All"}else{"Any selected"})</legend>
-                                    for &(key,label) in VENTURE_JOBS {
-                                        <label><input type="checkbox" name="retainer-job" value=(key) checked=(q.get("retainer-job").split(',').any(|job|job==key))>(label)</label>
+                                    <legend>(if is_en {"Retainer jobs · "} else {td_string!(locale, venture_analyzer_filter_by_job)})(if is_en { if q.get("retainer-job").is_empty() {"All"} else {"Any selected"} } else { "" })</legend>
+                                    for &(key, _) in VENTURE_JOBS {
+                                        <label><input type="checkbox" name="retainer-job" value=(key) checked=(q.get("retainer-job").split(',').any(|job|job==key))>(venture_job_label_in(locale, site.data, key))</label>
                                     }
                                 </fieldset>
                             }
                             if levels_filter {
-                                for (key,label) in [("min-level","Min level"),("max-level","Max level")] {
-                                    <label>(label)<input type="number" name=(key) min="1" max="127" value=(q.get(key)) placeholder="Any"></label>
+                                for (key,label) in [("min-level",min_level_label.as_str()),("max-level",max_level_label.as_str())] {
+                                    <label>(label)<input type="number" name=(key) min="1" max="127" value=(q.get(key)) placeholder=(any_label)></label>
                                 }
                             }
                             if matches!(tool,"venture-analyzer"|"vendor-resale") {
-                                <label>"Sale tax"<select name="tax">
-                                    <option value="1">"Include 5%"</option><option value="0" selected=(q.get("tax")=="0")>"Exclude"</option>
+                                <label>(sale_tax_label)<select name="tax">
+                                    <option value="1">(tax_include_label)</option><option value="0" selected=(q.get("tax")=="0")>(exclude_label)</option>
                                 </select></label>
                             }
-                            if !recipe && velocity && !matches!(tool,"fc-crafting-analyzer"|"leve-analyzer") {<label class="tc-toggle"><input type="checkbox" name="suspicious" value="1" checked=(q.get("suspicious")=="1")>"Include flagged prices"</label>}
-                            <button type="submit">"Apply filters"</button>
+                            if !recipe && velocity && !matches!(tool,"fc-crafting-analyzer"|"leve-analyzer") {<label class="tc-toggle"><input type="checkbox" name="suspicious" value="1" checked=(q.get("suspicious")=="1")>(show_flagged_label)</label>}
+                            <button type="submit">(apply_filters_btn)</button>
                         </div>
                     </details>
-                    if all_trades {flip_controls(q:q,state:site.state,name:name)}
+                    if all_trades {flip_controls(locale:locale,q:q,state:site.state,name:name)}
                     if signals::supports(tool) {
-                        price_controls(q:q,tool:tool)
+                        price_controls(locale:locale,q:q,tool:tool)
                     }
                     if recipe {
                         <details id="tc-model" open=(active_model)>
-                            <summary>"Pricing & crafting"<span>(recipe_summary(q))</span></summary>
+                            <summary>(recipe_model_heading)<span>(recipe_summary_in(locale,q))</span></summary>
                             <div class="tc-controls">
-                                for (key,label) in [("cost-basis","Ingredient cost"), ("revenue","Sell price")] {
+                                for (key,label) in [("cost-basis",ing_cost_label), ("revenue",sell_price_label)] {
                                     <label>(label)<select name=(key)>
-                                        for &(value,title) in recipes::SIGNALS {
-                                            <option value=(value) selected=(q.get(key)==value)>(title)</option>
+                                        for &(value, _) in recipes::SIGNALS {
+                                            <option value=(value) selected=(q.get(key)==value)>(recipes::signal_label_in(locale, value))</option>
                                         }
                                     </select></label>
                                 }
-                                <label>"Sale estimate"<select name="sell-scope">
-                                    for (key,label) in [("world","Home world"), ("datacenter","Data center"), ("region","Region")] {
+                                <label>(sale_est_label)<select name="sell-scope">
+                                    for (key,label) in [("world",home_world_opt), ("datacenter",scope_dc), ("region",scope_region)] {
                                         <option value=(key) selected=(q.get("sell-scope")==key)>(label)</option>
                                     }
                                 </select></label>
-                                <label>"Sale window"<select name="window">
+                                <label>(sale_window_label)<select name="window">
                                     for days in ["1","7","30","90"] {
-                                        <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="7")>(days)(if days=="1" {" day"} else {" days"})</option>
+                                        let day_opt = if is_en {
+                                            format!("{days}{}", if days == "1" { " day" } else { " days" })
+                                        } else {
+                                            td_string!(locale, market_history_interval_days, value = days)
+                                        };
+                                        <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="7")>(day_opt)</option>
                                     }
                                 </select></label>
-                                <label>"Last sold within"<input name="last-sold" maxlength="48" value=(q.get("last-sold")) placeholder="e.g. 7d or 12h" title="Days or a duration up to 90 days"></label>
-                                <label>"Ingredients"<select name="hq">
-                                    <option value="0">"Cheapest"</option><option value="1" selected=(q.get("hq")=="1")>"Require HQ"</option>
+                                <label>(last_sold_within_label)<input name="last-sold" maxlength="48" value=(q.get("last-sold")) placeholder="e.g. 7d or 12h" title=(last_sold_within_title)></label>
+                                <label>(ingredients_label)<select name="hq">
+                                    <option value="0">(cheapest_opt)</option><option value="1" selected=(q.get("hq")=="1")>(require_hq_opt)</option>
                                 </select></label>
-                                for (key,label) in [("subcrafts","Subcrafts"),("crystals","Crystals")] {
+                                for (key,label) in [("subcrafts",subcrafts_label),("crystals",crystals_label)] {
                                     <label>(label)<select name=(key)>
-                                        <option value="0">"Exclude"</option><option value="1" selected=(q.get(key)=="1")>"Include"</option>
+                                        <option value="0">(exclude_label)</option><option value="1" selected=(q.get(key)=="1")>(include_label)</option>
                                     </select></label>
                                 }
-                                for (key,label) in [("sold-only","Sold in window"), ("outliers","Filter sales outliers"),("all-levels","Ignore saved levels"),("partial","Include partial estimates")] {
+                                for (key,label) in [("sold-only",sold_in_window_label), ("outliers",outliers_label),("all-levels",ignore_levels_label),("partial",include_partial_label)] {
                                     <label class="tc-toggle"><input type="checkbox" name=(key) value="1" checked=(q.get(key)=="1")>(label)</label>
                                 }
-                                <label class="tc-toggle"><input type="checkbox" name="suspicious" value="0" checked=(!show_suspicious(tool,q))>"Hide flagged prices"</label>
-                                <button>"Apply pricing"</button>
+                                <label class="tc-toggle"><input type="checkbox" name="suspicious" value="0" checked=(!show_suspicious(tool,q))>(hide_flagged_label)</label>
+                                <button>(apply_pricing_btn)</button>
                             </div>
-                            <p>"Prices are per unit. Missing ingredient sales use listings. Sales/day uses the 7-day rate or recent sales with outliers filtered. Recipes without sales in the selected window show costs only. Set a profit or return minimum to hide them. Partial estimates skip materials with unknown prices."</p>
+                            <p>(recipe_model_note)</p>
                         </details>
                     }
                 </div>
             </form>
             </details>
             <div class="tc-unapplied" hidden="hidden">
-                <span role="status">"Results still use the previous filters."</span>
-                <button type="button">"Apply changes"</button>
-                <button type="button">"Undo edits"</button>
+                <span role="status">(unapplied_status)</span>
+                <button type="button">(apply_changes_btn)</button>
+                <button type="button">(undo_edits_btn)</button>
             </div>
             <div id="tc-presets" popover="auto" role="dialog" aria-labelledby="tc-presets-title">
                 <div class="tc-title">
-                    <h2 id="tc-presets-title">"Starting views"</h2>
-                    <button type="button" class="tc-view-button" popovertarget="tc-presets" popovertargetaction="hide">"Close"</button>
+                    <h2 id="tc-presets-title">(presets_title)</h2>
+                    <button type="button" class="tc-view-button" popovertarget="tc-presets" popovertargetaction="hide">(close_label)</button>
                 </div>
-                <p class="tc-dim">"Replace the current filters and columns on "(name)". Saved views stay unchanged."</p>
-                <nav aria-label="Analyzer presets">
+                if is_en {
+                    <p class="tc-dim">"Replace the current filters and columns on "(name)". Saved views stay unchanged."</p>
+                }
+                <nav aria-label=(presets_aria)>
                     for preset in presets{
-                        <a (crate::topcoat::intent(cx, format!("/{tool}/{name}{}",preset.query)))>
+                        let preset_href = match explicit_lang {
+                            Some(code) if preset.query.contains('?') => format!("/{tool}/{name}{}&lang={code}", preset.query),
+                            Some(code) => format!("/{tool}/{name}{}?lang={code}", preset.query),
+                            None => format!("/{tool}/{name}{}", preset.query),
+                        };
+                        <a (crate::topcoat::intent(cx, preset_href))>
                             (&preset.label)<small>(&preset.description)</small>
                         </a>
                     }
                 </nav>
             </div>
             if !limits.is_empty(){
-                <div class="tc-applied-limits" role="group" aria-label="Applied filters">
+                <div class="tc-applied-limits" role="group" aria-label=(applied_filters_aria)>
                     for (key,label) in limits {
-                        <a data-limit=(key) (crate::topcoat::intent(cx, q.url(&[(key,""),("page","1"),("item","")]))) aria-label=(format!("Remove filter {label}"))>(label)<span aria-hidden="true">"×"</span></a>
+                        <a data-limit=(key) (crate::topcoat::intent(cx, q.url(&[(key,""),("page","1"),("item","")]))) aria-label=(format!("{remove_filter_prefix} {label}"))>(label)<span aria-hidden="true">"×"</span></a>
                     }
                 </div>
             }
             <details id="tc-column-filters" open=(problem.is_some() || q.get("research")=="1" && q.get("metrics").is_empty() && !q.get("rank").starts_with("market-") && chips.is_empty())>
-                <summary>(if research{"Filter by column · Market data"}else{"Filter by column"})</summary>
-                rule_form(q:q,rules:&applied.raw,original:&original,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
+                <summary>(&col_filter_summary)</summary>
+                rule_form_in(locale:locale,q:q,rules:&applied.raw,original:&original,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
                 if let Some(why)=problem{<p class="tc-note" role="alert">(why)</p>}
-                if !research { <a (crate::topcoat::intent(cx, format!("{}#tc-column-filters",q.url(&[("research","1")]))))>"Add sales and listings filters"</a> }
-                <p class="tc-dim">"Filters apply to all results and exports, including hidden columns. Leave a range end blank for no limit. Use 1.5k for 1,500."</p>
+                if !research { <a (crate::topcoat::intent(cx, format!("{}#tc-column-filters",q.url(&[("research","1")]))))>(add_market_filters_link)</a> }
+                <p class="tc-dim">(col_filter_note)</p>
             </details>
             if !chips.is_empty(){
-                <div class="tc-links tc-rule-chips" role="group" aria-label="Applied column filters">
+                <div class="tc-links tc-rule-chips" role="group" aria-label=(applied_col_filters_aria)>
                     for (label,href) in chips{
-                        <a class="tc-view-button" (crate::topcoat::intent(cx, href)) aria-label=(format!("Remove filter {label}"))>(label)" ×"</a>
+                        <a class="tc-view-button" (crate::topcoat::intent(cx, href)) aria-label=(format!("{remove_filter_prefix} {label}"))>(label)" ×"</a>
                     }
-                    if applied_count>1{<a (crate::topcoat::intent(cx, q.url(&[("gf",""),("page","1")])))>"Clear column filters"</a>}
+                    if applied_count>1{<a (crate::topcoat::intent(cx, q.url(&[("gf",""),("page","1")])))>(clear_col_filters_label)</a>}
                 </div>
             }
             if stock_tool {
                 <div id="tc-stock-scan" data-enabled=(use_stock.to_string()) data-endpoint=(&stock_url) class="tc-stock-controls tc-controls">
-                    <button type="button" data-stock-open="true" hidden="hidden">"On hand"</button>
+                    <button type="button" data-stock-open="true" hidden="hidden">(on_hand_btn)</button>
                     if use_stock {
-                        <a href=(&normal_url)>"Use market prices only"</a>
+                        <a href=(&normal_url)>(market_only_link)</a>
                     }else{
-                        <a hidden="hidden" data-stock-start="true" href=(q.url(&[("on-hand","1"),("page","")]))>"Apply on-hand items"</a>
+                        <a hidden="hidden" data-stock-start="true" href=(q.url(&[("on-hand","1"),("page","")]))>(apply_stock_link)</a>
                     }
-                    <span class="tc-dim" id="tc-stock-note" role="status">
-                        if use_stock{"Waiting for on-hand quantities from this browser."}else{"On-hand items excluded."}
-                    </span>
+                    <span class="tc-dim" id="tc-stock-note" role="status">(stock_note)</span>
                 </div>
                 if use_stock{
                     <div id="tc-stock-results">
-                        <noscript>"Enable JavaScript to use inventory, or choose market prices only."</noscript>
+                        <noscript>(stock_noscript)</noscript>
                     </div>
                 }
             }
-            if recipe && custom_levels {<p class="tc-dim">"Using your saved crafter levels. Change them in "<a href="/settings">"Settings"</a>" or override them in Pricing & crafting."</p>}
+            if recipe && custom_levels {
+                if is_en {
+                    <p class="tc-dim">"Using your saved crafter levels. Change them in "<a href="/settings">(settings_label)</a>" or override them in Pricing & crafting."</p>
+                } else {
+                    <p class="tc-dim">(td_string!(locale, recipe_analyzer_assumption_crafter_levels))" · "<a href="/settings">(settings_label)</a></p>
+                }
+            }
             if tool=="fc-crafting-analyzer" {
                 if q.get("partial")=="1" {
-                    <p role="status" class="tc-notice">"Partial estimates skip unpriced materials. Their profit and return can be too high."</p>
-                }else{<p class="tc-dim">"Fully priced projects · Local market and vendors · Before tax"</p>}
+                    <p role="status" class="tc-notice">(if is_en {"Partial estimates skip unpriced materials. Their profit and return can be too high."} else {td_string!(locale, scrip_sources_coverage_hint)})</p>
+                }else{<p class="tc-dim">(if is_en {"Fully priced projects · Local market and vendors · Before tax"} else {td_string!(locale, fc_crafting_calc_details)})</p>}
             }
-            if tool=="vendor-sell" {<p class="tc-dim">"Includes 5% purchase tax. Enter a negative minimum to include losses."</p>}
+            if tool=="vendor-sell" {<p class="tc-dim">(if is_en {"Includes 5% purchase tax. Enter a negative minimum to include losses."} else {td_string!(locale, vendor_sell_calc_details)})</p>}
         </section>
     }.single().await.ok()?.render(cx);
-    let mut page = site.page(
-        format!("{title} {name}"),
-        format!("Compare {title} opportunities for {name} with current FFXIV market data."),
-        content,
-    );
+    let page_desc = if is_en {
+        format!("Compare {title} opportunities for {name} with current FFXIV market data.")
+    } else {
+        format!("{title} ({name}) · {}", choose::purpose_in(locale, tool))
+    };
+    let mut page = site.page(format!("{title} {name}"), page_desc, content);
     page.styles = &["grid", "fields"];
     if use_stock {
         // Do not rank a second, misleading table while waiting for browser stock.
@@ -1662,7 +2997,11 @@ pub(super) async fn render(
     let api = site.api.clone();
     page.deferred = Some(
         async move {
-            let key = format!("{tool}|{market}|{}|{levels:?}", query.url(&[]));
+            let key = format!(
+                "{tool}|{market}|{}|{}|{levels:?}",
+                locale.as_str(),
+                query.url(&[])
+            );
             let view = query.clone();
             let ready = VIEWS
                 .get(key, move || async move {
@@ -1670,14 +3009,14 @@ pub(super) async fn render(
                         levels,
                         stock: None,
                     };
-                    let html = results(&state, &api, &view, tool, &market, pricing).await?;
+                    let html = results(&state, &api, &view, tool, &market, pricing, locale).await?;
                     let cost = html.len();
                     Some((html, cost))
                 })
                 .await;
             match ready {
                 Some(html) => html.as_ref().clone(),
-                None => unavailable(tool, &query, &full).await,
+                None => unavailable_in(locale, tool, &query, &full).await,
             }
         }
         .boxed()
@@ -1695,6 +3034,9 @@ pub(super) async fn with_stock(
     stock: Stock,
 ) -> Option<String> {
     let mut q = Query::parse(uri);
+    let region = crate::web::country_code_decoder::Region::from_headers(headers)
+        .unwrap_or(crate::web::country_code_decoder::Region::NorthAmerica);
+    let locale = i18n::resolve_locale(&q, headers, region.as_ref());
     let levels = recipes::preferences(tool, &mut q, headers);
     if !matches!(tool, "recipe-analyzer" | "fc-crafting-analyzer")
         || q.get("on-hand") != "1"
@@ -1710,9 +3052,9 @@ pub(super) async fn with_stock(
         levels,
         stock: Some(stock),
     };
-    match results(state, api, &q, tool, &name.name, pricing).await {
+    match results(state, api, &q, tool, &name.name, pricing, locale).await {
         Some(html) => Some(html),
-        None => Some(unavailable(tool, &q, &advanced::url(tool, &name.name, &q)).await),
+        None => Some(unavailable_in(locale, tool, &q, &advanced::url(tool, &name.name, &q)).await),
     }
 }
 
@@ -1727,23 +3069,73 @@ static VIEWS: LazyLock<Shelf<String>> = LazyLock::new(|| {
 });
 
 /// Never stored, so Retry asks again.
-async fn unavailable(tool: &str, q: &Query, full: &str) -> String {
+async fn unavailable_in(locale: Locale, tool: &str, q: &Query, full: &str) -> String {
+    let is_en = locale == Locale::en;
+    let message = if is_en {
+        if tool == "flip-finder" {
+            "Trade checks are unavailable. Unverified deals are hidden."
+        } else {
+            "We couldn’t calculate results for this market and these filters."
+        }
+    } else {
+        td_string!(locale, analyzer_failed_to_load)
+    };
+    let retry_label = if is_en {
+        "Retry"
+    } else {
+        td_string!(locale, connected_regions_retry)
+    };
+    let classic_label = if is_en {
+        "Open the advanced table"
+    } else {
+        td_string!(locale, labs_topcoat_return)
+    };
     let render = async {
         Some(markup! {
             <section id="tc-results" data-tool=(tool) data-page="1">
                 <p class="tc-note" role="status">
-                    (if tool=="flip-finder" {"Trade checks are unavailable. Unverified deals are hidden."} else {"We couldn’t calculate results for this market and these filters."})
-                    " "<a href=(q.url(&[]))>"Retry"</a>" · "<a href=(full)>"Open the advanced table"</a>
+                    (message)
+                    " "<a href=(q.url(&[]))>(retry_label)</a>" · "<a href=(full)>(classic_label)</a>
                 </p>
             </section>
         })
     };
-    render
-        .await
-        .unwrap_or_else(|| "<p>Unable to load results. Try the advanced table.</p>".into())
+    render.await.unwrap_or_else(|| {
+        if is_en {
+            "<p>Unable to load results. Try the advanced table.</p>".into()
+        } else {
+            format!("<p>{}</p>", td_string!(locale, analyzer_failed_to_load))
+        }
+    })
 }
 
+#[cfg(test)]
 fn results_note(tool: &str, q: &Query) -> String {
+    results_note_in(Locale::en, tool, q)
+}
+
+fn results_note_in(locale: Locale, tool: &str, q: &Query) -> String {
+    if locale != Locale::en {
+        return match tool {
+            "flip-finder" if flips::full(q) && q.get("tax") == "0" => {
+                td_string!(locale, analyzer_pre_tax).to_owned()
+            }
+            "flip-finder" => td_string!(locale, flip_finder_tool_context).to_owned(),
+            "leve-analyzer" => {
+                td_string!(locale, leve_analyzer_assumption_expected_value).to_owned()
+            }
+            "recipe-analyzer" => td_string!(locale, recipe_analyzer_profit_sub).to_owned(),
+            "scrip-sources" if q.get("scrip").ends_with("Gatherers") => {
+                td_string!(locale, scrip_sources_gatherers_unsupported_body).to_owned()
+            }
+            "scrip-sources" if q.get("partial") == "1" => {
+                td_string!(locale, scrip_sources_coverage_hint).to_owned()
+            }
+            "scrip-sources" => td_string!(locale, scrip_sources_context).to_owned(),
+            "trends" => td_string!(locale, trends_tool_context).to_owned(),
+            _ => td_string!(locale, item_view_item_details).to_owned(),
+        };
+    }
     let mut note = match tool {
         "flip-finder" if flips::full(q) && q.get("tax") == "0" => "All trades · before tax",
         "flip-finder" if flips::full(q) => "All trades · profit includes 5% tax",
@@ -1777,7 +3169,10 @@ async fn results(
     tool: &str,
     name: &str,
     pricing: Pricing,
+    locale: Locale,
 ) -> Option<String> {
+    let is_en = locale == Locale::en;
+    let data = i18n::data_for_locale(locale);
     // A search target is a one-time navigation hint, never a predicate.
     // All links below, including pagination and exports, use the actual view.
     let mut view = q.clone();
@@ -1794,14 +3189,16 @@ async fn results(
     );
     // The market service marks warming or unverified snapshots no-store.
     // Don't publish unfiltered trades or present an outage as zero matches.
-    let (dataset, heat_html) =
-        tokio::join!(calculate(state, q, tool, name, window, pricing), async {
+    let (dataset, heat_html) = tokio::join!(
+        calculate(state, q, tool, name, window, pricing, locale),
+        async {
             if tool == "trends" {
                 super::home::heat_band_html(api, name).await
             } else {
                 String::new()
             }
-        });
+        }
+    );
     let t = dataset?;
     let position = t.revealed;
     let number = position.map_or(requested, |index| index / SIZE + 1);
@@ -1814,7 +3211,7 @@ async fn results(
             .iter()
             .map(|c| (c.key, c.label))
             .collect::<Vec<_>>();
-        traces::History::load(state, api, prices_in, &cols, &subjects).await
+        traces::History::load_in(locale, state, api, prices_in, &cols, &subjects).await
     } else {
         traces::History::default()
     };
@@ -1830,6 +3227,131 @@ async fn results(
             .unwrap_or_default()
     };
     let research = market::expanded(q);
+    let total_fmt = i18n::gil_in(locale, t.total as u64);
+    let matches_heading = if is_en {
+        format!(
+            "{total_fmt}{}",
+            if t.total == 1 { " match" } else { " matches" }
+        )
+    } else {
+        match tool {
+            "recipe-analyzer" => {
+                td_string!(locale, recipe_analyzer_result_count, n = total_fmt.as_str())
+            }
+            "fc-crafting-analyzer" => {
+                td_string!(locale, fc_crafting_result_count, n = total_fmt.as_str())
+            }
+            "leve-analyzer" => {
+                td_string!(locale, leve_analyzer_result_count, n = total_fmt.as_str())
+            }
+            "venture-analyzer" => td_string!(
+                locale,
+                venture_analyzer_result_count,
+                n = total_fmt.as_str()
+            ),
+            "vendor-sell" => td_string!(locale, vendor_sell_result_count, n = total_fmt.as_str()),
+            "scrip-sources" => {
+                td_string!(locale, scrip_sources_results_count, n = total_fmt.as_str())
+            }
+            "trends" => td_string!(locale, trends_summary_results_count, n = total_fmt.as_str()),
+            _ => td_string!(locale, vendor_resale_results_count, n = total_fmt.as_str()),
+        }
+    };
+    let market_toggle_label = if is_en {
+        if research {
+            "Market data ×".to_owned()
+        } else {
+            "+ Market data".to_owned()
+        }
+    } else if research {
+        format!("{} ×", td_string!(locale, analyzer_picker_group_market))
+    } else {
+        format!("+ {}", td_string!(locale, analyzer_picker_group_market))
+    };
+    let market_toggle_aria = if is_en {
+        if research {
+            "Remove market data, ranking and filters"
+        } else {
+            "Add market data"
+        }
+    } else {
+        td_string!(locale, analyzer_picker_group_market)
+    };
+    let market_toggle_title = if is_en {
+        if research {
+            "Remove market columns, ranking and filters"
+        } else {
+            "Add median sale price, price check and a 7-day trend"
+        }
+    } else {
+        td_string!(locale, analyzer_picker_group_market)
+    };
+    let export_all_label = if is_en {
+        "Export all"
+    } else {
+        td_string!(locale, guest_workspace_export)
+    };
+    let export_all_aria = if is_en {
+        "Export all matching rows as a fresh CSV"
+    } else {
+        td_string!(locale, guest_workspace_export)
+    };
+    let export_all_title = if is_en {
+        "Refresh all matching rows and download a CSV"
+    } else {
+        td_string!(locale, guest_workspace_export)
+    };
+    let item_col_label = if is_en {
+        "Item"
+    } else {
+        td_string!(locale, item)
+    };
+    let details_col_label = if is_en {
+        "Details"
+    } else {
+        td_string!(locale, gil_col_details)
+    };
+    let default_market_verb = if is_en {
+        "Market"
+    } else {
+        td_string!(locale, analyzer_picker_group_market)
+    };
+    let inspect_label = if is_en {
+        "Inspect"
+    } else {
+        td_string!(locale, item_view_item_details)
+    };
+    let inspect_title = if is_en {
+        "View calculation and compare results"
+    } else {
+        td_string!(locale, item_view_item_details)
+    };
+    let close_label = if is_en {
+        "Close"
+    } else {
+        td_string!(locale, grid_close)
+    };
+    let pager_label = if is_en {
+        "Analyzer pages"
+    } else {
+        tool_title_in(locale, tool)
+    };
+    let scope_window = if is_en {
+        format!("{}d", market::days(q, tool))
+    } else {
+        td_string!(locale, market_window_days, days = market::days(q, tool))
+    };
+    let compare_headers = if is_en {
+        ["Metric", "Pinned", "Selected", "Change"]
+    } else {
+        [
+            td_string!(locale, item_view_item_details),
+            td_string!(locale, analyzer_pin_view_to_world),
+            td_string!(locale, analyzer_columns_window_selected),
+            td_string!(locale, trends_col_pct_change),
+        ]
+    };
+
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
@@ -1839,126 +3361,183 @@ async fn results(
         <section id="tc-results" data-tool=(tool) data-page=(number) data-board=(board)>
             if !heat_html.is_empty() { (::topcoat::view::Unescaped::new_unchecked(heat_html)) }
             <div class="tc-title">
-                <h2>(gil(t.total as u64))(if t.total==1 {" match"} else {" matches"})</h2>
+                <h2>(&matches_heading)</h2>
                 if t.total > 0 {
                     <div class="tc-exports">
-                        <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) (crate::topcoat::intent(cx, market::toggle(q,&t.columns))) aria-label=(if research {"Remove market data, ranking and filters"} else {"Add market data"}) title=(if research {"Remove market columns, ranking and filters"} else {"Add median sale price, price check and a 7-day trend"})>
-                            (if research {"Market data ×"}else{"+ Market data"})
+                        <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) (crate::topcoat::intent(cx, market::toggle(q,&t.columns))) aria-label=(market_toggle_aria) title=(market_toggle_title)>
+                            (&market_toggle_label)
                         </a>
-                        table_tools()
+                        table_tools_in(locale:locale)
                         <a class="tc-export-all tc-view-button" rel="nofollow" download=(format!("ultros-{tool}.csv"))
-                           aria-label="Export all matching rows as a fresh CSV"
-                           title="Refresh all matching rows and download a CSV"
-                           href=(format!("/market-beta/{tool}/export.csv{}",q.url(&[("page",""),("lang",""),("full",""),("world",name)])))>"Export all"</a>
+                           aria-label=(export_all_aria)
+                           title=(export_all_title)
+                           href=(format!("/market-beta/{tool}/export.csv{}",q.url(&[("page",""),("full",""),("world",name)])))>(export_all_label)</a>
                     </div>
                 }
-                <span class="tc-dim">(results_note(tool,q))</span>
+                <span class="tc-dim">(results_note_in(locale,tool,q))</span>
             </div>
             if research {
                 <details class="tc-market-scope">
-                    <summary>"Market data · "(prices_in)" · "(market::days(q,tool))"d"</summary>
-                    <p class="tc-dim">"Columns with a period keep their own window. "
-                    (match tool {
-                        "flip-finder" => "Listing and world refer to the purchase. Sales reflect the destination.",
-                        "fc-crafting-analyzer" if q.get("buy")=="connected" => "Only material listings include travel destinations. Finished projects and sales history use your home region.",
-                        "leve-analyzer" | "scrip-sources" | "vendor-sell" if q.get("buy")=="connected" => "Purchase listings include the selected travel destinations. Sale statistics reflect your region.",
-                        "scrip-sources" => "The item line names the costliest listed ingredient. Gathered turn-ins have no market reference.",
-                        "recipe-analyzer" => "Raw home listing for the exact output quality.",
-                        "leve-analyzer" => "Listing is the unit price in your selected buying area. Recent sales use the home world.",
-                        "venture-analyzer" => "Listing is the unit price in your selected reward market. Recent sales use the home world.",
-                        _ => "Use Columns for sales, listings and history."
-                    })
-                    if t.columns.iter().any(|c|c.is_chart()){ " Charts only cover this page and are omitted from the full CSV." }
-                    </p>
+                    <summary>(if is_en {"Market data"} else {td_string!(locale, analyzer_picker_group_market)})" · "(prices_in)" · "(&scope_window)</summary>
+                    if is_en {
+                        <p class="tc-dim">"Columns with a period keep their own window. "
+                        (match tool {
+                            "flip-finder" => "Listing and world refer to the purchase. Sales reflect the destination.",
+                            "fc-crafting-analyzer" if q.get("buy")=="connected" => "Only material listings include travel destinations. Finished projects and sales history use your home region.",
+                            "leve-analyzer" | "scrip-sources" | "vendor-sell" if q.get("buy")=="connected" => "Purchase listings include the selected travel destinations. Sale statistics reflect your region.",
+                            "scrip-sources" => "The item line names the costliest listed ingredient. Gathered turn-ins have no market reference.",
+                            "recipe-analyzer" => "Raw home listing for the exact output quality.",
+                            "leve-analyzer" => "Listing is the unit price in your selected buying area. Recent sales use the home world.",
+                            "venture-analyzer" => "Listing is the unit price in your selected reward market. Recent sales use the home world.",
+                            _ => "Use Columns for sales, listings and history."
+                        })
+                        if t.columns.iter().any(|c|c.is_chart()){ " Charts only cover this page and are omitted from the full CSV." }
+                        </p>
+                    } else {
+                        <p class="tc-dim">(td_string!(locale, market_fallback_note))</p>
+                    }
                 </details>
-                if t.total==0 { <a (crate::topcoat::intent(cx, market::toggle(q,&t.columns)))>"Remove market data"</a> }
+                if t.total==0 { <a (crate::topcoat::intent(cx, market::toggle(q,&t.columns)))>(if is_en {"Remove market data"} else {td_string!(locale, lists_workspace_remove)})</a> }
             }
             if let Some(id)=target {
+                let target_name = i18n::item_name_in(data, id);
                 if let Some(index)=position {
                     <p class="tc-reveal" role="status">
-                        <a href="#tc-search-match">"Jump to "(item_name(id))" · Rank "(gil((index+1) as u64))</a>
+                        <a href="#tc-search-match">(if is_en {"Jump to "} else {"→ "})(target_name)" · "(if is_en {"Rank "} else {"#"})(i18n::gil_in(locale, (index+1) as u64))</a>
                     </p>
                 } else {
                     <p class="tc-reveal" role="status">
-                        "No matching result for "(item_name(id))" on "(name)" with this view. "
-                        <a (crate::topcoat::intent(cx, format!("/item/{name}/{id}")))>"Check the item"</a>
+                        if is_en {
+                            "No matching result for "(target_name)" on "(name)" with this view. "
+                            <a (crate::topcoat::intent(cx, format!("/item/{name}/{id}")))>"Check the item"</a>
+                        } else {
+                            (td_string!(locale, cart_no_matches))" ("(target_name)") "
+                            <a (crate::topcoat::intent(cx, format!("/item/{name}/{id}")))>(td_string!(locale, item_view_item_details))</a>
+                        }
                     </p>
                 }
             }
-            if history.unavailable {<p class="tc-note" role="status">"Some chart history is temporarily unavailable."</p>}
+            if history.unavailable {<p class="tc-note" role="status">(if is_en {"Some chart history is temporarily unavailable."} else {td_string!(locale, market_history_unavailable)})</p>}
             if let Some(notice)=&t.notice {<p class="tc-note" role="status">(notice)</p>}
             if tool == "recipe-analyzer" && q.get("partial") == "1" {
                 <p class="tc-estimates" role="status">
-                    <strong>"Partial estimates included."</strong>
-                    " Missing prices can inflate profit. "
-                    <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial",""),("page","")]))))>"Hide partial estimates"</a>
+                    if is_en {
+                        <strong>"Partial estimates included."</strong>
+                        " Missing prices can inflate profit. "
+                        <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial",""),("page","")]))))>"Hide partial estimates"</a>
+                    } else {
+                        <strong>(td_string!(locale, lists_estimate_incomplete))</strong>
+                        " · "(td_string!(locale, scrip_sources_coverage_hint))" "
+                        <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial",""),("page","")]))))>(td_string!(locale, grid_filter_clear))</a>
+                    }
                 </p>
             } else if t.hidden_estimates > 0 {
                 <p class="tc-estimates">
-                    (gil(t.hidden_estimates as u64))
-                    (if t.hidden_estimates==1 {" recipe has missing material prices. "} else {" recipes have missing material prices. "})
-                    <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial","1"),("page","")]))))>"Include partial estimates"</a>
+                    if is_en {
+                        (gil(t.hidden_estimates as u64))
+                        (if t.hidden_estimates==1 {" recipe has missing material prices. "} else {" recipes have missing material prices. "})
+                        <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial","1"),("page","")]))))>"Include partial estimates"</a>
+                    } else {
+                        (td_string!(locale, analyzer_cost_unpriced, n = t.hidden_estimates))" · "
+                        <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial","1"),("page","")]))))>(td_string!(locale, lists_estimate_incomplete))</a>
+                    }
                 </p>
             }
             if t.total > 0 {
-                column_picker(query: q, world: name, widths: &form_widths,
+                column_picker_in(locale: locale, query: q, world: name, widths: &form_widths,
                     options: t.choices().map(|(col,checked)|(col.key,col.label,checked)).collect(),
                 )
             }
             if t.total>0 && t.rows.is_empty() {
-                <p class="tc-note">"This page is past the last result. "<a (crate::topcoat::intent(cx, q.url(&[("page","1")])))>"Go to the first page"</a></p>
+                <p class="tc-note">
+                    if is_en {
+                        "This page is past the last result. "<a (crate::topcoat::intent(cx, q.url(&[("page","1")])))>"Go to the first page"</a>
+                    } else {
+                        (td_string!(locale, cart_no_matches))" "<a (crate::topcoat::intent(cx, q.url(&[("page","1")])))>"#1"</a>
+                    }
+                </p>
             } else if t.total==0 && t.hidden_estimates>0 {
-                <p class="tc-note">"No matches have complete costs. Try a wider buying area."</p>
+                <p class="tc-note">(if is_en {"No matches have complete costs. Try a wider buying area."} else {td_string!(locale, fc_crafting_missing_prices)})</p>
             } else if t.total==0 && tool=="flip-finder" && !flips::full(q) && q.get("gf").is_empty() {
-                <p class="tc-note">"No quick picks match these filters. "<a (crate::topcoat::intent(cx, flips::all_link(q)))>"Search all trades"</a></p>
+                <p class="tc-note">
+                    if is_en {
+                        "No quick picks match these filters. "<a (crate::topcoat::intent(cx, flips::all_link(q)))>"Search all trades"</a>
+                    } else {
+                        (td_string!(locale, analyzer_empty_title))" "<a (crate::topcoat::intent(cx, flips::all_link(q)))>(td_string!(locale, grid_view_unrestricted))</a>
+                    }
+                </p>
             } else if t.total==0 && !q.get("q").is_empty() {
-                <p class="tc-note">"No matches for “"(q.get("q"))"” with these filters. "<a (crate::topcoat::intent(cx, q.url(&[("q",""),("page","1")])))>"Clear item search"</a></p>
+                <p class="tc-note">
+                    if is_en {
+                        "No matches for “"(q.get("q"))"” with these filters. "<a (crate::topcoat::intent(cx, q.url(&[("q",""),("page","1")])))>"Clear item search"</a>
+                    } else {
+                        (td_string!(locale, cart_no_matches))" "<a (crate::topcoat::intent(cx, q.url(&[("q",""),("page","1")])))>(td_string!(locale, cart_clear_filters))</a>
+                    }
+                </p>
             } else if t.rows.is_empty() && tool=="trends" && t.total==0 {
-                <p class="tc-note">"No priced sales in this window. Choose a different period or world."</p>
+                <p class="tc-note">(if is_en {"No priced sales in this window. Choose a different period or world."} else {td_string!(locale, trends_empty_filtered)})</p>
             } else if t.total==0 && tool=="scrip-sources" && q.get("scrip").ends_with("Gatherers") && !q.get("job").is_empty() {
-                <p class="tc-note">"Gathered items have no crafting job. "<a (crate::topcoat::intent(cx, q.url(&[("job",""),("page","")])))>"Clear job filter"</a></p>
+                <p class="tc-note">
+                    (if is_en {"Gathered items have no crafting job. "} else {td_string!(locale, scrip_sources_gatherers_unsupported_body)})" "
+                    <a (crate::topcoat::intent(cx, q.url(&[("job",""),("page","")])))>(if is_en {"Clear job filter"} else {td_string!(locale, recipe_analyzer_empty_clear_job_filter)})</a>
+                </p>
             } else if t.total==0 && tool=="scrip-sources" {
-                <p class="tc-note">"No qualifying turn-ins. Check the currency or widen the market for missing ingredient prices."</p>
-            } else if t.rows.is_empty() {<p class="tc-note">"No matches on this page. Check the selected world and widen the filters."</p>}
+                <p class="tc-note">(if is_en {"No qualifying turn-ins. Check the currency or widen the market for missing ingredient prices."} else {td_string!(locale, scrip_sources_no_results_title)})</p>
+            } else if t.rows.is_empty() {
+                <p class="tc-note">(if is_en {
+                    "No matches on this page. Check the selected world and widen the filters."
+                } else if tool == "recipe-analyzer" {
+                    td_string!(locale, recipe_analyzer_empty_filters_title)
+                } else {
+                    td_string!(locale, cart_no_matches)
+                })</p>
+            }
             else {
-                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label="Analyzer results"><table id="tc-trades" role="table"><thead role="rowgroup"><tr role="row">
+                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label=(if is_en {"Analyzer results"} else {tool_title_in(locale, tool)})><table id="tc-trades" role="table"><thead role="rowgroup"><tr role="row">
                 if rank=="item" {
-                    <th role="columnheader" data-rank-label="Item" data-width-key="item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
-                        <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])))>"Item"</a>
+                    <th role="columnheader" data-rank-label=(item_col_label) data-width-key="item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
+                        <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])))>(item_col_label)</a>
                     </th>
                 } else {
-                    <th role="columnheader" data-rank-label="Item" data-width-key="item" style=(width("item"))>
-                        <a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank","item"),("dir","asc"),("page","")])))>"Item"</a>
+                    <th role="columnheader" data-rank-label=(item_col_label) data-width-key="item" style=(width("item"))>
+                        <a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank","item"),("dir","asc"),("page","")])))>(item_col_label)</a>
                     </th>
                 }
                     for col in &t.columns {
                         if col.is_chart() {
-                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><span title="Charts cover this page only">(col.label)</span></th>
+                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><span title=(if is_en {"Charts cover this page only"} else {col.label})>(col.label)</span></th>
                         } else if rank == col.key {
                             <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) aria-sort=(if asc {"ascending"}else{"descending"}) data-rank-label=(col.label)>
-                                <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))) title="Reverse ranking">(col.label)</a>
+                                <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))) title=(if is_en {"Reverse ranking"} else if asc {td_string!(locale, grid_query_descending)} else {td_string!(locale, grid_query_ascending)})>(col.label)</a>
                             </th>
                         } else {
-                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank",col.key),("dir",""),("page","")]))) title=(format!("Rank all matches by {}",col.label))>(col.label)</a></th>
+                            let sort_title = if is_en {
+                                format!("Rank all matches by {}", col.label)
+                            } else {
+                                td_string!(locale, cart_sort_column, column = col.label)
+                            };
+                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank",col.key),("dir",""),("page","")]))) title=(sort_title)>(col.label)</a></th>
                         }
                     }
-                    <th role="columnheader">"Details"</th>
+                    <th role="columnheader">(details_col_label)</th>
                 </tr></thead><tbody role="rowgroup">
                 for (index,row) in t.rows.iter().enumerate() {
+                    let row_item_label = row.item_label_in(data);
+                    let inspect_row_aria = format!("{inspect_label} {row_item_label}");
                     <tr role="row" data-note=(&row.detail)>
-                        <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, row.market_path(name)))><img alt="" width="28" height="28" loading="lazy" src=(icon(row.item))><span>(row.item_label().into_owned())<small>(&row.meta)
+                        <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, row.market_path(name)))><img alt="" width="28" height="28" loading="lazy" src=(icon(row.item))><span>(row_item_label.into_owned())<small>(&row.meta)
                             if let Some(source)=&row.listing_world {" · "(source)}
                             if !row.warning.is_empty() {<strong class="tc-caution" title=(&row.detail)>(&row.warning)</strong>}
                         </small>
                         if let Some(absolute)=position.filter(|pos|pos % SIZE==index) {
-                            <small id="tc-search-match">"Search result · Rank "(gil((absolute+1) as u64))</small>
+                            <small id="tc-search-match">(if is_en {"Search result · Rank "} else {"#"})(i18n::gil_in(locale, (absolute+1) as u64))</small>
                         }
-                        </span></a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,row.item))></button><button (crate::topcoat::add_action(cx,row.item))></button></span></div></th>
+                        </span></a><span class="tc-row-tools"><button (crate::topcoat::copy_action_in(cx,locale,data,row.item))></button><button (crate::topcoat::add_action_in(cx,locale,data,row.item))></button></span></div></th>
                         for (column,v) in t.columns.iter().zip(&row.values) {
                             if traces::is_chart(column.key) {
                                 chart_cell(key:column.key,label:column.label,trace:t.subjects[index].and_then(|s|history.at(s,column.key)))
                             } else {
-                            <td role="cell" data-field=(column.key) data-column=(column.label) class=(column.class(v))>
+                            <td role="cell" data-field=(column.key) data-column=(column.label) class=(column.class_in(locale, v))>
                                 if column.key=="trend" {
                                     if let Some(trace)=&row.trace {
                                         <svg class="tc-trace" viewBox="0 0 96 24" role="img" aria-label=(&trace.label)>
@@ -1975,39 +3554,39 @@ async fn results(
                             }
                         }
                         <td role="cell">
-                            let (href, label) = row.action.clone().unwrap_or_else(|| (row.market_path(name), "Market"));
+                            let (href, label) = row.action.clone().unwrap_or_else(|| (row.market_path(name), default_market_verb));
                             let full_label = format!("{label} ↗︎");
                             let (verb, rest) = full_label.split_once(' ').unwrap_or((full_label.as_str(), ""));
                             <div class="tc-result-actions">
-                                <button class="tc-inspect-open" type="button" hidden="hidden" title="View calculation and compare results" aria-expanded="false" aria-controls="tc-inspect" aria-label=(format!("Inspect {}", row.item_label()))><span>"Inspect"</span></button>
+                                <button class="tc-inspect-open" type="button" hidden="hidden" title=(inspect_title) aria-expanded="false" aria-controls="tc-inspect" aria-label=(inspect_row_aria)><span>(inspect_label)</span></button>
                                 <a data-topcoat-link=(href.starts_with("/item/").then_some("intent")) href=(href)>(verb)if !rest.is_empty(){<span>" "(rest)</span>}</a>
                             </div>
                         </td>
                     </tr>
                 }
                 </tbody></table></div>
-                <aside id="tc-inspect" aria-label="Result details" hidden="hidden">
+                <aside id="tc-inspect" aria-label=(if is_en {"Result details"} else {details_col_label}) hidden="hidden">
                     <div class="tc-inspect-heading">
                         <div class="tc-inspect-item" aria-live="polite"></div>
-                        <button type="button" title="Previous result" aria-label="Previous result">"↑"</button>
-                        <button type="button" title="Next result" aria-label="Next result">"↓"</button>
-                        <button type="button" aria-pressed="false">"Pin"</button>
-                        <button type="button" title="Close details" aria-label="Close details">"Close"</button>
+                        <button type="button" title=(if is_en {"Previous result"} else {"↑"}) aria-label=(if is_en {"Previous result"} else {"↑"})>"↑"</button>
+                        <button type="button" title=(if is_en {"Next result"} else {"↓"}) aria-label=(if is_en {"Next result"} else {"↓"})>"↓"</button>
+                        <button type="button" aria-pressed="false">(if is_en {"Pin"} else {td_string!(locale, analyzer_pin_view_to_world)})</button>
+                        <button type="button" title=(if is_en {"Close details"} else {close_label}) aria-label=(if is_en {"Close details"} else {close_label})>(close_label)</button>
                     </div>
-                    <div class="tc-inspect-body" tabindex="0" role="region" aria-label="Calculation and comparison"></div>
+                    <div class="tc-inspect-body" tabindex="0" role="region" aria-label=(if is_en {"Calculation and comparison"} else {details_col_label})></div>
                     // The local scheduler binds one selected row and one pin. Keep
                     // the template out of the repeated, exportable market rows.
                     <template id="tc-inspect-actions">
                         <div class="tc-result-actions">
-                            <button class="tc-inspect-open" type="button" title="View calculation and compare results"
-                                aria-controls="tc-inspect" aria-expanded="false"><span>"Inspect"</span></button>
+                            <button class="tc-inspect-open" type="button" title=(inspect_title)
+                                aria-controls="tc-inspect" aria-expanded="false"><span>(inspect_label)</span></button>
                         </div>
                     </template>
                     <template id="tc-comparison">
                         <table class="tc-compare-rows">
                             <caption></caption>
                             <thead><tr>
-                                for label in ["Metric", "Pinned", "Selected", "Change"] {
+                                for label in compare_headers {
                                     <th scope="col">(label)</th>
                                 }
                             </tr></thead>
@@ -2016,7 +3595,7 @@ async fn results(
                     </template>
                 </aside>
             }
-            table_pager(query: q, number: number, pages: t.total.div_ceil(SIZE), label: "Analyzer pages")
+            table_pager_in(locale: locale, query: q, number: number, pages: t.total.div_ceil(SIZE), label: pager_label)
         </section>
     }.single().await.ok()?.render(cx);
     Some(html)
@@ -2256,5 +3835,41 @@ mod tests {
         assert!(!accepts("recipe-analyzer", "hq=true"));
         assert!(!accepts("trends", "rank=profit"));
         assert!(!accepts("trends", "window=56"));
+    }
+
+    #[test]
+    fn japanese_analyzer_helpers_render_localized_labels() {
+        assert_eq!(
+            tool_title_in(Locale::ja, "recipe-analyzer"),
+            td_string!(Locale::ja, recipe_analyzer)
+        );
+        assert_ne!(
+            tool_title_in(Locale::ja, "recipe-analyzer"),
+            tool_title_in(Locale::en, "recipe-analyzer")
+        );
+        let ja_sorts = sorts_in(Locale::ja, "recipe-analyzer");
+        assert!(
+            ja_sorts
+                .iter()
+                .any(|(k, v)| *k == "profit" && *v == td_string!(Locale::ja, profit))
+        );
+        let q = Query::parse(&"/?job=CRP&profit=200&buy=region".parse().unwrap());
+        let ja_summary = filter_summary_in(Locale::ja, "recipe-analyzer", &q);
+        assert!(ja_summary.contains(td_string!(Locale::ja, profit)));
+        assert!(ja_summary.contains(td_string!(Locale::ja, analyzer_scope_region)));
+        let ja_limits = applied_limits_in(Locale::ja, "recipe-analyzer", &q);
+        let ja_data = i18n::data_for_locale(Locale::ja);
+        let ja_crp = crafter_job_abbr_in(ja_data, "CRP");
+        assert!(
+            ja_limits
+                .iter()
+                .any(|(k, v)| *k == "job" && v.contains(ja_crp))
+        );
+        let ja_cols = columns::menu_in(Locale::ja, "recipe-analyzer", &q);
+        assert!(
+            ja_cols
+                .iter()
+                .any(|c| c.key == "profit" && c.label == td_string!(Locale::ja, profit))
+        );
     }
 }

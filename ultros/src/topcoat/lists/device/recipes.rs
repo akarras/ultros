@@ -4,6 +4,7 @@ use super::*;
 use crate::web::agent::{recipes_by_output, shared_heavy_semaphore};
 use std::collections::{BTreeSet, VecDeque};
 use ultros_app::craft_project::{CraftDataSource, XivCraftDataSource};
+use ultros_app::i18n::Locale;
 use ultros_calc::project::portable::{Catalog, ItemInfo, RecipeInfo};
 use xiv_gen::ItemId;
 
@@ -15,8 +16,9 @@ pub(crate) struct Request {
     item: Option<i32>,
 }
 
-fn lookup(input: Request) -> Option<Catalog> {
+fn lookup_in(locale: Locale, input: Request) -> Option<Catalog> {
     let data = xiv_gen_db::data();
+    let localized = i18n::data_for_locale(locale);
     let source = XivCraftDataSource;
     let mut catalog = Catalog::default();
     let mut queue = VecDeque::from(input.recipes);
@@ -48,7 +50,7 @@ fn lookup(input: Request) -> Option<Catalog> {
             catalog.items.insert(
                 item,
                 ItemInfo {
-                    name: entry.name.clone(),
+                    name: i18n::item_name_in(localized, item).to_owned(),
                     vendor: source.vendor_price(item),
                     hq: entry.can_be_hq,
                     crystal: source.is_crystal(item),
@@ -65,7 +67,12 @@ fn lookup(input: Request) -> Option<Catalog> {
     Some(catalog)
 }
 
-pub(crate) async fn catalog(headers: HeaderMap, Json(input): Json<Request>) -> Response {
+#[cfg(test)]
+fn lookup(input: Request) -> Option<Catalog> {
+    lookup_in(Locale::en, input)
+}
+
+pub(crate) async fn catalog(uri: Uri, headers: HeaderMap, Json(input): Json<Request>) -> Response {
     if !Rollout::configured().selected(&headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -75,13 +82,14 @@ pub(crate) async fn catalog(headers: HeaderMap, Json(input): Json<Request>) -> R
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(catalog) = lookup(input) else {
+    let locale = request_locale(&uri, &headers);
+    let Some(catalog) = lookup_in(locale, input) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     (
         [
             (header::CACHE_CONTROL, "private, no-store"),
-            (header::VARY, "Cookie"),
+            (header::VARY, "Cookie, Accept-Language"),
         ],
         Json(catalog),
     )

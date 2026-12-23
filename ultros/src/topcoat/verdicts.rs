@@ -10,6 +10,7 @@ use ::topcoat::{
 };
 use inventory::Stock;
 use ultros_api_types::{CurrentlyShownItem, cheapest_listings::CheapestListingMapKey};
+use ultros_app::i18n::{Locale, td_string};
 use ultros_calc::verdict::{
     BuyPrice, BuySource, CraftVerdict, FloorWarning, ListingSample, SaleRate, SaleSample,
     buy_price, craft_unit_cost, craft_verdict, headline_hq, sell_verdict_for_quality,
@@ -138,11 +139,30 @@ async fn craft_quote(
     .flatten()
 }
 
-fn buy_label(source: BuySource) -> &'static str {
+fn buy_label(locale: Locale, source: BuySource) -> String {
+    let is_en = locale == Locale::en;
     match source {
-        BuySource::Vendor => "Vendor",
-        BuySource::Market { nq_fallback: true } => "Market · NQ fallback",
-        BuySource::Market { nq_fallback: false } => "Market",
+        BuySource::Vendor => {
+            if is_en {
+                "Vendor".into()
+            } else {
+                td_string!(locale, item_verdict_buy_vendor).to_owned()
+            }
+        }
+        BuySource::Market { nq_fallback: true } => {
+            if is_en {
+                "Market · NQ fallback".into()
+            } else {
+                format!(
+                    "{} · {}",
+                    td_string!(locale, recipe_breakdown_source_market),
+                    td_string!(locale, lists_workspace_nq)
+                )
+            }
+        }
+        BuySource::Market { nq_fallback: false } => {
+            td_string!(locale, recipe_breakdown_source_market).to_owned()
+        }
     }
 }
 
@@ -237,78 +257,138 @@ pub(super) async fn render(
     } else {
         None
     };
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
+    let hq_label = site.quality(hq);
+    let verdict_heading = td_string!(locale, item_view_nav_sell_craft);
+    let advanced_label = if is_en {
+        "Advanced options ↗︎".to_owned()
+    } else {
+        format!("{} ↗︎", td_string!(locale, online_more))
+    };
+    let craft_heading = td_string!(locale, item_verdict_craft_heading);
+    let toggle_shards_label = if exclude_shards {
+        if is_en {
+            "Include shards"
+        } else {
+            td_string!(locale, add_recipe_include_crystals)
+        }
+    } else if is_en {
+        "Exclude shards"
+    } else {
+        td_string!(locale, craft_summary_exclude_crystals)
+    };
+    let on_hand_btn = td_string!(locale, craft_step_on_hand);
+    let apply_on_hand_btn = if is_en {
+        "Apply on-hand items"
+    } else {
+        td_string!(locale, on_hand_heading)
+    };
+    let retry_label = td_string!(locale, connected_regions_retry);
     let cx = &Cx::new();
     let html = view! {
         <section id="item-verdicts" aria-labelledby="tc-verdict-heading">
             <div class="tc-title">
-                <h2 id="tc-verdict-heading">"Sell & craft · "(quality(hq))</h2>
-                <a href=(format!("{full}#item-verdicts"))>"Advanced options ↗︎"</a>
+                <h2 id="tc-verdict-heading">(verdict_heading)" · "(hq_label)</h2>
+                <a href=(format!("{full}#item-verdicts"))>(advanced_label)</a>
             </div>
             <div class="tc-verdicts">
                 <section id="tc-sell">
                     if let Some((world, verdict))=sell {
-                        <h3>"Selling on "(&world)</h3>
+                        let sell_title = if is_en {
+                            format!("Selling on {world}")
+                        } else {
+                            td_string!(locale, item_verdict_sell_heading, world = &world)
+                        };
+                        let no_listings_msg = if is_en {
+                            format!("No {hq_label} listings on {world}.")
+                        } else {
+                            td_string!(locale, item_verdict_no_listings, quality = hq_label, world = &world)
+                        };
+                        <h3>(sell_title)</h3>
                         <dl>
                             if let Some(board)=verdict.board {
-                                <div><dt>"Lowest listing"</dt><dd class="tc-gil">(gil(board.floor))</dd></div>
-                                <div><dt>"Quick sale estimate"</dt><dd class="tc-gil tc-price">(gil(board.fast))</dd></div>
+                                <div><dt>(if is_en{"Lowest listing"}else{td_string!(locale, price_basis_listing_min)})</dt><dd class="tc-gil">(site.gil(board.floor))</dd></div>
+                                <div><dt>(if is_en{"Quick sale estimate"}else{td_string!(locale, item_verdict_fast)})</dt><dd class="tc-gil tc-price">(site.gil(board.fast))</dd></div>
                                 if let Some(price)=board.patient {
-                                    <div><dt>"Just below next price gap"</dt><dd class="tc-gil">(gil(price))</dd></div>
+                                    <div><dt>(if is_en{"Just below next price gap"}else{td_string!(locale, item_verdict_patient)})</dt><dd class="tc-gil">(site.gil(price))</dd></div>
                                 }
                             }
                             if let Some(real)=verdict.real_price {
-                                <div><dt>"Recent sale estimate" if verdict.real_price_scope_wide {" · "(name)}</dt><dd class="tc-gil">(gil(real))</dd></div>
+                                <div><dt>(if is_en{"Recent sale estimate"}else{td_string!(locale, market_sale_estimate)}) if verdict.real_price_scope_wide {" · "(name)}</dt><dd class="tc-gil">(site.gil(real))</dd></div>
                             }
                             if let SaleRate::UnitsPerDay(rate)=verdict.rate {
-                                <div><dt>"Units sold per day"</dt><dd>(format!("{rate:.1}"))</dd></div>
+                                <div><dt>(if is_en{"Units sold per day"}else{td_string!(locale, analyzer_col_sales_per_day)})</dt><dd>(format!("{rate:.1}"))</dd></div>
                             }
                             if let Some(days)=verdict.board.and_then(|b|b.days_of_stock) {
-                                <div><dt>"Days of stock"</dt><dd>(format!("{days:.1}"))</dd></div>
+                                <div><dt>(td_string!(locale, market_days_of_stock))</dt><dd>(format!("{days:.1}"))</dd></div>
                             }
                         </dl>
                         if let Some(board)=verdict.board {
                             if let Some(warning)=board.warning {
                                 <p class="tc-loss">(match warning{
-                                    FloorWarning::AboveRecentSales=>"The lowest listing is high compared with recent sales.".to_owned(),
-                                    FloorWarning::UnderRealPrice{percent}=>format!("The lowest listing is {percent:.0}% below the recent sale estimate."),
+                                    FloorWarning::AboveRecentSales => if is_en {
+                                        "The lowest listing is high compared with recent sales.".to_owned()
+                                    } else {
+                                        td_string!(locale, item_verdict_floor_above_real).to_owned()
+                                    },
+                                    FloorWarning::UnderRealPrice{percent} => if is_en {
+                                        format!("The lowest listing is {percent:.0}% below the recent sale estimate.")
+                                    } else {
+                                        td_string!(locale, item_verdict_floor_under_real, percent = format!("{percent:.0}"))
+                                    },
                                 })</p>
                             }
-                            <p>(gil(board.wall.units))" of "(gil(board.listed_units))" units in the cheapest group of listings."
-                                if let Some(days)=board.patient_eta_days {" "(format!("At the recent pace, that group would take {days:.1} days to sell."))}
-                            </p>
+                            if is_en {
+                                <p>(site.gil(board.wall.units))" of "(site.gil(board.listed_units))" units in the cheapest group of listings."
+                                    if let Some(days)=board.patient_eta_days {" "(format!("At the recent pace, that group would take {days:.1} days to sell."))}
+                                </p>
+                            } else {
+                                <p>(td_string!(locale, item_verdict_wall_counts, listings = site.gil(board.wall.listings), units = site.gil(board.wall.units)))
+                                    if let Some(days)=board.patient_eta_days {" · "(td_string!(locale, item_verdict_eta_days, days = format!("{days:.1}")))}
+                                </p>
+                            }
                         } else {
-                            <p>"No "(quality(hq))" listings on "(&world)"."</p>
+                            <p>(no_listings_msg)</p>
                         }
-                        if verdict.real_price.is_none() { <p>"No recent sale estimate for this quality."</p> }
+                        if verdict.real_price.is_none() {
+                            <p>(if is_en{"No recent sale estimate for this quality."}else{td_string!(locale, item_verdict_no_recent_sales)})</p>
+                        }
                         <p>"Listing prices are before tax. A lower price doesn’t guarantee a sale."</p>
                     } else {
-                        <h3>"Selling"</h3>
+                        <h3>(if is_en{"Selling"}else{td_string!(locale, item_view_nav_sell)})</h3>
                         if excluded {
-                            <p>"Your selling world is hidden. "<a href=(format!("{}#item-verdicts",site.query.url(&[("exclude-worlds",""),("page","")])))>"Show all worlds to see its prices"</a></p>
-                        } else {
+                            if is_en {
+                                <p>"Your selling world is hidden. "<a href=(format!("{}#item-verdicts",site.query.url(&[("exclude-worlds",""),("page","")])))>"Show all worlds to see its prices"</a></p>
+                            } else {
+                                <p>(td_string!(locale, item_view_no_listings_match_exclusions))" "<a href=(format!("{}#item-verdicts",site.query.url(&[("exclude-worlds",""),("page","")])))>(td_string!(locale, item_view_reset_exclusions))</a></p>
+                            }
+                        } else if is_en {
                             <p>"Choose a single world above or set a home world in "(name)" to estimate your selling price."</p>
+                        } else {
+                            <p>(td_string!(locale, item_verdict_sell_pick_world))</p>
                         }
                     }
                 </section>
                 <section id="tc-craft">
                     <div class="tc-title">
-                        <h3>"Craft or buy · "(&zone)</h3>
+                        <h3>(craft_heading)" · "(&zone)</h3>
                         if has_recipes {
                             <a class="tc-view-button" data-topcoat-link="never" href=(&toggle_shards_href)>
-                                (if exclude_shards { "Include shards" } else { "Exclude shards" })
+                                (toggle_shards_label)
                             </a>
                         }
                     </div>
                     if let Some(quote)=craft {
-                        craft_card(quote:quote,zone:&zone,exclude_shards:exclude_shards,included:false)
+                        craft_card(locale:locale,quote:quote,zone:&zone,exclude_shards:exclude_shards,included:false)
                         <div id="tc-stock-craft" class="tc-stock-controls tc-controls"
                             data-endpoint=(format!("/market-beta/inventory/craft?world={zone}&item={id}&hq={}&crystals={}",u8::from(hq),u8::from(!exclude_shards)))>
-                            <button type="button" data-stock-open="true" hidden="hidden">"On hand"</button>
-                            <button type="button" data-stock-start="true" hidden="hidden">"Apply on-hand items"</button>
+                            <button type="button" data-stock-open="true" hidden="hidden">(on_hand_btn)</button>
+                            <button type="button" data-stock-start="true" hidden="hidden">(apply_on_hand_btn)</button>
                             <span id="tc-stock-note" role="status" class="tc-dim"></span>
                         </div>
                     } else if has_recipes {
-                        <p>"Crafting prices are temporarily unavailable. "<a href=(site.query.url(&[]))>"Retry"</a></p>
+                        <p>"Crafting prices are temporarily unavailable. "<a href=(site.query.url(&[]))>(retry_label)</a></p>
                     } else {
                         <p>"No crafting recipe produces this item."</p>
                     }
@@ -322,44 +402,163 @@ pub(super) async fn render(
 #[component]
 async fn craft_card(
     cx: &Cx,
+    locale: Locale,
     quote: CraftQuote,
     zone: &str,
     exclude_shards: bool,
     included: bool,
 ) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let unit_label = if is_en {
+        "Craft per unit"
+    } else {
+        td_string!(locale, item_verdict_craft_unit)
+    };
+    let unpriced_label = if is_en {
+        "Unpriced"
+    } else {
+        td_string!(locale, recipe_breakdown_source_unpriced)
+    };
+    let saved_label = if is_en {
+        "Saved per unit from stock"
+    } else {
+        td_string!(locale, recipe_breakdown_on_hand_savings)
+    };
+    let conclusion = match quote.result {
+        CraftVerdict::CraftSaves {
+            gil: amount,
+            percent,
+        } => {
+            if is_en {
+                format!(
+                    "Crafting saves {} gil per unit ({percent:.0}%).",
+                    i18n::gil_in(locale, amount)
+                )
+            } else {
+                format!(
+                    "{} {} {} ({percent:.0}%)",
+                    td_string!(locale, item_verdict_craft_saves),
+                    i18n::gil_in(locale, amount),
+                    td_string!(locale, grid_unit_gil)
+                )
+            }
+        }
+        CraftVerdict::BuyCheaper {
+            gil: amount,
+            percent,
+        } => {
+            if is_en {
+                format!(
+                    "Buying saves {} gil per unit ({percent:.0}%).",
+                    i18n::gil_in(locale, amount)
+                )
+            } else {
+                format!(
+                    "{} {} {} ({percent:.0}%)",
+                    td_string!(locale, item_verdict_buy_cheaper),
+                    i18n::gil_in(locale, amount),
+                    td_string!(locale, grid_unit_gil)
+                )
+            }
+        }
+        CraftVerdict::AboutEven => {
+            if is_en {
+                "Buying and crafting cost about the same.".to_owned()
+            } else {
+                td_string!(locale, item_verdict_about_even).to_owned()
+            }
+        }
+        CraftVerdict::UnpricedIngredients if quote.unit == 0 => {
+            if is_en {
+                "No ingredient prices are available to compare.".to_owned()
+            } else {
+                td_string!(locale, item_verdict_incomplete).to_owned()
+            }
+        }
+        CraftVerdict::UnpricedIngredients => {
+            if is_en {
+                "Missing ingredient prices. The craft estimate is a lower bound.".to_owned()
+            } else {
+                td_string!(locale, item_verdict_incomplete).to_owned()
+            }
+        }
+        CraftVerdict::NoBuyPrice => {
+            if is_en {
+                "No purchase price is available for comparison.".to_owned()
+            } else {
+                td_string!(locale, item_verdict_no_buy_price).to_owned()
+            }
+        }
+    };
+    let footnote = if is_en {
+        format!(
+            "Up to two levels of subcrafts. {}{}",
+            if exclude_shards {
+                "Crystals excluded."
+            } else {
+                "Crystals included."
+            },
+            if included {
+                " On-hand items applied."
+            } else {
+                " On-hand items excluded."
+            }
+        )
+    } else {
+        let mut parts = vec![
+            td_string!(locale, item_verdict_incl_subcrafts),
+            if exclude_shards {
+                td_string!(locale, item_verdict_crystals_excluded)
+            } else {
+                td_string!(locale, add_recipe_include_crystals)
+            },
+        ];
+        if included {
+            parts.push(td_string!(locale, recipe_breakdown_source_on_hand));
+        }
+        parts.join(" · ")
+    };
+    let view_recipe = if is_en {
+        "View recipe →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, item_verdict_recipe_link))
+    };
     Ok(view! {
         <div id="tc-craft-quote" data-included=(included.to_string())>
                         <dl>
                             if quote.result==CraftVerdict::UnpricedIngredients && quote.unit==0 {
-                                <div><dt>"Craft per unit"</dt><dd>"Unpriced"</dd></div>
+                                <div><dt>(unit_label)</dt><dd>(unpriced_label)</dd></div>
                             } else {
-                                <div><dt>(if quote.result==CraftVerdict::UnpricedIngredients {"Craft per unit · minimum"}else{"Craft per unit"})</dt><dd class="tc-gil">(gil(quote.unit))</dd></div>
+                                <div><dt>(if quote.result==CraftVerdict::UnpricedIngredients && is_en {"Craft per unit · minimum"}else{unit_label})</dt><dd class="tc-gil">(i18n::gil_in(locale, quote.unit))</dd></div>
                             }
                             if included && quote.saved>0 {
-                                <div><dt>"Saved per unit from stock"</dt><dd class="tc-gil tc-gain">(gil(quote.saved))</dd></div>
+                                <div><dt>(saved_label)</dt><dd class="tc-gil tc-gain">(i18n::gil_in(locale, quote.saved))</dd></div>
                             }
                             if let Some(buy)=quote.buy {
-                                <div><dt>(buy_label(buy.source))</dt><dd class="tc-gil">(gil(buy.price))</dd></div>
+                                <div><dt>(buy_label(locale, buy.source))</dt><dd class="tc-gil">(i18n::gil_in(locale, buy.price))</dd></div>
                             }
                         </dl>
-                        <p class="tc-conclusion">
-                            (match quote.result {
-                                CraftVerdict::CraftSaves{gil:amount,percent}=>format!("Crafting saves {} gil per unit ({percent:.0}%).",gil(amount)),
-                                CraftVerdict::BuyCheaper{gil:amount,percent}=>format!("Buying saves {} gil per unit ({percent:.0}%).",gil(amount)),
-                                CraftVerdict::AboutEven=>"Buying and crafting cost about the same.".to_owned(),
-                                CraftVerdict::UnpricedIngredients if quote.unit==0=>"No ingredient prices are available to compare.".to_owned(),
-                                CraftVerdict::UnpricedIngredients=>"Missing ingredient prices. The craft estimate is a lower bound.".to_owned(),
-                                CraftVerdict::NoBuyPrice=>"No purchase price is available for comparison.".to_owned(),
-                            })
-                        </p>
-                        <p>"Up to two levels of subcrafts. "(if exclude_shards{"Crystals excluded."}else{"Crystals included."})(if included{" On-hand items applied."}else{" On-hand items excluded."})</p>
-                        <a href=(format!("/recipe/{}?market={zone}&shards-exclude={exclude_shards}&require-hq={}&output-hq={}{}",quote.recipe,quote.hq,quote.hq,if included {"&stock=1"}else{""}))>"View recipe →"</a>
+                        <p class="tc-conclusion">(conclusion)</p>
+                        <p>(footnote)</p>
+                        <a href=(format!("/recipe/{}?market={zone}&shards-exclude={exclude_shards}&require-hq={}&output-hq={}{}",quote.recipe,quote.hq,quote.hq,if included {"&stock=1"}else{""}))>(view_recipe)</a>
         </div>
     })
 }
 
+#[allow(dead_code)]
 pub(super) async fn with_stock(state: &WebState, uri: &Uri, stock: Stock) -> Option<String> {
+    with_stock_in(state, uri, &HeaderMap::new(), stock).await
+}
+
+#[allow(dead_code)]
+pub(super) async fn with_stock_in(
+    state: &WebState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    stock: Stock,
+) -> Option<String> {
     let q = Query::parse(uri);
+    let locale = i18n::resolve_locale(&q, headers, "");
     let market = state.world_helper.lookup_world_by_name(q.get("world"))?;
     let zone = market.get_name();
     let item = q.get("item").parse().ok()?;
@@ -370,7 +569,7 @@ pub(super) async fn with_stock(state: &WebState, uri: &Uri, stock: Stock) -> Opt
     let quote = craft_quote(state, zone, item, q.get("hq") == "1", exclude, Some(stock)).await?;
     let cx = &Cx::new();
     Some(
-        view! {craft_card(quote:quote,zone:zone,exclude_shards:exclude,included:true)}
+        view! {craft_card(locale:locale,quote:quote,zone:zone,exclude_shards:exclude,included:true)}
             .single()
             .await
             .ok()?

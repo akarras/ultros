@@ -1,6 +1,16 @@
 // Loaded on first use. The server owns the list of valid values. A seller
 // can pick a world, for example, while a buyer may be allowed a whole DC.
-const levels = ['Region', 'Data center', 'World'];
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 const aliases = {'North-America':'na',Europe:'eu',Japan:'jp',Oceania:'oce',中国:'cn',繁中服:'tw',한국:'kr'};
 const normalize = s=>s.normalize('NFKC').toLowerCase().replace(/[\s-]/g,'');
 
@@ -78,17 +88,27 @@ export function choose({select,trigger,title,areas,runtime,template,search}) {
     const initialStep = initial ? Math.min(initial.level+1,last) : 0;
     const dialog = document.importNode(template,true);
     const get = selector=>dialog.querySelector(selector);
-    if (!broad) get('.wp-title').textContent = ['Choose a region','Choose a data center','Choose a world'][last];
+    const levels = [t('region', 'Region'), t('datacenter', 'Data center'), t('world', 'World')];
+    const isEn = loc() === 'en';
+    if (!broad) {
+        if (isEn) get('.wp-title').textContent = ['Choose a region','Choose a data center','Choose a world'][last];
+        else if (last === 2) get('.wp-title').textContent = t('choose_world', 'Choose a world');
+        else get('.wp-title').textContent = levels[last];
+    }
     const path = get('.wp-current');
-    path.append(element('span',null,current ? current===home ? 'Home' : 'Current' : title));
+    path.append(element('span',null,current ? current===home ? t('home_world', 'Home') : (isEn ? 'Current' : title) : title));
     if (current) {
         for (const p of [...current.parents,current]) path.append(element(p===current?'strong':'span',null,p.label));
-    } else path.append(element('strong',null,clear?.label || 'Choose below'));
+    } else path.append(element('strong',null,clear?.label || t('choose_world', 'Choose below')));
     const close = get('.wp-head button');
     close.addEventListener('click',()=>dialog.close());
     const find = get('.wp-search input');
-    if (last===0) find.placeholder = 'Find a region';
-    find.setAttribute('aria-label',['Find a region','Find a data center or region','Find a world, data center or region'][last]);
+    if (isEn) {
+        if (last===0) find.placeholder = 'Find a region';
+        find.setAttribute('aria-label',['Find a region','Find a data center or region','Find a world, data center or region'][last]);
+    } else if (last===0) {
+        find.placeholder = t('search', 'Find a region');
+    }
     get('.wp-search button').addEventListener('click',()=>{ updateSearch(''); find.focus(); });
     const browse = get('.wp-browse');
     const tabs = get('.wp-tabs');
@@ -205,12 +225,12 @@ export function choose({select,trigger,title,areas,runtime,template,search}) {
                 if(p.children.length)runtime.send(btn,'selected',p===active[level]);
                 return btn;
             }));
-            if(!items.length)grid.append(element('p','none','No available '+levels[level].toLowerCase()+'s here.'));
+            if(!items.length)grid.append(element('p','none',isEn ? 'No available '+levels[level].toLowerCase()+'s here.' : t('no_worlds', 'No available '+levels[level].toLowerCase()+'s here.')));
         }
         for(const p of [region,dc]){
             if(!p?.value || !p.children.length)continue;
             const btn=document.importNode(templates.scope.content.firstElementChild,true);
-            btn.textContent='All of '+p.label;
+            btn.textContent=isEn ? 'All of '+p.label : p.label+' ('+levels[p.level]+')';
             if(current===p)btn.setAttribute('aria-current','true');
             targets.set(btn,p);
             entire.append(btn);

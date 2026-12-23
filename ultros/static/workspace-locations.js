@@ -2,7 +2,24 @@
 // that visual label inert prevents the OS menu from opening on touch. The
 // same field still submits normally and works natively without this module.
 const rev = new URL(import.meta.url).search;
-let directory, sheet, picker;
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+function controlUrl(name) {
+    const u = new URL('./workspace-controls/' + name + '.html' + rev, import.meta.url);
+    const current = loc();
+    if (current !== 'en') u.searchParams.set('lang', current);
+    return u;
+}
+let directory, sheet, picker, pickerLocale;
 export function regions() {
     return directory ??= fetch('/api/v1/world_data',{redirect:'error'})
         .then(async response=>{
@@ -27,10 +44,13 @@ function styles() {
 }
 
 async function loadPicker() {
+    const currentLocale = loc();
+    if (picker && pickerLocale !== currentLocale) picker = null;
     if (picker) await styles();
+    pickerLocale = currentLocale;
     return picker ??= Promise.all([
         import('./workspace-worlds.js'+rev), import('./workspace-runtime.js'+rev),
-        fetch(new URL('./workspace-controls/worlds.html'+rev,import.meta.url),{redirect:'error'}),
+        fetch(controlUrl('worlds'),{redirect:'error'}),
         styles(),
     ]).then(async ([{choose},runtime,response])=>{
         const template = await runtime.template(response, 'tc-place-dialog');
@@ -41,7 +61,7 @@ async function loadPicker() {
 function prepare(select,load,signal) {
     if (select.closest('.tc-place') || select.multiple || select.disabled || select.inert) return;
     const label = select.labels?.[0];
-    const title = select.getAttribute('aria-label') || label?.firstChild?.textContent?.trim() || 'Market';
+    const title = select.getAttribute('aria-label') || label?.firstChild?.textContent?.trim() || t('world', 'Market');
     const trigger = document.createElement('span');
     trigger.className = 'tc-place';
     trigger.tabIndex = 0;
@@ -52,7 +72,7 @@ function prepare(select,load,signal) {
     select.replaceWith(trigger);
     trigger.append(select);
     const sync = ()=>{
-        const text = select.selectedOptions[0]?.textContent || 'Choose';
+        const text = select.selectedOptions[0]?.textContent || t('choose_world', 'Choose');
         trigger.setAttribute('aria-label',title+', '+text);
         trigger.title = title+' · '+text;
         trigger.removeAttribute('aria-invalid');

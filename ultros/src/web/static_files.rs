@@ -118,6 +118,7 @@ fn cache_policy(version: Option<&str>) -> &'static str {
     }
 }
 
+#[cfg(test)]
 async fn asset_response(
     asset: &Arc<EncodedBody>,
     headers: &HeaderMap,
@@ -178,16 +179,63 @@ pub(crate) async fn workspace_icons(
     .await
 }
 
-/// Static Topcoat markup has no request context. Build and compress it once,
-/// and only for browsers that actually open a picker. Each permitted name has
-/// one fixed slot. Query strings and unknown names cannot populate the cache.
+#[derive(Deserialize, Default)]
+pub(crate) struct ControlQuery {
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    v: Option<String>,
+}
+
+/// Compact localized UI string dictionaries for Topcoat browser scripts
+/// (`/static/workspace-i18n/{lang}.json`). Unknown locales return 404.
+pub(crate) async fn workspace_i18n(
+    Path(file): Path<String>,
+    Query(query): Query<AssetVersion>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    use tokio::sync::OnceCell;
+    let Some(locale) = file
+        .strip_suffix(".json")
+        .and_then(ultros_app::social_card::parse_locale)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    static DICTS: [OnceCell<Arc<EncodedBody>>; 7] = [
+        OnceCell::const_new(),
+        OnceCell::const_new(),
+        OnceCell::const_new(),
+        OnceCell::const_new(),
+        OnceCell::const_new(),
+        OnceCell::const_new(),
+        OnceCell::const_new(),
+    ];
+    let idx = crate::topcoat::i18n::locale_index(locale);
+    let asset = DICTS[idx]
+        .get_or_init(|| async move {
+            EncodedBody::new(crate::topcoat::i18n::js_dictionary_json(locale))
+        })
+        .await;
+    asset_response_cached(
+        asset,
+        &headers,
+        "application/json; charset=utf-8",
+        cache_policy(query.v.as_deref()),
+    )
+    .await
+}
+
+/// Static Topcoat markup has no request context. Build and compress it once per
+/// locale, and only for browsers that actually open a picker. Each permitted
+/// `(name, locale)` pair has one fixed slot. Unknown names cannot populate the cache.
 pub(crate) async fn workspace_control(
     Path(name): Path<String>,
+    Query(query): Query<ControlQuery>,
     headers: HeaderMap,
 ) -> axum::response::Response {
     use crate::topcoat::{
-        import_template, list_picker_template, picker_template, saved_views_template,
-        stock_template,
+        import_template_for_locale, list_picker_template_for_locale, picker_template_for_locale,
+        saved_views_template_for_locale, stock_template_for_locale,
     };
     use tokio::sync::OnceCell;
     async fn cached(
@@ -197,21 +245,48 @@ pub(crate) async fn workspace_control(
         cell.get_or_try_init(|| async { render.await.map(EncodedBody::new) })
             .await
     }
-    static WORLDS: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
-    static IMPORT: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
-    static ADD: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
-    static STOCK: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
-    static VIEWS: OnceCell<Arc<EncodedBody>> = OnceCell::const_new();
+    macro_rules! locale_slots {
+        () => {
+            [
+                OnceCell::const_new(),
+                OnceCell::const_new(),
+                OnceCell::const_new(),
+                OnceCell::const_new(),
+                OnceCell::const_new(),
+                OnceCell::const_new(),
+                OnceCell::const_new(),
+            ]
+        };
+    }
+    static WORLDS: [OnceCell<Arc<EncodedBody>>; 7] = locale_slots!();
+    static IMPORT: [OnceCell<Arc<EncodedBody>>; 7] = locale_slots!();
+    static ADD: [OnceCell<Arc<EncodedBody>>; 7] = locale_slots!();
+    static STOCK: [OnceCell<Arc<EncodedBody>>; 7] = locale_slots!();
+    static VIEWS: [OnceCell<Arc<EncodedBody>>; 7] = locale_slots!();
+    let locale = query
+        .lang
+        .as_deref()
+        .and_then(ultros_app::social_card::parse_locale)
+        .unwrap_or(ultros_app::i18n::Locale::en);
+    let idx = crate::topcoat::i18n::locale_index(locale);
     let template = match name.as_str() {
-        "worlds.html" => cached(&WORLDS, picker_template()).await,
-        "import.html" => cached(&IMPORT, import_template()).await,
-        "add.html" => cached(&ADD, list_picker_template()).await,
-        "stock.html" => cached(&STOCK, stock_template()).await,
-        "views.html" => cached(&VIEWS, saved_views_template()).await,
+        "worlds.html" => cached(&WORLDS[idx], picker_template_for_locale(locale)).await,
+        "import.html" => cached(&IMPORT[idx], import_template_for_locale(locale)).await,
+        "add.html" => cached(&ADD[idx], list_picker_template_for_locale(locale)).await,
+        "stock.html" => cached(&STOCK[idx], stock_template_for_locale(locale)).await,
+        "views.html" => cached(&VIEWS[idx], saved_views_template_for_locale(locale)).await,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     match template {
-        Ok(asset) => asset_response(asset, &headers, "text/html; charset=utf-8").await,
+        Ok(asset) => {
+            asset_response_cached(
+                asset,
+                &headers,
+                "text/html; charset=utf-8",
+                cache_policy(query.v.as_deref()),
+            )
+            .await
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -219,11 +294,15 @@ pub(crate) async fn workspace_control(
 pub(crate) const ITEM_NAME_BLOCK: u32 = 128;
 
 /// Like the static game detail endpoint, these blocks are public and keyed
-/// by the data pack. Never return new game data at an old immutable URL.
+/// by the data pack and locale. Never return new game data at an old immutable URL.
 pub(crate) async fn item_names(
-    Path((version, block)): Path<(String, u32)>,
+    Path((version, lang, block)): Path<(String, String, u32)>,
 ) -> axum::response::Response {
-    if version != xiv_gen_db::pack_version("en") {
+    use leptos_i18n::Locale as _;
+    let Some(locale) = ultros_app::social_card::parse_locale(&lang) else {
+        return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response();
+    };
+    if version != xiv_gen_db::pack_version(locale.as_str()) {
         return (StatusCode::CONFLICT, [(header::CACHE_CONTROL, "no-store")]).into_response();
     }
     let Some(first) = block
@@ -232,13 +311,23 @@ pub(crate) async fn item_names(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let items = &xiv_gen_db::data().items;
+    let data = crate::topcoat::i18n::data_for_locale(locale);
+    let english = &xiv_gen_db::data().items;
     let names = (first..first + ITEM_NAME_BLOCK)
         .map(|id| {
-            items
-                .get(&xiv_gen::ItemId(id as i32))
-                .map(|item| item.name.as_str())
-                .unwrap_or_default()
+            let key = xiv_gen::ItemId(id as i32);
+            let exists = data
+                .items
+                .get(&key)
+                .is_some_and(|item| !item.name.trim().is_empty())
+                || english
+                    .get(&key)
+                    .is_some_and(|item| !item.name.trim().is_empty());
+            if exists {
+                crate::topcoat::i18n::item_name_in(data, id as i32)
+            } else {
+                ""
+            }
         })
         .collect::<Vec<_>>();
     if names.iter().all(|s| s.is_empty()) {
@@ -407,10 +496,20 @@ mod tests {
 
     #[tokio::test]
     async fn picker_is_a_cacheable_local_signal_template_without_a_viewer() {
-        let missing = workspace_control(Path("other.html".into()), HeaderMap::new()).await;
+        let missing = workspace_control(
+            Path("other.html".into()),
+            Query(ControlQuery::default()),
+            HeaderMap::new(),
+        )
+        .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         for name in ["worlds.html", "add.html", "stock.html", "views.html"] {
-            let response = workspace_control(Path(name.into()), HeaderMap::new()).await;
+            let response = workspace_control(
+                Path(name.into()),
+                Query(ControlQuery::default()),
+                HeaderMap::new(),
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(
                 response.headers()[header::CONTENT_TYPE],
@@ -430,6 +529,102 @@ mod tests {
             assert!(!markup.contains("::topcoat::connect"));
             assert!(!markup.contains("<script"));
         }
+        let ja_worlds = workspace_control(
+            Path("worlds.html".into()),
+            Query(ControlQuery {
+                lang: Some("ja".into()),
+                v: Some(env!("GIT_HASH").into()),
+            }),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(ja_worlds.status(), StatusCode::OK);
+        assert_eq!(
+            ja_worlds.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_i18n_serves_localized_json_and_rejects_unknown_locales() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+
+        let ja = workspace_i18n(
+            Path("ja.json".into()),
+            Query(AssetVersion::default()),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(ja.status(), StatusCode::OK);
+        assert_eq!(
+            ja.headers()[header::CONTENT_TYPE],
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(ja.headers()[header::CACHE_CONTROL], "public, max-age=86400");
+        let body = ja.into_body().collect().await.unwrap().to_bytes();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["recommended"], "おすすめ");
+
+        let versioned = workspace_i18n(
+            Path("ja.json".into()),
+            Query(AssetVersion {
+                v: Some(env!("GIT_HASH").into()),
+            }),
+            headers.clone(),
+        )
+        .await;
+        assert_eq!(versioned.status(), StatusCode::OK);
+        assert_eq!(
+            versioned.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+
+        for bad in ["xx.json", "ja", "../en.json", "en.txt"] {
+            let res = workspace_i18n(
+                Path(bad.into()),
+                Query(AssetVersion::default()),
+                headers.clone(),
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "bad file: {bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn item_names_serves_localized_blocks_and_validates_version_and_locale() {
+        let ja_ver = xiv_gen_db::pack_version("ja");
+        let ja_res = item_names(Path((ja_ver.into(), "ja".into(), 0))).await;
+        assert_eq!(ja_res.status(), StatusCode::OK);
+        assert_eq!(
+            ja_res.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let ja_body = ja_res.into_body().collect().await.unwrap().to_bytes();
+        let ja_names: Vec<String> = serde_json::from_slice(&ja_body).unwrap();
+        assert_eq!(ja_names.len(), ITEM_NAME_BLOCK as usize);
+        assert_eq!(ja_names[0], "");
+        // Item 2 = Fire Shard; localized Japanese name must be non-empty and differ from English.
+        assert!(!ja_names[2].is_empty());
+        assert_ne!(ja_names[2], "Fire Shard");
+
+        let en_ver = xiv_gen_db::pack_version("en");
+        let en_res = item_names(Path((en_ver.into(), "en".into(), 0))).await;
+        assert_eq!(en_res.status(), StatusCode::OK);
+        let en_body = en_res.into_body().collect().await.unwrap().to_bytes();
+        let en_names: Vec<String> = serde_json::from_slice(&en_body).unwrap();
+        assert_eq!(en_names[2], "Fire Shard");
+
+        let stale = item_names(Path(("stale".into(), "ja".into(), 0))).await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(stale.headers()[header::CACHE_CONTROL], "no-store");
+
+        let invalid_lang = item_names(Path((en_ver.into(), "xx".into(), 0))).await;
+        assert_eq!(invalid_lang.status(), StatusCode::NOT_FOUND);
+        assert_eq!(invalid_lang.headers()[header::CACHE_CONTROL], "no-store");
     }
 
     #[tokio::test]

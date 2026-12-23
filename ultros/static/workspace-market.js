@@ -1,16 +1,57 @@
 // What an item's sales and listings say, without drawing any of it. Times are
 // Unix seconds. A sale is {t, p, u, hq, w}: time, unit price, units, 0|1, world.
 export const HOUR = 3600, DAY = 86400, WEEK = 7 * DAY;
-const whole = new Intl.NumberFormat('en-US');
-const compact = new Intl.NumberFormat('en-US', {notation:'compact', maximumSignificantDigits:3});
-export const gil = n => whole.format(Math.round(n));
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _nf = new Map();
+const fmtNum = (n, opts) => {
+    if (i18n()?.fmtNum) return i18n().fmtNum(n, opts);
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _nf.get(k);
+    if (!f) { if (_nf.size > 16) _nf.clear(); _nf.set(k, f = new Intl.NumberFormat(tag, opts)); }
+    return f.format(n);
+};
+const _df = new Map();
+const fmtDate = (d, opts) => {
+    if (i18n()?.fmtDate) return i18n().fmtDate(d, opts);
+    const v = d instanceof Date ? d : new Date(d);
+    if (Number.isNaN(v.getTime())) return '';
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _df.get(k);
+    if (!f) { if (_df.size > 16) _df.clear(); _df.set(k, f = new Intl.DateTimeFormat(tag, opts)); }
+    return f.format(v);
+};
+const _rtf = new Map();
+const relTime = (value, unit) => {
+    const tag = bcp();
+    let f = _rtf.get(tag);
+    if (!f) { if (_rtf.size > 8) _rtf.clear(); _rtf.set(tag, f = new Intl.RelativeTimeFormat(tag, {numeric:'auto'})); }
+    return f.format(value, unit);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+const COMPACT_OPTS = {notation:'compact', maximumSignificantDigits:3};
+export const gil = n => fmtNum(Math.round(n));
 /** Three figures, for places where a price is compared, not paid. */
-export const short = n => n < 10_000 ? gil(n) : compact.format(n);
-export const count = (n, one, many = one + 's') => whole.format(n) + ' ' + (n === 1 ? one : many);
-export const when = (t, options) => new Intl.DateTimeFormat('en-US', {timeZone:'UTC', hourCycle:'h23', ...options}).format(t * 1000);
-export const day = t => when(t, {month:'short', day:'numeric'});
-export const stamp = t => day(t) + ', ' + when(t, {hour:'2-digit', minute:'2-digit'});
+export const short = n => n < 10_000 ? gil(n) : fmtNum(n, COMPACT_OPTS);
+export const count = (n, one, many = one + 's') => fmtNum(n) + ' ' + (loc() !== 'en' && one === 'unit' ? t('units', n === 1 ? one : many) : (n === 1 ? one : many));
+export const when = (ts, options) => fmtDate(ts * 1000, {timeZone:'UTC', hourCycle:'h23', ...options});
+export const day = ts => when(ts, {month:'short', day:'numeric'});
+export const stamp = ts => day(ts) + ', ' + when(ts, {hour:'2-digit', minute:'2-digit'});
 export function ago(seconds) {
+    if (loc() !== 'en' && typeof Intl.RelativeTimeFormat === 'function') {
+        if (seconds < 60) return relTime(0, 'second');
+        const [n, unit] = seconds < HOUR ? [seconds / 60, 'minute'] : seconds < DAY ? [seconds / HOUR, 'hour'] : [seconds / DAY, 'day'];
+        return relTime(-Math.floor(n), unit);
+    }
     if (seconds < 60) return 'just now';
     const [n, unit] = seconds < HOUR ? [seconds / 60, 'minute'] : seconds < DAY ? [seconds / HOUR, 'hour'] : [seconds / DAY, 'day'];
     return count(Math.floor(n), unit) + ' ago';
@@ -255,7 +296,7 @@ export function explain({points, patches = [], sales = [], gaps = [], start, now
     if (odd.length) {
         const top = odd.reduce((a, b) => b.p > a.p ? b : a);
         events.push({kind:'odd', t:top.t, text:odd.length === 1 ? 'One likely ' + (label && label + ' ') + 'outlier: ' + short(top.p) + ' on ' + day(top.t) + '.'
-            : odd.length + ' likely ' + (label && label + ' ') + 'outliers, up to ' + short(top.p) + '.'});
+            : gil(odd.length) + ' likely ' + (label && label + ' ') + 'outliers, up to ' + short(top.p) + '.'});
     }
     return events;
 }

@@ -1,12 +1,14 @@
 //! Native Topcoat POST endpoints. They have no document renderer or page
 //! reruns. Authentication and context are fresh for every invocation.
-use super::{Rollout, SsrApi, UserData, WebState, preferences, updates};
+use super::{
+    HeaderMap, Query, Rollout, SsrApi, Uri, UserData, WebState, i18n, preferences, updates,
+};
 use crate::web::country_code_decoder::Region;
 use crate::web::{error::ApiError, oauth::AuthDiscordUser};
 use ::topcoat::{
     Result,
     context::{Cx, context, try_context},
-    router::{Body, BodyLimit, Router},
+    router::{Body, BodyLimit, Router, request},
     runtime::{Event, procedure, shard, signal},
     view::{HoistView, View, component, view},
 };
@@ -17,6 +19,7 @@ use axum::{
 };
 use std::sync::LazyLock;
 use ultros_api_types::user::GroupRole;
+use ultros_app::i18n::{Locale, td_string};
 
 static CONTROLS: LazyLock<Router> = LazyLock::new(|| {
     Router::builder()
@@ -125,14 +128,28 @@ struct ItemCardPreview {
 pub(crate) async fn item_card_preview(
     State(state): State<WebState>,
     axum::extract::Path((world, id)): axum::extract::Path<(String, i32)>,
+    uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
-    let data = xiv_gen_db::data();
-    let Some(entry) = data.items.get(&xiv_gen::ItemId(id)) else {
+    let locale = i18n::resolve_locale(&Query::parse(&uri), &headers, "");
+    let data = i18n::data_for_locale(locale);
+    let en_data = xiv_gen_db::data();
+    let localized = data.items.get(&xiv_gen::ItemId(id));
+    let fallback = en_data.items.get(&xiv_gen::ItemId(id));
+    let Some(entry) = localized.or(fallback) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if entry.name.trim().is_empty() {
+    let name = localized
+        .map(|item| item.name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            fallback
+                .map(|item| item.name.as_str())
+                .filter(|name| !name.trim().is_empty())
+        });
+    let Some(name) = name else {
         return StatusCode::NOT_FOUND.into_response();
-    }
+    };
     let scope = state.world_helper.lookup_world_by_name(&world);
     let scope_name = scope
         .as_ref()
@@ -156,8 +173,16 @@ pub(crate) async fn item_card_preview(
         .and_then(|&v| u32::try_from(v).ok())
         .filter(|&v| v > 0);
     let craftable = crate::web::agent::recipes_by_output().contains_key(&xiv_gen::ItemId(id));
-    let raw_desc = entry
-        .description
+    let raw_desc_src = localized
+        .map(|item| item.description.as_str())
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| {
+            fallback
+                .map(|item| item.description.as_str())
+                .filter(|d| !d.trim().is_empty())
+        })
+        .unwrap_or("");
+    let raw_desc = raw_desc_src
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
@@ -173,10 +198,17 @@ pub(crate) async fn item_card_preview(
     } else {
         raw_desc
     };
+    let category = i18n::item_category_name_in(data, entry).unwrap_or_else(|| {
+        if locale == Locale::en {
+            "Item"
+        } else {
+            td_string!(locale, item)
+        }
+    });
     let payload = ItemCardPreview {
         id,
-        name: entry.name.clone(),
-        category: crate::web::agent::item_category_name(entry).unwrap_or("Item"),
+        name: name.to_owned(),
+        category,
         ilvl: entry.level_item,
         equip_level: entry.level_equip,
         can_be_hq: entry.can_be_hq,
@@ -193,6 +225,8 @@ pub(crate) async fn item_card_preview(
             .parse()
             .unwrap(),
     );
+    res.headers_mut()
+        .insert(header::VARY, "Cookie, Accept-Language".parse().unwrap());
     res
 }
 
@@ -321,17 +355,71 @@ const STATIC_TOOLS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-fn tool_matches(term: &str) -> Vec<ultros_api_types::search::SearchResult> {
-    let needle = term.to_ascii_lowercase();
+fn localized_tool_title(
+    locale: ultros_app::i18n::Locale,
+    url: &str,
+    en_title: &'static str,
+) -> &'static str {
+    use ultros_app::i18n::{Locale, td_string};
+    if locale == Locale::en {
+        return en_title;
+    }
+    match url {
+        "/flip-finder" => td_string!(locale, flip_finder),
+        "/recipe-analyzer" => td_string!(locale, recipe_analyzer),
+        "/vendor-resale" => td_string!(locale, vendor_resale),
+        "/vendor-sell" => td_string!(locale, vendor_sell),
+        "/fc-crafting-analyzer" => td_string!(locale, fc_crafting),
+        "/leve-analyzer" => td_string!(locale, leve_analyzer),
+        "/trends" => td_string!(locale, market_trends),
+        "/scrip-sources" => td_string!(locale, scrip_sources),
+        "/venture-analyzer" => td_string!(locale, venture_analyzer),
+        "/currency-exchange" => td_string!(locale, currency_exchange),
+        "/items" => td_string!(locale, item_explorer),
+        "/list" => td_string!(locale, lists),
+        "/retainers" => td_string!(locale, retainers),
+        "/alerts" => td_string!(locale, alerts),
+        "/history" => td_string!(locale, search_history),
+        "/settings" => td_string!(locale, settings),
+        "/api-docs" => td_string!(locale, api_docs),
+        "/help" => td_string!(locale, help_label),
+        _ => en_title,
+    }
+}
+
+fn localized_tool_kind(locale: ultros_app::i18n::Locale, en_kind: &'static str) -> &'static str {
+    use ultros_app::i18n::{Locale, td_string};
+    if locale == Locale::en {
+        return en_kind;
+    }
+    match en_kind {
+        "Analyzer" => td_string!(locale, side_nav_tools),
+        "Tool" => td_string!(locale, search_type_tool),
+        "Account" => td_string!(locale, search_category_personal),
+        "Reference" => td_string!(locale, api_docs),
+        "Guide" => td_string!(locale, help_label),
+        _ => en_kind,
+    }
+}
+
+fn tool_matches(
+    term: &str,
+    locale: ultros_app::i18n::Locale,
+) -> Vec<ultros_api_types::search::SearchResult> {
+    let needle = term.to_lowercase();
     let mut out = Vec::new();
-    for &(title, url, kind, keywords) in STATIC_TOOLS {
-        if title.to_ascii_lowercase().contains(&needle) || keywords.contains(&needle) {
+    for &(en_title, url, en_kind, keywords) in STATIC_TOOLS {
+        let title = localized_tool_title(locale, url, en_title);
+        if title.to_lowercase().contains(&needle)
+            || en_title.to_ascii_lowercase().contains(&needle)
+            || keywords.contains(&needle)
+        {
             out.push(ultros_api_types::search::SearchResult {
                 title: title.to_owned(),
                 url: url.to_owned(),
                 result_type: "tool".to_owned(),
                 icon_id: None,
-                category: Some(kind.to_owned()),
+                category: Some(localized_tool_kind(locale, en_kind).to_owned()),
                 score: 0.0,
             });
             if out.len() >= 3 {
@@ -340,6 +428,7 @@ fn tool_matches(term: &str) -> Vec<ultros_api_types::search::SearchResult> {
         }
     }
     if out.len() < 3 {
+        let guide_kind = localized_tool_kind(locale, "Guide");
         for topic in ultros_app::HELP_TOPICS {
             if topic.title.to_ascii_lowercase().contains(&needle) {
                 out.push(ultros_api_types::search::SearchResult {
@@ -347,7 +436,7 @@ fn tool_matches(term: &str) -> Vec<ultros_api_types::search::SearchResult> {
                     url: format!("/help/{}", topic.slug),
                     result_type: "guide".to_owned(),
                     icon_id: None,
-                    category: Some("Guide".to_owned()),
+                    category: Some(guide_kind.to_owned()),
                     score: 0.0,
                 });
                 if out.len() >= 3 {
@@ -359,23 +448,48 @@ fn tool_matches(term: &str) -> Vec<ultros_api_types::search::SearchResult> {
     out
 }
 
+fn suggestion_locale(cx: &Cx) -> ultros_app::i18n::Locale {
+    let headers = request::headers(cx);
+    let mut req_query = super::Query::parse(request::uri(cx));
+    if req_query.get("lang").is_empty()
+        && let Some(referer) = headers
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| raw.parse::<axum::http::Uri>().ok())
+    {
+        let ref_query = super::Query::parse(&referer);
+        if !ref_query.get("lang").is_empty() {
+            req_query = ref_query;
+        }
+    }
+    let region = try_context::<String>(cx)
+        .map(String::as_str)
+        .unwrap_or("North-America");
+    super::i18n::resolve_locale(&req_query, headers, region)
+}
+
 #[shard("/market-beta/suggestions")]
 async fn suggestions(cx: &Cx, query: String) -> Result<impl View> {
+    let locale = suggestion_locale(cx);
     let term = query.trim();
     let hits = if (2..=160).contains(&term.chars().count()) {
+        let lang = ultros_app::social_card::game_language(locale);
         let mut results = context::<WebState>(cx)
             .search_service
-            .search_blocking(term.to_owned())
+            .search_in_locale_blocking(
+                lang,
+                term.to_owned(),
+                crate::search_service::DEFAULT_SEARCH_LIMIT,
+            )
             .await;
-        let tools = tool_matches(term);
+        let tools = tool_matches(term, locale);
         if !tools.is_empty() {
             // Put direct tool/guide matches ahead when query strongly matches a tool name,
             // or blend up to 2 tools alongside item matches so 8 total slots stay rich.
-            let exact_tool = tools.iter().any(|t| {
-                t.title
-                    .to_ascii_lowercase()
-                    .starts_with(&term.to_ascii_lowercase())
-            });
+            let needle = term.to_lowercase();
+            let exact_tool = tools
+                .iter()
+                .any(|t| t.title.to_lowercase().starts_with(&needle));
             if exact_tool {
                 let mut merged = tools;
                 merged.extend(results);
@@ -390,7 +504,7 @@ async fn suggestions(cx: &Cx, query: String) -> Result<impl View> {
     } else {
         Vec::new()
     };
-    Ok(view! { suggestion_options(query:query, hits:hits) })
+    Ok(view! { suggestion_options(query:query, hits:hits, locale:locale) })
 }
 
 #[component]
@@ -398,6 +512,7 @@ async fn suggestion_options(
     cx: &Cx,
     query: String,
     hits: Vec<ultros_api_types::search::SearchResult>,
+    locale: ultros_app::i18n::Locale,
 ) -> Result<impl View> {
     let signed_in = try_context::<Option<u64>>(cx).is_some_and(|v| v.is_some());
     let term = query.trim().to_owned();
@@ -407,6 +522,7 @@ async fn suggestion_options(
         .take(8)
         .collect();
     let empty = visible.is_empty() && term.chars().count() >= 2;
+    let is_en = locale == ultros_app::i18n::Locale::en;
     Ok(view! {
         for (i, hit) in visible.into_iter().enumerate() {
             let link_mode = super::discovery::result_intent(&hit.result_type)
@@ -425,7 +541,11 @@ async fn suggestion_options(
             </a>
         }
         if empty {
-            <p class="tc-suggest-empty" data-query=(&term) role="status">"No quick matches for “"(&term)"”. Press Enter to search all items."</p>
+            if is_en {
+                <p class="tc-suggest-empty" data-query=(&term) role="status">"No quick matches for “"(&term)"”. Press Enter to search all items."</p>
+            } else {
+                <p class="tc-suggest-empty" data-query=(&term) role="status">(ultros_app::i18n::td_string!(locale, search_no_results))" — “"(&term)"”"</p>
+            }
         }
     })
 }
@@ -582,7 +702,7 @@ mod tests {
                 score: 1.0,
             })
             .collect::<Vec<_>>();
-        let html = view! { suggestion_options(query:"iron".to_owned(),hits:hits) }
+        let html = view! { suggestion_options(query:"iron".to_owned(),hits:hits,locale:ultros_app::i18n::Locale::en) }
             .single()
             .await
             .unwrap()
@@ -591,6 +711,36 @@ mod tests {
         assert!(!html.contains("outside"));
         assert!(html.contains("&lt;strong"));
         assert!(!html.contains("<strong>"));
+    }
+
+    #[tokio::test]
+    async fn tool_matches_and_empty_suggestions_localize_by_locale() {
+        use ultros_app::i18n::{Locale, td_string};
+        let ja_tools = tool_matches("フリップ", Locale::ja);
+        assert!(
+            ja_tools
+                .iter()
+                .any(|hit| hit.url == "/flip-finder"
+                    && hit.title == td_string!(Locale::ja, flip_finder)),
+            "expected localized Flip Finder match, got {:?}",
+            ja_tools
+                .iter()
+                .map(|h| (&h.url, &h.title))
+                .collect::<Vec<_>>()
+        );
+
+        let cx = &Cx::new();
+        let ja_empty = view! {
+            suggestion_options(query:"zzznomatch".to_owned(),hits:Vec::new(),locale:Locale::ja)
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(
+            ja_empty.contains(td_string!(Locale::ja, search_no_results)),
+            "{ja_empty}"
+        );
     }
 
     async fn post(path: &str, json: &str, user: Option<u64>) -> String {

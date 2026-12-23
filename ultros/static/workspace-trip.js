@@ -1,8 +1,13 @@
 // Only Compare trips loads this module. A tab keeps its own itinerary.
 // Account trips are priced on the server, local ones by a device worker.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const sameOrder=(a,b)=>a && b && a.id===b.id && a.item_id===b.item_id && a.hq===b.hq;
 const matches=(a,b)=>sameOrder(a,b) && a.quantity===b.quantity;
-const gil=value=>value.toLocaleString('en-US');
+const gil=value=>fmtNum(value);
 
 // A stack can exceed the remaining need. Charge for the entire stack but
 // never record more than the list quantity. Keep listing ids as strings.
@@ -104,7 +109,7 @@ function companionState(active,stops,index,canEdit,undo,summary,notice){
         rows:stop.stacks.map(s=>({
             key:s.key,name:s.name,quantity:s.left,done:s.done,canBuy:s.canBuy,
             quantityLabel:'Quantity purchased for '+s.name,
-            description:s.quality+' · '+stackStatus(s)+' · '+gil(BigInt(s.price)*BigInt(s.quantity))+' gil'
+            description:s.quality+' · '+stackStatus(s)+' · '+gil(BigInt(s.price)*BigInt(s.quantity))+' '+t('gil','gil')
         }))
     });
 }
@@ -138,7 +143,7 @@ export function enableTrips(helpers,viewer,listId,queued){
             if(!locked)return;
             room.dispatchEvent(new Event('ultros:trip-locked'));
             one('#tc-route-results',room)?.remove();
-            one('#tc-shopping h1',room).textContent='Shopping trip';
+            one('#tc-shopping h1',room).textContent=loc()==='en'?'Shopping trip':t('shopping_list','Shopping list');
             one('#tc-shopping .tc-trip',room).hidden=true;
             one('#tc-quote-change',room).hidden=true;
             one('[data-refresh-trip]',room).hidden=true;
@@ -324,7 +329,7 @@ export function mountTrip(helpers,options){
         quantity.setAttribute('aria-label','Quantity purchased for '+label);
         quantity.dataset.focus=s.key+'-quantity';
         buy.dataset.focus=s.key+'-buy';
-        buy.setAttribute('aria-label','Bought · '+label);
+        buy.setAttribute('aria-label',t('bought','Bought')+' · '+label);
         const draft=typed.get(s.key);
         quantity.value=draft?.left===s.left?draft.value:String(s.left);
         quantity.oninput=()=>typed.set(s.key,{left:s.left,value:quantity.value});
@@ -358,7 +363,7 @@ export function mountTrip(helpers,options){
         total.textContent=active.total;
         perWorld.textContent=gil(stop.stacks.reduce((sum,s)=>sum+BigInt(s.price)*BigInt(s.quantity),0n));
         perWorld.parentElement.hidden=current.length===1;
-        summary.textContent=done+' of '+stacks.length+' stacks recorded'+
+        summary.textContent=gil(done)+' of '+gil(stacks.length)+' stacks recorded'+
             (active.shortages.length?' · Partial route':done===stacks.length?' · Trip complete':'');
         meter.max=stacks.length;
         meter.value=done;
@@ -396,7 +401,7 @@ export function mountTrip(helpers,options){
         }
         current.forEach(({stacks},i)=>{
             const choice=nav.children[i];
-            const count=stacks.filter(s=>s.done).length+' / '+stacks.length;
+            const count=gil(stacks.filter(s=>s.done).length)+' / '+gil(stacks.length);
             if(choice.lastChild.textContent!==count)choice.lastChild.textContent=count;
             if(i===index)choice.setAttribute('aria-current','step');
             else choice.removeAttribute('aria-current');
@@ -477,7 +482,7 @@ export function mountTrip(helpers,options){
             else history.push({row,to});
             typed.clear();
             message((undoing?'Purchase undone.':'Purchase recorded.')+
-                (result==='queued'?' Saved on this device.':'')+' '+gil(to)+' / '+gil(row.quantity)+' acquired.');
+                (result==='queued'?' '+t('device_saved','Saved on this device')+'.':'')+' '+gil(to)+' / '+gil(row.quantity)+' acquired.');
         }catch{
             if(pending!==job)return;
             uncertain=!options.local;

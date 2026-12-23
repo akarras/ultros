@@ -3,7 +3,6 @@
 //! Use the same redirect as the classic grid so the first server pass prices
 //! only the requested view. Never replace an explicit shared URL.
 use super::*;
-use crate::web::country_code_decoder::Region;
 
 // A classic grid cookie is scoped to a path prefix. The job gear pages
 // and the currency directory share those prefixes but have no grid to
@@ -62,21 +61,69 @@ fn restore(tool: &str, uri: &Uri, headers: &HeaderMap, rollout: Rollout) -> Opti
     {
         return None;
     }
-    if matches!(tool, "items" | "currency-exchange")
-        && !catalog_grid(tool, uri.path())
-        && rollout.selected(headers)
+    let selected = rollout.selected(headers);
+    if matches!(tool, "items" | "currency-exchange") && !catalog_grid(tool, uri.path()) && selected
     {
-        let region = Region::from_headers(headers).unwrap_or(Region::NorthAmerica);
-        if eligible_language(&Query::parse(uri), headers, region.as_ref()) {
-            return None;
-        }
+        return None;
     }
     if cookies.contains("ultros_tc_view_")
         && let Some(target) = preferred(tool, uri, headers, rollout)
     {
         return Some(target);
     }
-    ultros_app::last_view::cookie_redirect(uri.path(), uri.query().unwrap_or_default(), &cookies)
+    let target = ultros_app::last_view::cookie_redirect(
+        uri.path(),
+        uri.query().unwrap_or_default(),
+        &cookies,
+    )?;
+    if selected && !accepts_legacy_redirect(tool, uri.path(), &target) {
+        return None;
+    }
+    Some(target)
+}
+
+/// Classic scopes `ultros_last_items` to `Path=/items` and
+/// `ultros_last_currency-exchange` to `Path=/currency-exchange`, so sibling
+/// routes (`?search=`, `?show-non-market=`, `?market=`, `?currency=`) and
+/// `?full=1` Classic-view visits can write params Topcoat's grid rejects.
+/// Skip any legacy redirect whose target Topcoat would not render.
+fn accepts_legacy_redirect(tool: &str, path: &str, target: &str) -> bool {
+    let Ok(uri) = target.parse::<Uri>() else {
+        return false;
+    };
+    let mut restored = Query::parse(&uri);
+    if restored.0.contains_key("full") {
+        return false;
+    }
+    if catalog_grid(tool, path) {
+        return match tool {
+            "items" => explorer::accepts_default(&restored),
+            "currency-exchange" => exchange::accepts_default(&restored),
+            _ => false,
+        };
+    }
+    if !TOOLS.iter().any(|(key, _)| *key == tool) {
+        return false;
+    }
+    let mut segments = path
+        .strip_prefix('/')
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .split('/')
+        .skip(1);
+    let path_world = segments.next().filter(|w| !w.is_empty());
+    if segments.next().is_some() {
+        return false;
+    }
+    flips::open_view(tool, &mut restored);
+    if legacy::translate(tool, &mut restored, path_world).is_none() {
+        return false;
+    }
+    let specs = columns::specs(&columns::menu(tool, &restored));
+    let Some(view) = fields::Filters::read(&restored, &specs, &[]) else {
+        return false;
+    };
+    view.problem.is_none() && supports(tool, &view.query)
 }
 
 fn preferred(tool: &str, uri: &Uri, headers: &HeaderMap, rollout: Rollout) -> Option<String> {
@@ -114,10 +161,6 @@ fn preferred(tool: &str, uri: &Uri, headers: &HeaderMap, rollout: Rollout) -> Op
         .keys()
         .all(|key| key == "lang" || key == "world" && !path_world)
     {
-        return None;
-    }
-    let region = Region::from_headers(headers).unwrap_or(Region::NorthAmerica);
-    if !eligible_language(&context, headers, region.as_ref()) {
         return None;
     }
 
@@ -182,9 +225,17 @@ mod tests {
         assert_eq!(parsed.get("profit"), "525");
         assert_eq!(parsed.get("lang"), "en");
         assert_eq!(beta(&target, &headers, Rollout::Cookie), None);
+        let de_dest = beta(
+            &"/vendor-sell/Faerie?lang=de".parse().unwrap(),
+            &headers,
+            Rollout::Cookie,
+        )
+        .unwrap();
+        let de_parsed = Query::parse(&de_dest.parse().unwrap());
+        assert_eq!(de_parsed.get("lang"), "de");
+        assert_eq!(de_parsed.get("profit"), "525");
         for path in [
             "/vendor-sell?full=1",
-            "/vendor-sell/Faerie?lang=de",
             "/vendor-sell?profit=0",
             "/vendor-sell?v=1",
             "/vendor-sell?page=1",
@@ -204,8 +255,9 @@ mod tests {
     fn ignores_stale_incompatible_or_foreign_preferences() {
         let mut headers = headers();
         let uri = "/vendor-sell/Gilgamesh".parse().unwrap();
+        // Regional IP headers stay eligible for Topcoat defaults now that all 7 locales render in Topcoat.
         headers.insert("cf-ipcountry", HeaderValue::from_static("JP"));
-        assert!(beta(&uri, &headers, Rollout::Cookie).is_none());
+        assert!(beta(&uri, &headers, Rollout::Cookie).is_some());
         headers.remove("cf-ipcountry");
         for bad in [
             "https://example.org",
@@ -290,5 +342,121 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn poisoned_classic_item_cookies_do_not_redirect_topcoat() {
+        let cookie_headers = |value: &str| {
+            let encoded = cookie::Cookie::new("ultros_last_items", value)
+                .encoded()
+                .to_string();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::COOKIE,
+                format!("TOPCOAT=1; {encoded}").parse().unwrap(),
+            );
+            headers
+        };
+        for bad in [
+            "?search=iron&v=1",
+            "?show-non-market=true&v=1",
+            "?market=Gilgamesh&v=1",
+            "?full=1&v=1",
+            "?sort=bogus&v=1",
+            "?cols=unknown&v=1",
+        ] {
+            let headers = cookie_headers(bad);
+            for path in ["/items", "/items/category/48"] {
+                let uri: Uri = path.parse().unwrap();
+                assert_eq!(
+                    restore("items", &uri, &headers, Rollout::Cookie),
+                    None,
+                    "topcoat should ignore poisoned {bad} on {path}"
+                );
+                assert!(
+                    restore("items", &uri, &headers, Rollout::Off).is_some(),
+                    "classic should preserve {bad} on {path}"
+                );
+            }
+        }
+        let valid_gf = r#"?gf=%7B%22item%22%3A%7B%22op%22%3A%22contains%22%2C%22value%22%3A%22iron%22%7D%7D&v=1"#;
+        for good in ["?q=iron&v=1", valid_gf] {
+            let headers = cookie_headers(good);
+            for path in ["/items", "/items/category/48"] {
+                let uri: Uri = format!("{path}?world=Cactuar").parse().unwrap();
+                let dest = restore("items", &uri, &headers, Rollout::Cookie)
+                    .unwrap_or_else(|| panic!("expected redirect for {good} on {path}"));
+                let parsed = Query::parse(&dest.parse().unwrap());
+                assert_eq!(parsed.get("world"), "Cactuar");
+                assert_eq!(parsed.get("v"), "1");
+            }
+        }
+    }
+
+    #[test]
+    fn poisoned_classic_exchange_and_analyzer_cookies_do_not_redirect_topcoat() {
+        let make = |name: &str, value: &str| {
+            let encoded = cookie::Cookie::new(name.to_owned(), value.to_owned())
+                .encoded()
+                .to_string();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::COOKIE,
+                format!("TOPCOAT=1; {encoded}").parse().unwrap(),
+            );
+            headers
+        };
+        let exchange_uri: Uri = "/currency-exchange/25".parse().unwrap();
+        for bad in [
+            "?currency=scrip&v=1",
+            "?currency_amount=abc&v=1",
+            "?full=1&v=1",
+        ] {
+            let headers = make("ultros_last_currency-exchange", bad);
+            assert_eq!(
+                restore(
+                    "currency-exchange",
+                    &exchange_uri,
+                    &headers,
+                    Rollout::Cookie
+                ),
+                None,
+                "{bad}"
+            );
+            assert!(
+                restore("currency-exchange", &exchange_uri, &headers, Rollout::Off).is_some(),
+                "classic should preserve {bad}"
+            );
+        }
+        let good_exchange = make("ultros_last_currency-exchange", "?show=all&v=1");
+        let dest = restore(
+            "currency-exchange",
+            &exchange_uri,
+            &good_exchange,
+            Rollout::Cookie,
+        )
+        .unwrap();
+        assert_eq!(Query::parse(&dest.parse().unwrap()).get("show"), "all");
+
+        let vendor_uri: Uri = "/vendor-sell/Gilgamesh".parse().unwrap();
+        let full_cookie = make("ultros_last_vendor-sell", "?full=1&v=1");
+        assert_eq!(
+            restore("vendor-sell", &vendor_uri, &full_cookie, Rollout::Cookie),
+            None
+        );
+        assert!(restore("vendor-sell", &vendor_uri, &full_cookie, Rollout::Off).is_some());
+
+        let valid_analyzer = make("ultros_default_vendor-sell", "?profit=200&v=1");
+        let dest = restore("vendor-sell", &vendor_uri, &valid_analyzer, Rollout::Cookie).unwrap();
+        assert_eq!(Query::parse(&dest.parse().unwrap()).get("profit"), "200");
+
+        // Non-English Topcoat visitors also skip poisoned Classic cookies (while Classic off keeps them).
+        let german: Uri = "/items?lang=de".parse().unwrap();
+        let search_cookie = make("ultros_last_items", "?search=iron&v=1");
+        assert_eq!(
+            restore("items", &german, &search_cookie, Rollout::Cookie),
+            None
+        );
+        assert!(restore("items", &german, &search_cookie, Rollout::Off).is_some());
     }
 }

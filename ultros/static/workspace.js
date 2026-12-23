@@ -3,11 +3,35 @@
 const one = (selector, root = document) => root.querySelector(selector);
 const all = (selector, root = document) => [...root.querySelectorAll(selector)];
 const revision = new URL(import.meta.url).search;
+const pageLocale = () => {
+    const raw = (document.documentElement?.dataset?.locale || document.documentElement?.lang || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const t = (key, fallback, vars) => (globalThis.__ultrosI18n?.t && globalThis.__ultrosI18n.locale?.() !== 'en')
+    ? globalThis.__ultrosI18n.t(key, vars, fallback) : fallback;
+let i18nLoaded = false;
+function syncI18n() {
+    if (pageLocale() !== 'en') {
+        i18nLoaded = true;
+        import('./workspace-i18n.js' + revision).then(m => m.loadStrings(revision)).catch(() => {});
+    } else if (i18nLoaded) {
+        globalThis.__ultrosI18n?.loadStrings?.(revision)?.catch?.(() => {});
+    }
+}
+function controlUrl(name) {
+    const u = new URL('./workspace-controls/' + name + '.html' + revision, import.meta.url);
+    const loc = pageLocale();
+    if (loc !== 'en') u.searchParams.set('lang', loc);
+    return u;
+}
 const places = ()=>import('./workspace-locations.js' + revision);
 const state = () => import('./workspace-runtime.js' + revision);
 async function dialogControl(name) {
     const [runtime,response] = await Promise.all([
-        state(), fetch(new URL('./workspace-controls/' + name + '.html' + revision, import.meta.url), {redirect:'error'}),
+        state(), fetch(controlUrl(name), {redirect:'error'}),
     ]);
     return {runtime, template:await runtime.template(response, 'tc-' + name)};
 }
@@ -100,8 +124,8 @@ function mobileMenu(shell, aside, focus, signal) {
         if (!drawer) {
             drawer = el('dialog', '', 'tc-nav-dialog');
             drawer.id = 'tc-mobile-nav';
-            drawer.setAttribute('aria-label', 'Site navigation');
-            const close = el('button', '× Close menu');
+            drawer.setAttribute('aria-label', t('menu', 'Site navigation'));
+            const close = el('button', '× ' + t('close', 'Close menu'));
             close.type = 'button';
             drawer.append(close);
             shell.append(drawer);
@@ -181,7 +205,7 @@ function appearance(signal) {
             document.cookie = 'theme_' + key + '=' + encodeURIComponent(value) + '; Path=/; SameSite=Lax; Max-Age=31536000' +
                 (location.protocol === 'https:' ? '; Secure' : '');
         }
-        if (settings) one('#tc-theme-status').textContent = 'Appearance saved';
+        if (settings) one('#tc-theme-status').textContent = t('saved', 'Appearance saved');
     };
     menu.addEventListener('change',save, {signal});
     if (settings) {
@@ -462,6 +486,7 @@ function renderRecents(signal) {
     if (!recents || !ids.length) return;
     const market = recents.dataset.market || '';
     const version = recents.dataset.version || '';
+    const lang = recents.dataset.lang || pageLocale();
     const blockWidth = Number(recents.dataset.block) || 0;
     recents.className = 'tc-recents';
     const header = el('div', '', 'tc-title');
@@ -477,7 +502,7 @@ function renderRecents(signal) {
         img.src = '/static/itemicon/' + id + '?size=Small';
         img.width = img.height = 28;
         img.alt = '';
-        const label = el('span', 'Item ' + id);
+        const label = el('span', t('item', 'Item') + ' ' + id);
         a.append(img, label);
         list.append(a);
         if (version && blockWidth > 0) {
@@ -488,7 +513,7 @@ function renderRecents(signal) {
     }
     recents.replaceChildren(header, list);
     for (const [block, entries] of blocks) {
-        fetch('/static/item-names/' + encodeURIComponent(version) + '/en/' + block, {
+        fetch('/static/item-names/' + encodeURIComponent(version) + '/' + encodeURIComponent(lang) + '/' + block, {
             credentials: 'omit',
             referrerPolicy: 'no-referrer',
             signal,
@@ -517,6 +542,7 @@ function tables(signal) {
 }
 
 function enhance(signal = new AbortController().signal) {
+    syncI18n();
     const find = one('#tc-find');
     if (!find) return;
     if (one('meta#ultros-plugin-document')) {
@@ -562,6 +588,7 @@ function enhance(signal = new AbortController().signal) {
 // Parse the complete streamed document before Topcoat hydrates its signals.
 // Consent, private editors and Classic never start a second document router.
 function start() {
+    syncI18n();
     if (one('#tc-runtime')) state().then(runtime => runtime.start(enhance), () => enhance());
     else enhance();
 }
@@ -623,29 +650,30 @@ function enhanceCopy(root = document, signal) {
         const name = button.dataset.copy;
         if (!name) return;
         const isRow = button.classList.contains('tc-copy-row');
+        const originalLabel = isRow ? '' : (button.dataset.copyLabel ??= button.textContent || t('copy', 'Copy'));
         const output = one('#tc-copy-status');
         try {
             await navigator.clipboard.writeText(name);
             if (isRow) {
                 button.dataset.copied = 'true';
-                showToast('Copied "' + name + '"');
+                showToast(t('copied', 'Copied') + ' "' + name + '"');
             } else {
-                button.textContent = 'Copied';
+                button.textContent = t('copied', 'Copied');
             }
-            if (output) output.textContent = name + ' copied.';
+            if (output) output.textContent = pageLocale() === 'en' ? name + ' copied.' : name + ' · ' + t('copied', 'Copied');
         } catch {
             if (!isRow) {
                 const selection = window.getSelection();
                 const target = one('.tc-target, a, h1', button.parentElement);
                 if (target) selection?.selectAllChildren(target);
-                button.textContent = 'Select & copy';
+                button.textContent = t('copy', 'Select & copy');
             }
             if (output) output.textContent = 'Clipboard unavailable. Copy the selected text.';
         }
         const message = output?.textContent;
         setTimeout(() => {
             if (isRow) delete button.dataset.copied;
-            else button.textContent = 'Copy';
+            else button.textContent = originalLabel;
             if (output && output.textContent === message) output.textContent = '';
         }, 2200);
     }, { signal });
@@ -712,7 +740,7 @@ function enhanceResults(signal) {
         import('./workspace-history.js' + revision)
             .then(({ enableHistory }) => { if (!signal.aborted) enableHistory(signal); })
             .catch(()=>{
-                one('#tc-history-status').textContent = 'History could not load. Try refreshing the page.';
+                one('#tc-history-status').textContent = t('history_unavailable', 'History could not load. Try refreshing the page.');
             });
     }
     enhanceCopy(document,signal);
@@ -732,7 +760,7 @@ function enhanceResults(signal) {
         button.hidden=false;
         button.setAttribute('aria-haspopup','dialog');
         button.addEventListener('click',()=>inventory().then(({edit})=>edit(button)).catch(()=>{
-            button.textContent='Retry opening stock';
+            button.textContent=t('retry', 'Retry opening stock');
         }), {signal});
     }
     const basket=one('#tc-basket-stock');

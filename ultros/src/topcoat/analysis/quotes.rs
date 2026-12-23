@@ -1,6 +1,7 @@
 //! Per-unit purchases and workshop projects use the same output ranking.
 //! Keep option-dependent sales samples off the default listing path.
 use super::*;
+use ultros_app::i18n::{Locale, td_string};
 
 // Both tools price a single purchase against a known output. Rank the numeric
 // results first so only the visible page needs labels and formatted amounts.
@@ -69,6 +70,9 @@ pub(super) async fn quotes(
     let q = q.clone();
     tokio::task::spawn_blocking(move || {
         let q = &q;
+        let locale = q.locale;
+        let loc_data = q.data;
+        let is_en = locale == Locale::en;
         let data = xiv_gen_db::data();
         let mut quotes = Vec::new();
         if vendor {
@@ -82,7 +86,8 @@ pub(super) async fn quotes(
                         .is_some_and(|c| c != item.item_search_category)
                     || item.price_low == 0
                     || listing.price <= 0
-                    || !filters.matches_name(&item.name)
+                    || !(filters.matches_name(i18n::item_name_in(loc_data, key.item_id))
+                        || (!is_en && filters.matches_name(&item.name)))
                     || filters.quality.is_some_and(|hq| hq != key.hq)
                 {
                     continue;
@@ -116,7 +121,10 @@ pub(super) async fn quotes(
             };
             for sequence in data.company_craft_sequences.values() {
                 let item = sequence.result_item;
-                if item == 0 || !filters.matches_name(item_name(item)) {
+                if item == 0
+                    || !(filters.matches_name(i18n::item_name_in(loc_data, item))
+                        || (!is_en && filters.matches_name(item_name(item))))
+                {
                     continue;
                 }
                 let Some(revenue) = ultros_app::market_report::resolve_price(
@@ -220,54 +228,105 @@ pub(super) async fn quotes(
                 })
             },
         );
-        render_rows(quotes, total, q, fields, |r, values| Row {
+        render_rows(quotes, total, q, tool, fields, |r, values| Row {
             item: r.item,
             hq: Some(r.hq),
-            warning: partial_warning(r.project.as_ref().map_or(0, |p| p.missing)),
+            warning: partial_warning_in(locale, r.project.as_ref().map_or(0, |p| p.missing)),
             meta: {
-                let mut quality = quality(r.hq).to_owned();
+                let mut quality = quality_in(locale, r.hq).to_owned();
                 if r.fallback {
-                    quality.push_str(" · Listing fallback");
+                    quality.push_str(if is_en {
+                        " · Listing fallback"
+                    } else {
+                        td_string!(locale, market_listing_fallback_badge)
+                    });
                 }
                 quality
             },
             values,
             detail: if let Some(p) = &r.project {
-                let mut note = format!(
-                    "{} materials · {} gil saved from stock · Crystals {} · Before sale tax",
-                    p.inputs,
-                    gil(p.saved),
-                    if q.get("crystals") == "1" {
-                        "included"
-                    } else {
-                        "excluded"
-                    }
-                );
+                let mut note = if is_en {
+                    format!(
+                        "{} materials · {} gil saved from stock · Crystals {} · Before sale tax",
+                        p.inputs,
+                        gil(p.saved),
+                        if q.get("crystals") == "1" {
+                            "included"
+                        } else {
+                            "excluded"
+                        }
+                    )
+                } else {
+                    format!(
+                        "{} {} · {} {} · {} · {}",
+                        p.inputs,
+                        td_string!(locale, recipe_breakdown_ingredients),
+                        i18n::gil_in(locale, p.saved),
+                        td_string!(locale, related_recipe_on_hand_saved),
+                        if q.get("crystals") == "1" {
+                            td_string!(locale, lists_workspace_crystals)
+                        } else {
+                            td_string!(locale, recipe_breakdown_crystals_excluded)
+                        },
+                        td_string!(locale, analyzer_pre_tax)
+                    )
+                };
                 if p.missing > 0 {
-                    note.push_str(&format!(
-                        " · {} materials unpriced. Actual profit may be lower.",
-                        p.missing
-                    ));
+                    if is_en {
+                        note.push_str(&format!(
+                            " · {} materials unpriced. Actual profit may be lower.",
+                            p.missing
+                        ));
+                    } else {
+                        note.push_str(&format!(
+                            " · {}",
+                            td_string!(locale, analyzer_cost_unpriced, n = p.missing)
+                        ));
+                    }
                 }
                 let mut lines = p.lines.clone();
                 lines.sort_unstable_by_key(|(id, n, unit)| {
                     (std::cmp::Reverse(i64::from(*n) * i64::from(*unit)), *id)
                 });
                 for (id, n, price) in lines.into_iter().take(3) {
-                    let unit = if price > 0 {
-                        format!("{} gil", gil(price))
+                    let name = i18n::item_name_in(loc_data, id);
+                    if is_en {
+                        let unit = if price > 0 {
+                            format!("{} gil", gil(price))
+                        } else {
+                            "no price".into()
+                        };
+                        note.push_str(&format!(" · {n} × {name} at {unit}"));
                     } else {
-                        "no price".into()
-                    };
-                    note.push_str(&format!(" · {} × {} at {unit}", n, item_name(id)));
+                        let unit = if price > 0 {
+                            let formatted = i18n::gil_in(locale, price);
+                            td_string!(locale, lists_workspace_gil, price = formatted.as_str())
+                        } else {
+                            td_string!(locale, recipe_breakdown_source_unpriced).to_owned()
+                        };
+                        note.push_str(&format!(" · {n} × {name} ({unit})"));
+                    }
                 }
                 note
-            } else {
+            } else if is_en {
                 format!(
                     "{} gil listed + {} tax. Sell to an NPC for {} gil per unit.",
                     gil(r.cost - r.tax),
                     gil(r.tax),
                     gil(r.price)
+                )
+            } else {
+                let listed = i18n::gil_in(locale, r.cost - r.tax);
+                let tax_amt = i18n::gil_in(locale, r.tax);
+                let npc = i18n::gil_in(locale, r.price);
+                format!(
+                    "{}: {} · {}: {} · {}: {}",
+                    td_string!(locale, vendor_sell_col_listing),
+                    td_string!(locale, lists_workspace_gil, price = listed.as_str()),
+                    td_string!(locale, vendor_sell_col_tax),
+                    tax_amt,
+                    td_string!(locale, vendor_sell_col_vendor_price),
+                    td_string!(locale, lists_workspace_gil, price = npc.as_str())
                 )
             },
             trace: None,

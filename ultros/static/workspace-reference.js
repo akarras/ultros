@@ -2,6 +2,26 @@
 // public operation. Typing updates the example. Only submit can run it.
 const PREVIEW = 24 * 1024;
 const LIMIT = 256 * 1024;
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _nf = new Map();
+const fmtNum = (n, opts) => {
+    if (i18n()?.fmtNum) return i18n().fmtNum(n, opts);
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _nf.get(k);
+    if (!f) { if (_nf.size > 16) _nf.clear(); _nf.set(k, f = new Intl.NumberFormat(tag, opts)); }
+    return f.format(n);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 
 export function requestPath(template, fields) {
     const params = new URLSearchParams();
@@ -71,9 +91,9 @@ export function enable(form) {
             const previous = button.innerText;
             try {
                 await navigator.clipboard.writeText(one('#'+button.dataset.copyCode).textContent);
-                status.textContent = button.textContent = 'Copied';
+                status.textContent = button.textContent = t('copied', 'Copied');
             } catch {
-                status.textContent = button.textContent = 'Select text to copy';
+                status.textContent = button.textContent = t('copy', 'Select text to copy');
             }
             button.disabled = true;
             setTimeout(()=>{ button.disabled=false; button.textContent=previous; status.textContent=''; }, 2000);
@@ -81,12 +101,14 @@ export function enable(form) {
     }
     const submit = one('button[type=submit]');
     if (!submit || !['GET','POST'].includes(method)) return;
+    const submitLabel = submit.textContent.trim() || t('try_it_out', 'Send request');
     const fields = form.querySelectorAll('[data-param]');
     const editor = one('textarea');
     const result = one('#tc-result');
     const payload = one('#tc-payload code');
     const status = one('#tc-result-status');
     const expand = one('[data-expand]');
+    const showMoreLabel = expand.textContent.trim() || t('show_more', 'Show more');
     let active, expanded = false, content = '';
     const path = () => requestPath(template, fields);
     function reset() {
@@ -103,7 +125,7 @@ export function enable(form) {
         const boundary = /[\uD800-\uDBFF]/.test(content[PREVIEW-1]) ? PREVIEW-1 : PREVIEW;
         payload.textContent = short ? content.slice(0,boundary) + '\n…' : content;
         expand.hidden = content.length <= PREVIEW;
-        expand.textContent = short ? 'Show more' : 'Show less';
+        expand.textContent = short ? showMoreLabel : t('close', 'Show less');
         expand.setAttribute('aria-expanded',String(expanded));
         result.hidden = false;
     }
@@ -128,8 +150,8 @@ export function enable(form) {
         active = new AbortController();
         let expired = false;
         const timer = setTimeout(()=>{expired=true;active.abort();},30000);
-        submit.textContent = 'Cancel';
-        status.textContent = 'Requesting data…';
+        submit.textContent = t('cancel', 'Cancel');
+        status.textContent = t('loading', 'Requesting data…');
         const start = performance.now();
         try {
             const headers = {Accept:'application/json, text/plain;q=0.9'};
@@ -140,8 +162,8 @@ export function enable(form) {
             if (active.signal.aborted) return;
             const type = response.headers.get('content-type')?.split(';')[0] || 'Unknown type';
             status.textContent = [response.status,response.statusText].join(' ').trim() +
-                ' · ' + type + ' · '+Math.round(performance.now()-start)+' ms · ' +
-                (truncated ? 'Preview limited to 256 KiB' : size.toLocaleString()+' bytes');
+                ' · ' + type + ' · '+fmtNum(Math.round(performance.now()-start))+' ms · ' +
+                (truncated ? 'Preview limited to 256 KiB' : fmtNum(size)+' bytes');
             content = text || '(empty response)';
             show();
         } catch {
@@ -150,7 +172,7 @@ export function enable(form) {
         } finally {
             clearTimeout(timer);
             active = null;
-            submit.textContent = 'Send request';
+            submit.textContent = submitLabel;
         }
     });
     submit.hidden = false;

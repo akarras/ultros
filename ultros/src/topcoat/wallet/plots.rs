@@ -56,9 +56,26 @@ struct Balances<'a> {
     limits: [String; 2],
 }
 
-fn balance<'a>(q: &Query, data: &'a GilDashboardResponse) -> Balances<'a> {
+fn balance<'a>(q: &Query, data: &'a GilDashboardResponse, locale: Locale) -> Balances<'a> {
+    let is_en = locale == Locale::en;
+    let total_label = if is_en {
+        "Total"
+    } else {
+        td_string!(locale, gil_account_total)
+    };
+    let gil_unit = td_string!(locale, grid_unit_gil);
+    let pocket_label = if is_en {
+        "pocket"
+    } else {
+        td_string!(locale, gil_col_pocket)
+    };
+    let retainers_label = if is_en {
+        "retainers"
+    } else {
+        td_string!(locale, gil_col_retainers)
+    };
     let mut sources: Vec<(&str, &str, &str, &[GilBalancePoint])> =
-        vec![("total", "Total", "tc-alt-total", &data.account_series)];
+        vec![("total", total_label, "tc-alt-total", &data.account_series)];
     // A one-character total is already that character's balance.
     if data.character_series.len() > 1 {
         for (i, c) in data.character_series.iter().enumerate() {
@@ -104,15 +121,19 @@ fn balance<'a>(q: &Query, data: &'a GilDashboardResponse) -> Balances<'a> {
                     let y = project(p.total_gil, low, high);
                     write!(path, "{x},{y} ").unwrap();
                     if focus {
+                        let when = if is_en {
+                            p.timestamp.format("%b %d, %Y %H:%M").to_string()
+                        } else {
+                            i18n::format_date_short(locale, p.timestamp)
+                        };
                         marks.push(Mark {
                             x,
                             y,
                             label: format!(
-                                "{} UTC · {name} {} gil · {} pocket · {} retainers",
-                                p.timestamp.format("%b %d, %Y %H:%M"),
-                                gil(p.total_gil),
-                                gil(p.pocket_gil),
-                                gil(p.retainer_gil)
+                                "{when} UTC · {name} {} {gil_unit} · {} {pocket_label} · {} {retainers_label}",
+                                i18n::gil_in(locale, p.total_gil),
+                                i18n::gil_in(locale, p.pocket_gil),
+                                i18n::gil_in(locale, p.retainer_gil)
                             ),
                         });
                     }
@@ -139,21 +160,22 @@ fn balance<'a>(q: &Query, data: &'a GilDashboardResponse) -> Balances<'a> {
         limits: [start, end].map(|when| {
             chrono::DateTime::from_timestamp_millis(when)
                 .map(|d| {
-                    d.format(if end - start < 86_400_000 {
-                        "%H:%M"
+                    if end - start < 86_400_000 {
+                        d.format("%H:%M").to_string()
+                    } else if is_en {
+                        d.format("%b %d, %Y").to_string()
                     } else {
-                        "%b %d, %Y"
-                    })
-                    .to_string()
+                        i18n::format_date_day(locale, d.date_naive())
+                    }
                 })
                 .unwrap_or_default()
         }),
     }
 }
 
-fn ends(day: Option<&GilDailyNet>) -> String {
+fn ends(locale: Locale, day: Option<&GilDailyNet>) -> String {
     day.and_then(|row| NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").ok())
-        .map(date_label)
+        .map(|d| date_label_in(locale, d))
         .unwrap_or_default()
 }
 
@@ -176,13 +198,23 @@ struct Bars {
     worst: i128,
 }
 
-fn date_label(day: NaiveDate) -> String {
-    day.format("%b %-d, %Y").to_string()
+fn date_label_in(locale: Locale, day: NaiveDate) -> String {
+    if locale == Locale::en {
+        day.format("%b %-d, %Y").to_string()
+    } else {
+        i18n::format_date_day(locale, day)
+    }
 }
 
 /// Bin long timelines into equal calendar spans, never one bar per
 /// observed day irrespective of gaps. Empty spans have no bar or reading.
+#[allow(dead_code)]
 fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
+    flows_in(daily, Locale::en)
+}
+
+fn flows_in(daily: &[GilDailyNet], locale: Locale) -> Option<Bars> {
+    let is_en = locale == Locale::en;
     let date = |row: &GilDailyNet| NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").ok();
     let from = date(daily.first()?)?;
     let to = date(daily.last()?)?;
@@ -210,6 +242,21 @@ fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
     let mut gains = String::new();
     let mut losses = String::new();
     let width = (560 / (last + 1)).clamp(2, 16);
+    let net_label = if is_en {
+        "net"
+    } else {
+        td_string!(locale, gil_col_period_net)
+    };
+    let earned_label = if is_en {
+        "earned"
+    } else {
+        td_string!(locale, gil_gross_in_out)
+    };
+    let spent_label = if is_en {
+        "spent"
+    } else {
+        td_string!(locale, cost)
+    };
     for (slot, flow) in bins {
         let x = if last == 0 {
             400
@@ -224,18 +271,22 @@ fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
         let a = from + chrono::Duration::days(slot * days);
         let b = to.min(a + chrono::Duration::days(days - 1));
         let when = if a == b {
-            date_label(a)
+            date_label_in(locale, a)
         } else {
-            format!("{} – {}", date_label(a), date_label(b))
+            format!(
+                "{} – {}",
+                date_label_in(locale, a),
+                date_label_in(locale, b)
+            )
         };
         marks.push(Mark {
             x,
             y: zero - h,
             label: format!(
-                "{when} · {} net · {} earned · {} spent",
-                gil(flow.net),
-                gil(flow.earned),
-                gil(flow.spent)
+                "{when} · {} {net_label} · {} {earned_label} · {} {spent_label}",
+                i18n::gil_in(locale, flow.net),
+                i18n::gil_in(locale, flow.earned),
+                i18n::gil_in(locale, flow.spent)
             ),
         });
         if h != 0 {
@@ -255,23 +306,63 @@ fn flows(daily: &[GilDailyNet]) -> Option<Bars> {
     })
 }
 
-pub(super) async fn charts(q: &Query, data: &GilDashboardResponse) -> Option<String> {
+pub(super) async fn charts(
+    q: &Query,
+    data: &GilDashboardResponse,
+    locale: Locale,
+) -> Option<String> {
+    let is_en = locale == Locale::en;
     let Balances {
         lines,
         marks,
         low,
         high,
         limits,
-    } = balance(q, data);
-    let bars = flows(&data.daily_net);
+    } = balance(q, data, locale);
+    let bars = flows_in(&data.daily_net, locale);
+    let balance_heading = if is_en {
+        "Balance over time"
+    } else {
+        td_string!(locale, gil_balance_chart_title)
+    };
+    let show_all_label = if is_en {
+        "Show all"
+    } else {
+        td_string!(locale, chart_filter_all)
+    };
+    let high_label = if is_en {
+        "High"
+    } else {
+        td_string!(locale, chart_stat_max)
+    };
+    let low_label = if is_en {
+        "Low"
+    } else {
+        td_string!(locale, chart_stat_min)
+    };
+    let chart_values_label = if is_en {
+        "Chart values"
+    } else {
+        td_string!(locale, a11y_chart_data)
+    };
+    let net_heading = if is_en {
+        "Net income"
+    } else {
+        td_string!(locale, gil_daily_net_chart_title)
+    };
+    let no_daily_msg = if is_en {
+        "No daily activity in this period."
+    } else {
+        td_string!(locale, gil_no_transactions)
+    };
     Some(markup! {
         <div class="tc-charts" id="tc-wallet-charts">
             <section>
-                <div class="tc-title"><h2>"Balance over time"</h2>
-                    if !q.get("hide").is_empty() {<a href=(format!("{}#tc-wallet-charts",q.url(&[("hide","")])))>"Show all"</a>}
+                <div class="tc-title"><h2>(balance_heading)</h2>
+                    if !q.get("hide").is_empty() {<a href=(format!("{}#tc-wallet-charts",q.url(&[("hide","")])))>(show_all_label)</a>}
                 </div>
                 if lines.len()>1 {
-                    <nav class="tc-series" aria-label="Toggle balance series">
+                    <nav class="tc-series" aria-label=(if is_en { "Toggle balance series" } else { balance_heading })>
                         for line in &lines {
                             <a class=(line.color) href=(&line.link) data-series=(line.id)
                                 aria-label=(format!("{} {} series",if line.hidden{"Show"}else{"Hide"},line.name))
@@ -282,8 +373,8 @@ pub(super) async fn charts(q: &Query, data: &GilDashboardResponse) -> Option<Str
                     </nav>
                 }
                 if !marks.is_empty() {
-                    <div class="tc-axis"><span>"High "<span class="tc-gil">(gil(high))</span></span><span>"Low "<span class="tc-gil">(gil(low))</span></span></div>
-                    <svg class="tc-plot" role="img" aria-label="Gil balances over time. See chart values for the first visible series." viewBox="0 0 800 185" preserveAspectRatio="none">
+                    <div class="tc-axis"><span>(high_label)" "<span class="tc-gil">(i18n::gil_in(locale, high))</span></span><span>(low_label)" "<span class="tc-gil">(i18n::gil_in(locale, low))</span></span></div>
+                    <svg class="tc-plot" role="img" aria-label=(if is_en { "Gil balances over time. See chart values for the first visible series." } else { balance_heading }) viewBox="0 0 800 185" preserveAspectRatio="none">
                         <path d="M0 12H800 M0 92H800 M0 172H800" stroke="currentColor" opacity=".16"></path>
                         for line in &lines {
                             if !line.points.is_empty() {
@@ -295,41 +386,41 @@ pub(super) async fn charts(q: &Query, data: &GilDashboardResponse) -> Option<Str
                     </svg>
                     <div class="tc-axis tc-time"><span>(&limits[0])</span><span>"UTC"</span><span>(&limits[1])</span></div>
                     <output class="tc-reading" aria-live="off">(marks.last().map(|m|m.label.as_str()).unwrap_or_default())</output>
-                    <details class="tc-chart-table"><summary>"Chart values"</summary>
+                    <details class="tc-chart-table"><summary>(chart_values_label)</summary>
                         <ol>for m in &marks {<li data-x=(m.x) data-y=(m.y)>(&m.label)</li>}</ol>
                     </details>
                 } else {
-                    <p class="tc-note">"No visible balances. Show a series or select a different period."</p>
+                    <p class="tc-note">(if is_en { "No visible balances. Show a series or select a different period." } else { no_daily_msg })</p>
                 }
             </section>
             <section>
-                <div class="tc-title"><h2>"Net income"</h2>
+                <div class="tc-title"><h2>(net_heading)</h2>
                     if let Some(chart)=&bars {
-                        <span class="tc-dim">(if chart.days==1{"Per day".into()}else{format!("Per {} days",chart.days)})</span>
+                        <span class="tc-dim">(if chart.days==1{if is_en { "Per day".into() } else { td_string!(locale, gil_daily_avg).to_owned() }}else{format!("Per {} days",chart.days)})</span>
                     }
                 </div>
                 if let Some(chart)=&bars {
                     <div class="tc-axis">
-                        if chart.best>0 {<span>"Best "<span class="tc-gil tc-gain">"+"(gil(chart.best))</span></span>}
-                        if chart.worst<0 {<span>"Worst "<span class="tc-gil tc-loss">"−"(gil(-chart.worst))</span></span>}
+                        if chart.best>0 {<span>(if is_en { "Best" } else { high_label })" "<span class="tc-gil tc-gain">"+"(i18n::gil_in(locale, chart.best))</span></span>}
+                        if chart.worst<0 {<span>(if is_en { "Worst" } else { low_label })" "<span class="tc-gil tc-loss">"−"(i18n::gil_in(locale, -chart.worst))</span></span>}
                     </div>
-                    <svg class="tc-plot" role="img" aria-label="Net income. Gains above zero, losses below. See chart values for exact amounts." viewBox="0 0 800 185" preserveAspectRatio="none">
+                    <svg class="tc-plot" role="img" aria-label=(if is_en { "Net income. Gains above zero, losses below. See chart values for exact amounts." } else { net_heading }) viewBox="0 0 800 185" preserveAspectRatio="none">
                         <path d="M0 12H800 M0 172H800" stroke="currentColor" opacity=".16"></path>
                         <path d=(format!("M0 {}H800",chart.zero)) stroke="currentColor" opacity=".6"></path>
                         if !chart.gains.is_empty() {<path class="tc-gain" fill="none" stroke="currentColor" stroke-width=(chart.width) d=(&chart.gains)></path>}
                         if !chart.losses.is_empty() {<path class="tc-loss" fill="none" stroke="currentColor" stroke-width=(chart.width) d=(&chart.losses)></path>}
                     </svg>
                     <div class="tc-axis tc-time">
-                        <span>(ends(data.daily_net.first()))</span>
+                        <span>(ends(locale, data.daily_net.first()))</span>
                         <span>"UTC"</span>
-                        <span>(ends(data.daily_net.last()))</span>
+                        <span>(ends(locale, data.daily_net.last()))</span>
                     </div>
                     <output class="tc-reading" aria-live="off">(chart.marks.last().map(|m|m.label.as_str()).unwrap_or_default())</output>
-                    <details class="tc-chart-table"><summary>"Chart values"</summary>
+                    <details class="tc-chart-table"><summary>(chart_values_label)</summary>
                         <ol>for m in &chart.marks {<li data-x=(m.x) data-y=(m.y)>(&m.label)</li>}</ol>
                     </details>
                 } else {
-                    <p class="tc-note">"No daily activity in this period."</p>
+                    <p class="tc-note">(no_daily_msg)</p>
                 }
             </section>
         </div>

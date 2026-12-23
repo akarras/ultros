@@ -51,20 +51,26 @@ impl Gap {
         None
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn label(&self, primary: &str, peer: &str) -> String {
+        self.label_in(Locale::en, primary, peer)
+    }
+
+    pub(super) fn label_in(&self, locale: Locale, primary: &str, peer: &str) -> String {
         let n = self.difference.abs();
         if n == 0 {
             return "Same price in both markets".into();
         }
         let lower = if self.difference < 0 { primary } else { peer };
+        let gil_unit = td_string!(locale, grid_unit_gil);
         // Keep the comparison exact until display. Scaling a product of
         // two 64-bit values by 100 directly can overflow i128.
         let cents = (n as f64 / self.units as f64 * 100.).round() as i128;
         if cents == 0 {
-            return format!("{lower} lower by less than 0.01 gil");
+            return format!("{lower} lower by less than 0.01 {gil_unit}");
         }
-        let amount = gil_hundredths(cents);
-        format!("{lower} lower by {amount} gil")
+        let amount = gil_hundredths_in(locale, cents);
+        format!("{lower} lower by {amount} {gil_unit}")
     }
 }
 
@@ -94,7 +100,7 @@ impl Study {
         Some(if self.indexed() {
             "Indexed prices".into()
         } else if let Some(gap) = &panel.gap {
-            gap.label(&self.scope, peer)
+            gap.label_in(self.locale, &self.scope, peer)
         } else if panel.keys.iter().any(|k| !k.active) {
             "One market hidden".into()
         } else {
@@ -136,7 +142,16 @@ impl Study {
             ChartMode::Range => "median",
             ChartMode::Density => return None,
         };
+        let locale = self.locale;
+        let is_en = locale == Locale::en;
         let peer = self.peer();
+        let placeholder = if is_en {
+            format!("Choose {}", self.levels[0].label().to_lowercase())
+        } else {
+            group_label(locale, self.levels[0]).to_owned()
+        };
+        let compare_label = td_string!(locale, item_compare_action);
+        let remove_label = td_string!(locale, lists_workspace_remove);
         Some(markup! {
             <div class="tc-pair">
                 <form class="tc-pair-form" method="get" data-tc-browse="true" action="#market-history">
@@ -147,14 +162,14 @@ impl Study {
                     }
                     <label for="tc-peer">(&self.scope)" vs"</label>
                     <select id="tc-peer" name="against" data-place="true" required="required" data-study="peer">
-                        <option value="">"Choose "(self.levels[0].label().to_lowercase())</option>
+                        <option value="">(placeholder)</option>
                         for place in &choices {
                             <option selected=(peer==Some(place.as_str()))>(place)</option>
                         }
                     </select>
-                    <button type="submit" class="tc-view-button">"Compare"</button>
+                    <button type="submit" class="tc-view-button">(compare_label)</button>
                     if !selected.is_empty(){
-                        <a data-topcoat-link="intent" data-study="clear-peer" href=(self.link(&[("against",""),("show","")]))>"Remove"</a>
+                        <a data-topcoat-link="intent" data-study="clear-peer" href=(self.link(&[("against",""),("show","")]))>(remove_label)</a>
                     }
                 </form>
                 if let Some(peer)=peer {
@@ -163,8 +178,11 @@ impl Study {
                             if self.indexed(){
                                 <span>"Indexed to each market’s first sale"</span>
                             } else if let Some(gap)=&panel.gap {
-                                <strong>(gap.label(&self.scope,peer))</strong>
-                                <span>"Shared "(measure)" · "(format_time(gap.at,"%d %b %Y, %H:%M"))" UTC"</span>
+                                let gap_when = DateTime::from_timestamp(gap.at, 0)
+                                    .map(|dt| i18n::format_date_short(locale, dt))
+                                    .unwrap_or_default();
+                                <strong>(gap.label_in(locale, &self.scope, peer))</strong>
+                                <span>"Shared "(measure)" · "(gap_when)" UTC"</span>
                             } else if panel.keys.iter().any(|k| !k.active) {
                                 <a data-topcoat-link="intent" data-study="show-pair" href=(self.link(&[("show","")]))>"Show both to compare"</a>
                             } else {

@@ -14,7 +14,7 @@ use ultros_app::{
 use xiv_gen::{ClassJobId, Item, ItemId, ItemUiCategoryId};
 
 /// All shipped Ultros locales in canonical index order.
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const ALL_LOCALES: [Locale; 7] = [
     Locale::en,
     Locale::ja,
@@ -26,7 +26,6 @@ pub(crate) const ALL_LOCALES: [Locale; 7] = [
 ];
 
 /// Compact `0..7` index matching [`ALL_LOCALES`] for fixed-size per-locale caches.
-#[allow(dead_code)]
 pub(crate) const fn locale_index(locale: Locale) -> usize {
     match locale {
         Locale::en => 0,
@@ -40,7 +39,6 @@ pub(crate) const fn locale_index(locale: Locale) -> usize {
 }
 
 /// BCP 47 language tag emitted in `<html lang>` and `hreflang` attributes.
-#[allow(dead_code)]
 pub(crate) const fn bcp47(locale: Locale) -> &'static str {
     match locale {
         Locale::en => "en",
@@ -174,14 +172,12 @@ fn parse_accept_tag(tag: &str) -> Option<Locale> {
 }
 
 /// Embedded game-data pack for `locale`.
-#[allow(dead_code)]
 pub(crate) fn data_for_locale(locale: Locale) -> &'static xiv_gen::Data {
     xiv_gen_db::data_for(game_language(locale))
 }
 
 /// Localized item name from `data`, falling back to the English pack when a
 /// regional pack (`cn`/`ko`/`tc`) lags the global release, then `"Unknown Item"`.
-#[allow(dead_code)]
 pub(crate) fn item_name_in(data: &'static xiv_gen::Data, id: i32) -> &'static str {
     let key = ItemId(id);
     data.items
@@ -199,7 +195,6 @@ pub(crate) fn item_name_in(data: &'static xiv_gen::Data, id: i32) -> &'static st
 }
 
 /// Localized item UI category name from `data`, with English fallback.
-#[allow(dead_code)]
 pub(crate) fn item_category_name_in(
     data: &'static xiv_gen::Data,
     item: &Item,
@@ -220,7 +215,6 @@ pub(crate) fn item_category_name_in(
 
 /// Localized `(abbreviation, full_name)` for a `Recipe::craft_type` index (`0..=7`),
 /// matching `web::agent::craft_type_info` IDs (`ClassJobId(8..=15)`).
-#[allow(dead_code)]
 pub(crate) fn craft_type_info_in(
     data: &'static xiv_gen::Data,
     craft_type: i32,
@@ -269,13 +263,11 @@ const FR_MONTHS: [&str; 12] = [
 /// - `fr`: `18 déc. · 14:30`
 /// - `ja`/`cn`/`tc`: `12/18 14:30`
 /// - `ko`: `12월 18일 14:30`
-#[allow(dead_code)]
 pub(crate) fn format_date_short(locale: Locale, dt: DateTime<Utc>) -> String {
     format_date_short_naive(locale, dt.naive_utc())
 }
 
 /// [`NaiveDateTime`] variant of [`format_date_short`].
-#[allow(dead_code)]
 pub(crate) fn format_date_short_naive(locale: Locale, dt: NaiveDateTime) -> String {
     let month = dt.month() as usize;
     let day = dt.day();
@@ -296,7 +288,6 @@ pub(crate) fn format_date_short_naive(locale: Locale, dt: NaiveDateTime) -> Stri
 /// - `fr`: `18 déc. 2026`
 /// - `ja`/`cn`/`tc`: `2026/12/18`
 /// - `ko`: `2026년 12월 18일`
-#[allow(dead_code)]
 pub(crate) fn format_date_day(locale: Locale, dt: NaiveDate) -> String {
     let year = dt.year();
     let month = dt.month() as usize;
@@ -313,7 +304,6 @@ pub(crate) fn format_date_day(locale: Locale, dt: NaiveDate) -> String {
 /// Stack-buffered locale-aware integer formatter for gil amounts and counts.
 /// Uses typographic minus (`−`) for negative values and locale thousands grouping
 /// (`,` for `en`/`ja`/`ko`/`cn`/`tc`, `.` for `de`, `\u{202f}` for `fr`).
-#[allow(dead_code)]
 pub(crate) fn gil_in(locale: Locale, n: impl Into<i128>) -> String {
     let n = n.into();
     let sep: &[u8] = match locale {
@@ -350,35 +340,140 @@ pub(crate) fn gil_in(locale: Locale, n: impl Into<i128>) -> String {
 }
 
 /// Compact JSON map of shared UI/JS labels for `/static/workspace-i18n/{lang}.json`.
-#[allow(dead_code)]
 pub(crate) fn js_dictionary_json(locale: Locale) -> String {
     let entries: BTreeMap<&'static str, &'static str> = BTreeMap::from([
         ("add", td_string!(locale, lists_workspace_add)),
+        ("add_to_list", td_string!(locale, add_to_list_tooltip)),
+        ("added", td_string!(locale, add_to_list_added_success)),
+        ("added_toast", td_string!(locale, add_to_list_success_toast)),
+        ("adding", td_string!(locale, add_to_list_adding)),
+        ("add_error", td_string!(locale, add_to_list_error_toast)),
+        (
+            "alert_created",
+            td_string!(locale, alert_drawer_created_toast),
+        ),
+        ("alerts", td_string!(locale, alerts)),
         ("any", td_string!(locale, lists_workspace_any)),
+        ("apply_filter", td_string!(locale, grid_filter_apply)),
+        ("back", td_string!(locale, not_found_go_back)),
+        ("bought", td_string!(locale, list_shop_bought)),
         ("cancel", td_string!(locale, cancel)),
+        ("choose_world", td_string!(locale, a11y_choose_world)),
         ("clear_all", td_string!(locale, clear_all)),
+        ("clear_filter", td_string!(locale, grid_filter_clear)),
+        ("clear_search", td_string!(locale, search_box_clear_tooltip)),
         ("close", td_string!(locale, grid_close)),
+        ("columns_empty", td_string!(locale, analyzer_columns_empty)),
+        (
+            "columns_reset",
+            td_string!(locale, analyzer_columns_picker_reset),
+        ),
+        (
+            "columns_search",
+            td_string!(locale, analyzer_columns_search),
+        ),
         ("confirm", td_string!(locale, lists_shop_confirm_route)),
         ("copied", td_string!(locale, api_docs_copied)),
         ("copied_toast", td_string!(locale, api_docs_copied_toast)),
         ("copy", td_string!(locale, api_docs_copy)),
+        ("craftable", td_string!(locale, craftable)),
+        ("create_list", td_string!(locale, create_list)),
+        ("dark", td_string!(locale, theme_mode_dark)),
+        ("datacenter", td_string!(locale, datacenter)),
+        ("default_saved", td_string!(locale, grid_view_default_saved)),
         ("delete", td_string!(locale, delete)),
+        (
+            "delete_alert",
+            td_string!(locale, alert_rules_aria_delete_alert),
+        ),
+        ("delete_view", td_string!(locale, analyzer_delete_view)),
+        ("device_closed", td_string!(locale, device_runtime_closed)),
+        ("device_missing", td_string!(locale, device_runtime_missing)),
+        ("device_name", td_string!(locale, device_runtime_name)),
+        ("device_saved", td_string!(locale, device_runtime_saved)),
+        ("device_saving", td_string!(locale, device_runtime_saving)),
+        ("device_unsaved", td_string!(locale, device_runtime_unsaved)),
         ("error", td_string!(locale, error)),
+        ("export_backup", td_string!(locale, guest_workspace_export)),
         ("gil", td_string!(locale, grid_unit_gil)),
+        (
+            "history_loading",
+            td_string!(locale, market_history_loading),
+        ),
+        (
+            "history_no_listings",
+            td_string!(locale, market_history_no_listings),
+        ),
+        (
+            "history_unavailable",
+            td_string!(locale, market_history_unavailable),
+        ),
+        ("home_world", td_string!(locale, home_world)),
         ("hq", td_string!(locale, lists_workspace_hq)),
+        ("item", td_string!(locale, item)),
+        ("light", td_string!(locale, theme_mode_light)),
+        ("lists", td_string!(locale, lists)),
         ("loading", td_string!(locale, loading)),
+        ("market_listing", td_string!(locale, market_listing)),
         ("menu", td_string!(locale, menu)),
+        ("more_results", td_string!(locale, a11y_more_results)),
+        (
+            "next_page",
+            td_string!(locale, item_explorer_load_next_page),
+        ),
+        ("no_worlds", td_string!(locale, a11y_no_worlds)),
         ("nq", td_string!(locale, lists_workspace_nq)),
+        ("offline", td_string!(locale, list_view_live_status_offline)),
+        ("on_hand", td_string!(locale, on_hand_heading)),
+        ("open_device", td_string!(locale, adoption_open_device)),
+        ("order_updated", td_string!(locale, a11y_order_updated)),
+        ("pause", td_string!(locale, gil_action_pause)),
+        ("paused", td_string!(locale, gil_status_paused)),
+        ("pin_world", td_string!(locale, analyzer_pin_view_to_world)),
+        ("preview", td_string!(locale, lists_recipe_preview_action)),
+        ("price", td_string!(locale, price)),
+        ("qty", td_string!(locale, cart_qty)),
+        ("read_only", td_string!(locale, add_to_list_read_only)),
         ("recommended", td_string!(locale, grid_view_recommended)),
+        (
+            "recovery_export",
+            td_string!(locale, account_list_save_export),
+        ),
         ("redo", td_string!(locale, lists_workspace_redo)),
         ("refresh", td_string!(locale, refresh)),
         ("refreshing", td_string!(locale, guest_workspace_refreshing)),
+        ("region", td_string!(locale, region)),
+        ("remaining", td_string!(locale, list_view_remaining)),
         ("remove", td_string!(locale, lists_workspace_remove)),
+        ("reset_filters", td_string!(locale, api_docs_reset_filters)),
+        ("resume", td_string!(locale, gil_action_resume)),
+        ("retainers", td_string!(locale, retainers)),
         ("retry", td_string!(locale, connected_regions_retry)),
+        ("retry_save", td_string!(locale, account_list_save_retry)),
         ("save", td_string!(locale, save)),
+        ("save_view", td_string!(locale, analyzer_save_view)),
+        ("saved", td_string!(locale, side_nav_saved)),
+        ("saved_views", td_string!(locale, analyzer_saved_views)),
         ("search", td_string!(locale, search)),
+        ("search_results", td_string!(locale, search_results)),
+        ("settings", td_string!(locale, settings)),
+        ("shopping_list", td_string!(locale, list_shop_shopping_list)),
+        ("show_more", td_string!(locale, api_docs_show_more)),
+        ("system", td_string!(locale, theme_mode_system)),
+        ("total", td_string!(locale, bulk_basket_col_total)),
+        ("try_it_out", td_string!(locale, api_docs_try_it_out)),
+        (
+            "undercut_by_one",
+            td_string!(locale, retainers_undercut_by_one),
+        ),
+        ("undercuts", td_string!(locale, retainers_undercuts_tab)),
         ("undo", td_string!(locale, list_shop_undo)),
+        ("unit_price", td_string!(locale, cart_listing_unit_price)),
+        ("units", td_string!(locale, a11y_units)),
         ("unknown_item", td_string!(locale, unknown_item)),
+        ("vendor_available", td_string!(locale, vendor_available)),
+        ("view_name", td_string!(locale, grid_view_name)),
+        ("world", td_string!(locale, world)),
     ]);
     serde_json::to_string(&entries).expect("static label map serializes to JSON")
 }

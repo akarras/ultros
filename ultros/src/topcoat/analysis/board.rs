@@ -12,9 +12,11 @@ use axum::{
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use leptos_i18n::Locale as _;
 use serde::{Serialize, Serializer};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
+use ultros_app::i18n::{Locale, td_string};
 
 static BOARDS: LazyLock<Shelf<Arc<EncodedBody>>> = LazyLock::new(|| {
     Shelf::new(
@@ -199,7 +201,7 @@ fn numbers<'a>(texts: impl Iterator<Item = &'a str> + Clone) -> Option<(Format, 
     })
 }
 
-fn cells(index: usize, column: Column, table: &Table) -> Cells {
+fn cells(index: usize, column: Column, table: &Table, locale: Locale) -> Cells {
     let texts = table.rows.iter().map(|row| row.values[index].as_str());
     let numeric = (unit(column) != "text")
         .then(|| numbers(texts.clone()))
@@ -222,7 +224,7 @@ fn cells(index: usize, column: Column, table: &Table) -> Cells {
         label: column.label,
         unit: unit(column),
         asc: ascending(column.key, &Query::default()),
-        class: Coded::new(texts.map(|text| column.class(text))),
+        class: Coded::new(texts.map(|text| column.class_in(locale, text))),
         format,
         n,
         text,
@@ -230,7 +232,18 @@ fn cells(index: usize, column: Column, table: &Table) -> Cells {
 }
 
 impl Pack {
+    #[cfg(test)]
     fn new(table: &Table, tool: &str, world: &str, q: &Query) -> Self {
+        Self::new_in(table, tool, world, q, Locale::en)
+    }
+
+    fn new_in(table: &Table, tool: &str, world: &str, q: &Query, locale: Locale) -> Self {
+        let data = i18n::data_for_locale(locale);
+        let default_verb = if locale == Locale::en {
+            "Market"
+        } else {
+            td_string!(locale, analyzer_picker_group_market)
+        };
         let rows = &table.rows;
         let rank = active_rank(tool, q);
         // An item ID is the only part of most links that differs by row.
@@ -250,7 +263,7 @@ impl Pack {
             rank: rank.to_owned(),
             asc: ascending(rank, q),
             item: rows.iter().map(|r| r.item).collect(),
-            name: Coded::new(rows.iter().map(Row::item_label)),
+            name: Coded::new(rows.iter().map(|r| r.item_label_in(data))),
             quality: Coded::new(rows.iter().map(|r| list_quality(r.item, r.hq))),
             meta: Coded::new(rows.iter().map(|r| match &r.listing_world {
                 Some(source) => format!("{} · {source}", r.meta),
@@ -264,14 +277,14 @@ impl Pack {
             })),
             verb: Coded::new(
                 rows.iter()
-                    .map(|r| r.action.as_ref().map_or("Market", |a| a.1)),
+                    .map(|r| r.action.as_ref().map_or(default_verb, |a| a.1)),
             ),
             note: rows.iter().map(|r| r.detail.clone()).collect(),
             cols: table
                 .columns
                 .iter()
                 .enumerate()
-                .map(|(i, column)| cells(i, *column, table))
+                .map(|(i, column)| cells(i, *column, table, locale))
                 .collect(),
             trace: rows.iter().any(|r| r.trace.is_some()).then(|| {
                 let (path, label) = rows
@@ -297,7 +310,6 @@ pub(super) fn address(table: &Table, tool: &str, world: &str, q: &Query) -> Opti
             "/market-beta/{tool}/board{}",
             q.url(&[
                 ("page", ""),
-                ("lang", ""),
                 ("full", ""),
                 ("col-widths", ""),
                 ("world", world)
@@ -316,8 +328,17 @@ pub(crate) async fn download(
         Ok(request) => request,
         Err(response) => return response,
     };
-    let export::Request { q, levels, world } = request;
-    let key = format!("{tool}|{world}|{}|{levels:?}", q.url(&[]));
+    let export::Request {
+        q,
+        levels,
+        world,
+        locale,
+    } = request;
+    let key = format!(
+        "{tool}|{world}|{}|{}|{levels:?}",
+        locale.as_str(),
+        q.url(&[])
+    );
     let board = BOARDS
         .get(key, move || async move {
             let _permit = SCANS.acquire().await.ok()?;
@@ -331,10 +352,11 @@ pub(crate) async fn download(
                     levels,
                     stock: None,
                 },
+                locale,
             )
             .await?;
             let body = tokio::task::spawn_blocking(move || {
-                serde_json::to_vec(&Pack::new(&table, &tool, &world, &q)).ok()
+                serde_json::to_vec(&Pack::new_in(&table, &tool, &world, &q, locale)).ok()
             })
             .await
             .ok()??;
@@ -343,13 +365,18 @@ pub(crate) async fn download(
         })
         .await;
     let Some(board) = board else {
+        let unavailable_msg = if locale == Locale::en {
+            "This ranking is unavailable. Try again shortly."
+        } else {
+            td_string!(locale, analyzer_failed_to_load)
+        };
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             [
                 (header::RETRY_AFTER, "5"),
                 (header::CACHE_CONTROL, "no-store"),
             ],
-            "This ranking is unavailable. Try again shortly.",
+            unavailable_msg,
         )
             .into_response();
     };
@@ -360,7 +387,7 @@ pub(crate) async fn download(
             HeaderValue::from_static("private, max-age=30"),
             &[(
                 header::VARY,
-                HeaderValue::from_static("Cookie, Accept-Encoding"),
+                HeaderValue::from_static("Cookie, Accept-Language, Accept-Encoding"),
             )],
         )
         .await

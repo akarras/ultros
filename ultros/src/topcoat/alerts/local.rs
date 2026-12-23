@@ -10,11 +10,13 @@ use ::topcoat::{
 use axum::{Json, extract::State};
 
 #[component]
-pub(super) async fn adoption(cx: &Cx) -> ::topcoat::Result<impl View> {
+pub(super) async fn adoption(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
     let active = signal(cx, String::new);
     let paused = signal(cx, String::new);
     let total = signal(cx, String::new);
     let include = signal(cx, || false);
+    let is_en = locale == Locale::en;
+    let adopt_btn = td_string!(locale, guest_alert_adopt_button);
     Ok(HoistView::new(view! {
         <div class="tc-controls" @count=$(|e:Event|active.set(e.data))
             @paused=$(|e:Event|paused.set(e.data)) @total=$(|e:Event|total.set(e.data))>
@@ -23,21 +25,45 @@ pub(super) async fn adoption(cx: &Cx) -> ::topcoat::Result<impl View> {
                 "Turn on and move "$(paused.get())$(if paused.get()=="1"{" paused alert"}else{" paused alerts"})
             </label>
             <button type="button" class="tc-secondary" :disabled=$(if include.get(){false}else{active.get()=="0"})>
-                "Move "$(if include.get(){total.get()}else{active.get()})
-                $(if include.get(){if total.get()=="1"{" alert"}else{" alerts"}}else if active.get()=="1"{" alert"}else{" alerts"})" to account"
+                if is_en {
+                    "Move "$(if include.get(){total.get()}else{active.get()})
+                    $(if include.get(){if total.get()=="1"{" alert"}else{" alerts"}}else if active.get()=="1"{" alert"}else{" alerts"})" to account"
+                } else {
+                    (adopt_btn)" ("$(if include.get(){total.get()}else{active.get()})")"
+                }
             </button>
         </div>
     }))
 }
 
 #[component]
-pub(super) async fn browser_row(cx: &Cx, history: bool) -> ::topcoat::Result<impl View> {
+pub(super) async fn browser_row(
+    cx: &Cx,
+    history: bool,
+    locale: Locale,
+) -> ::topcoat::Result<impl View> {
     let title = signal(cx, String::new);
     let detail = signal(cx, String::new);
     let stamp = signal(cx, String::new);
     let flag = signal(cx, || false);
     let price = signal(cx, String::new);
     let fired = signal(cx, String::new);
+    let is_en = locale == Locale::en;
+    let mark_read = if is_en {
+        "Mark read"
+    } else {
+        td_string!(locale, history_col_read)
+    };
+    let active_label = td_string!(locale, gil_status_active);
+    let paused_label = td_string!(locale, gil_status_paused);
+    let pause_btn = td_string!(locale, gil_action_pause);
+    let resume_btn = td_string!(locale, gil_action_resume);
+    let delete_label = td_string!(locale, delete);
+    let confirm_delete = if is_en {
+        "Confirm deletion"
+    } else {
+        td_string!(locale, gil_action_confirm_delete)
+    };
     Ok(HoistView::new(view! {
         <li @title=$(|e:Event|title.set(e.data)) @detail=$(|e:Event|detail.set(e.data))
             @stamp=$(|e:Event|stamp.set(e.data)) @flag=$(|e:Event|flag.set(e.data=="true"))
@@ -48,17 +74,17 @@ pub(super) async fn browser_row(cx: &Cx, history: bool) -> ::topcoat::Result<imp
                     <small>$(if flag.get(){"Unread · "}else{""})$(stamp.get())</small>
                     <a>$(title.get())</a><p>$(detail.get())</p>
                 </div>
-                <div class="tc-controls" :hidden=$(!flag.get())><button class="tc-secondary" type="button">"Mark read"</button></div>
+                <div class="tc-controls" :hidden=$(!flag.get())><button class="tc-secondary" type="button">(mark_read)</button></div>
             }else{
                 <div>
                     <a>$(title.get())</a>
                     <p>$(detail.get())" · ≤ "<span class="tc-gil">$(price.get())</span></p>
-                    <small>$(if flag.get(){"Active"}else{"Paused"})" · "$(stamp.get())" min cooldown"</small>
+                    <small>$(if flag.get(){active_label}else{paused_label})" · "$(stamp.get())" min cooldown"</small>
                     <small :hidden=$(fired.get().is_empty())>"Last triggered "$(fired.get())</small>
                 </div>
                 <div class="tc-controls">
-                    <button type="button" class="tc-secondary">$(if flag.get(){"Pause"}else{"Resume"})</button>
-                    <details><summary>"Delete"</summary><button type="button" class="tc-secondary">"Confirm deletion"</button></details>
+                    <button type="button" class="tc-secondary">$(if flag.get(){pause_btn}else{resume_btn})</button>
+                    <details><summary>(delete_label)</summary><button type="button" class="tc-secondary">(confirm_delete)</button></details>
                 </div>
             }
         </li>

@@ -88,8 +88,17 @@ const template=`
         </form>
     </dialog>`;
 
-const money=new Intl.NumberFormat('en');
-const number=n=>money.format(n);
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const fmtDate = (d, opts) => {
+    if (i18n()?.fmtDate) return i18n().fmtDate(d, opts);
+    const v = d instanceof Date ? d : new Date(d);
+    return Number.isNaN(v.getTime()) ? '' : new Intl.DateTimeFormat(bcp(), opts).format(v);
+};
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const number=n=>fmtNum(n);
 function el(tag,text,className) {
     const node=document.createElement(tag);
     if(text!==undefined) node.textContent=text;
@@ -104,8 +113,8 @@ function button(text,label,action){
     return b;
 }
 const left=r=>Math.max(0,r.quantity-r.acquired);
-const grade=r=>r.hq==null?'Any':(r.hq?'HQ':'NQ');
-const itemLabel=(names,id)=>names.get(id)?.name||'Item #'+id;
+const grade=r=>r.hq==null?t('any','Any'):(r.hq?t('hq','HQ'):t('nq','NQ'));
+const itemLabel=(names,id)=>names.get(id)?.name||t('item','Item')+' #'+id;
 const worldCache='ultros.device.worlds.v1';
 const allNames=savedNames();
 
@@ -113,6 +122,27 @@ export function mount(root,session){
     const one=s=>root.querySelector(s);
     const offline=root.hasAttribute('data-offline-editor');
     root.innerHTML=template;
+    if(loc()!=='en'){
+        const set=(sel,text)=>{const n=one(sel);if(n)n.textContent=text;};
+        set('#tc-offline-state',t('device_saved','Saved on this device'));
+        set('nav.tc-controls a[href="/list"]',t('lists','Lists'));
+        set('#dl-undo',t('undo','Undo'));
+        set('#dl-redo',t('redo','Redo'));
+        set('#dl-backup',t('export_backup','Export backup'));
+        set('.dl-options > summary',t('settings','Settings'));
+        set('#dl-delete',t('delete','Delete'));
+        set('#dl-search button',t('search','Search'));
+        set('#dl-dialog form[method=dialog] button',t('close','Close'));
+        set('#dl-remove',t('remove','Remove'));
+        const heads=root.querySelectorAll('#dl-table thead th');
+        if(heads[0])heads[0].textContent=t('item','Item');
+        if(heads[2])heads[2].textContent=t('unit_price','Unit price');
+        if(heads[4])heads[4].textContent=t('remaining','Remaining');
+        const qOpts=root.querySelectorAll('#dl-change select[name=quality] option');
+        if(qOpts[0])qOpts[0].textContent=t('any','Any');
+        if(qOpts[1])qOpts[1].textContent=t('nq','NQ');
+        if(qOpts[2])qOpts[2].textContent=t('hq','HQ');
+    }
     const tools=one('#dl-tools');
     if(offline) tools.querySelector('summary').textContent='Add items';
     if(session.current.items.length && matchMedia('(max-width: 720px)').matches) tools.open=false;
@@ -248,7 +278,7 @@ export function mount(root,session){
                     historyLink(link);
                     const history=el('span','History →');
                     history.append(el('span',' for '+label,'tc-sr'));
-                    link.append(el('span','Target ','tc-sr'),amount,el('span',' gil · ','tc-sr'),history);
+                    link.append(el('span','Target ','tc-sr'),amount,el('span',' '+t('gil','gil')+' · ','tc-sr'),history);
                     target.append(link);
                 }else target.append(amount);
             }else target.textContent='—';
@@ -303,7 +333,7 @@ export function mount(root,session){
         if(saving||stopped) return;
         saving=true;
         status.textContent='';
-        feedback.textContent=' · Saving…';
+        feedback.textContent=' · '+(loc()==='en'?'Saving…':t('device_saving','Saving on this device…'));
         root.setAttribute('aria-busy','true');
         try{
             const next=await session.change(change);
@@ -312,7 +342,7 @@ export function mount(root,session){
             state=next;
             await renderProject();
             if(scopeChanged) chooseScope();
-            feedback.textContent=' · Saved';
+            feedback.textContent=' · '+t('saved','Saved');
             saving=false;
             render();
             trips?.update();
@@ -340,7 +370,7 @@ export function mount(root,session){
         hq.hidden=hq.disabled=row.hq!==true&&allNames.get(row.item_id)?.canHq===false;
         fields.target_price.value=row.target_price??'';
         one('#dl-remove').hidden=!row.id||merged;
-        one('#dl-change [type=submit]').textContent=row.id?'Save changes':'Add item';
+        one('#dl-change [type=submit]').textContent=row.id?(loc()==='en'?'Save changes':t('save','Save')):(loc()==='en'?'Add item':t('add','Add'));
         mergeHint();
         dialog.showModal();
         fields.quantity.select();
@@ -373,7 +403,7 @@ export function mount(root,session){
     rename.onsubmit=e=>{
         e.preventDefault();
         const name=rename.elements.title.value.trim();
-        if(!name){status.textContent='Enter a list name.';return;}
+        if(!name){status.textContent=loc()==='en'?'Enter a list name.':t('device_name','Give this list a name.');return;}
         if(name!==state.name) void apply({action:'rename',name});
     };
     one('#dl-backup').onclick=session.exportSaved;
@@ -394,7 +424,7 @@ export function mount(root,session){
                     hits.replaceChildren();
                     await apply({action:'add',items});
                 });
-            }catch{importer.textContent='Retry import';}
+            }catch{importer.textContent=loc()==='en'?'Retry import':t('retry','Retry');}
             finally{importer.disabled=false;}
         };
     }
@@ -496,9 +526,9 @@ export function mount(root,session){
             if(kind==='World')worlds.set(data.id,data.name);
         };
         for(const r of regions){
-            add('Region',r,r.name+' · Region');
+            add('Region',r,r.name+' · '+t('region','Region'));
             for(const dc of r.datacenters){
-                add('Datacenter',dc,dc.name+' · DC');
+                add('Datacenter',dc,dc.name+' · '+(loc()==='en'?'DC':t('datacenter','Datacenter')));
                 for(const w of dc.worlds)add('World',w,w.name);
             }
         }
@@ -576,7 +606,8 @@ export function mount(root,session){
         }
         try{
             for(let i=0;i<ids.length;i+=512){
-                const result=await fetch('/market-beta/device-items',{
+                const itemsUrl='/market-beta/device-items'+(loc()!=='en'?'?lang='+encodeURIComponent(loc()):'');
+                const result=await fetch(itemsUrl,{
                     method:'POST',headers:{'Content-Type':'application/json'},
                     body:JSON.stringify({market,ids:ids.slice(i,i+512)})
                 });
@@ -589,7 +620,7 @@ export function mount(root,session){
             if(includePrices){
                 quotes.clear();
                 for(const row of received)quotes.set(row.id,row);
-                priced=market+' · '+new Date().toLocaleTimeString();
+                priced=market+' · '+fmtDate(new Date(),{timeStyle:'medium'});
             }
             render();
         }catch{
@@ -606,14 +637,15 @@ export function mount(root,session){
         const seq=++searchSeq;
         const q=search.elements.namedItem('item').value.trim();
         if(!q)return;
-        hits.textContent='Searching…';
+        hits.textContent=loc()==='en'?'Searching…':t('loading','Loading…');
         const matches=new Map();
         try {
             if(/^\d{1,8}$/.test(q)){
                 if(!allNames.has(+q)) await identify(false,[+q]);
                 if(allNames.has(+q))matches.set(+q,allNames.get(+q).name);
             }else if(!offline && navigator.onLine){
-                const result=await fetch('/api/v1/search?q='+encodeURIComponent(q));
+                const searchUrl='/api/v1/search?q='+encodeURIComponent(q)+(loc()!=='en'?'&lang='+encodeURIComponent(loc()):'');
+                const result=await fetch(searchUrl);
                 if(!result.ok)throw new Error();
                 for(const hit of await result.json()){
                     const path=new URL(hit.url,location.origin).pathname;
@@ -647,12 +679,12 @@ export function mount(root,session){
             }));
         }
         if(!matches.size)hits.textContent=(!offline && navigator.onLine)?'No matching items.':'Offline search covers previously viewed items.';
-        hits.append(button('Close','Close results',()=>{hits.replaceChildren();search.elements.namedItem('item').focus();}));
+        hits.append(button(t('close','Close'),'Close results',()=>{hits.replaceChildren();search.elements.namedItem('item').focus();}));
     };
     search.addEventListener('input',()=>{searchSeq++;hits.replaceChildren();});
     void renderProject();
     if(offline){
-        one('#tc-offline-state').textContent='Offline';
+        one('#tc-offline-state').textContent=t('offline','Offline');
         one('#dl-price').hidden=true;
         note.textContent='Edits save to this browser. Reconnect for market prices.';
     }else{

@@ -1,5 +1,8 @@
 // Reuse the account's existing consent and deletion endpoints. Every action
 // is confirmed for a named character (or the entire account) before sending.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export function walletControls({one,all}) {
     const dialog = one('#tc-consent');
     const viewer = one('.tc-tools').dataset.viewer;
@@ -18,11 +21,12 @@ export function walletControls({one,all}) {
         const name = row && one('th a',row).textContent;
         const intent = button.dataset.consent;
         if (intent !== 'all' && (!id || !/^\d+$/.test(id))) continue;
+        const isEn = loc() === 'en';
         const info = {
-            pause:['Pause uploads for '+name+'?', 'Your existing gil history will be kept.', 'Pause uploads'],
-            resume:['Resume uploads for '+name+'?', 'This character can send gil balances and transactions again.', 'Resume uploads'],
-            delete:['Delete gil history for '+name+'?', 'This permanently removes this character’s balances and transactions and pauses gil uploads. It cannot be undone.', 'Delete history'],
-            all:['Delete all gil history?', 'Permanently remove gil balances and transactions for every character on this account and pause their gil uploads. This cannot be undone.', 'Delete all history'],
+            pause:['Pause uploads for '+name+'?', 'Your existing gil history will be kept.', isEn ? 'Pause uploads' : t('pause', 'Pause')],
+            resume:['Resume uploads for '+name+'?', 'This character can send gil balances and transactions again.', isEn ? 'Resume uploads' : t('resume', 'Resume')],
+            delete:['Delete gil history for '+name+'?', 'This permanently removes this character’s balances and transactions and pauses gil uploads. It cannot be undone.', isEn ? 'Delete history' : t('delete', 'Delete')],
+            all:['Delete all gil history?', 'Permanently remove gil balances and transactions for every character on this account and pause their gil uploads. This cannot be undone.', isEn ? 'Delete all history' : t('delete', 'Delete')],
         }[intent];
         if (!info) continue;
         button.hidden = false;
@@ -47,7 +51,7 @@ export function walletControls({one,all}) {
         if (pending || !action || !dialog.open) return;
         const {intent,id} = action;
         pending = confirm.disabled = cancel.disabled = true;
-        status.textContent = 'Saving…';
+        status.textContent = loc() === 'en' ? 'Saving…' : t('loading', 'Loading…');
         const all = intent === 'all';
         const path = '/api/v1/user/gil' + (all ? '' : '/characters/'+id+'/consent');
         try {

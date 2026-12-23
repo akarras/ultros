@@ -5,24 +5,40 @@ use ::topcoat::{
     context::Cx,
     view::{View, ViewExt, component, view},
 };
+use ultros_app::i18n::{Locale, td_string};
 
-pub(super) fn purpose(tool: &str) -> &'static str {
+pub(super) fn purpose_in(locale: Locale, tool: &str) -> &'static str {
+    if locale == Locale::en {
+        return match tool {
+            "flip-finder" => {
+                "Choose where you’ll sell. Compare purchase prices on other worlds against sales here."
+            }
+            "vendor-resale" => {
+                "Find items you can buy from an NPC and sell on this world’s market board."
+            }
+            "vendor-sell" => "Find listings that cost less than an NPC will pay you.",
+            "recipe-analyzer" => {
+                "Choose where you’ll sell your crafts. You can price ingredients across worlds."
+            }
+            "fc-crafting-analyzer" => {
+                "Compare workshop parts and materials at this world’s prices."
+            }
+            "leve-analyzer" => "Compare leve rewards with the cost of each turn-in.",
+            "venture-analyzer" => "See which items your retainers can bring back for the most gil.",
+            "scrip-sources" => "Compare the cost per scrip of crafting and gathering turn-ins.",
+            _ => "Track changes in prices and sales on a world’s market board.",
+        };
+    }
     match tool {
-        "flip-finder" => {
-            "Choose where you’ll sell. Compare purchase prices on other worlds against sales here."
-        }
-        "vendor-resale" => {
-            "Find items you can buy from an NPC and sell on this world’s market board."
-        }
-        "vendor-sell" => "Find listings that cost less than an NPC will pay you.",
-        "recipe-analyzer" => {
-            "Choose where you’ll sell your crafts. You can price ingredients across worlds."
-        }
-        "fc-crafting-analyzer" => "Compare workshop parts and materials at this world’s prices.",
-        "leve-analyzer" => "Compare leve rewards with the cost of each turn-in.",
-        "venture-analyzer" => "See which items your retainers can bring back for the most gil.",
-        "scrip-sources" => "Compare the cost per scrip of crafting and gathering turn-ins.",
-        _ => "Track changes in prices and sales on a world’s market board.",
+        "flip-finder" => td_string!(locale, flip_finder_tool_summary),
+        "vendor-resale" => td_string!(locale, vendor_resale_tool_summary_v2),
+        "vendor-sell" => td_string!(locale, vendor_sell_tool_summary),
+        "recipe-analyzer" => td_string!(locale, recipe_analyzer_tool_summary),
+        "fc-crafting-analyzer" => td_string!(locale, fc_crafting_tool_summary),
+        "leve-analyzer" => td_string!(locale, leve_analyzer_tool_summary),
+        "venture-analyzer" => td_string!(locale, venture_analyzer_tool_summary),
+        "scrip-sources" => td_string!(locale, scrip_sources_summary),
+        _ => td_string!(locale, trends_tool_summary),
     }
 }
 
@@ -31,10 +47,22 @@ pub(super) fn purpose(tool: &str) -> &'static str {
 #[component]
 pub(super) async fn tabs(
     cx: &Cx,
+    locale: Locale,
     tool: &str,
     world: Option<&str>,
     q: &Query,
 ) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let nav_aria = if is_en {
+        "Analysis tools"
+    } else {
+        td_string!(locale, side_nav_tools)
+    };
+    let more_tools = if is_en {
+        "More tools"
+    } else {
+        td_string!(locale, online_more)
+    };
     let link = move |key: &str| match world {
         _ if key == tool => q.url(&[]),
         Some(world) => format!("/{key}/{world}"),
@@ -47,19 +75,18 @@ pub(super) async fn tabs(
     let selected = more
         .clone()
         .find(|(key, _)| *key == tool)
-        .map(|(_, label)| label);
+        .map(|(key, _)| tool_title_in(locale, key));
     Ok(view! {
-        <nav class="tc-tabs tc-section-tabs" aria-label="Analysis tools">
-            for (key,label) in TOOLS.into_iter().filter(|(key,_)|quick(key)) {
-                <a (crate::topcoat::intent(cx, link(key))) aria-current=((key==tool).to_string())>(label)</a>
+        <nav class="tc-tabs tc-section-tabs" aria-label=(nav_aria)>
+            for (key, _) in TOOLS.into_iter().filter(|(key,_)|quick(key)) {
+                <a (crate::topcoat::intent(cx, link(key))) aria-current=((key==tool).to_string())>(tool_title_in(locale, key))</a>
             }
             <details>
-                <summary data-selected=(selected.is_some().to_string())>(selected.unwrap_or("More tools"))</summary>
+                <summary data-selected=(selected.is_some().to_string())>(selected.unwrap_or(more_tools))</summary>
                 <div>
-                    for (key,label) in more {
-                        <a (crate::topcoat::intent(cx, link(key))) aria-current=((key==tool).to_string()) title=(purpose(key))>
-                            (label)
-                            <small>(match key {
+                    for (key, _) in more {
+                        let subtitle = if is_en {
+                            match key {
                                 "vendor-resale" => "Buy from NPCs",
                                 "vendor-sell" => "Sell to NPCs",
                                 "fc-crafting-analyzer" => "Workshop materials",
@@ -67,7 +94,21 @@ pub(super) async fn tabs(
                                 "trends" => "Prices and sales",
                                 "scrip-sources" => "Cost per scrip",
                                 _ => "Retainer rewards",
-                            })</small>
+                            }
+                        } else {
+                            match key {
+                                "vendor-resale" => td_string!(locale, vendor_resale_desc),
+                                "vendor-sell" => td_string!(locale, vendor_sell_desc),
+                                "fc-crafting-analyzer" => td_string!(locale, fc_crafting_desc),
+                                "leve-analyzer" => td_string!(locale, leve_analyzer_desc),
+                                "trends" => td_string!(locale, market_trends_desc),
+                                "scrip-sources" => td_string!(locale, scrip_sources_desc),
+                                _ => td_string!(locale, venture_analyzer_desc),
+                            }
+                        };
+                        <a (crate::topcoat::intent(cx, link(key))) aria-current=((key==tool).to_string()) title=(purpose_in(locale, key))>
+                            (tool_title_in(locale, key))
+                            <small>(subtitle)</small>
                         </a>
                     }
                 </div>
@@ -83,6 +124,58 @@ pub(super) async fn market(
     q: &Query,
     zone: &str,
 ) -> Option<Page> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
+    let choose_world = if is_en {
+        "Choose a world"
+    } else {
+        td_string!(locale, a11y_choose_world)
+    };
+    let advanced_aria = if is_en {
+        "Advanced table · Classic"
+    } else {
+        td_string!(locale, labs_topcoat_return)
+    };
+    let advanced_title = if is_en {
+        "Open this view in Classic"
+    } else {
+        td_string!(locale, labs_topcoat_return)
+    };
+    let choose_market_aria = if is_en {
+        "Choose a market"
+    } else {
+        td_string!(locale, a11y_choose_world)
+    };
+    let where_heading = if is_en {
+        "Where will you trade?"
+    } else {
+        td_string!(locale, choose_a_world_to_get_started)
+    };
+    let all_worlds_aria = if is_en {
+        "All worlds"
+    } else {
+        td_string!(locale, worlds)
+    };
+    let find_world = if is_en {
+        "Find a world"
+    } else {
+        td_string!(locale, a11y_choose_world)
+    };
+    let analyze_btn = if is_en {
+        "Analyze"
+    } else {
+        td_string!(locale, lists_shop_confirm_route)
+    };
+    let browse_region = if is_en {
+        "Browse by region"
+    } else {
+        td_string!(locale, home_region_picker_label)
+    };
+    let worlds_word = if is_en {
+        "worlds"
+    } else {
+        td_string!(locale, worlds)
+    };
     let regions = &site.state.world_helper.world_data().regions;
     let selected = regions
         .iter()
@@ -105,27 +198,31 @@ pub(super) async fn market(
     let content = view! {
         <section id="tc-analysis">
             <div class="tc-title">
-                <div><h1>(title)<i>" · "</i><span>"Choose a world"</span></h1><p class="tc-deck">(purpose(tool))</p></div>
-                <a href=(&advanced) aria-label="Advanced table · Classic" title="Open this view in Classic">"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗︎"</a>
+                <div><h1>(title)<i>" · "</i><span>(choose_world)</span></h1><p class="tc-deck">(purpose_in(locale, tool))</p></div>
+                if is_en {
+                    <a href=(&advanced) aria-label=(advanced_aria) title=(advanced_title)>"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗︎"</a>
+                } else {
+                    <a href=(&advanced) aria-label=(advanced_aria) title=(advanced_title)>(td_string!(locale, labs_topcoat_return))" ↗︎"</a>
+                }
             </div>
-            tabs(tool:tool,world:None,q:q)
-            <section id="tc-market-choice" aria-label="Choose a market">
+            tabs(locale:locale,tool:tool,world:None,q:q)
+            <section id="tc-market-choice" aria-label=(choose_market_aria)>
                 <div class="tc-choose-title">
-                    <h2>"Where will you trade?"</h2>
+                    <h2>(where_heading)</h2>
                     <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls tc-choose-world">
                         for (key,value) in &fields {<input type="hidden" name=(key) value=(value)>}
-                        <select name="world" data-place="true" required="required" aria-label="All worlds">
-                            <option value="">"Find a world"</option>
+                        <select name="world" data-place="true" required="required" aria-label=(all_worlds_aria)>
+                            <option value="">(find_world)</option>
                             world_options(site:site,selected:"")
                         </select>
-                        <button type="submit">"Analyze"</button>
+                        <button type="submit">(analyze_btn)</button>
                     </form>
                 </div>
                 <form action=(format!("/{tool}")) id="tc-choose-area" method="get" data-tc-browse="true">
                     for (key,value) in &fields {<input type="hidden" name=(key) value=(value)>}
                 </form>
                 <fieldset class="tc-area-grid">
-                    <legend>"Browse by region"</legend>
+                    <legend>(browse_region)</legend>
                     for area in regions {
                         <label>
                             <input type="radio" name="tc-region" value=(&area.name) checked=(area.id==selected)
@@ -135,7 +232,7 @@ pub(super) async fn market(
                         <div id=(format!("tc-region-{}",area.id)) class="tc-data-centers">
                             for dc in &area.datacenters {
                                 <section>
-                                    <h2>(&dc.name)<small>(dc.worlds.len())" worlds"</small></h2>
+                                    <h2>(&dc.name)<small>(dc.worlds.len())" "(worlds_word)</small></h2>
                                     for world in &dc.worlds {
                                         <button type="submit" form="tc-choose-area" name="world" value=(&world.name)>
                                             (&world.name)
@@ -146,13 +243,17 @@ pub(super) async fn market(
                         </div>
                     }
                 </fieldset>
-                <p class="tc-dim">"This choice applies to this view. "<a href="/settings">"Save a home world"</a>" to open every analyzer there."</p>
+                if is_en {
+                    <p class="tc-dim">"This choice applies to this view. "<a href="/settings">"Save a home world"</a>" to open every analyzer there."</p>
+                } else {
+                    <p class="tc-dim"><a href="/settings">(td_string!(locale, set_home_world))</a>" — "(td_string!(locale, home_world_desc))</p>
+                }
             </section>
         </section>
     }.single().await.ok()?.render(cx);
     let mut page = site.page(
-        format!("{title} · Choose a world"),
-        purpose(tool).into(),
+        format!("{title} · {choose_world}"),
+        purpose_in(locale, tool).into(),
         content,
     );
     page.styles = &["fields"];

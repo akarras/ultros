@@ -182,6 +182,26 @@ async fn render_leptos(
 }
 
 impl Document {
+    /// Construct a minimal `Document` for rendering standalone Topcoat responses
+    /// with an explicit HTTP status (such as `404 Not Found` from the fallback).
+    pub(crate) fn for_topcoat_status(
+        state: WebState,
+        api: SsrApi,
+        user: Option<UserData>,
+        region: String,
+        beta: Option<workspace::MarketBeta>,
+    ) -> Self {
+        Self {
+            state,
+            api,
+            user,
+            region,
+            mode: StreamMode::InOrder,
+            beta,
+            measure: false,
+        }
+    }
+
     pub(crate) async fn shell(
         &self,
         req: Request<Body>,
@@ -192,7 +212,7 @@ impl Document {
         if workspace.as_ref().is_some_and(|f| f.page.is_some()) {
             return crate::topcoat::shell::stream(
                 self,
-                req.uri().path(),
+                req.uri(),
                 req.headers(),
                 workspace.unwrap(),
             )
@@ -465,8 +485,12 @@ pub(crate) async fn create_leptos_app(
     // route table was silently ignored, and the item page kept streaming
     // out-of-order (#6831). Split the listing by mode and give the in-order
     // routes a handler that actually streams in order.
+    // Legacy `/analyzer` redirects are served directly as HTTP 308s in `web.rs`
+    // without booting WASM; exclude them here so Axum's `Router::merge` does not
+    // panic on duplicate method routes.
     let (in_order_routes, streaming_routes): (Vec<_>, Vec<_>) = routes
         .into_iter()
+        .filter(|route| !matches!(route.path(), "/analyzer" | "/analyzer/{world}"))
         .partition(|route| matches!(route.mode(), SsrMode::InOrder));
     tracing::info!(
         "leptos routes: {} in-order, {} out-of-order",

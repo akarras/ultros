@@ -89,3 +89,7 @@ export function loadStrings(revision = '') {
     inflight = { loc, promise };
     return promise;
 }
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.__ultrosI18n = { locale, bcp47, fmtNum, fmtDate, t, loadStrings };
+}

@@ -2,8 +2,8 @@
 //! export entirely local for users who want the exact earlier snapshot.
 use super::{ResultWindow, Row, Table, calculate, supports};
 use crate::{
-    topcoat::{Query, Rollout},
-    web::{WebState, agent::item_url},
+    topcoat::{Query, Rollout, i18n},
+    web::{WebState, agent::item_url, country_code_decoder::Region},
 };
 use axum::{
     body::Body,
@@ -13,6 +13,7 @@ use axum::{
 };
 use std::borrow::Cow;
 use tokio::sync::Semaphore;
+use ultros_app::i18n::{Locale, td_string};
 
 // The result rows remain in memory until the download finishes. Put a bound
 // on simultaneous exports per replica without making page loads queue for one.
@@ -40,7 +41,7 @@ pub(in crate::topcoat) async fn send(
         [
             (header::CACHE_CONTROL, "private, no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::VARY, "Cookie"),
+            (header::VARY, "Cookie, Accept-Language"),
         ],
         response,
     )
@@ -53,6 +54,7 @@ pub(super) struct Request {
     pub q: Query,
     pub levels: super::CrafterLevels,
     pub world: String,
+    pub locale: Locale,
 }
 
 pub(super) fn request(
@@ -67,13 +69,22 @@ pub(super) fn request(
         return Err(StatusCode::NOT_FOUND.into_response());
     }
     let mut q = Query::parse(uri);
+    let region = Region::from_headers(headers).unwrap_or(Region::NorthAmerica);
+    let locale = i18n::resolve_locale(&q, headers, region.as_ref());
+    let is_en = locale == Locale::en;
     let levels = super::recipes::preferences(tool, &mut q, headers);
+    let valid_lang =
+        q.get("lang").is_empty() || ultros_app::social_card::parse_locale(q.get("lang")).is_some();
     if (q.get("on-hand") == "1") != stocked
         || !supports(tool, &q)
         || q.get("full") == "1"
-        || !matches!(q.get("lang"), "" | "en")
+        || !valid_lang
     {
-        return reject("Open an analyzer and reapply its filters.");
+        return reject(if is_en {
+            "Open an analyzer and reapply its filters."
+        } else {
+            td_string!(locale, error)
+        });
     }
     let Some(world) = state
         .world_helper
@@ -81,12 +92,25 @@ pub(super) fn request(
         .and_then(|s| s.as_world())
         .map(|world| world.name.clone())
     else {
-        return reject("Choose a world in the analyzer.");
+        return reject(if is_en {
+            "Choose a world in the analyzer."
+        } else {
+            td_string!(locale, a11y_choose_world)
+        });
     };
     if super::signals::travel_options(state, &world, tool, &q).is_none() {
-        return reject("This world has no connected regions.");
+        return reject(if is_en {
+            "This world has no connected regions."
+        } else {
+            td_string!(locale, error)
+        });
     }
-    Ok(Request { q, levels, world })
+    Ok(Request {
+        q,
+        levels,
+        world,
+        locale,
+    })
 }
 
 async fn export(
@@ -96,15 +120,25 @@ async fn export(
     headers: &HeaderMap,
     stock: Option<super::Stock>,
 ) -> Response {
-    let Request { q, levels, world } = match request(state, tool, uri, headers, stock.is_some()) {
+    let Request {
+        q,
+        levels,
+        world,
+        locale,
+    } = match request(state, tool, uri, headers, stock.is_some()) {
         Ok(request) => request,
         Err(response) => return response,
     };
+    let is_en = locale == Locale::en;
     let Ok(permit) = EXPORTS.try_acquire() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::RETRY_AFTER, "5")],
-            "Exports are busy. Try again shortly.",
+            if is_en {
+                "Exports are busy. Try again shortly."
+            } else {
+                td_string!(locale, analyzer_failed_to_load)
+            },
         )
             .into_response();
     };
@@ -115,12 +149,17 @@ async fn export(
         &world,
         ResultWindow::Export,
         super::Pricing { levels, stock },
+        locale,
     )
     .await
     .filter(|table| table.rows.len() == table.total) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            "A complete ranking is unavailable. Try again shortly.",
+            if is_en {
+                "A complete ranking is unavailable. Try again shortly."
+            } else {
+                td_string!(locale, analyzer_failed_to_load)
+            },
         )
             .into_response();
     };
@@ -133,7 +172,12 @@ async fn export(
         if rows.len() == 0 && columns.is_none() {
             return None;
         }
-        Some(chunk(columns.take(), rows.by_ref().take(CHUNK), &world))
+        Some(chunk_in(
+            locale,
+            columns.take(),
+            rows.by_ref().take(CHUNK),
+            &world,
+        ))
     });
     // Only a registered analyzer key can pass supports(). The file name never
     // contains a market name or a user-entered filter.
@@ -148,11 +192,23 @@ async fn export(
         .into_response()
 }
 
+#[cfg(test)]
 fn chunk(
     columns: Option<Vec<&str>>,
     rows: impl Iterator<Item = Row>,
     world: &str,
 ) -> Result<Vec<u8>, csv::Error> {
+    chunk_in(Locale::en, columns, rows, world)
+}
+
+fn chunk_in(
+    locale: Locale,
+    columns: Option<Vec<&str>>,
+    rows: impl Iterator<Item = Row>,
+    world: &str,
+) -> Result<Vec<u8>, csv::Error> {
+    let is_en = locale == Locale::en;
+    let data = i18n::data_for_locale(locale);
     let mut buf = Vec::new();
     if columns.is_some() {
         buf.extend_from_slice(b"\xef\xbb\xbf");
@@ -161,22 +217,32 @@ fn chunk(
         .terminator(csv::Terminator::CRLF)
         .from_writer(&mut buf);
     if let Some(columns) = columns {
+        let (h_item, h_ctx, h_details, h_url) = if is_en {
+            ("Item", "Context", "Details", "Market URL")
+        } else {
+            (
+                td_string!(locale, item),
+                td_string!(locale, item_view_item_details),
+                td_string!(locale, gil_col_details),
+                td_string!(locale, analyzer_picker_group_market),
+            )
+        };
         writer.write_record(
-            ["Item", "Context"]
+            [h_item, h_ctx]
                 .into_iter()
                 .chain(columns)
-                .chain(["Details", "Market URL"]),
+                .chain([h_details, h_url]),
         )?;
     }
     for mut row in rows {
         row.meta.push_str(&row.warning);
-        let name = row.item_label();
+        let name = row.item_label_in(data);
         let (source, quality) = row.market_target(world);
         let mut url = item_url(source, row.item);
         url.push_str(quality);
         let record = [text(&name), text(&row.meta)]
             .into_iter()
-            .chain(row.values.iter().map(|cell| value(cell)))
+            .chain(row.values.iter().map(|cell| value_in(locale, cell)))
             .chain([text(&row.detail), Cow::Owned(url)]);
         writer.write_record(record.map(|field| match field {
             Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
@@ -199,26 +265,48 @@ fn text(input: &str) -> Cow<'_, str> {
     }
 }
 
+#[cfg(test)]
 fn value(input: &str) -> Cow<'_, str> {
+    value_in(Locale::en, input)
+}
+
+fn value_in(locale: Locale, input: &str) -> Cow<'_, str> {
     let input = input.trim();
     if input == "—" {
         return Cow::Borrowed("");
     }
     let n = input.strip_suffix('%').unwrap_or(input);
     let n = n.strip_prefix(['+', '−', '-']).unwrap_or(n);
-    let (whole, fraction) = n.split_once('.').map_or((n, None), |(i, f)| (i, Some(f)));
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let mut groups = whole.split(',');
+    if locale == Locale::de && !n.contains(',') && n.contains('.') && !input.ends_with('%') {
+        let mut groups = n.split('.');
+        let first = groups.next().unwrap_or_default();
+        if digits(first) && first.len() <= 3 && groups.all(|s| s.len() == 3 && digits(s)) {
+            return Cow::Owned(
+                input
+                    .trim_start_matches('+')
+                    .replace('.', "")
+                    .replace('−', "-"),
+            );
+        }
+    }
+    let sep = if locale == Locale::fr {
+        '\u{202f}'
+    } else {
+        ','
+    };
+    let (whole, fraction) = n.split_once('.').map_or((n, None), |(i, f)| (i, Some(f)));
+    let mut groups = whole.split(sep);
     let first = groups.next().unwrap_or_default();
     if digits(first)
-        && (!whole.contains(',') || first.len() <= 3)
+        && (!whole.contains(sep) || first.len() <= 3)
         && groups.all(|s| s.len() == 3 && digits(s))
         && fraction.is_none_or(digits)
     {
         Cow::Owned(
             input
                 .trim_start_matches('+')
-                .replace(',', "")
+                .replace(sep, "")
                 .replace('−', "-"),
         )
     } else {

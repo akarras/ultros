@@ -6,15 +6,19 @@ import {
     encodeGuestListBackup, decodeGuestListBackup
 } from './guest-list-store.mjs';
 
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+
 let ready;
 const start = () => ready ||= init().catch(error=>{ready=null;throw error;});
 const read = doc=>JSON.parse(doc.read());
 const path = id=>'/list/device/'+encodeURIComponent(id);
-const catalogKey='ultros.device.item-names.v1';
+const catalogKey = () => loc() === 'en' ? 'ultros.device.item-names.v1' : 'ultros.device.item-names.v1.' + loc();
 
 export function savedNames() {
     try {
-        const stored=JSON.parse(localStorage.getItem(catalogKey));
+        const stored=JSON.parse(localStorage.getItem(catalogKey()));
         if (Array.isArray(stored)) return new Map(stored);
     } catch { /* Item IDs and the original documents remain available. */ }
     return new Map();
@@ -30,7 +34,7 @@ export function remember(rows) {
             names.delete(id);
             names.set(id,{name,canHq:canHq ?? previous?.canHq});
         }
-        localStorage.setItem(catalogKey,JSON.stringify([...names].slice(-2000)));
+        localStorage.setItem(catalogKey(),JSON.stringify([...names].slice(-2000)));
     } catch { /* Storage is optional for the display cache. */ }
 }
 
@@ -135,7 +139,7 @@ async function directory(root) {
         item.append(documentLink(path(record.id),record.name));
         list.append(item);
     }
-    root.querySelector('h1').textContent='Device lists';
+    root.querySelector('h1').textContent=loc()==='en'?'Device lists':t('lists','Lists');
     root.querySelector('[role=status]').textContent=list.children.length ?
         'Saved on this device. Reconnect for shared lists and prices.' : 'No device lists available offline.';
     root.append(list);
@@ -209,7 +213,7 @@ function continuation(root,record,full,offline){
                 const current=await guestLoad(id);
                 if(!current||current.online?.owner!==viewer||current.online.legacy)throw Error();
                 if(current.revision!==record.revision){location.reload();return;}
-                message.textContent='Syncing…';
+                message.textContent=loc()==='en'?'Syncing…':t('loading','Loading…');
                 location.replace(await upload(current,viewer,payload(current,viewer,JSON.stringify(current.online.scope))));
             }catch{
                 message.textContent='Couldn’t sync. Check your connection and account, then retry. Your saved list is still here.';
@@ -218,9 +222,9 @@ function continuation(root,record,full,offline){
         });
         retry.id='dl-resume';
     }
-    action('Back up local copy',()=>backup(record));
+    action(loc()==='en'?'Back up local copy':t('export_backup','Export backup'),()=>backup(record));
     if(!offline)actions.append(documentLink(full,'Full editor'));
-    actions.append(documentLink('/list','All lists'));
+    actions.append(documentLink('/list',loc()==='en'?'All lists':t('lists','Lists')));
 }
 
 export async function openDevice(root) {
@@ -231,7 +235,10 @@ export async function openDevice(root) {
     try {
         const [record,,view]=await Promise.all([guestLoad(id),start(),import('./device-view.js')]);
         if (!record) {
-            message.replaceChildren('This list is missing from this browser. ',documentLink('/list','Manage lists'));
+            message.replaceChildren(
+                loc()==='en'?'This list is missing from this browser. ':t('device_missing','This device list no longer exists.')+' ',
+                documentLink('/list',loc()==='en'?'Manage lists':t('lists','Lists'))
+            );
             return;
         }
         const offline=root.hasAttribute('data-offline-editor');
@@ -269,7 +276,7 @@ export async function openDevice(root) {
                 return (await project()).quote(doc,state,market);
             },
             async change(change){
-                if(stopped) throw new Error('Reopen the list to continue.');
+                if(stopped) throw new Error(loc()==='en'?'Reopen the list to continue.':t('device_closed','This list is closed. Reopen it to edit.'));
                 try {
                     doc.change(JSON.stringify(change));
                     const next=read(doc);
@@ -323,7 +330,7 @@ async function prepareOffline(root) {
             worker.postMessage({type:'ULTROS_PREPARE_DEVICE_EDITOR',path:new URL('.',import.meta.url).pathname},[channel.port2]);
         });
         if(!ready) throw new Error();
-        state.textContent='Available offline';
+        state.textContent=loc()==='en'?'Available offline':t('device_saved','Saved on this device');
     }catch{state.textContent='Saved locally · offline reload unavailable';}
 }
 

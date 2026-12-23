@@ -56,6 +56,6 @@ test('the beta inventory covers each declared Ultros page exactly once', () => {
     }
     assert.equal(new Set(table).size, table.length, 'Duplicate route in the beta inventory');
     assert.deepEqual(table.sort(), routes(read('ultros-frontend/ultros-app/src/lib.rs')));
-    assert.deepEqual(totals, {Topcoat: 49, 'Shared SSR': 5, Redirect: 2},
+    assert.deepEqual(totals, {Topcoat: 54, Redirect: 2},
         'Update the inventory summary when a route changes renderers');
 });

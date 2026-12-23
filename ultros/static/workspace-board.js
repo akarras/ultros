@@ -3,6 +3,11 @@
 // here, on every match, without another request. The first page of rows is
 // server markup and keeps working when none of this runs.
 
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const group = new Intl.NumberFormat('en-US');
 const fixed = (n, digits) => (Object.is(n, -0) ? '-' : '') + n.toFixed(digits);
 // Mirrors `Format` in topcoat/analysis/board.rs, which only sends a number
@@ -102,7 +107,7 @@ function keys(pack, id) {
     return values;
 }
 export function prepare(pack) {
-    const item = {key:'item', label:'Item', unit:'text', asc:true, text:pack.name};
+    const item = {key:'item', label:t('item', 'Item'), unit:'text', asc:true, text:pack.name};
     pack.byKey = new Map([item, ...pack.cols].map(col => [col.key, col]));
     return pack;
 }
@@ -228,8 +233,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
         text.replaceChildren(label, small);
         text.title = label;
         const copy = one('.tc-copy-row', tr), add = one('.tc-list-pick', tr);
-        if (copy) { copy.dataset.copy = label; copy.title = 'Copy ' + label; copy.setAttribute('aria-label', copy.title); }
-        if (add) { add.title = 'Add ' + label + ' to a list'; add.setAttribute('aria-label', add.title); }
+        if (copy) { copy.dataset.copy = label; copy.title = t('copy', 'Copy') + ' ' + label; copy.setAttribute('aria-label', copy.title); }
+        if (add) { add.title = loc() === 'en' ? 'Add ' + label + ' to a list' : t('add_to_list', 'Add to list') + ' · ' + label; add.setAttribute('aria-label', add.title); }
         pack.cols.forEach((col, i) => {
             const td = tr.cells[i + 1];
             td.className = at(col.class, row);
@@ -303,7 +308,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const input = el('input');
             Object.assign(input, {type:'text', autocomplete:'off', spellcheck:false, value:rules.get(id)?.raw || ''});
             input.enterKeyHint = 'done';
-            input.placeholder = id === 'item' ? 'Find an item' : col.unit === 'text' ? 'contains' : col.asc ? 'max' : 'min';
+            input.placeholder = id === 'item' ? (loc() === 'en' ? 'Find an item' : t('search', 'Search')) : col.unit === 'text' ? 'contains' : col.asc ? 'max' : 'min';
             input.setAttribute('aria-label', 'Filter ' + col.label);
             input.title = col.unit === 'text' ? 'Show rows containing this text'
                 : 'Try ' + (col.unit === 'time' ? '2d, <12h or 1d-7d' : '50k, >1.5m, <200 or 10k-50k');
@@ -331,7 +336,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     foot.append(below);
     table.append(foot);
     const empty = el('p', 'No rows match these column filters. ', 'tc-note tc-board-empty');
-    const clear = el('button', 'Clear column filters', 'tc-view-button');
+    const clear = el('button', loc() === 'en' ? 'Clear column filters' : t('clear_filter', 'Clear filter'), 'tc-view-button');
     clear.type = 'button';
     clear.addEventListener('click', () => {
         for (const id of [...rules.keys()]) { rules.delete(id); const box = inputs.get(id); if (box) box.value = ''; }
@@ -344,7 +349,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
 
     // Cards have no header row to click or type into.
     const bar = el('div', '', 'tc-board-bar'), find = el('input'), sort = el('select'), flip = el('button', '', 'tc-view-button');
-    Object.assign(find, {type:'search', placeholder:'Find an item', autocomplete:'off', value:rules.get('item')?.raw || ''});
+    Object.assign(find, {type:'search', placeholder:loc() === 'en' ? 'Find an item' : t('search', 'Search'), autocomplete:'off', value:rules.get('item')?.raw || ''});
     find.setAttribute('aria-label', 'Find an item in these results');
     find.disabled = 'item' in kept;
     sort.setAttribute('aria-label', 'Sort by');
@@ -414,7 +419,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
         fill(above, virtual ? start : 0);
         fill(below, virtual ? order.length - end : 0);
         more.hidden = virtual || end >= order.length;
-        more.textContent = 'Show ' + Math.min(PAGE, order.length - end) + ' more';
+        const nextCount = Math.min(PAGE, order.length - end);
+        more.textContent = loc() === 'en' ? 'Show ' + nextCount + ' more' : t('show_more', 'Show more') + ' (' + fmtNum(nextCount) + ')';
         earlier.hidden = virtual || start === 0;
     }
     let frame;
@@ -451,8 +457,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
         positions.fill(-1);
         order.forEach((index, i) => { positions[index] = i; });
         table.setAttribute('aria-rowcount', order.length + 2);
-        heading.textContent = order.length === count ? group.format(count) + (count === 1 ? ' match' : ' matches')
-            : group.format(order.length) + ' of ' + group.format(count) + ' matches';
+        heading.textContent = order.length === count ? fmtNum(count) + (count === 1 ? ' match' : ' matches')
+            : fmtNum(order.length) + ' of ' + fmtNum(count) + ' matches';
         empty.hidden = Boolean(order.length);
     }
     function update(top) {

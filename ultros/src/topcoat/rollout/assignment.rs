@@ -1,9 +1,8 @@
 //! Assignment is a rendering preference only. Use the existing shared cookie
 //! key to authenticate an independent random nonce per study and tool. Never
 //! derive a bucket from a player, session, IP address, language or device.
-use super::super::{Query, eligible_language, live_list, live_market};
+use super::super::{live_list, live_market};
 use super::policy::{self, Mode, Rule};
-use crate::web::country_code_decoder::Region;
 use axum::http::{HeaderMap, HeaderValue, Uri, header};
 use cookie::{Cookie, CookieJar, Key, SameSite, time::Duration};
 use sha2::{Digest, Sha256};
@@ -35,11 +34,6 @@ pub(super) fn private_visit(headers: &HeaderMap) -> bool {
     ["sec-gpc", "dnt"]
         .iter()
         .any(|k| headers.get_all(*k).iter().any(|v| v == "1"))
-}
-
-pub(super) fn english(uri: &Uri, headers: &HeaderMap) -> bool {
-    let region = Region::from_headers(headers).unwrap_or(Region::NorthAmerica);
-    eligible_language(&Query::parse(uri), headers, region.as_ref())
 }
 
 /// Check a potential first visit against the same in-memory catalog as the

@@ -103,8 +103,7 @@ pub struct MeasureItemResult;
 
 /// Both renderers show these limitations next to the browser preference.
 pub const MARKET_BETA_SUMMARY: &str = "Try compact analyzers and interactive price charts. Your account, saved lists and preferences stay with you.";
-pub const MARKET_BETA_GAPS: [&str; 3] = [
-    "Pages in languages other than English.",
+pub const MARKET_BETA_GAPS: [&str; 2] = [
     "Some advanced analyzer filters, saved views and grid controls.",
     "Trips with over 256 unfinished rows and conflicting offline list edits from the full editor.",
 ];

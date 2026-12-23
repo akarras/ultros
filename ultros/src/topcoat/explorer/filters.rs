@@ -1,6 +1,8 @@
 //! The explorer accepts the classic grid's filter and layout URLs.
 use super::super::fields::{Filters, Spec};
 use super::*;
+use std::sync::OnceLock;
+use ultros_app::i18n::{Locale, td_string};
 
 pub(super) const BOUNDS: &[(&str, &str, &str)] = &[
     ("min-ilvl", "Min iLvl", "iLvl ≥"),
@@ -9,9 +11,41 @@ pub(super) const BOUNDS: &[(&str, &str, &str)] = &[
     ("max-price", "Max gil", "Gil ≤"),
 ];
 
+pub(super) fn bound_fields(locale: Locale) -> [(&'static str, &'static str); 4] {
+    if locale == Locale::en {
+        [
+            ("min-ilvl", "Min iLvl"),
+            ("max-ilvl", "Max iLvl"),
+            ("min-lv", "Min level"),
+            ("max-price", "Max gil"),
+        ]
+    } else {
+        [
+            (
+                "min-ilvl",
+                td_string!(locale, item_explorer_filter_min_ilvl),
+            ),
+            (
+                "max-ilvl",
+                td_string!(locale, item_explorer_filter_max_ilvl),
+            ),
+            ("min-lv", td_string!(locale, item_explorer_filter_min_lv)),
+            (
+                "max-price",
+                td_string!(locale, item_explorer_filter_max_price),
+            ),
+        ]
+    }
+}
+
 /// Removing a criterion must keep the current market, columns, and ordering.
 /// Page 1 also prevents the user's saved default from restoring a cleared filter.
-pub(super) fn catalog_chips(query: &Query, market: &str) -> Vec<(String, String)> {
+pub(super) fn catalog_chips_in(
+    locale: Locale,
+    query: &Query,
+    market: &str,
+) -> Vec<(String, String)> {
+    let is_en = locale == Locale::en;
     let mut chips = Vec::new();
     let mut add = |key: &str, label: String| {
         chips.push((
@@ -25,19 +59,44 @@ pub(super) fn catalog_chips(query: &Query, market: &str) -> Vec<(String, String)
     }
     let kind = query.get("category");
     if !kind.is_empty() {
-        add("category", format!("Type · {kind}"));
+        let label = if is_en {
+            format!("Type · {kind}")
+        } else {
+            format!("{} · {kind}", td_string!(locale, filter_category_label))
+        };
+        add("category", label);
     }
-    for &(key, _, label) in BOUNDS {
+    for &(key, _, en_label) in BOUNDS {
         if let Some(Some(value)) = number(query, key) {
-            add(key, format!("{label} {}", gil(value)));
+            let formatted = i18n::gil_in(locale, value);
+            let label = if is_en {
+                format!("{en_label} {formatted}")
+            } else {
+                match key {
+                    "min-ilvl" => {
+                        format!("{} ≥ {formatted}", td_string!(locale, item_explorer_ilvl))
+                    }
+                    "max-ilvl" => {
+                        format!("{} ≤ {formatted}", td_string!(locale, item_explorer_ilvl))
+                    }
+                    "min-lv" => format!("{} ≥ {formatted}", td_string!(locale, level)),
+                    _ => format!("{} ≤ {formatted}", td_string!(locale, market_movers_gil)),
+                }
+            };
+            add(key, label);
         }
     }
-    for &(key, label) in FILTERS {
+    for (key, label) in filters_for(locale) {
         if query.get(key).trim() == "true" {
             add(key, label.into());
         }
     }
     chips
+}
+
+#[cfg(test)]
+pub(super) fn catalog_chips(query: &Query, market: &str) -> Vec<(String, String)> {
+    catalog_chips_in(Locale::en, query, market)
 }
 
 pub(super) fn clear(query: &Query, market: &str) -> String {
@@ -52,11 +111,20 @@ pub(super) fn clear(query: &Query, market: &str) -> String {
     clean.url(&[("world", market), ("page", "1")])
 }
 
-pub(super) fn schema() -> &'static [Spec] {
-    static SCHEMA: LazyLock<Vec<Spec>> = LazyLock::new(|| {
-        std::iter::once(("item", "Item"))
-            .chain(COLUMNS)
-            .chain(metrics::columns())
+pub(super) fn schema_in(locale: Locale) -> &'static [Spec] {
+    static SCHEMAS: [OnceLock<Vec<Spec>>; 7] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    SCHEMAS[i18n::locale_index(locale)].get_or_init(|| {
+        std::iter::once(("item", td_string!(locale, item)))
+            .chain(default_columns(locale))
+            .chain(metrics::columns_in(locale))
             .filter_map(|(key, label)| {
                 Some(Spec {
                     key,
@@ -66,11 +134,15 @@ pub(super) fn schema() -> &'static [Spec] {
                 })
             })
             .collect()
-    });
-    &SCHEMA
+    })
 }
-pub(super) fn read(q: &Query, specs: &[Spec]) -> Option<Filters> {
-    Filters::read(
+
+pub(super) fn schema() -> &'static [Spec] {
+    schema_in(Locale::en)
+}
+pub(super) fn read_in(locale: Locale, q: &Query, specs: &[Spec]) -> Option<Filters> {
+    Filters::read_in(
+        locale,
         q,
         specs,
         &[
@@ -83,6 +155,11 @@ pub(super) fn read(q: &Query, specs: &[Spec]) -> Option<Filters> {
             ("market-listing", "listed"),
         ],
     )
+}
+
+#[cfg(test)]
+pub(super) fn read(q: &Query, specs: &[Spec]) -> Option<Filters> {
+    read_in(Locale::en, q, specs)
 }
 
 #[cfg(test)]
@@ -119,7 +196,10 @@ mod tests {
         let filter = read(&q, schema()).unwrap();
         assert_eq!(filter.raw["market-listing"].value, "1500,2000");
         assert!(filter.query.get("max-price").is_empty());
-        assert_eq!(filter.chips(schema())[0].1, "?world=Gilgamesh&page=1");
+        assert_eq!(
+            filter.chips_in(Locale::en, schema())[0].1,
+            "?world=Gilgamesh&page=1"
+        );
         let saved = Query::parse(&format!("/items{}", filter.query.url(&[])).parse().unwrap());
         assert_eq!(read(&saved, schema()).unwrap().raw, filter.raw);
     }

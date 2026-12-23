@@ -4,8 +4,9 @@
 use super::*;
 use crate::web::agent::{decode_market_json, prices_for_items, shared_heavy_semaphore};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{LazyLock, OnceLock};
 use ultros_api_types::recent_sales::{RecentSalesColumnar, Sales};
-use ultros_app::{ExchangeQuote, exchange_quote};
+use ultros_app::{ExchangeQuote, exchange_quote, i18n::Locale};
 use xiv_gen::SpecialShopEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,39 +65,70 @@ struct Shops {
 
 pub(super) static CURRENCIES: LazyLock<Vec<ItemId>> =
     LazyLock::new(|| ultros_game_sources::exchange_currencies(xiv_gen_db::data()));
-pub(super) static OFFERS: LazyLock<BTreeMap<i32, Vec<Offer>>> = LazyLock::new(|| {
-    let data = xiv_gen_db::data();
+
+static OFFERS_BY_LOCALE: [OnceLock<BTreeMap<i32, Vec<Offer>>>; 7] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
+pub(super) fn offers_for(locale: Locale) -> &'static BTreeMap<i32, Vec<Offer>> {
+    OFFERS_BY_LOCALE[i18n::locale_index(locale)].get_or_init(|| build_offers(locale))
+}
+
+fn build_offers(locale: Locale) -> BTreeMap<i32, Vec<Offer>> {
+    let data = i18n::data_for_locale(locale);
+    let english = xiv_gen_db::data();
     let keys = CURRENCIES.iter().map(|k| k.0).collect::<HashSet<_>>();
     let mut index = BTreeMap::<i32, BTreeMap<Trade, Shops>>::new();
-    for shop in data.special_shops.values() {
-        for row in shop.entries() {
+    for en_shop in english.special_shops.values() {
+        let shop_title = data
+            .special_shops
+            .get(&en_shop.key_id)
+            .map(|s| s.name.as_str())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(en_shop.name.as_str());
+        for row in en_shop.entries() {
             for (key, count) in &row.cost {
                 if *count == 0 || !keys.contains(&key.0) {
                     continue;
                 }
                 let Some(t) = trade(&row, key.0, |item| {
-                    data.items
+                    english
+                        .items
                         .get(&item)
                         .is_some_and(|i| i.item_search_category > 0)
                 }) else {
                     continue;
                 };
                 let shops = index.entry(key.0).or_default().entry(t).or_default();
-                if !shop.name.is_empty() {
-                    shops.titles.insert(&shop.name);
+                if !shop_title.is_empty() {
+                    shops.titles.insert(shop_title);
                 }
-                for id in data
+                for id in english
                     .special_shop_npcs
-                    .get(&shop.key_id)
+                    .get(&en_shop.key_id)
                     .into_iter()
                     .flatten()
                 {
-                    if let Some(npc) = data
+                    let npc_name = data
                         .e_npc_residents
                         .get(id)
-                        .filter(|npc| !npc.singular.is_empty())
-                    {
-                        shops.vendors.insert((id.0, npc.singular.as_str()));
+                        .map(|npc| npc.singular.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            english
+                                .e_npc_residents
+                                .get(id)
+                                .map(|npc| npc.singular.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                        });
+                    if let Some(name) = npc_name {
+                        shops.vendors.insert((id.0, name));
                     }
                 }
             }
@@ -116,7 +148,7 @@ pub(super) static OFFERS: LazyLock<BTreeMap<i32, Vec<Offer>>> = LazyLock::new(||
             (currency, rows)
         })
         .collect()
-});
+}
 
 pub(super) struct Row {
     pub offer: &'static Offer,
@@ -182,8 +214,9 @@ pub(super) async fn load(
     world: &str,
     currency: i32,
     amount: i32,
+    locale: Locale,
 ) -> Option<Vec<Row>> {
-    let offers = OFFERS.get(&currency)?;
+    let offers = offers_for(locale).get(&currency)?;
     let ids = offers.iter().map(|o| o.trade.item).collect::<HashSet<_>>();
     let (samples, prices) = tokio::join!(
         sales(state, world, &ids),
@@ -267,11 +300,19 @@ mod tests {
 
     #[test]
     fn exchange_index_covers_every_currency_on_the_landing_page() {
-        assert!(!OFFERS.is_empty());
+        let en = offers_for(Locale::en);
+        let ja = offers_for(Locale::ja);
+        assert!(!en.is_empty());
+        assert_eq!(en.len(), ja.len());
         for key in CURRENCIES.iter() {
             assert!(
-                OFFERS.get(&key.0).is_some_and(|rows| !rows.is_empty()),
+                en.get(&key.0).is_some_and(|rows| !rows.is_empty()),
                 "{}",
+                key.0
+            );
+            assert!(
+                ja.get(&key.0).is_some_and(|rows| !rows.is_empty()),
+                "ja {}",
                 key.0
             );
         }
