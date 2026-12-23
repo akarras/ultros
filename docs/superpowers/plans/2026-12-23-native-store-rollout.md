@@ -48,7 +48,7 @@ Stages 0 and 1 are independent and can start together. Stage 2 needs neither, on
 - Start Prometheus again and add the native metrics to a dashboard. Alert on `ultros_native_sales_oldest_seconds` and `ultros_native_market_oldest_seconds` above five minutes, any quarantined row, and free disk.
 - Record a week of refresh times, API latency, error rates and memory.
 
-**Hardware gate.** ClickHouse found flipped bits, and Prometheus found a damaged write-ahead log on the same host. The host does not report memory errors itself. Test its RAM for at least one full pass before stage 6. Until then ClickHouse and PostgreSQL both keep what the store has, so stages 1 to 5 can go ahead. After stage 6 the store has the only copy of listing, floor and receipt history. PostgreSQL runs on the same RAM, so a fault matters whatever we do here.
+**Hardware gate.** ClickHouse found flipped bits, and Prometheus found a damaged write-ahead log on the same host. Production runs in a virtual machine, which cannot see memory errors. Check the physical machine's kernel log and disk health first, then test its RAM for at least one full pass before stage 6. Until then ClickHouse and PostgreSQL both keep what the store has, so stages 1 to 5 can go ahead. After stage 6 the store has the only copy of listing, floor and receipt history. PostgreSQL runs on the same RAM, so a fault matters whatever we do here.
 
 ### 1. End-to-end proof
 
