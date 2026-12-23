@@ -776,6 +776,8 @@ pub(crate) struct PublicFlipsQuery {
 pub(crate) struct PublicFlipRow {
     #[serde(skip)]
     pub(crate) buy_world_id: i32,
+    #[serde(skip)]
+    pub(crate) buy_dc: String,
     pub(crate) item_id: i32,
     pub(crate) item_name: String,
     pub(crate) category: Option<String>,
@@ -930,8 +932,22 @@ pub(crate) async fn query_flips_page(
         .take(len)
         .map(|r| {
             let item = data.items.get(&ItemId(r.item_id));
+            let buy_dc = state
+                .world_helper
+                .lookup_selector(ultros_api_types::world_helper::AnySelector::World(
+                    r.world_id,
+                ))
+                .and_then(|place| {
+                    state
+                        .world_helper
+                        .get_datacenters(&place)
+                        .first()
+                        .map(|dc| dc.name.clone())
+                })
+                .unwrap_or_default();
             PublicFlipRow {
                 buy_world_id: r.world_id,
+                buy_dc,
                 item_id: r.item_id,
                 item_name: item
                     .map(|i| i.name.clone())

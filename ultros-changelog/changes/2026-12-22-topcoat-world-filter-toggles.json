@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Click a world or data center to filter trades at once",
+  "blurb": "Flip Finder shows the Buy on world and Buy DC columns by default again. Click any world or data center cell in Flip Finder or other beta analyzers to filter the table to that server immediately, switch between world and data center in one click, or click it again to show everything.",
+  "link": "/flip-finder",
+  "labs": true
+}

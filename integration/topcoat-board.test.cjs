@@ -102,3 +102,91 @@ test('filters survive a trip through the address', () => {
         assert.equal(board.adopt(filter, cost), undefined);
     }
 });
+
+const placePack = () => board.prepare({
+    rank:'profit', asc:false, source_param:'source',
+    item:[1, 2, 3, 4, 5],
+    name:{d:['Iron Ore', 'Iron Ingot', 'Bronze', 'Cobalt', 'Mythril'], i:[0, 1, 2, 3, 4]},
+    cols:[
+        number('profit', [900, 700, 500, 300, 100]),
+        {key:'source', label:'Buy on', unit:'text', asc:true, pair:'dc',
+            text:{d:['Sargatanas', 'Cactuar', 'Lamia', 'Lamia Prime', '—'], i:[0, 1, 2, 3, 4]}},
+        {key:'dc', label:'Buy DC', unit:'text', asc:false, pair:'source',
+            text:{d:['Aether', 'Primal', '—'], i:[0, 0, 1, 1, 2]}},
+        {key:'confidence', label:'Confidence', unit:'text', asc:false,
+            text:{d:['High', 'High+', '—'], i:[0, 1, 0, 1, 2]}},
+    ],
+});
+
+test('exact text filters match whole values without matching dashes or prefixes', () => {
+    const p = placePack();
+    const by = rules => board.arrange(p, view({rules:new Map(Object.entries(rules))}));
+    const col = key => p.byKey.get(key);
+
+    // Exact match on a place column matches canonically without catching superstrings.
+    const lamia = board.parse('lamia', col('source'));
+    assert.deepEqual(lamia, {eq:'Lamia', raw:'Lamia'});
+    assert.deepEqual(by({source:lamia}), [2]);
+    // Substring typing still filters by contains.
+    const partial = board.parse('lam', col('source'));
+    assert.deepEqual(partial, {has:'lam', raw:'lam'});
+    assert.deepEqual(by({source:partial}), [2, 3]);
+    // Explicit = prefix forces exact match on any text column.
+    const exactConf = board.parse('=high', col('confidence'));
+    assert.deepEqual(exactConf, {eq:'high', raw:'=high'});
+    assert.deepEqual(by({confidence:exactConf}), [0, 2]);
+    assert.equal(board.parse('=   ', col('confidence')), undefined);
+    // Dashes are never matched by exact filters.
+    assert.deepEqual(by({source:{eq:'—', raw:'=—'}}), []);
+
+    // Round-trip through gf wire format preserves exact semantics for both place and plain text columns.
+    for (const [key, input] of [['source', 'sargatanas'], ['dc', 'primal'], ['confidence', '=High']]) {
+        const c = col(key), rule = board.parse(input, c);
+        const wired = board.wire(rule);
+        assert.equal(wired.op, 'eq', key);
+        const adopted = board.adopt(wired, c);
+        assert.equal(adopted.eq.toLowerCase(), rule.eq.toLowerCase(), key);
+        const reparsed = board.parse(adopted.raw, c);
+        assert.equal(reparsed.eq.toLowerCase(), rule.eq.toLowerCase(), key);
+    }
+});
+
+test('adoptSource and toggleRule switch cleanly between world and data center', () => {
+    const p = placePack();
+    assert.deepEqual(board.adoptSource(p, 'sargatanas'), {col:'source', rule:{eq:'Sargatanas', raw:'Sargatanas'}});
+    assert.deepEqual(board.adoptSource(p, 'PRIMAL'), {col:'dc', rule:{eq:'Primal', raw:'Primal'}});
+    assert.equal(board.adoptSource(p, 'North-America'), null);
+    assert.equal(board.adoptSource(p, '—'), null);
+    assert.equal(board.adoptSource(p, ''), null);
+
+    const rules = new Map([['profit', {lo:200, raw:'200'}]]);
+    // Activate world filter.
+    assert.equal(board.toggleRule(p, rules, 'source', 'sargatanas'), true);
+    assert.deepEqual(rules.get('source'), {eq:'Sargatanas', raw:'Sargatanas'});
+    assert.deepEqual(rules.get('profit'), {lo:200, raw:'200'});
+    assert.deepEqual(board.arrange(p, view({rules})), [0]);
+
+    // Switching to DC clears the paired world filter automatically.
+    assert.equal(board.toggleRule(p, rules, 'dc', 'Primal'), true);
+    assert.equal(rules.has('source'), false);
+    assert.deepEqual(rules.get('dc'), {eq:'Primal', raw:'Primal'});
+    assert.deepEqual(board.arrange(p, view({rules})), [2, 3]);
+
+    // Switching back to a world clears DC.
+    assert.equal(board.toggleRule(p, rules, 'source', 'Cactuar'), true);
+    assert.equal(rules.has('dc'), false);
+    assert.deepEqual(rules.get('source'), {eq:'Cactuar', raw:'Cactuar'});
+    assert.deepEqual(board.arrange(p, view({rules})), [1]);
+
+    // Clicking the active world toggles it off, leaving other rules intact.
+    assert.equal(board.toggleRule(p, rules, 'source', 'cactuar'), false);
+    assert.equal(rules.has('source'), false);
+    assert.deepEqual(rules.get('profit'), {lo:200, raw:'200'});
+    assert.deepEqual(board.arrange(p, view({rules})), [0, 1, 2, 3]);
+
+    // Non-place columns and missing values are ignored.
+    assert.equal(board.toggleRule(p, rules, 'confidence', 'High'), false);
+    assert.equal(board.toggleRule(p, rules, 'source', '—'), false);
+    assert.equal(board.toggleRule(p, rules, 'source', ''), false);
+    assert.deepEqual([...rules.keys()], ['profit']);
+});
