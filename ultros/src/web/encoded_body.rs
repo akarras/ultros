@@ -137,7 +137,13 @@ impl EncodedBody {
     /// Static assets are compressed at most once per binary and coding. Spend
     /// a little more CPU on that first request than on short-lived JSON.
     pub(crate) fn asset(raw: &'static [u8]) -> Arc<Self> {
-        Self::with_compressor(Bytes::from_static(raw), |bytes, encoding| {
+        Self::static_bytes(Bytes::from_static(raw))
+    }
+
+    /// Static generated payloads (built once per binary lifetime) share the
+    /// same higher-ratio compression profile as embedded assets.
+    pub(crate) fn static_bytes(raw: impl Into<Bytes>) -> Arc<Self> {
+        Self::with_compressor(raw.into(), |bytes, encoding| {
             compress_with_levels(bytes, encoding, 9, 6, flate2::Compression::default())
         })
     }
