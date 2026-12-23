@@ -117,7 +117,7 @@ pub fn merge_snapshot(
     let staging = tempfile::tempdir_in(&parent)?;
     let scratch = tempfile::tempdir_in(&parent)?;
     let mut days = BTreeMap::new();
-    let total = read_export(input, year, owner.as_deref().map(str::trim), |sale| {
+    let export = read_export(input, year, owner.as_deref().map(str::trim), |sale| {
         let day = sale.sold_date / 86_400;
         let spool = match days.entry(day) {
             std::collections::btree_map::Entry::Occupied(v) => v.into_mut(),
@@ -196,7 +196,7 @@ pub fn merge_snapshot(
     fs::rename(staging.path(), root.join(PENDING))?;
     sync_dir(&parent)?;
     finish_install(root)?;
-    Ok(total)
+    Ok(export.rows)
 }
 
 /// Compare a full frozen snapshot, including deliveries, to archive + daily
@@ -221,7 +221,7 @@ pub fn reconcile_snapshot(root: &Path, year: i32, input: impl BufRead) -> Result
         std::iter::from_fn(|| actual.next_record().transpose()),
         None,
     )?;
-    store.certify_year(year, matched)?;
+    store.certify_year(year, matched, source.covers_from)?;
     Ok(matched)
 }
 

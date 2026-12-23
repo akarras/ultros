@@ -214,6 +214,46 @@ impl EventSnapshot {
         Ok(())
     }
 
+    /// Where the longest covered part of `window` begins. It always reaches the
+    /// end of the window.
+    ///
+    /// A chart can start later than asked and say so. A statistic over a fixed
+    /// window cannot, and must use [`Self::require`] instead.
+    pub fn covered_from(
+        &self,
+        streams: &[u8],
+        worlds: &[u16],
+        window: Range<i64>,
+        tolerance: i64,
+    ) -> Result<i64, StoreError> {
+        // Coverage can only begin at one of these times.
+        let mut starts = vec![window.start];
+        starts.extend(self.capture_start);
+        starts.extend(self.gaps.iter().map(|gap| gap.to));
+        if let Some(history) = &self.history {
+            starts.push(history.start);
+            starts.extend(
+                self.coverage
+                    .iter()
+                    .filter(|((stream, world), _)| {
+                        streams.contains(stream) && worlds.contains(world)
+                    })
+                    .map(|(_, span)| i64::from(span.first)),
+            );
+        }
+        starts.retain(|start| window.contains(start));
+        starts.sort_unstable();
+        starts.dedup();
+        let mut refused = invalid("invalid market history scope");
+        for start in starts {
+            match self.require(streams, worlds, start..window.end, tolerance) {
+                Ok(()) => return Ok(start),
+                Err(error) => refused = error,
+            }
+        }
+        Err(refused)
+    }
+
     /// Re-read every compressed block, check its checksum, index and row count.
     pub fn verify(&self) -> Result<u64, StoreError> {
         let mut count = self.tail.iter().map(|r| r.len() as u64).sum::<u64>();
@@ -680,6 +720,47 @@ mod tests {
         .into();
         assert!(state.require(&[LISTINGS], &[12], 100..250, 10).is_err());
         state.require(&[LISTINGS], &[12], 185..250, 10)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_chart_starts_at_the_first_covered_time_and_stays_covered() -> Result<(), StoreError> {
+        let temp = tempfile::tempdir()?;
+        let mut state = UltrosStore::open(StoreConfig::new(temp.path()))?.event_snapshot();
+        let from = |state: &EventSnapshot, worlds: &[u16], window: Range<i64>| {
+            state.covered_from(&[LISTINGS, ANCHORS], worlds, window, 10)
+        };
+        let span = |first| Span {
+            first,
+            last: 155,
+            rows: 2,
+        };
+        // Capture alone, as on the first day in production.
+        state.coverage.insert((ANCHORS, 12), span(203));
+        state.capture_start = Some(200);
+        state.drained_at = Some(250);
+        assert_eq!(from(&state, &[12], 0..250)?, 200);
+        assert_eq!(from(&state, &[12], 220..250)?, 220);
+        assert!(from(&state, &[12, 13], 0..250).is_err());
+        assert!(from(&state, &[12], 0..300).is_err(), "delivery is stale");
+
+        // Imported history starts where its last stream does.
+        state.history = Some(0..200);
+        state.coverage.insert((ANCHORS, 12), span(50));
+        state.coverage.insert((LISTINGS, 12), span(70));
+        assert_eq!(from(&state, &[12], 0..250)?, 70);
+        state.capture_start = Some(210);
+        assert_eq!(from(&state, &[12], 0..250)?, 210);
+        state.capture_start = Some(200);
+        state.gaps = vec![MarketGap {
+            world: None,
+            stream: Some(FLOORS),
+            from: 100,
+            to: 120,
+        }]
+        .into();
+        assert_eq!(from(&state, &[12], 0..250)?, 120);
+        assert_eq!(from(&state, &[12], 0..90)?, 70);
         Ok(())
     }
 

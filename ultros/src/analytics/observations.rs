@@ -20,6 +20,8 @@ const MAX_DRAIN_AGE: i64 = 30;
 /// earlier sales. Allow a day for clocks that disagree. None of the first 105
 /// million receipts needed it.
 const RECEIPT_LEAD: i64 = 86_400;
+/// An undercut is judged against listings seen this long before it.
+const UNDERCUT_LOOKBACK: i64 = 600;
 
 pub(super) fn unavailable(reason: impl std::fmt::Display) -> ClickHouseError {
     ClickHouseError::SnapshotUnavailable(reason.to_string())
@@ -46,6 +48,19 @@ pub(super) fn need(
 ) -> Result<(), ClickHouseError> {
     snapshot
         .require(streams, members, window, MAX_DRAIN_AGE)
+        .map_err(unavailable)
+}
+
+/// For charts, which start where our observations do and report it. Item pages
+/// ask for all history, so refusing whatever we never saw would leave them empty.
+fn covered(
+    snapshot: &EventSnapshot,
+    streams: &[u8],
+    members: &[u16],
+    window: Range<i64>,
+) -> Result<i64, ClickHouseError> {
+    snapshot
+        .covered_from(streams, members, window, MAX_DRAIN_AGE)
         .map_err(unavailable)
 }
 
@@ -238,21 +253,18 @@ impl AnalyticsBackend {
         let members = scope(worlds)?;
         let quality = Self::hq_opt(hq);
         disk_read(move || {
-            need(&snapshot, &[ANCHORS], &members, requested_from..to)?;
+            let from = covered(&snapshot, &[ANCHORS], &members, requested_from..to)?;
             let (first, rows) = load_floors(
                 &snapshot,
                 None,
                 &members,
                 item_id..=item_id,
                 quality,
-                requested_from..to,
+                from..to,
             )
             .map_err(unavailable)?;
             Ok(ultros_clickhouse::floor_history::reduce_history(
-                first,
-                &rows,
-                requested_from,
-                to,
+                first, &rows, from, to,
             ))
         })
         .await
@@ -268,7 +280,12 @@ impl AnalyticsBackend {
         let worlds = worlds.to_vec();
         let request = request.clone();
         disk_read(move || {
-            need(&snapshot, &[ANCHORS], &members, request.from..request.to)?;
+            let from = covered(&snapshot, &[ANCHORS], &members, request.from..request.to)?;
+            // The reducer reports everything before the anchors as unknown.
+            let mut anchors = anchors(&snapshot, &members);
+            if from > request.from {
+                anchors.values_mut().for_each(|at| *at = from.max(*at));
+            }
             let mut rows = Vec::new();
             for item in request
                 .item_ids
@@ -282,7 +299,7 @@ impl AnalyticsBackend {
                     &members,
                     item..=item,
                     request.hq,
-                    request.from..request.to,
+                    from..request.to,
                 )
                 .map_err(unavailable)?;
                 if rows.len() + changes.len() > MAX_ROWS {
@@ -291,10 +308,7 @@ impl AnalyticsBackend {
                 rows.extend(changes);
             }
             Ok(ultros_clickhouse::floor_history::reduce_batch(
-                &rows,
-                &anchors(&snapshot, &members),
-                &worlds,
-                &request,
+                &rows, &anchors, &worlds, &request,
             ))
         })
         .await
@@ -316,7 +330,7 @@ impl AnalyticsBackend {
         item_id: i32,
         world_id: i32,
         hq: HqFilter,
-        params: PressureParams,
+        mut params: PressureParams,
     ) -> Result<UndercutPressure, ClickHouseError> {
         let snapshot = self.require_store()?.event_snapshot();
         let members = scope(&[world_id])?;
@@ -324,15 +338,14 @@ impl AnalyticsBackend {
         disk_read(move || {
             let from = params.from.min(params.now - 86_400);
             let to = params.to.max(params.now);
-            need(&snapshot, &[LISTINGS, ANCHORS], &members, from - 600..to)?;
-            let rows = load_listings(
-                &snapshot,
-                &members,
-                item_id..=item_id,
-                quality,
-                from - 600..to,
-            )
-            .map_err(unavailable)?;
+            let read_from = from - UNDERCUT_LOOKBACK;
+            let start = covered(&snapshot, &[LISTINGS, ANCHORS], &members, read_from..to)?;
+            // The reducer reports everything before the anchor as unknown.
+            if start > read_from {
+                params.anchor = params.anchor.map(|at| at.max(start));
+            }
+            let rows = load_listings(&snapshot, &members, item_id..=item_id, quality, start..to)
+                .map_err(unavailable)?;
             let cuts = ultros_clickhouse::listing_history::retained_undercuts(&rows, from, to);
             let (_, floors) = load_floors(
                 &snapshot,
@@ -340,7 +353,7 @@ impl AnalyticsBackend {
                 &members,
                 item_id..=item_id,
                 quality,
-                from..to,
+                from.max(start)..to,
             )
             .map_err(unavailable)?;
             Ok(ultros_clickhouse::undercut_pressure::pressure(
