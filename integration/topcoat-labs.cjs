@@ -35,8 +35,8 @@ module.exports = async function labs(browser, base, artifacts) {
             assert.ok(await tab.$eval(toggle, el => el.offsetHeight >= 44 && el.offsetWidth >= 44));
             if (gaps) {
                 const text = await tab.$$eval(setting+' .market-beta-gaps li', els => els.map(el=>el.innerText));
-                assert.equal(text.length,3);
-                assert.match(text.join(' '),/English.*analyzer.*offline/);
+                assert.equal(text.length,2);
+                assert.match(text.join(' '),/analyzer.*offline/);
             }
             assert.ok(await tab.$eval(setting, el => el.scrollWidth <= el.clientWidth + 1
                 && el.getBoundingClientRect().left >= 0
@@ -85,7 +85,7 @@ module.exports = async function labs(browser, base, artifacts) {
 
         await submit(toggle,true);
         await go('/settings?lang=ja#labs');
-        await inspect(true,false,false);
+        await inspect(true,true,false);
         assert.match(await tab.$eval(toggle,el=>el.innerText),/戻る/);
         await submit(toggle,false);
         await go('/settings?lang=en#labs');

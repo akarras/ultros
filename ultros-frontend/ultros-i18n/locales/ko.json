@@ -3228,5 +3228,9 @@
   "topcoat_next_result": "다음 결과",
   "topcoat_pin_result": "고정",
   "topcoat_pinned_result": "고정됨",
-  "topcoat_first_page": "첫 페이지로 이동"
+  "topcoat_first_page": "첫 페이지로 이동",
+  "topcoat_unpin_result": "고정 해제",
+  "topcoat_high_first": "높은 순",
+  "topcoat_low_first": "낮은 순",
+  "topcoat_matches": "개 결과"
 }

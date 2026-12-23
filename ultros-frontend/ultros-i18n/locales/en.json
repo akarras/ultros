@@ -3228,5 +3228,9 @@
   "topcoat_next_result": "Next result",
   "topcoat_pin_result": "Pin",
   "topcoat_pinned_result": "Pinned",
-  "topcoat_first_page": "Go to the first page"
+  "topcoat_first_page": "Go to the first page",
+  "topcoat_unpin_result": "Unpin",
+  "topcoat_high_first": "High first",
+  "topcoat_low_first": "Low first",
+  "topcoat_matches": "matches"
 }

@@ -13,6 +13,8 @@ function rememberRow(grid, signal) {
         const link = Array.from(grid.querySelectorAll('a')).find(a => a.href === lastRow.href);
         if (link) {
             scroller.scrollTo(lastRow.x, lastRow.y);
+            // Swapping cards for the dense table can move the window as well.
+            window.scrollTo({top:lastRow.top, behavior:'instant'});
             link.focus({preventScroll:true});
         }
         lastRow = undefined;
@@ -20,7 +22,7 @@ function rememberRow(grid, signal) {
     grid.addEventListener('click',event=>{
         const link = event.target.closest('a[data-topcoat-link]');
         if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-            lastRow = {key, href:link.href, x:scroller.scrollLeft, y:scroller.scrollTop};
+            lastRow = {key, href:link.href, x:scroller.scrollLeft, y:scroller.scrollTop, top:window.scrollY};
         }
     }, {signal});
 }

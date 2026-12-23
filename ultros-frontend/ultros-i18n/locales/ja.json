@@ -3228,5 +3228,9 @@
   "topcoat_next_result": "次の結果",
   "topcoat_pin_result": "固定",
   "topcoat_pinned_result": "固定中",
-  "topcoat_first_page": "最初のページへ"
+  "topcoat_first_page": "最初のページへ",
+  "topcoat_unpin_result": "固定を解除",
+  "topcoat_high_first": "高い順",
+  "topcoat_low_first": "低い順",
+  "topcoat_matches": "件"
 }

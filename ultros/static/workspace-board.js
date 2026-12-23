@@ -605,8 +605,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
         positions.fill(-1);
         order.forEach((index, i) => { positions[index] = i; });
         table.setAttribute('aria-rowcount', order.length + 2);
-        heading.textContent = order.length === count ? fmtNum(count) + (count === 1 ? ' match' : ' matches')
-            : fmtNum(order.length) + ' of ' + fmtNum(count) + ' matches';
+        heading.textContent = order.length === count ? fmtNum(count) + (count === 1 && loc() === 'en' ? ' match' : ' ' + t('matches', 'matches'))
+            : fmtNum(order.length) + (loc() === 'en' ? ' of ' : ' / ') + fmtNum(count) + ' ' + t('matches', 'matches');
         empty.hidden = Boolean(order.length);
     }
     function update(top) {
@@ -642,8 +642,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
         sort.value = view.rank;
         // A ranking by a hidden column arrives in order, without its amounts.
         flip.disabled = !pack.byKey.has(view.rank);
-        flip.textContent = view.asc ? '↑ Low first' : '↓ High first';
-        flip.setAttribute('aria-label', (view.asc ? 'Low' : 'High') + ' first. Reverse order');
+        flip.textContent = view.asc ? '↑ ' + t('low_first', 'Low first') : '↓ ' + t('high_first', 'High first');
+        flip.setAttribute('aria-label', loc() === 'en' ? (view.asc ? 'Low' : 'High') + ' first. Reverse order' : flip.textContent);
     }
     // The applied view, as the server would read it back.
     function state(ruleMap = rules) {

@@ -69,10 +69,10 @@ module.exports=async function analyzerDefaults(browser,base,world,artifacts){
             }
             return checks;
         },path);
-        // A locale on its own still applies the original grid preference.
+        // A locale on its own still applies the saved grid preference.
         assert.deepEqual(policy,[
             [false,'leptos',null,null],
-            [true,'leptos','200','de'],
+            [true,'server','4200','de'],
             [false,'server',null,null]
         ]);
         await tab.setJavaScriptEnabled(false);

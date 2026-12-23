@@ -3228,5 +3228,9 @@
   "topcoat_next_result": "下一个结果",
   "topcoat_pin_result": "固定",
   "topcoat_pinned_result": "已固定",
-  "topcoat_first_page": "前往第一页"
+  "topcoat_first_page": "前往第一页",
+  "topcoat_unpin_result": "取消固定",
+  "topcoat_high_first": "从高到低",
+  "topcoat_low_first": "从低到高",
+  "topcoat_matches": "条结果"
 }
