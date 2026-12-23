@@ -2,14 +2,15 @@ use super::*;
 use crate::records::{FixedRecord, PackedItemKey};
 use ultros_api_types::market_event::{ListingAction, ListingSource};
 
-/// Sorting the compact form keeps a world's item range contiguous. The
-/// projection includes both identities and previous values. No lossy hashes.
+/// The field order is the sort order. One item's worlds stay together, because
+/// pages and batches ask for a few items across many worlds. The projection
+/// includes both identities and previous values. No lossy hashes.
 /// New, unrepresentable IDs remain in the quarantine with their full payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EventRecord {
     pub(super) stream: u8,
-    pub(super) world: u16,
     pub(super) key: PackedItemKey,
+    pub(super) world: u16,
     pub(super) at: u32,
     kind: u8,
     source: u8,
@@ -25,9 +26,49 @@ pub struct EventRecord {
     identity: [u8; ID_BYTES],
 }
 
+/// A stored listing event. Prices were checked to be nonnegative on the way in.
+pub struct ListingRow<'a> {
+    pub at: u32,
+    pub world: u16,
+    pub item: i32,
+    pub hq: bool,
+    pub price: u32,
+    pub quantity: u16,
+    pub action: ListingAction,
+    pub source: ListingSource,
+    pub listing_id: &'a str,
+    pub pg_id: i64,
+    pub retainer: i32,
+    pub previous_price: u32,
+    pub previous_quantity: u16,
+    pub reviewed_at: u32,
+}
+
 // Historical external IDs include 70-byte values. Preserve the exact UTF-8
 // bytes. Oversized future inputs stay in the source outbox for quarantine.
 const ID_BYTES: usize = 128;
+/// Everything except the listing identity, which only listings have. Sealed
+/// files store the used identity bytes separately instead of 128 per row.
+pub(super) const HEAD: usize = 50;
+
+/// The fields needed to skip a row without decoding the rest of it.
+pub(super) struct Peek {
+    pub stream: u8,
+    pub key: PackedItemKey,
+    pub world: u16,
+    pub at: u32,
+    pub identity: usize,
+}
+
+pub(super) fn peek(head: &[u8; HEAD]) -> Peek {
+    Peek {
+        stream: head[0],
+        key: PackedItemKey(u32::from_le_bytes(head[3..7].try_into().unwrap())),
+        world: u16::from_le_bytes([head[1], head[2]]),
+        at: u32::from_le_bytes(head[7..11].try_into().unwrap()),
+        identity: usize::from(head[49]),
+    }
+}
 
 fn epoch(t: i64) -> Result<u32, StoreError> {
     u32::try_from(t).map_err(|_| invalid("market timestamp outside UTC second range"))
@@ -55,6 +96,52 @@ impl EventRecord {
         let mut row = Self::historical(payload)?;
         row.delivery = delivery;
         Ok(row)
+    }
+
+    pub(super) fn identity(&self) -> &[u8] {
+        &self.identity[..usize::from(self.length)]
+    }
+
+    pub(super) fn encode_head(&self, b: &mut [u8; HEAD]) {
+        b[0] = self.stream;
+        b[1..3].copy_from_slice(&self.world.to_le_bytes());
+        b[3..7].copy_from_slice(&self.key.0.to_le_bytes());
+        b[7..11].copy_from_slice(&self.at.to_le_bytes());
+        b[11] = self.kind;
+        b[12] = self.source;
+        b[13..17].copy_from_slice(&self.price.to_le_bytes());
+        b[17..19].copy_from_slice(&self.quantity.to_le_bytes());
+        b[19..27].copy_from_slice(&self.pg_id.to_le_bytes());
+        b[27..31].copy_from_slice(&self.retainer.to_le_bytes());
+        b[31..35].copy_from_slice(&self.previous_price.to_le_bytes());
+        b[35..37].copy_from_slice(&self.previous_quantity.to_le_bytes());
+        b[37..41].copy_from_slice(&self.auxiliary_time.to_le_bytes());
+        b[41..49].copy_from_slice(&self.delivery.to_le_bytes());
+        b[49] = self.length;
+    }
+
+    /// `None` if the identity is longer than any valid record's.
+    pub(super) fn from_parts(b: &[u8; HEAD], identity: &[u8]) -> Option<Self> {
+        let mut id = [0; ID_BYTES];
+        id.get_mut(..identity.len())?.copy_from_slice(identity);
+        Some(Self {
+            stream: b[0],
+            world: u16::from_le_bytes(b[1..3].try_into().unwrap()),
+            key: PackedItemKey(u32::from_le_bytes(b[3..7].try_into().unwrap())),
+            at: u32::from_le_bytes(b[7..11].try_into().unwrap()),
+            kind: b[11],
+            source: b[12],
+            price: i32::from_le_bytes(b[13..17].try_into().unwrap()),
+            quantity: u16::from_le_bytes(b[17..19].try_into().unwrap()),
+            pg_id: i64::from_le_bytes(b[19..27].try_into().unwrap()),
+            retainer: i32::from_le_bytes(b[27..31].try_into().unwrap()),
+            previous_price: i32::from_le_bytes(b[31..35].try_into().unwrap()),
+            previous_quantity: u16::from_le_bytes(b[35..37].try_into().unwrap()),
+            auxiliary_time: u32::from_le_bytes(b[37..41].try_into().unwrap()),
+            delivery: i64::from_le_bytes(b[41..49].try_into().unwrap()),
+            length: b[49],
+            identity: id,
+        })
     }
 
     pub(super) fn historical(payload: &MarketEvent) -> Result<Self, StoreError> {
@@ -184,6 +271,45 @@ impl EventRecord {
         Ok(row)
     }
 
+    /// The listing without copying its ID. A window reads millions of these.
+    pub fn listing(&self) -> Result<Option<ListingRow<'_>>, StoreError> {
+        let corrupt = || StoreError::CorruptTable("invalid market record".into());
+        if self.stream != LISTINGS {
+            return Ok(None);
+        }
+        Ok(Some(ListingRow {
+            at: self.at,
+            world: self.world,
+            item: self.key.item_id(),
+            hq: self.key.hq_u8() != 0,
+            price: self.price as u32,
+            quantity: self.quantity,
+            action: match self.kind {
+                1 => ListingAction::Added,
+                2 => ListingAction::Updated,
+                3 => ListingAction::Removed,
+                _ => return Err(corrupt()),
+            },
+            source: match self.source {
+                1 => ListingSource::Websocket,
+                2 => ListingSource::Catchup,
+                3 => ListingSource::Manual,
+                4 => ListingSource::Snapshot,
+                _ => return Err(corrupt()),
+            },
+            listing_id: self
+                .identity
+                .get(..usize::from(self.length))
+                .and_then(|id| std::str::from_utf8(id).ok())
+                .ok_or_else(corrupt)?,
+            pg_id: self.pg_id,
+            retainer: self.retainer,
+            previous_price: self.previous_price as u32,
+            previous_quantity: self.previous_quantity,
+            reviewed_at: self.auxiliary_time,
+        }))
+    }
+
     pub fn event(&self) -> Result<MarketEvent, StoreError> {
         let at = i64::from(self.at);
         let world = i32::from(self.world);
@@ -193,39 +319,25 @@ impl EventRecord {
         let quantity = i32::from(self.quantity);
         let corrupt = || StoreError::CorruptTable("invalid market record".into());
         Ok(match self.stream {
-            LISTINGS => MarketEvent::Listing {
-                at,
-                world,
-                item,
-                hq,
-                price,
-                quantity,
-                action: match self.kind {
-                    1 => ListingAction::Added,
-                    2 => ListingAction::Updated,
-                    3 => ListingAction::Removed,
-                    _ => return Err(corrupt()),
-                },
-                source: match self.source {
-                    1 => ListingSource::Websocket,
-                    2 => ListingSource::Catchup,
-                    3 => ListingSource::Manual,
-                    4 => ListingSource::Snapshot,
-                    _ => return Err(corrupt()),
-                },
-                listing_id: std::str::from_utf8(
-                    self.identity
-                        .get(..usize::from(self.length))
-                        .ok_or_else(corrupt)?,
-                )
-                .map_err(|_| corrupt())?
-                .to_owned(),
-                pg_id: self.pg_id,
-                retainer: self.retainer,
-                previous_price: self.previous_price,
-                previous_quantity: i32::from(self.previous_quantity),
-                reviewed_at: i64::from(self.auxiliary_time),
-            },
+            LISTINGS => {
+                let row = self.listing()?.ok_or_else(corrupt)?;
+                MarketEvent::Listing {
+                    at,
+                    world,
+                    item,
+                    hq,
+                    price,
+                    quantity,
+                    action: row.action,
+                    source: row.source,
+                    listing_id: row.listing_id.to_owned(),
+                    pg_id: self.pg_id,
+                    retainer: self.retainer,
+                    previous_price: self.previous_price,
+                    previous_quantity: i32::from(self.previous_quantity),
+                    reviewed_at: i64::from(self.auxiliary_time),
+                }
+            }
             RECEIPTS => MarketEvent::Receipt {
                 at,
                 world,
@@ -261,47 +373,19 @@ impl EventRecord {
     }
 }
 
+/// The WAL frame keeps a fixed size. It holds at most one unsealed batch.
 impl FixedRecord for EventRecord {
     const SCHEMA_TAG: [u8; 4] = *b"MKT1";
-    const SIZE: usize = 50 + ID_BYTES;
+    const SIZE: usize = HEAD + ID_BYTES;
 
     fn encode(&self, b: &mut [u8]) {
-        b[0] = self.stream;
-        b[1..3].copy_from_slice(&self.world.to_le_bytes());
-        b[3..7].copy_from_slice(&self.key.0.to_le_bytes());
-        b[7..11].copy_from_slice(&self.at.to_le_bytes());
-        b[11] = self.kind;
-        b[12] = self.source;
-        b[13..17].copy_from_slice(&self.price.to_le_bytes());
-        b[17..19].copy_from_slice(&self.quantity.to_le_bytes());
-        b[19..27].copy_from_slice(&self.pg_id.to_le_bytes());
-        b[27..31].copy_from_slice(&self.retainer.to_le_bytes());
-        b[31..35].copy_from_slice(&self.previous_price.to_le_bytes());
-        b[35..37].copy_from_slice(&self.previous_quantity.to_le_bytes());
-        b[37..41].copy_from_slice(&self.auxiliary_time.to_le_bytes());
-        b[41..49].copy_from_slice(&self.delivery.to_le_bytes());
-        b[49] = self.length;
-        b[50..Self::SIZE].copy_from_slice(&self.identity);
+        let (head, identity) = b.split_first_chunk_mut().unwrap();
+        self.encode_head(head);
+        identity[..ID_BYTES].copy_from_slice(&self.identity);
     }
 
     fn decode(b: &[u8]) -> Self {
-        Self {
-            stream: b[0],
-            world: u16::from_le_bytes(b[1..3].try_into().unwrap()),
-            key: PackedItemKey(u32::from_le_bytes(b[3..7].try_into().unwrap())),
-            at: u32::from_le_bytes(b[7..11].try_into().unwrap()),
-            kind: b[11],
-            source: b[12],
-            price: i32::from_le_bytes(b[13..17].try_into().unwrap()),
-            quantity: u16::from_le_bytes(b[17..19].try_into().unwrap()),
-            pg_id: i64::from_le_bytes(b[19..27].try_into().unwrap()),
-            retainer: i32::from_le_bytes(b[27..31].try_into().unwrap()),
-            previous_price: i32::from_le_bytes(b[31..35].try_into().unwrap()),
-            previous_quantity: u16::from_le_bytes(b[35..37].try_into().unwrap()),
-            auxiliary_time: u32::from_le_bytes(b[37..41].try_into().unwrap()),
-            delivery: i64::from_le_bytes(b[41..49].try_into().unwrap()),
-            length: b[49],
-            identity: b[50..Self::SIZE].try_into().unwrap(),
-        }
+        let (head, identity) = b.split_first_chunk().unwrap();
+        Self::from_parts(head, &identity[..ID_BYTES]).unwrap()
     }
 }

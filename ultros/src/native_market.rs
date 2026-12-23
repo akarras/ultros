@@ -17,6 +17,7 @@ use ultros_store::{UltrosStore, events::EventRecord};
 const IDLE: Duration = Duration::from_millis(500);
 const FLUSH: Duration = Duration::from_secs(15 * 60);
 const MAX_BUFFERED: usize = 65_536;
+const COMPACT: Duration = Duration::from_secs(60);
 
 fn record(row: &PendingEvent) -> Result<EventRecord> {
     // Never include arbitrary JSON (including listing IDs) in error messages.
@@ -163,6 +164,45 @@ impl Delivery {
                 }
             }
         }
+    }
+}
+
+/// Merge sealed deliveries apart from the delivery loop. A large merge must not
+/// delay new observations or make the drain look stale. A failure keeps the
+/// original files and is retried on the next tick.
+pub(crate) async fn compact(store: Arc<UltrosStore>, token: CancellationToken) {
+    let mut timer = tokio::time::interval(COMPACT);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => return,
+            _ = timer.tick() => {}
+        }
+        loop {
+            let (worker, stop) = (store.clone(), token.clone());
+            let start = Instant::now();
+            let result =
+                spawn_blocking(move || worker.compact_market(&|| stop.is_cancelled())).await;
+            match result {
+                Ok(Ok(Some(rows))) => {
+                    metrics::histogram!("ultros_native_market_compact_seconds")
+                        .record(start.elapsed().as_secs_f64());
+                    metrics::counter!("ultros_native_market_compacted_total").increment(rows);
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(error)) => {
+                    metrics::counter!("ultros_native_market_compact_failures_total").increment(1);
+                    warn!(?error, "market segment merge failed, keeping its inputs");
+                    break;
+                }
+                Err(error) => {
+                    metrics::counter!("ultros_native_market_compact_failures_total").increment(1);
+                    error!(?error, "market segment merge panicked, keeping its inputs");
+                    break;
+                }
+            }
+        }
+        metrics::gauge!("ultros_native_market_segments").set(store.market_segments() as f64);
     }
 }
 

@@ -8,18 +8,23 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::fs::{self, File};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use arrow_array::{Int32Array, RecordBatch, UInt8Array, UInt16Array, UInt32Array};
 use arrow_schema::{DataType, Field, Schema};
 use parquet::arrow::arrow_reader::{
-    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder, RowSelection,
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
+    ParquetRecordBatchReaderBuilder, RowSelection,
 };
 use parquet::arrow::{ArrowWriter, ProjectionMask};
 use parquet::basic::{Compression, Encoding, ZstdLevel};
-use parquet::file::metadata::PageIndexPolicy;
+use parquet::file::metadata::page_index::{PageIndex, PageIndexProvider};
+use parquet::file::metadata::{
+    ColumnChunkMask, FileMetaData, PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader,
+    ParquetMetaDataWriter,
+};
 use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::file::statistics::Statistics;
@@ -72,107 +77,173 @@ pub fn undercut_parquet_schema() -> Arc<Schema> {
 /// matching 65,536-row group while preserving high ZSTD compression.
 pub const DEFAULT_DATA_PAGE_ROWS: usize = 1_024;
 
-/// Keep one generation per file and cap the *decoded* metadata, including
-/// all page indexes. Large closed years use row-group statistics only. Reading
-/// all eight column indexes on the first zoomed query costs more than decoding
-/// its few 65k-row candidate groups.
-const INDEX_FILE_LIMIT: u64 = 128 * 1024 * 1024;
-const META_BUDGET: usize = 128 * 1024 * 1024;
+/// Row groups whose footers are decoded together. Every file in a query pays
+/// for one part, so a small part matters more than the best compression.
+const PART_GROUPS: usize = 4;
 
-pub struct ParquetMetaCache {
-    entries: Mutex<MetadataEntries>,
-    budget: usize,
+/// Compressed footer of a run of row groups, and the items it covers.
+struct FooterPart {
+    items: RangeInclusive<i32>,
+    size: usize,
+    bytes: Box<[u8]>,
 }
 
-impl Default for ParquetMetaCache {
-    fn default() -> Self {
-        Self {
-            entries: Mutex::default(),
-            budget: META_BUDGET,
-        }
-    }
-}
-
-#[derive(Default)]
-struct MetadataEntries {
-    files: HashMap<PathBuf, CachedMetadata>,
-    bytes: usize,
-}
-
-struct CachedMetadata {
+struct CachedFooter {
     len: u64,
     modified: std::time::SystemTime,
-    used: std::time::Instant,
-    bytes: usize,
-    reader: ArrowReaderMetadata,
+    parts: Arc<[FooterPart]>,
 }
 
-impl MetadataEntries {
-    fn remove(&mut self, path: &Path) {
-        if let Some(old) = self.files.remove(path) {
-            self.bytes -= old.bytes;
-        }
-    }
+/// Every sale file's footer, compressed. An all-history chart needs all of
+/// them, and decoded they come to hundreds of MiB for a few busy years. This
+/// takes a few MiB, so nothing is evicted, and a query decodes only the parts
+/// that cover its item. Page indexes stay in the file. They are read for the
+/// row groups a query selects.
+#[derive(Default)]
+pub struct ParquetMetaCache {
+    files: Mutex<HashMap<PathBuf, CachedFooter>>,
 }
 
 impl ParquetMetaCache {
     pub(crate) fn forget(&self, path: &Path) {
-        self.entries
+        self.files
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(path);
     }
 
-    pub fn load(&self, path: &Path, file: &File) -> Result<ArrowReaderMetadata, StoreError> {
+    pub(crate) fn warm(&self, path: &Path) -> Result<(), StoreError> {
+        self.load(path, &File::open(path)?).map(|_| ())
+    }
+
+    fn load(&self, path: &Path, file: &File) -> Result<Arc<[FooterPart]>, StoreError> {
         let metadata = file.metadata()?;
-        let len = metadata.len();
-        let modified = metadata.modified()?;
+        let (len, modified) = (metadata.len(), metadata.modified()?);
+        if let Some(entry) = self
+            .files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            && (entry.len, entry.modified) == (len, modified)
         {
-            let mut cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = cache.files.get_mut(path)
-                && (entry.len, entry.modified) == (len, modified)
-            {
-                entry.used = std::time::Instant::now();
-                return Ok(entry.reader.clone());
-            }
+            return Ok(entry.parts.clone());
         }
         // No lock held during I/O. Live writers explicitly invalidate the
         // replaced path under the WAL fence even on coarse-mtime filesystems.
-        let opts = if len <= INDEX_FILE_LIMIT {
-            ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Optional)
-        } else {
-            ArrowReaderOptions::new()
-        };
-        let reader = ArrowReaderMetadata::load(file, opts)?;
-        let bytes = reader.metadata().memory_size() + std::mem::size_of::<CachedMetadata>();
-        if bytes <= self.budget {
-            let mut cache = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            cache.remove(path);
-            while cache.bytes > self.budget - bytes {
-                let Some(oldest) = cache
-                    .files
-                    .iter()
-                    .min_by_key(|(_, v)| v.used)
-                    .map(|(k, _)| k.clone())
-                else {
-                    break;
-                };
-                cache.remove(&oldest);
-            }
-            cache.bytes += bytes;
-            cache.files.insert(
-                path.to_path_buf(),
-                CachedMetadata {
-                    len,
-                    modified,
-                    reader: reader.clone(),
-                    bytes,
-                    used: std::time::Instant::now(),
-                },
-            );
-        }
-        Ok(reader)
+        let parts: Arc<[FooterPart]> = split_footer(file)?.into();
+        self.files.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            path.to_path_buf(),
+            CachedFooter {
+                len,
+                modified,
+                parts: parts.clone(),
+            },
+        );
+        Ok(parts)
     }
+}
+
+fn split_footer(file: &File) -> Result<Vec<FooterPart>, StoreError> {
+    let meta = ParquetMetaDataReader::new().parse_and_finish(file)?;
+    let file_meta = meta.file_metadata();
+    // The embedded Arrow schema repeats what the Parquet types already say.
+    let file_meta = FileMetaData::new(
+        file_meta.version(),
+        file_meta.num_rows(),
+        None,
+        None,
+        file_meta.schema_descr_ptr(),
+        file_meta.column_orders().cloned(),
+    );
+    let mut compressor = zstd::bulk::Compressor::new(3)?;
+    meta.row_groups()
+        .chunks(PART_GROUPS)
+        .map(|groups| {
+            let (mut first, mut last) = (i32::MAX, i32::MIN);
+            for group in groups {
+                let (lo, hi) = match group.column(0).statistics() {
+                    Some(Statistics::Int32(s)) => (
+                        s.min_opt().copied().unwrap_or(i32::MIN),
+                        s.max_opt().copied().unwrap_or(i32::MAX),
+                    ),
+                    _ => (i32::MIN, i32::MAX),
+                };
+                (first, last) = (first.min(lo), last.max(hi));
+            }
+            let part = ParquetMetaData::new(file_meta.clone(), groups.to_vec());
+            let mut raw = Vec::new();
+            ParquetMetaDataWriter::new(&mut raw, &part).finish()?;
+            // The trailing length and magic belong to a file, not to a part.
+            raw.truncate(raw.len() - 8);
+            Ok(FooterPart {
+                items: first..=last,
+                size: raw.len(),
+                bytes: compressor.compress(&raw)?.into(),
+            })
+        })
+        .collect()
+}
+
+/// Open the row groups and pages that can hold this item in these worlds and
+/// this time range.
+fn sale_readers(
+    cache: Option<&ParquetMetaCache>,
+    path: &Path,
+    item_id: i32,
+    world_ids: &[u16],
+    from_ts: u32,
+    to_ts: u32,
+    columns: &[usize],
+) -> Result<Vec<ParquetRecordBatchReader>, StoreError> {
+    let file = File::open(path)?;
+    let parts = match cache {
+        Some(cache) => cache.load(path, &file)?,
+        None => split_footer(&file)?.into(),
+    };
+    let mut readers = Vec::new();
+    let mut decompressor = zstd::bulk::Decompressor::new()?;
+    for part in parts.iter().filter(|p| p.items.contains(&item_id)) {
+        let raw = decompressor.decompress(&part.bytes, part.size)?;
+        let meta = ParquetMetaDataReader::decode_metadata(&raw)?;
+        let groups = find_matching_sale_row_groups(&meta, Some(item_id), from_ts, to_ts);
+        if groups.is_empty() {
+            continue;
+        }
+        // A file holds every group's column indexes, then every group's offset
+        // indexes. One read of both kinds would also fetch all that lies
+        // between them, which is tens of MiB in a busy year.
+        let (meta, bounds) = ParquetMetaDataReader::new_with_metadata(meta)
+            .with_column_index_policy(PageIndexPolicy::Optional)
+            // Only the columns that `select_sale_pages` filters on.
+            .with_column_index_mask(ColumnChunkMask::row_groups_and_columns(
+                groups.iter().copied(),
+                [0, 2, 3],
+            ))
+            .read_page_index_and_finish(&file)?;
+        let mut offsets = ParquetMetaDataReader::new_with_metadata(meta)
+            .with_offset_index_policy(PageIndexPolicy::Optional)
+            .with_offset_index_mask(ColumnChunkMask::row_groups(groups.iter().copied()));
+        offsets.read_page_indexes(&file)?;
+        let meta = offsets.finish()?;
+        let selection = bounds.and_then(|bounds| {
+            select_sale_pages(&meta, &bounds, &groups, item_id, world_ids, from_ts, to_ts)
+        });
+        if selection.as_ref().is_some_and(|s| s.row_count() == 0) {
+            continue;
+        }
+        let options = ArrowReaderOptions::new().with_skip_arrow_metadata(true);
+        let meta = ArrowReaderMetadata::try_new(Arc::new(meta), options)?;
+        let projection = ProjectionMask::roots(meta.parquet_schema(), columns.iter().copied());
+        let mut builder =
+            ParquetRecordBatchReaderBuilder::new_with_metadata(file.try_clone()?, meta)
+                .with_row_groups(groups)
+                .with_projection(projection);
+        if let Some(selection) = selection {
+            builder = builder.with_row_selection(selection);
+        }
+        readers.push(builder.build()?);
+    }
+    Ok(readers)
 }
 
 /// A footer-only read, once per partition generation. Labels are not
@@ -373,67 +444,76 @@ pub fn query_sales_parquet(
     query_sales_parquet_cached(None, path, item_id, hq, world_ids, from_ts, to_ts, out)
 }
 
-/// Build a page-index-pruned [`RowSelection`] across `matching_rgs` selecting
-/// only pages of column 0 (`item_id`) whose `[min, max]` covers `item_id`.
-/// Returns `Ok(None)` if no page matched (skip the whole file!) or `Ok(Some(sel))`.
-fn build_item_page_selection(
-    meta: &parquet::file::metadata::ParquetMetaData,
-    matching_rgs: &[usize],
-    item_id: i32,
+/// Rows of `groups` in pages where `keep` accepts this column's smallest and
+/// largest value. `None` if the file has no page index for the column.
+fn select_pages(
+    meta: &ParquetMetaData,
+    bounds: &PageIndex,
+    groups: &[usize],
+    column: usize,
+    keep: impl Fn(i32, i32) -> bool,
 ) -> Option<RowSelection> {
-    let page_index = meta.page_index()?;
-    let mut ranges: Vec<Range<usize>> = Vec::with_capacity(matching_rgs.len() * 2);
-    let mut rg_row_offset: usize = 0;
-    let mut any_indexed = false;
-
-    for &rg_idx in matching_rgs {
-        let rg_rows = meta.row_group(rg_idx).num_rows() as usize;
-        if let (Some(ColumnIndexMetaData::INT32(col_idx)), Some(off_idx)) = (
-            page_index.column_index(rg_idx, 0),
-            page_index.offset_index(rg_idx, 0),
+    let offsets = meta.page_index()?;
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut group_start = 0;
+    let mut indexed = false;
+    for &group in groups {
+        let rows = meta.row_group(group).num_rows() as usize;
+        let mut add = |range: Range<usize>| match ranges.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ if range.is_empty() => {}
+            _ => ranges.push(range),
+        };
+        if let (Some(ColumnIndexMetaData::INT32(values)), Some(offsets)) = (
+            bounds.column_index(group, column),
+            offsets.offset_index(group, column),
         ) {
-            any_indexed = true;
-            let locs = off_idx.page_locations();
-            let num_pages = locs.len().min(col_idx.min_values().len());
-            for page_i in 0..num_pages {
-                if col_idx.is_null_page(page_i) {
-                    continue;
-                }
-                let min_v = col_idx.min_values()[page_i];
-                let max_v = col_idx.max_values()[page_i];
-                if item_id < min_v || item_id > max_v {
-                    continue;
-                }
-                let start = rg_row_offset + locs[page_i].first_row_index as usize;
-                let end = rg_row_offset
-                    + if page_i + 1 < num_pages {
-                        locs[page_i + 1].first_row_index as usize
-                    } else {
-                        rg_rows
-                    };
-                if start < end {
-                    if let Some(prev) = ranges.last_mut()
-                        && prev.end == start
-                    {
-                        prev.end = end;
-                    } else {
-                        ranges.push(start..end);
-                    }
+            indexed = true;
+            let pages = offsets.page_locations();
+            for (i, page) in pages.iter().enumerate() {
+                if !values.is_null_page(i) && keep(values.min_values()[i], values.max_values()[i]) {
+                    let end = pages
+                        .get(i + 1)
+                        .map_or(rows, |p| p.first_row_index as usize);
+                    add(group_start + page.first_row_index as usize..group_start + end);
                 }
             }
         } else {
-            ranges.push(rg_row_offset..rg_row_offset + rg_rows);
+            add(group_start..group_start + rows);
         }
-        rg_row_offset += rg_rows;
+        group_start += rows;
     }
+    indexed.then(|| RowSelection::from_consecutive_ranges(ranges.into_iter(), group_start))
+}
 
-    if !any_indexed {
-        return None;
-    }
-    Some(RowSelection::from_consecutive_ranges(
-        ranges.into_iter(),
-        rg_row_offset,
-    ))
+/// Sales are sorted by item, HQ, world and date, so for a busy item most pages
+/// hold a single world and a narrow range of dates.
+fn select_sale_pages(
+    meta: &ParquetMetaData,
+    bounds: &PageIndex,
+    groups: &[usize],
+    item_id: i32,
+    world_ids: &[u16],
+    from_ts: u32,
+    to_ts: u32,
+) -> Option<RowSelection> {
+    let item = select_pages(meta, bounds, groups, 0, |lo, hi| {
+        (lo..=hi).contains(&item_id)
+    });
+    let world = select_pages(meta, bounds, groups, 2, |lo, hi| {
+        world_ids.is_empty()
+            || world_ids
+                .iter()
+                .any(|&world| (lo..=hi).contains(&i32::from(world)))
+    });
+    // Dates are unsigned. A negative bound is one past 2038, so keep the page.
+    let date = select_pages(meta, bounds, groups, 3, |lo, hi| {
+        lo < 0 || hi < 0 || ((lo as u32) < to_ts && (hi as u32) >= from_ts)
+    });
+    [item, world, date]
+        .into_iter()
+        .flatten()
+        .reduce(|a, b| a.intersection(&b))
 }
 
 fn find_matching_sale_row_groups(
@@ -481,32 +561,9 @@ pub fn query_sales_parquet_cached(
     to_ts: u32,
     out: &mut Vec<SaleRecord>,
 ) -> Result<(), StoreError> {
-    let file = File::open(path)?;
-    let reader_meta = match cache {
-        Some(c) => c.load(path, &file)?,
-        None => ArrowReaderMetadata::load(
-            &file,
-            ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Optional),
-        )?,
-    };
-    let meta = reader_meta.metadata();
-    let matching_rgs = find_matching_sale_row_groups(meta, Some(item_id), from_ts, to_ts);
-    if matching_rgs.is_empty() {
-        return Ok(());
-    }
-    let page_selection = build_item_page_selection(meta, &matching_rgs, item_id);
-    if let Some(ref sel) = page_selection
-        && sel.row_count() == 0
-    {
-        return Ok(());
-    }
-    let mut builder = ParquetRecordBatchReaderBuilder::new_with_metadata(file, reader_meta)
-        .with_row_groups(matching_rgs);
-    if let Some(sel) = page_selection {
-        builder = builder.with_row_selection(sel);
-    }
-    let reader = builder.build()?;
-    for batch_res in reader {
+    let columns = [0, 1, 2, 3, 4, 5, 6, 7];
+    let readers = sale_readers(cache, path, item_id, world_ids, from_ts, to_ts, &columns)?;
+    for batch_res in readers.into_iter().flatten() {
         let batch = batch_res?;
         let item_ids = batch
             .column(0)
@@ -597,34 +654,16 @@ pub fn query_sales_prices_parquet_cached(
     to_ts: u32,
     out: &mut Vec<(u32, u32)>,
 ) -> Result<(), StoreError> {
-    let file = File::open(path)?;
-    let reader_meta = match cache {
-        Some(c) => c.load(path, &file)?,
-        None => ArrowReaderMetadata::load(
-            &file,
-            ArrowReaderOptions::new().with_page_index_policy(PageIndexPolicy::Optional),
-        )?,
-    };
-    let meta = reader_meta.metadata();
-    let matching_rgs = find_matching_sale_row_groups(meta, Some(item_id), from_ts, to_ts);
-    if matching_rgs.is_empty() {
-        return Ok(());
-    }
-    let page_selection = build_item_page_selection(meta, &matching_rgs, item_id);
-    if let Some(ref sel) = page_selection
-        && sel.row_count() == 0
-    {
-        return Ok(());
-    }
-    let projection = ProjectionMask::roots(reader_meta.parquet_schema(), [0, 1, 2, 3, 5]);
-    let mut builder = ParquetRecordBatchReaderBuilder::new_with_metadata(file, reader_meta)
-        .with_row_groups(matching_rgs)
-        .with_projection(projection);
-    if let Some(sel) = page_selection {
-        builder = builder.with_row_selection(sel);
-    }
-    let reader = builder.build()?;
-    for batch_res in reader {
+    let readers = sale_readers(
+        cache,
+        path,
+        item_id,
+        world_ids,
+        from_ts,
+        to_ts,
+        &[0, 1, 2, 3, 5],
+    )?;
+    for batch_res in readers.into_iter().flatten() {
         let batch = batch_res?;
         let item_ids = batch
             .column(0)
@@ -1148,35 +1187,59 @@ mod tests {
         }
     }
 
+    /// Forty small row groups make ten footer parts. Some items share a row
+    /// group, and two continue from one part into the next.
     #[test]
-    fn metadata_cache_evicts_lru_and_refuses_oversized_entries() -> Result<(), StoreError> {
+    fn split_footers_return_every_sale_and_follow_a_replaced_file() -> Result<(), StoreError> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("one.parquet");
-        let other = dir.path().join("two.parquet");
-        let third = dir.path().join("three.parquet");
-        write_sales_parquet(&path, &mut [sale(1, false, 40, 10, 1, 300)], 1)?;
-        fs::copy(&path, &other)?;
-        fs::copy(&path, &third)?;
-        let mut cache = ParquetMetaCache::default();
-        cache.load(&path, &File::open(&path)?)?;
-        let bytes = cache.entries.lock().unwrap().bytes;
-        assert!(bytes > 0);
-        cache.budget = 2 * bytes;
-        for p in [&other, &path, &third] {
-            cache.load(p, &File::open(p)?)?;
+        let path = dir.path().join("sales-2024.parquet");
+        let rows: Vec<_> = (0..4000)
+            .map(|i| {
+                let item = if i < 1000 { i / 7 } else { 200 + i / 2500 };
+                sale(item, false, 40, i as u32, i, 300)
+            })
+            .collect();
+        write_presorted_sales_parquet(&path, &rows, 1, 100)?;
+        let cache = ParquetMetaCache::default();
+        assert_eq!(cache.load(&path, &File::open(&path)?)?.len(), 10);
+        for item in [0, 14, 99, 142, 143, 200, 201, 202] {
+            for (from, to) in [(0, 5000), (90, 101), (1100, 2600)] {
+                let expected: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.item_key.item_id() == item && (from..to).contains(&r.sold_date))
+                    .copied()
+                    .collect();
+                for cache in [None, Some(&cache)] {
+                    let mut found = Vec::new();
+                    query_sales_parquet_cached(
+                        cache,
+                        &path,
+                        item,
+                        None,
+                        &[],
+                        from,
+                        to,
+                        &mut found,
+                    )?;
+                    assert_eq!(found, expected, "item {item} from {from} to {to}");
+                    let mut prices = Vec::new();
+                    query_sales_prices_parquet_cached(
+                        cache,
+                        &path,
+                        item,
+                        None,
+                        &[],
+                        from,
+                        to,
+                        &mut prices,
+                    )?;
+                    assert_eq!(prices.len(), expected.len());
+                }
+            }
         }
-        {
-            let c = cache.entries.lock().unwrap();
-            assert!(c.bytes <= cache.budget);
-            assert!(c.files.contains_key(&path) && c.files.contains_key(&third));
-            assert!(!c.files.contains_key(&other));
-        }
+        write_presorted_sales_parquet(&path, &rows[..50], 1, 100)?;
         cache.forget(&path);
-        cache.forget(&third);
-        cache.budget = 1;
-        let reader = cache.load(&other, &File::open(&other)?)?;
-        assert_eq!(reader.metadata().num_row_groups(), 1);
-        assert_eq!(cache.entries.lock().unwrap().bytes, 0);
+        assert_eq!(cache.load(&path, &File::open(&path)?)?.len(), 1);
         Ok(())
     }
 

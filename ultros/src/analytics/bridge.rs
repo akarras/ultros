@@ -8,7 +8,7 @@ use ultros_clickhouse::{
     rows::{FloorAnchorRow, FloorChangeRow},
     writer::Writer,
 };
-use ultros_store::events::{EventFilter, EventSnapshot, FLOORS};
+use ultros_store::events::{EventSnapshot, FLOORS};
 
 impl MarketReads for AnalyticsBackend {
     fn alert_comparison(&self) -> Option<(Arc<dyn MarketReads>, u16)> {
@@ -65,49 +65,47 @@ struct NativeFloors {
     db: UltrosDb,
 }
 
-fn latest(snapshot: &EventSnapshot) -> Result<Vec<LatestFloor>, ultros_store::StoreError> {
+fn latest(
+    store: &UltrosStore,
+    snapshot: &EventSnapshot,
+    now: i64,
+) -> Result<Vec<LatestFloor>, ultros_store::StoreError> {
     let worlds = snapshot
         .coverage
         .keys()
         .filter_map(|&(s, w)| (s == FLOORS).then_some(w))
         .collect::<Vec<_>>();
     let mut rows = Vec::new();
-    // Release each world's temporary latest-value map before reading the next.
-    for world in worlds {
+    // The one-day window's cached start leaves at most two days to read.
+    let base = store.floor_base(snapshot, 1, now - 86_400)?;
+    let base = base.as_deref();
+    // Release each range's temporary latest-value map before reading the next.
+    for items in snapshot.item_ranges(&[FLOORS], &worlds, now - 86_400, i64::MAX, base) {
         let mut values = HashMap::new();
-        snapshot.scan(
-            &EventFilter {
-                streams: &[FLOORS],
-                worlds: &[world],
-                items: 1..=i32::MAX,
-                time: 0..i64::MAX,
+        snapshot.scan_floors(base, &worlds, items, i64::MAX, |row| {
+            if let MarketEvent::Floor {
+                at,
+                world,
+                item,
+                hq,
+                price,
+                ..
+            } = row.event()?
+            {
+                let candidate = (at, std::cmp::Reverse(price));
+                let current = values.entry((item, hq, world)).or_insert(candidate);
+                *current = (*current).max(candidate);
+            }
+            Ok(())
+        })?;
+        rows.extend(values.into_iter().map(
+            |((item_id, hq, world_id), (_, std::cmp::Reverse(price)))| LatestFloor {
+                item_id,
+                hq: u8::from(hq),
+                world_id,
+                price: price as u32,
             },
-            |row| {
-                if let MarketEvent::Floor {
-                    at,
-                    item,
-                    hq,
-                    price,
-                    ..
-                } = row.event()?
-                {
-                    let candidate = (at, std::cmp::Reverse(price));
-                    let current = values.entry((item, hq)).or_insert(candidate);
-                    *current = (*current).max(candidate);
-                }
-                Ok(())
-            },
-        )?;
-        rows.extend(
-            values.into_iter().map(
-                |((item_id, hq), (_, std::cmp::Reverse(price)))| LatestFloor {
-                    item_id,
-                    hq: u8::from(hq),
-                    world_id: i32::from(world),
-                    price: price as u32,
-                },
-            ),
-        );
+        ));
     }
     Ok(rows)
 }
@@ -120,17 +118,21 @@ impl FloorSink for NativeFloors {
         Box::pin(async move {
             // The caller bounds this wait. A partially drained recovery must
             // not certify a world as empty or create a false complete anchor.
-            let snapshot = loop {
+            let (snapshot, now) = loop {
+                let now = Utc::now().timestamp();
                 let snap = self.store.event_snapshot();
-                if snap
-                    .drained_at
-                    .is_some_and(|t| t >= Utc::now().timestamp() - 30)
-                {
-                    break snap;
+                if snap.drained_at.is_some_and(|t| t >= now - 30) {
+                    break (snap, now);
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             };
-            tokio::task::spawn_blocking(move || latest(&snapshot))
+            let store = self.store.clone();
+            let read = move || {
+                latest(&store, &snapshot, now).inspect_err(|_| {
+                    let _ = store.discard_floor_bases();
+                })
+            };
+            tokio::task::spawn_blocking(read)
                 .await
                 .map_err(|e| ClickHouseError::Backfill(e.to_string()))?
                 .map_err(AnalyticsBackend::map_store_err)
