@@ -1339,6 +1339,7 @@ pub(super) async fn render(
     let window_days = market::days(q, tool);
     let all_trades = tool == "flip-finder" && flips::full(q);
     let limits = applied_limits(tool, q);
+    let narrowed = limits.len() + applied_count;
     let limit_hint = match tool {
         "flip-finder" if all_trades => "Cost, ROI, sales & category",
         "flip-finder" => "Cost, ROI & sales",
@@ -1387,7 +1388,7 @@ pub(super) async fn render(
             }
             </div>
             <details id="tc-filter-fold">
-                <summary>"Filters & sort"<span class="tc-dim">(filter_summary(tool,q))</span></summary>
+                <summary>"Filters & sort" if narrowed>0{<b class="tc-count">(narrowed)<span class="tc-sr">" applied"</span></b>}<span class="tc-dim">(filter_summary(tool,q))</span></summary>
             <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls">
                 if !q.get("col-widths").is_empty(){<input type="hidden" name="col-widths" value=(q.get("col-widths"))>}
                 if research {<input type="hidden" name="research" value="1">}
@@ -1770,6 +1771,33 @@ fn results_note(tool: &str, q: &Query) -> String {
     note
 }
 
+/// A phone row gives the figure it is ranked by a place beside the name. This
+/// one stands there when the ranking has no visible column of its own.
+fn headline(columns: &[Column]) -> Option<&'static str> {
+    [
+        "profit_per_day",
+        "profit",
+        "value",
+        "efficiency",
+        "pct_change",
+    ]
+    .into_iter()
+    .find(|key| columns.iter().any(|c| c.key == *key))
+    .or_else(|| columns.iter().rfind(|c| !c.is_chart()).map(|c| c.key))
+}
+
+/// The two amounts a phone row spells out under the name. The rest is one
+/// tap away, unless the reader picked the columns themselves.
+fn in_brief(tool: &str, key: &str) -> bool {
+    match tool {
+        "trends" => matches!(key, "price" | "vwap"),
+        "scrip-sources" => matches!(key, "cost" | "amount"),
+        "leve-analyzer" => matches!(key, "cost" | "reward"),
+        "venture-analyzer" => matches!(key, "qty" | "price"),
+        _ => matches!(key, "cost" | "price"),
+    }
+}
+
 /// Build `(active, href)` for a one-click world/DC filter cell.
 /// Clicking an inactive place filters to it (clearing its paired DC/world
 /// filter); clicking an active place clears the filter to show every match.
@@ -1897,6 +1925,14 @@ async fn results(
             .unwrap_or_default()
     };
     let research = market::expanded(q);
+    let headline = headline(&t.columns);
+    let lead = t
+        .columns
+        .iter()
+        .find(|c| c.key == rank && !c.is_chart())
+        .map(|c| c.key)
+        .or(headline);
+    let own_columns = !q.get("metrics").is_empty();
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
@@ -1908,7 +1944,9 @@ async fn results(
             <div class="tc-title">
                 <h2>(gil(t.total as u64))(if t.total==1 {" match"} else {" matches"})</h2>
                 if t.total > 0 {
-                    <div class="tc-exports">
+                    // In a row beside the count, or behind one button on a phone.
+                    <button type="button" class="tc-view-button tc-view-options" popovertarget="tc-view-options" aria-haspopup="dialog">"Table"</button>
+                    <div class="tc-exports" id="tc-view-options" popover="auto" role="group" aria-label="Table options">
                         <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) (crate::topcoat::intent(cx, market::toggle(q,&t.columns))) aria-label=(if research {"Remove market data, ranking and filters"} else {"Add market data"}) title=(if research {"Remove market columns, ranking and filters"} else {"Add median sale price, price check and a 7-day trend"})>
                             (if research {"Market data ×"}else{"+ Market data"})
                         </a>
@@ -1988,7 +2026,7 @@ async fn results(
                 <p class="tc-note">"No qualifying turn-ins. Check the currency or widen the market for missing ingredient prices."</p>
             } else if t.rows.is_empty() {<p class="tc-note">"No matches on this page. Check the selected world and widen the filters."</p>}
             else {
-                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label="Analyzer results"><table id="tc-trades" role="table"><thead role="rowgroup"><tr role="row">
+                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label="Analyzer results"><table id="tc-trades" role="table" data-headline=(headline) data-own=(own_columns.then_some("true"))><thead role="rowgroup"><tr role="row">
                 if rank=="item" {
                     <th role="columnheader" data-rank-label="Item" data-width-key="item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
                         <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])))>"Item"</a>
@@ -2025,7 +2063,9 @@ async fn results(
                             if traces::is_chart(column.key) {
                                 chart_cell(key:column.key,label:column.label,trace:t.subjects[index].and_then(|s|history.at(s,column.key)))
                             } else {
-                            <td role="cell" data-field=(column.key) data-column=(column.label) class=(column.class(v))>
+                            <td role="cell" data-field=(column.key) data-column=(column.label) class=(column.class(v))
+                                data-brief=((Some(column.key)==headline || in_brief(tool,column.key)).then_some("true"))
+                                data-lead=((Some(column.key)==lead).then_some("true"))>
                                 if column.key=="trend" {
                                     if let Some(trace)=&row.trace {
                                         <svg class="tc-trace" viewBox="0 0 96 24" role="img" aria-label=(&trace.label)>
@@ -2067,6 +2107,7 @@ async fn results(
                         <button type="button" title="Previous result" aria-label="Previous result">"↑"</button>
                         <button type="button" title="Next result" aria-label="Next result">"↓"</button>
                         <button type="button" aria-pressed="false">"Pin"</button>
+                        <button type="button" class="tc-inspect-add">"Add to list"</button>
                         <button type="button" title="Close details" aria-label="Close details">"Close"</button>
                     </div>
                     <div class="tc-inspect-body" tabindex="0" role="region" aria-label="Calculation and comparison"></div>
@@ -2132,6 +2173,50 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn phone_rows_lead_with_one_amount_and_spell_out_two_more() {
+        fn check<T>(tool: &str, fields: &[columns::Field<T>], lead: &str, brief: [&str; 2]) {
+            let q = Query::parse(&"/".parse().unwrap());
+            let shown = columns::select(fields, &q).unwrap();
+            assert_eq!(headline(&shown), Some(lead), "{tool}");
+            let keys = shown
+                .iter()
+                .map(|c| c.key)
+                .filter(|key| in_brief(tool, key));
+            assert_eq!(keys.collect::<Vec<_>>(), brief, "{tool}");
+        }
+        let trade = ["cost", "price"];
+        check("flip-finder", columns::FLIPS, "profit", trade);
+        check("flip-finder", columns::DEALS, "profit_per_day", trade);
+        check("vendor-resale", columns::RESALE, "profit", trade);
+        check("recipe-analyzer", columns::RECIPES, "profit", trade);
+        check("vendor-sell", columns::VENDOR, "profit", trade);
+        check("fc-crafting-analyzer", columns::FC, "profit", trade);
+        check(
+            "leve-analyzer",
+            columns::LEVES,
+            "profit",
+            ["cost", "reward"],
+        );
+        check(
+            "venture-analyzer",
+            columns::VENTURES,
+            "value",
+            ["qty", "price"],
+        );
+        check(
+            "scrip-sources",
+            columns::SCRIPS,
+            "efficiency",
+            ["cost", "amount"],
+        );
+        check("trends", columns::TRENDS, "pct_change", ["price", "vwap"]);
+        // Picked columns without a profit lead with the last one that has text.
+        let q = Query::parse(&"/?metrics=cost,level".parse().unwrap());
+        let picked = columns::select(columns::RECIPES, &q).unwrap();
+        assert_eq!(headline(&picked), Some("level"));
     }
 
     #[test]

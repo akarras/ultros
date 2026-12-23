@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const followPage = require('./topcoat-follow.cjs');
+const {showFilters} = require('./topcoat-phone-controls.cjs');
 
 // Exercise projection and hidden predicates against complete local rankings.
 // Native forms and links should produce identical URLs with scripting off.
@@ -123,7 +124,7 @@ module.exports = async function grid(tab, visit, world) {
             const quality=field('quality');
             const market=field('market-world');
             const path='/item/'+market+'/'+item+'?quality='+quality.toLowerCase();
-            return {path,quality,market,links:[...row.querySelectorAll('a')].map(a=>a.getAttribute('href'))};
+            return {path,quality,market,links:[...row.querySelectorAll('a:not(.tc-filter-toggle)')].map(a=>a.getAttribute('href'))};
         }));
         assert.ok(source.length,'Seed a regional metal market');
         for(const {links,path} of source)assert.deepEqual(links,[path,path]);
@@ -145,7 +146,10 @@ module.exports = async function grid(tab, visit, world) {
     assert.deepEqual(JSON.parse(advanced.searchParams.get('gf'))['hop-gain'],{op:'eq',value:'needed'});
     await visit(recipe);
     const selectField=async field=>{
-        if(!await tab.$eval('#tc-column-filters',d=>d.open))await tab.click('#tc-column-filters summary');
+        if(!await tab.$eval('#tc-column-filters',d=>d.open)){
+            if(tab.viewport().width<=720)await showFilters(tab);
+            await tab.click('#tc-column-filters summary');
+        }
         await tab.waitForFunction(()=>document.querySelector('#tc-add-rule option[value=dates]')?.textContent==='Date range (local)');
         await tab.select('#tc-add-rule [name=field]',field);
     };

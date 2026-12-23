@@ -132,6 +132,16 @@ module.exports=async function project(browser,base,world,artifacts){
         assert.equal(await owner.$eval('#tc-project h1',el=>el.textContent),name);
         await shot(owner,'build');
         const goal='#tc-goal-'+recipe+' form:has(input[value=target])';
+        // A count typed before the live script arrives still needs its Save.
+        const late=r=>r.url().includes('workspace-collaboration')?setTimeout(()=>r.continue(),1500):r.continue();
+        await member.setRequestInterception(true);
+        member.on('request',late);
+        await go(member,path+'?mode=build');
+        await set(member,goal+' [name=count]',5);
+        await member.waitForSelector('#tc-list-room[data-quiet]');
+        await member.waitForSelector(goal+' button[type=submit]',{visible:true});
+        member.off('request',late);
+        await member.setRequestInterception(false);
         await go(member,path+'?mode=build');
         assert.equal(await member.$('.tc-list-settings'),null);
         assert.equal(await member.$eval(goal+' input[name=count]',n=>n.value),'2');

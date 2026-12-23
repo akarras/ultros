@@ -91,7 +91,8 @@ export function resize(form, wrap, {one,all,el}) {
         if(save)form.requestSubmit();
         else {
             wrap.scrollLeft=offset;
-            if(focus)picker?.focus();
+            // On a phone the picker is inside the closed table options.
+            if(focus)(picker?.offsetParent ? picker : one('.tc-view-options'))?.focus();
         }
     }
     // Switching market inputs may replace the entire results subtree.
@@ -100,6 +101,7 @@ export function resize(form, wrap, {one,all,el}) {
     });
     observer.observe(one('#tc-page'),{childList:true,subtree:true});
     form.hidePopover();
+    one('#tc-view-options:popover-open')?.hidePopover();
     wrap.before(bar);
     wrap.classList.add('tc-resizing');
     // Batch layout reads before mutating headers to avoid O(N) forced reflows.

@@ -109,13 +109,13 @@ async fn offers(
                                             if offer.hq {<span class="tc-grade">"HQ"</span>}
                                         </a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,offer.item_id))></button><button (crate::topcoat::add_action(cx,offer.item_id))></button></span></div>
                                     </th>
-                                    <td data-column="Quantity"><span class="tc-times" aria-hidden="true">"×"</span>(gil(offer.quantity))</td>
+                                    <td data-column="Qty"><span class="tc-times" aria-hidden="true">"×"</span>(gil(offer.quantity))</td>
                                     <td data-column="Unit price">
                                         <span class="tc-gil">(gil(offer.price_per_unit))</span>
                                         <button type="button" class="tc-copy-row" data-copy=(offer.price_per_unit)
                                             aria-label=(format!("Copy unit price of {} gil for {}",offer.price_per_unit,item_name(offer.item_id)))></button>
                                     </td>
-                                    <td data-column="Total"><span class="tc-gil">(gil(i64::from(offer.price_per_unit)*i64::from(offer.quantity)))</span></td>
+                                    <td data-column="Stack"><span class="tc-gil">(gil(i64::from(offer.price_per_unit)*i64::from(offer.quantity)))</span></td>
                                     (dashboard::checked(offer))
                                 </tr>
                             }

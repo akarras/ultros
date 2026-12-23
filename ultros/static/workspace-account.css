@@ -95,6 +95,12 @@
 #tc-retainers .tc-controls + .tc-live { flex-wrap: nowrap; }
 #tc-retainers .tc-controls + .tc-live #tc-live-status { overflow-wrap: anywhere; text-wrap: balance; font-variant-numeric: tabular-nums; }
 #tc-retainers .tc-live :is(button,a) { flex-shrink: 0; }
+/* As tall as its Pause button, which only appears once prices are live. */
+#tc-retainers .tc-live { min-height: 2.34rem; }
+@media (max-width: 720px), (pointer: coarse) {
+    #tc-retainers .tc-live, #tc-retainers .tc-live a { min-height: 2.75rem; }
+    #tc-retainers .tc-live a { display: inline-flex; align-items: center; }
+}
 #tc-retainers { container: tc-seller / inline-size; }
 @container tc-seller (width < 18.5rem) {
     #tc-retainers .tc-controls + .tc-live { flex-wrap: wrap; }
@@ -220,15 +226,15 @@
         &[data-named] thead th:nth-child(2) { text-align: start; }
         /* The number to type lines up down the page; what it costs sits
            beside it without starting a second line. */
-        & [data-column=Target] { white-space: nowrap; }
-        & [data-column=Target] small { display: inline-block; min-width: 3.4rem; margin-inline-start: .3rem; }
+        & [data-column="New price"] { white-space: nowrap; }
+        & [data-column="New price"] small { display: inline-block; min-width: 3.4rem; margin-inline-start: .3rem; }
         & .tc-seller-row > th { padding-block: 1rem .4rem; background: none; border-bottom: 1px solid var(--tc-line); }
         & tbody:first-of-type .tc-seller-row > th { padding-top: .6rem; }
         & .tc-seller-row:hover > th { background: none; }
     }
     @media(max-width:1180px) {
         #tc-retainer-report .tc-offers :is(thead th:last-child, [data-column=Checked]) { display: none; }
-        #tc-retainer-report .tc-offers [data-column=Target] small { display: block; min-width: 0; margin: 0; }
+        #tc-retainer-report .tc-offers [data-column="New price"] small { display: block; min-width: 0; margin: 0; }
     }
 }
 @media(max-width:720px) {
@@ -250,32 +256,53 @@
     }
     #tc-retainer-report .tc-shop-tools summary { padding-block: .6rem; }
     #tc-retainer-report table.tc-offers {
+        /* The name beside the price to set, and the rest in one line under
+           it. A listing that needs nothing done steps back. */
         & tbody tr[data-item] {
-            grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.15fr);
-            grid-template-areas: "item item item" "price low target" "qty value seen";
-            gap: .25rem .6rem;
-            align-items: start;
+            display: block;
+            position: relative;
+            min-height: 3.2rem;
+            padding: .5rem .5rem .5rem 3rem;
+            color: var(--tc-dim);
+            font-size: var(--tc-label);
+            line-height: 1.45;
         }
-        &[data-named] tbody tr[data-item] { grid-template-areas: "item item item" "shop shop shop" "price low target" "qty value seen"; }
-        & th[scope=row] { grid-area: item; }
+        & th[scope=row] {
+            padding-inline-end: 8.2rem;
+            & .tc-list-choice { display: block; }
+            & a { display: inline-block; position: relative; font-size: var(--tc-body); line-height: 1.35; }
+            & img { position: absolute; inset: .1rem auto auto -2.4rem; width: 1.85rem; height: 1.85rem; }
+            & .tc-grade { margin-inline-start: .4rem; }
+            & .tc-row-tools { display: none; }
+        }
+        & tr[data-item] > td {
+            display: inline-block;
+            margin-inline-end: .55rem;
+            font-variant-numeric: tabular-nums;
+            &::before { display: inline; margin-inline-end: .28rem; font-size: inherit; font-weight: 400; }
+            & .tc-gil { font-weight: 500; }
+        }
+        & tr[data-behind] > td .tc-gil { color: var(--tc-ink); }
+        & tr:not([data-behind]) > th a { color: var(--tc-dim); font-weight: 500; }
+        & tr:not([data-behind]) > [data-column=Lowest] { display: none; }
+        & tr:not([data-behind]):has(> [data-column="New price"]) > th { padding-inline-end: 5.8rem; }
+        & [data-column=Qty]::before, & [data-column=Checked]::before,
+        & tr:not([data-behind]) > [data-column="New price"]::before { display: none; }
+        & tr[data-item] > :is([data-column="New price"], [data-column="Unit price"]) {
+            position: absolute;
+            inset: .5rem .5rem auto auto;
+            margin: 0;
+            text-align: end;
+            &::before { font-size: var(--tc-caption); }
+            & .tc-gil { font-size: 1rem; font-weight: 650; color: var(--tc-ink); }
+            & small { display: block; margin: 0; }
+        }
         & .tc-seller-row { display: block; padding-block: .9rem .35rem; border-bottom: 1px solid var(--tc-line); }
         & .tc-seller-row > th { display: block; }
-        & [data-column=Retainer] { grid-area: shop; }
         & [data-column=Retainer]::before { display: none; }
         & [data-column=Retainer] small { display: inline; margin-inline-start: .45rem; }
-        & [data-column=Quantity] { grid-area: qty; }
-        & :is([data-column="Your price"],[data-column="Unit price"]) { grid-area: price; }
-        & [data-column="World low"] { grid-area: low; }
-        & [data-column=Target] { grid-area: target; }
-        & [data-column=Target] small { display: inline; margin-inline-start: .3rem; }
-        & :is([data-column=Total],[data-column="Stack value"]) { grid-area: value; }
-        & [data-column=Checked] { grid-area: seen; font-size: var(--tc-label); }
-        & .tc-times { display: none; }
     }
-    #tc-retainer-report[data-seller] table.tc-offers tbody tr[data-item] {
-        grid-template-columns: minmax(0,.7fr) minmax(0,1fr) minmax(0,1.15fr);
-        grid-template-areas: "item item item" "qty price value" "seen seen seen";
-    }
+    #tc-retainer-report[data-seller] table.tc-offers tr[data-item] > th a { color: var(--tc-ink); font-weight: 600; }
 }
 @media(min-width:721px) and (max-width:1100px), (max-width:375px) {
     #tc-retainers .tc-live { column-gap: .35rem; }

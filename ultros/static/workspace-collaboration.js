@@ -47,6 +47,9 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     room.dataset.quiet='';
     room.addEventListener('input',changed);
     room.addEventListener('change',changed);
+    // A count typed before this script arrived, or one the browser restored,
+    // would otherwise lose its Save button until the next key press.
+    for(const field of all(':is(.tc-step-line,.tc-goal) > form :is(input:not([type=hidden]),select)',room))changed({target:field});
     room.addEventListener('ultros:trip-locked',()=>{
         // The selected card represents only the applied filters. Discard
         // hidden form edits so they cannot hold back purchase confirmations.

@@ -385,7 +385,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const input = el('input');
             Object.assign(input, {type:'text', autocomplete:'off', spellcheck:false, value:rules.get(id)?.raw || ''});
             input.enterKeyHint = 'done';
-            input.placeholder = id === 'item' ? 'Find an item' : col.pair ? 'any' : col.unit === 'text' ? 'contains' : col.asc ? 'max' : 'min';
+            input.placeholder = id === 'item' ? 'Find item' : col.pair ? 'any' : col.unit === 'text' ? 'contains' : col.asc ? 'max' : 'min';
             input.setAttribute('aria-label', 'Filter ' + col.label);
             input.title = col.pair ? 'Click a cell or type/choose a ' + col.label.toLowerCase()
                 : col.unit === 'text' ? 'Show rows containing this text (prefix = for exact)'
@@ -438,7 +438,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
 
     // Cards have no header row to click or type into.
     const bar = el('div', '', 'tc-board-bar'), find = el('input'), sort = el('select'), flip = el('button', '', 'tc-view-button');
-    Object.assign(find, {type:'search', placeholder:'Find an item', autocomplete:'off', value:rules.get('item')?.raw || ''});
+    Object.assign(find, {type:'search', placeholder:'Find item', autocomplete:'off', value:rules.get('item')?.raw || ''});
     find.setAttribute('aria-label', 'Find an item in these results');
     find.disabled = 'item' in kept;
     sort.setAttribute('aria-label', 'Sort by');
@@ -463,6 +463,14 @@ export async function openBoard({one, all, el}, source, lifetime) {
     earlier.addEventListener('click', () => { from = 0; render(true); });
 
     // --- Drawing
+    // The amount beside the name on a phone is the one the rows are ranked by.
+    function lead(tr) {
+        const id = view.rank !== 'item' && heads.has(view.rank) ? view.rank : table.dataset.headline;
+        const now = one('td[data-field="' + id + '"]', tr), old = one('td[data-lead]', tr);
+        if (now === old) return;
+        old?.removeAttribute('data-lead');
+        now?.setAttribute('data-lead', 'true');
+    }
     const cards = () => phone.matches && !dense?.checked;
     let from = first * PAGE, shown = from + PAGE, height = 0, drawn = '', toggleStamp = 1;
     function syncToggles(tr) {
@@ -506,6 +514,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const tr = row(order[i]);
             // Header and filter boxes are the first two rows of the grid.
             tr.setAttribute('aria-rowindex', i + 3);
+            lead(tr);
             syncToggles(tr);
             wanted.push(tr);
         }
@@ -627,7 +636,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         // A ranking by a hidden column arrives in order, without its amounts.
         flip.disabled = !pack.byKey.has(view.rank);
         flip.textContent = view.asc ? '↑ Low first' : '↓ High first';
-        flip.setAttribute('aria-label', (view.asc ? 'Lowest' : 'Highest') + ' first. Reverse order');
+        flip.setAttribute('aria-label', (view.asc ? 'Low' : 'High') + ' first. Reverse order');
     }
     // The applied view, as the server would read it back.
     function state(ruleMap = rules) {

@@ -698,7 +698,7 @@
     .tc-narrow > td { padding-inline: .1rem; }
     .tc-narrow input { min-width: 0; padding-inline: .25rem; }
     #tc-results[data-board] > .tc-title:not(:has(#tc-dense:checked)) {
-        & ~ .tc-board-bar { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: .35rem; margin-top: .5rem; }
+        & ~ .tc-board-bar { display: grid; grid-template-columns: minmax(5.4rem,1fr) minmax(0,max-content) auto; gap: .35rem; margin-top: .5rem; }
         & ~ .tc-board-more:not([hidden]) { display: block; width: 100%; min-height: 44px; margin-top: .55rem; }
         & ~ #tc-table-page :is(.tc-space, .tc-sizer, tfoot) { display: none; }
     }
@@ -706,9 +706,117 @@
         min-width: 0; height: 44px; max-width: 10rem; padding-inline: .55rem; font-size: 1rem; color: var(--tc-ink);
         background-color: var(--tc-panel); border: 1px solid var(--tc-line); border-radius: 6px;
     }
-    .tc-board-bar input { max-width: none; }
+    .tc-board-bar input { max-width: none; &::placeholder { font-size: var(--tc-label); } &:placeholder-shown::-webkit-search-cancel-button { display: none; } }
+    .tc-board-bar select { width: 100%; }
     .tc-board-bar button { font-size: var(--tc-label); color: var(--tc-link); white-space: nowrap; }
 }
 @media (scripting: enabled) and (max-width: 720px) {
     #tc-results[data-board]:not([data-live]) > .tc-title:not(:has(#tc-dense:checked)) ~ #tc-table-page { margin-top: calc(1.2rem + 44px); }
+}
+
+/* A phone row: the name beside the amount it is ranked by, then what to pay
+   and what to ask. The details panel has the rest one tap away, so without
+   scripts the full cards stay. */
+@media (scripting: enabled) and (max-width: 720px) {
+    #tc-page #tc-results > .tc-title:not(:has(> .tc-exports > .tc-density > #tc-dense:checked)) ~ #tc-table-page #tc-trades {
+        & tbody tr {
+            display: block; position: relative;
+            min-height: 3.6rem; padding: .5rem .65rem .5rem 3rem;
+            color: var(--tc-dim); font-size: var(--tc-label); line-height: 1.4;
+        }
+        & tbody th { padding-inline-end: 5.8rem; }
+        & .tc-list-choice, & tbody th a { display: block; }
+        & tbody th a { position: relative; z-index: 1; width: fit-content; max-width: 100%; font-size: var(--tc-body); line-height: 1.3; }
+        & tbody th small { font-size: var(--tc-label); line-height: 1.4; }
+        & tbody th img { position: absolute; inset: .15rem auto auto -2.4rem; width: 1.85rem; height: 1.85rem; }
+        & tbody .tc-row-tools { display: none; }
+        & tbody td { display: none; }
+        &[data-own] tbody td[data-field] { display: inline-block; }
+        & tbody td[data-field] {
+            margin-inline-end: .75rem; font-weight: 500; font-variant-numeric: tabular-nums;
+            &::before { display: inline; margin-inline-end: .3rem; font-size: inherit; font-weight: 400; }
+        }
+        & tbody td[data-brief] { display: inline-block; }
+        & tbody td:not(.tc-loss, .tc-gain) { color: var(--tc-ink); }
+        & tbody td[data-field][data-lead] {
+            position: absolute; inset: .45rem .65rem auto auto; margin: 0; max-width: 6.5rem;
+            display: flex; flex-direction: column-reverse; align-items: end; text-align: end;
+            font-size: 1rem; font-weight: 650; line-height: 1.3;
+            &::before { margin: 0; font-size: var(--tc-caption); line-height: 1.4; }
+        }
+        & tbody td:last-child, & .tc-result-actions { display: block; position: static; }
+        & .tc-result-actions a { display: none; }
+        /* The whole row opens the panel, except the first line of the name.
+           That goes to the item. */
+        & .tc-inspect-open {
+            position: absolute; z-index: 2; inset: 0; width: auto; height: auto; border-radius: 0; background: none;
+            &:not(:focus-visible) {
+                clip-path: polygon(0 0, 3rem 0, 3rem 2rem, calc(100% - 5.8rem) 2rem, calc(100% - 5.8rem) 0, 100% 0, 100% 100%, 0 100%);
+            }
+            &::before {
+                content: ""; position: absolute; inset: auto .75rem .95rem auto; width: .45rem; height: .45rem;
+                border: solid currentColor; border-width: 0 1.5px 1.5px 0; border-radius: 0; rotate: 45deg;
+            }
+            &[aria-expanded=true]::before { rotate: 225deg; translate: 0 .2rem; }
+        }
+        & .tc-trace, & .tc-spark { display: inline-block; vertical-align: middle; width: 5rem; height: 1.1rem; margin: 0; }
+    }
+}
+
+/* The details panel repeats a row's figures only where the row leaves them out. */
+.tc-inspect-figures, .tc-inspect-add { display: none; }
+@media (max-width: 720px) {
+    .tc-inspect-figures {
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(6.2rem, 1fr)); gap: .4rem .6rem; margin: .5rem 0 .3rem;
+        & dt { color: var(--tc-dim); font-size: var(--tc-caption); }
+        & dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    }
+    #tc-inspect .tc-inspect-body { max-height: min(38dvh, 19rem); }
+    #tc-inspect .tc-inspect-heading button { padding-inline: clamp(.3rem, 5vw - .6rem, .8rem); }
+    #ultros-workspace:has(> .tc-tools > #tc-add-slot[data-ready]) + #tc-page .tc-inspect-add { display: block; }
+}
+
+/* On a phone one button holds what changes the ranking and another what
+   changes the table, so results start on the first screen. */
+.tc-view-options { display: none; }
+#tc-filter-fold .tc-count {
+    display: inline-grid; place-items: center; min-width: 1.3rem; height: 1.3rem; padding-inline: .3rem; margin-inline-start: .45rem;
+    border-radius: 1rem; background: var(--tc-accent); color: var(--tc-page); font-size: var(--tc-caption); font-weight: 700;
+}
+#tc-view-options[popover] {
+    position: static; inset: auto; width: auto; height: auto; margin: 0; padding: 0; overflow: visible;
+    border: 0; background: none; color: inherit;
+}
+@media (max-width: 720px) {
+    #tc-analysis:not(:has(> #tc-market-choice)) {
+        display: flex; flex-wrap: wrap; align-items: center; column-gap: .45rem;
+        & > * { flex: 1 1 100%; min-width: 0; }
+        & > .tc-tool-bar { display: contents; }
+        & .tc-section-tabs { flex: 1 1 100%; margin-block: 0 .35rem; }
+        & .tc-flip-modes { flex: 1.35 1 12rem; width: auto; }
+        & > #tc-filter-fold:not([open]) { flex: 1 1 8rem; }
+        /* Beside the two scans there is no room to spell the filters out. */
+        & > .tc-tool-bar:has(> .tc-flip-modes) + #tc-filter-fold:not([open]) > summary > .tc-dim { display: none; }
+        & > #tc-filter-fold > summary { display: flex; align-items: center; }
+        & > #tc-filter-fold > summary > .tc-dim { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Closed, the button's count says how much is applied. */
+        & > #tc-filter-fold:not([open]) ~ :is(.tc-applied-limits, .tc-rule-chips, #tc-column-filters:not([open]), #tc-stock-scan:not([data-enabled=true])) { display: none; }
+    }
+    #tc-page #tc-results > .tc-title {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 .5rem; margin-block: .5rem 0;
+        & > .tc-dim { grid-area: 2 / 1; text-align: start; }
+        & > .tc-view-options { display: inline-flex; align-items: center; grid-area: 1 / 2 / 3 / 3; min-height: 44px; }
+    }
+    #tc-view-options[popover] {
+        &:not(:popover-open) { display: none; }
+        &:popover-open {
+            position: fixed; inset: auto .6rem calc(4.6rem + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr 1fr; gap: .45rem;
+            padding: .7rem; background: var(--tc-elevated); border: 1px solid var(--tc-line); border-radius: var(--tc-radius-lg);
+            box-shadow: 0 1rem 3rem rgb(0 0 0 / 40%);
+        }
+        & > :is(a, button, label, details) { width: 100%; justify-content: center; text-align: center; }
+        & .tc-csv > summary { width: 100%; justify-content: center; }
+        & .tc-csv[open] { grid-column: 1 / -1; }
+        & .tc-csv .tc-dock-body { position: static; width: 100%; border: 0; box-shadow: none; }
+    }
 }

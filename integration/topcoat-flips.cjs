@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const {showTable,hideTable} = require('./topcoat-phone-controls.cjs');
 
 // The test market has a sell world and two cheaper buy worlds. Verify the
 // complete count and rank, including ties, before testing the controls.
@@ -114,12 +115,15 @@ async function exerciseStrategy(tab, visit, world) {
             const fits = () => tab.evaluate(() =>
                 document.documentElement.scrollWidth<=document.documentElement.clientWidth+1);
             assert.ok(await fits(),'Phone action buttons must fit the viewport');
+            await showTable(tab);
+            assert.ok(await fits(),'The table options must fit the viewport');
             await tab.click(dense);
             try {
                 assert.ok(await fits(),'Actions must also fit after toggling Dense');
             } finally {
                 await tab.click(dense);
             }
+            await hideTable(tab);
         } finally {
             await tab.setViewport(viewport);
         }

@@ -559,25 +559,25 @@ async fn report(
                                                     <small>(row.world)</small>
                                                 </td>
                                             }
-                                            <td data-column="Quantity"><span class="tc-times" aria-hidden="true">"×"</span>(gil(row.offer.quantity))</td>
+                                            <td data-column="Qty"><span class="tc-times" aria-hidden="true">"×"</span>(gil(row.offer.quantity))</td>
                                             <td data-column="Your price"><span class="tc-gil">(gil(row.offer.price_per_unit))</span></td>
-                                            <td data-column="World low">
+                                            <td data-column="Lowest">
                                                 if let Some(best) = row.best {
                                                     <span class="tc-gil">(gil(best))</span>
                                                 } else {<span class="tc-dim">"—"</span>}
                                             </td>
-                                            <td data-column="Target">
+                                            <td data-column="New price">
                                                 if let Some(target)=row.target() {
                                                     <span class="tc-gil tc-target">(gil(target))</span>
                                                     if row.best.is_some_and(|best|best>1) {
-                                                        <button type="button" class="tc-copy-row" data-copy=(target) aria-label=(format!("Copy target of {target} gil for {}",item_name(row.offer.item_id)))></button>
+                                                        <button type="button" class="tc-copy-row" data-copy=(target) aria-label=(format!("Copy {target} gil, the new price for {}",item_name(row.offer.item_id)))></button>
                                                     }
                                                     <small class="tc-loss">"−"(gil(row.offer.price_per_unit-target))</small>
                                                 } else if row.best.is_some() {
                                                     <span class="tc-gain">(if row.best==Some(row.offer.price_per_unit) {"Tied lowest"} else {"Lowest"})</span>
                                                 } else { <span class="tc-dim">"No rivals"</span> }
                                             </td>
-                                            <td data-column="Stack value"><span class="tc-gil">(gil(row.total()))</span></td>
+                                            <td data-column="Stack"><span class="tc-gil">(gil(row.total()))</span></td>
                                             (checked(row.offer))
                                         </tr>
                                     }
