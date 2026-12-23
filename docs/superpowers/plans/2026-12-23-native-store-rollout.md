@@ -16,7 +16,7 @@ Checked against `main` and production on December 23, 2026.
 
 | # | Gap | Why it blocks |
 | --- | --- | --- |
-| 1 | No test runs the whole site with ClickHouse absent. | We believe native mode makes no hidden ClickHouse calls, but nothing proves it. |
+| 1 | The [whole-site test](../../native-store-e2e.md) covers one of four modes: ClickHouse absent. | Shadow comparison and the way back to ClickHouse have only been tested in parts. |
 | 2 | CI has no PostgreSQL or ClickHouse. The delivery, restart and rollback tests are `#[ignore]`d and run by hand. | A change can break capture without a failing check. |
 | 3 | The production image has no `ultros-store-import`. | There is no way to load history on the server. |
 | 4 | Certifying a year needs the worker stopped for the whole comparison. The busiest year took 50 minutes to import, and comparing it reads as much. | Ingest, alerts and the bot would be down for that long. |
@@ -52,22 +52,29 @@ Stages 0 and 1 are independent and can start together. Stage 2 needs neither, on
 
 ### 1. End-to-end proof
 
-One Compose stack with PostgreSQL, ClickHouse, the market worker and two web replicas, seeded with a small synthetic market. It must cover the path a sale takes: websocket or catch-up, PostgreSQL, outbox, WAL, sealed file, refreshed table, worker API, web replica, page.
+**The ClickHouse-absent mode is done** and runs in CI. It found three defects that the unit tests and the full-size rehearsal had missed. Each would have broken pages at the first read switch, and all are fixed:
+
+- A chart with no start date asks for all history, which was always refused. That is the item page's default.
+- The listing board never finished a refresh, so listing statistics stayed unavailable.
+- Floor history and undercut pressure were refused for the default range. They now start at the first covered time and say so.
+
+The other three modes need a real ClickHouse beside the same stack: PostgreSQL, the market worker and two web replicas, seeded with a small synthetic market. It must cover the path a sale takes: websocket or catch-up, PostgreSQL, outbox, WAL, sealed file, refreshed table, worker API, web replica, page.
 
 | Mode | ClickHouse | Checks |
 | --- | --- | --- |
 | `clickhouse` | Running | Today's behaviour, the reference |
 | `shadow` | Running | Same pages, no unexplained differences |
 | `native` | Running, writes on | Same pages from the store |
-| `native` | **Container absent**, writes off | Same pages, no connection attempts, clean logs |
+| `native` | **Container absent**, writes off | Done: right answers, no connection attempts, clean logs |
+
+Listing windows also belong here. They need a day or more of listing events, which has to be imported from ClickHouse.
 
 Run the existing browser suite in each mode, then these faults:
 
-- kill the worker during a WAL append, a seal, a merge and an acknowledgement
+- kill the worker during a WAL append, a seal and a merge (done for a burst of sales in delivery)
 - stop PostgreSQL for a minute, then let the queue drain
 - fill the store's disk, then free it
-- start with a missing, empty or mismatched volume, which must refuse to start
-- replace the worker while a second one waits for the lease
+- start with a missing or mismatched volume, which must refuse to start (done for an empty one)
 - return from native to ClickHouse with the delta replay
 
 Add the ignored PostgreSQL and ClickHouse tests to CI as their own job with service containers.
@@ -138,7 +145,7 @@ The store does not shrink PostgreSQL by itself. `sale_history` is 133 GB with 10
 
 1. Merge and deploy the store changes with everything switched off.
 2. Turn on capture (stage 2), before January 1 if the baseline repair is done.
-3. Build the end-to-end stack and CI job (gaps 1 and 2).
+3. Add the modes with ClickHouse to the end-to-end test, and a CI job for the ignored tests (gaps 1 and 2).
 4. Add the import tool, the install command and the certification from a copy (gaps 3 to 5).
 5. Dashboard and alerts (gap 6).
 6. Load, compare and explain (stages 3 and 4, gap 7).
