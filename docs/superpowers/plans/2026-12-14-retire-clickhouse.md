@@ -1,6 +1,6 @@
 # Retiring ClickHouse from market analytics
 
-Keep `ULTROS_ANALYTICS_BACKEND=clickhouse` in production while the migration runs in isolation. The target is a Rust market worker with durable input, private Parquet history and replaceable memory-mapped serving tables. PostgreSQL remains authoritative for sales. Historical reconciliation works offline. Durable live sales are available for staging. The open-year backfill, other event streams and read cutover still need work.
+Keep `ULTROS_ANALYTICS_BACKEND=clickhouse` in production while the migration runs in isolation. The target is a Rust market worker with durable input, private Parquet history and replaceable memory-mapped serving tables. PostgreSQL remains authoritative for sales. Capture of sales and market events, historical import, shadow comparison and the read and write switches are in the code. None of it has run in production. The [rollout plan](2026-12-23-native-store-rollout.md) has the order, the gates and what is still missing.
 
 ## 1. Prove we can rebuild historical sales without ClickHouse
 
@@ -41,7 +41,7 @@ For an existing ClickHouse-derived archive, run just `verify` and `reconcile-pos
 1. Back up the database and provision a private persistent volume for the worker. Use a separate staging database. A subscription belongs to one store per database. Keep ClickHouse writes and reads available.
 2. Apply `m20261214_000003_native_sale_outbox` with the usual migrator. It adds two small tables and a statement trigger on `sale_history`. No historical scan or index build touches that table. Trigger installation and first registration each need a short write lock with a five-second lock timeout. Retry during quieter traffic if necessary. Check write latency before and after the change.
 3. Start one worker with both `ingest` and `market`, `ULTROS_ANALYTICS_BACKEND=shadow` and `ULTROS_STORE_DIR` pointing at the persistent volume. This also enables the exclusive PostgreSQL worker lease for a combined web worker. Only the first successful registration starts capture. Check `SELECT store_id, started_at FROM native_sale_subscription` and compare the UUID with `native-sale-store-id` in the store root. Keep that file, WAL and Parquet together. A new volume is refused once bound. A stale clone with the same UUID requires reconciliation before use.
-4. Take the open-year snapshot **after** registration. A separate backfill still needs to merge overlapping deliveries by canonical key, reject conflicting payloads and reconcile at a shared cutoff before native reads can be trusted. Late events go to their UTC sale day in the daily directory. Closed archives are untouched. Incorporate corrections in a verified new edition. Never run the offline importer on the live volume.
+4. Take the open-year snapshot **after** registration. `postgres-live-sql` and `merge-snapshot` merge it with overlapping deliveries by canonical key and reject conflicting payloads. The worker must be stopped for the merge and for `reconcile-snapshot`, which certifies the year. `snapshot-sql` also reports when the last sale before its year was, so years without any sale count as covered. Charts of all history need an unbroken chain of certified years down to the oldest sale. Files with the older `ultros-sales-v1` marker still load, but cannot show that nothing came before their year, so certify from new exports. The rollout plan avoids the merge by starting capture before the year ends. Late events go to their UTC sale day in the daily directory. Closed archives are untouched. Incorporate corrections in a verified new edition. Never run the offline importer on the live volume.
 
 ### Delivery and failure handling
 
@@ -65,13 +65,39 @@ cargo test --locked -p ultros-store --lib
 
 Export retained ClickHouse event history before it expires. The current PostgreSQL board cannot reconstruct removed listings, reprices, past floors or the original time a sale arrived. Record per-world coverage and known gaps, including the snapshot boundary. Test capture and replay with new events arriving during the copy.
 
-| Dependency today | Required replacement |
+Every reader and writer now goes through the shared backend, and web replicas ask the market worker:
+
+| Part | What replaced the direct ClickHouse use |
 | --- | --- |
-| `ultros/src/main.rs`, `ultros-ingest`, manual refreshes in `ultros/src/web.rs` | Persist websocket, catch-up and manual listing events, floor updates and sale receipts. Give every stream a replay boundary and gap reporting. |
-| `ultros/src/analytics.rs` | Replace the unconditional listing snapshot and stock reads. Seed and continuously update floor history, coverage anchors and undercut events. Make readiness depend on coverage and freshness for each requested scope. |
-| `ultros-analyzer/src/analyzer_service.rs` | Move latest-floor recovery, floor writes, deep scans and sparklines behind the shared backend. Test resync, repricing, removals and empty boards. |
-| `ultros-alerts/src/median_cache.rs` and bot startup | Route median baselines through the backend and compare alert decisions without sending duplicate notifications. |
-| `ultros-store/src/lib.rs` and `ultros/src/analytics.rs` | Window refreshes now skip cold row groups by timestamp. Replace the six-hour full-history daily-bar rebuild with incremental partitions. Bound listing ages, retainer sets and output vectors during refresh. |
+| Websocket, catch-up and manual refreshes | Listing changes, floors and receipts are queued in PostgreSQL with the write that caused them, then delivered to the store. |
+| `ultros/src/analytics.rs` | Each query family picks its backend. Native answers require coverage and a fresh queue for every requested world. |
+| `ultros-analyzer`, `ultros-alerts` and bot startup | They read through `MarketReads`, so latest floors, deep scans, sparklines and alert medians follow the same switches. |
+| `ultros-store/src/lib.rs` | Window refreshes skip cold row groups by timestamp. Price bars are computed when a chart asks for them and kept in a 32 MiB cache, so the six-hour full-history rebuild is gone. |
+
+### Event files
+
+The worker syncs each delivery to `wal/market.wal`, then seals it into an immutable `events/delta-*.market` file every 15 minutes or 65,536 rows. An imported history is one `history.market` file. All of them share one format: compressed blocks of up to 4,096 rows sorted by stream, item, HQ, world and time, with a checksummed index at the end of the file.
+
+- **Item comes before world**, as in the ClickHouse tables. Pages and batches ask for a few items across a whole region. That is one or two blocks per file. World-first order needed a block for every world.
+- **Sealed files are merged.** A delivery file adds a read to every query and an index to memory, and a year would leave more than 30,000 of them. A separate worker task joins the oldest 32 files of a size, twice at most, which leaves about a hundred files per year. Delivery and queries never wait for it.
+- **A merge cannot lose or repeat rows.** The new file is re-read and compared with its inputs by row count and checksum before anything is removed. It also names its inputs, so a restart after a crash finishes the removal instead of counting them twice. A failed or damaged merge is dropped, also at startup, as long as every input still exists. It is retried a minute later.
+- **The WAL is cleared last.** After cutover it is the only other copy of a new delivery. The sealed file is read back and checked first, and a damaged one is written again from the WAL.
+- **Windows start from a saved floor.** A listing window needs the floor in force when it starts, however old that is. `floors/` holds the last floor of every item and world as of a midnight, one file of about 20 MB for each window length, and moves forward once a day. It is only a cache. A window reads in full any event file that the cache does not list, so late deliveries and merges cannot make it wrong. A damaged file is deleted and built again. It is not part of a backup.
+- **There is no expiry yet.** ClickHouse keeps listing events and receipts for 365 days. The oldest imported observation is from September 2026, so nothing is due before September 2027. Floors and anchors never expire in either store.
+- Older builds cannot read these files. Import `history.market` again from the original Parquet export after upgrading a rehearsal volume.
+- Watch `ultros_native_market_segments`, which should stay below about 200, and `ultros_native_market_compact_failures_total`. `ultros_native_market_compact_seconds` and `ultros_native_market_compacted_total` show the time and rows spent.
+
+`market_retention` replays an imported sample as consecutive days and reports files, index memory and read times before and after merging:
+
+```bash
+cargo run --release -p ultros-store --example market_retention -- <imported-store> <empty-dir> 14
+```
+
+`chart_history` times the longest price charts against a store, with memory after each step:
+
+```bash
+cargo run --release -p ultros-store --example chart_history -- <store> <unix-now> top
+```
 
 **Acceptance.** Replay a restart, a world with incomplete history, same-second repricing and a late sale. Verify freshness and explicit degraded responses when coverage is missing. Account for receipt consumers and operational queries outside the web API.
 
@@ -87,11 +113,32 @@ Investigate median differences by sorting the raw unit prices for the same item,
 - Replay hot and cold traffic for worlds, datacenters and regions. Include charts, density, deep scans, listing windows and bot requests. Measure p50, p95, p99, errors and freshness against the same ClickHouse workload.
 - Test the intended 16 GiB host budget with PostgreSQL, both web replicas, the worker and OS together. Include mapped pages, cold startup, concurrent ingestion, the largest refresh, compaction and worker replacement. Record peak memory, page faults, swap, scratch disk and refresh duration. A fast single-query benchmark cannot establish host capacity.
 
+### Full-size rehearsal, December 2026
+
+1.78 billion sales (2023 to April 2026) and 554 million market events (98 days), each step in a cgroup with a hard memory limit and no swap. "Process memory" excludes file cache, which the kernel takes back under pressure. Other builds were using the same machine, so read the times as rough.
+
+| Step | Time | Peak process memory |
+| --- | ---: | ---: |
+| Import the busiest year, 679 million sales | 50 min | 375 MiB |
+| Import all market events, 5.8 GB on disk | 37 min | 156 MiB |
+| Refresh sale windows with every datacenter and region, 1 / 7 / 30 / 90 days | 3 / 7 / 23 / 52 s | 82 MiB |
+| Refresh the listing board, 11.6 million listings | 14 s | 62 MiB |
+| Refresh listing windows for a world, a datacenter and a region, 1 / 7 / 30 / 90 days | 25 / 33 / 95 / 265 s | 342 MiB |
+| Sale charts and tables of up to 90 days | 1 to 3 ms, daily bars 14 to 23 ms (median), 0.5 s for a cold first read | 105 MiB |
+| Every sale of a typical item | about 40 ms | 51 MiB |
+| Every sale of the busiest item across 32 worlds, 1.6 million | 0.7 s | 60 MiB |
+
+- **Listing windows are the most expensive job.** They are only built for scopes where someone has turned on the optional listing columns, up to 64 at once. The worker refreshes whichever result expires first, so long windows cannot hold up the one-day ones. If demand grows, save partial results per day instead of rereading 90 days.
+- **One item may have 4 million listing events in a window.** The busiest had 1.85 million in 90 days across 32 worlds. Beyond the limit the whole window fails. The ClickHouse query allows 2 million.
+- **The server is built for size** (`opt-level = "z"`). The crates that read and reduce this data are built for speed instead, which made listing windows 1.4 to 1.9 times faster. None of them are in the browser bundle.
+- Parquet footers stay in memory in compressed form. The decoded ones took up to 128 MiB and did not all fit, so a long chart read them again every time.
+- **Not covered yet:** sales after April 2026, the whole stack on one 16 GiB host, and production traffic. The fixture has no December sales, so its December listing windows cost slightly less than real ones will.
+
 **Acceptance.** Resolve unexplained result or alert differences. Meet existing refresh intervals, avoid sustained backlog or memory pressure and match or improve the baseline latency and error rates under representative traffic. Document any exceptions before cutover.
 
 ## 5. Cut over with a tested rollback
 
-1. Add independent read and write switches. The current `native` switch still starts ClickHouse jobs and can fall back to it. Prove a staging worker can boot, ingest, refresh, answer queries and restart with ClickHouse unreachable and no hidden attempts to connect.
+1. The switches exist. `ULTROS_ANALYTICS_READS` overrides one query family at a time (`rollups`, `live`, `charts`, `board`, `listings`, `floors`), and `ULTROS_NATIVE_INGEST`, `ULTROS_CLICKHOUSE_WRITES` and `ULTROS_CLICKHOUSE_ROLLUPS` control the writers. Prove a staging worker can boot, ingest, refresh, answer queries and restart with ClickHouse unreachable and no hidden attempts to connect.
 2. Canary native reads while keeping both writers current. Expand by query family after checking values, latency, freshness and backlog across peak traffic and the longest scheduled refresh. On regression, restore ClickHouse reads and restart the worker. Keep the native files for diagnosis.
 3. Once all readers have moved, retire the ClickHouse scheduler, then writers. Disable PostgreSQL enqueueing for the retired sink in coordination with draining its backlog. Verify no remaining direct reads, writes, scheduled queries or accumulating outbox rows. Preserve a replayable delta for rollback after writes stop.
 4. Rehearse restoration from the retained snapshot plus delta. Keep ClickHouse storage and backups until that succeeds and the rollback window has been explicitly closed. Any data deletion or change to PostgreSQL retention is a separate decision.

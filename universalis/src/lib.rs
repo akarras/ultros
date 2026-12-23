@@ -327,6 +327,39 @@ pub struct CurrentlyShownMultiView {
 #[derive(Clone)]
 pub struct UniversalisClient {
     client: Client,
+    api_url: String,
+}
+
+const PUBLIC_URL: &str = "https://universalis.app";
+
+/// Origin of the market feed. `UNIVERSALIS_URL` replaces it with a stand-in,
+/// such as `http://127.0.0.1:9000`, so a whole-site test can control exactly
+/// which sales and listings arrive. Leave it unset everywhere else.
+fn origin(configured: Option<String>) -> String {
+    match configured.as_deref().map(str::trim) {
+        None | Some("") => PUBLIC_URL.to_owned(),
+        Some(url) => {
+            tracing::warn!(url, "UNIVERSALIS_URL replaces the public market feed");
+            url.trim_end_matches('/').to_owned()
+        }
+    }
+}
+
+fn api_url(origin: &str) -> String {
+    format!("{origin}/api/v2")
+}
+
+/// The socket shares the REST origin, with `http` swapped for `ws`.
+#[cfg(feature = "websocket")]
+fn socket_url(origin: &str) -> String {
+    let origin = origin
+        .strip_prefix("http")
+        .map_or_else(|| origin.to_owned(), |rest| format!("ws{rest}"));
+    format!("{origin}/api/ws")
+}
+
+fn configured_origin() -> String {
+    origin(std::env::var("UNIVERSALIS_URL").ok())
 }
 
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, Hash)]
@@ -499,8 +532,6 @@ fn status_label(result: &Result<reqwest::Response, reqwest::Error>) -> String {
 }
 
 impl UniversalisClient {
-    const UNIVERSALIS_BASE_URL: &'static str = "https://universalis.app/api/v2";
-
     pub fn new(user_agent: impl ToString) -> Self {
         Self::with_request_timeout(user_agent, Duration::from_secs(30))
     }
@@ -514,7 +545,10 @@ impl UniversalisClient {
             .build()
             .unwrap();
 
-        UniversalisClient { client }
+        UniversalisClient {
+            client,
+            api_url: api_url(&configured_origin()),
+        }
     }
 
     /// Every REST call goes through here so outbound traffic to Universalis is
@@ -543,13 +577,13 @@ impl UniversalisClient {
     }
 
     pub async fn get_data_centers(&self) -> Result<DataCentersView, Error> {
-        let url = format!("{}/data-centers", Self::UNIVERSALIS_BASE_URL);
+        let url = format!("{}/data-centers", self.api_url);
         let response = self.send("data_centers", &url).await?;
         checked_json(&url, response).await
     }
 
     pub async fn get_worlds(&self) -> Result<WorldsView, Error> {
-        let url = format!("{}/worlds", Self::UNIVERSALIS_BASE_URL);
+        let url = format!("{}/worlds", self.api_url);
         let response = self.send("worlds", &url).await?;
         checked_json(&url, response).await
     }
@@ -563,10 +597,7 @@ impl UniversalisClient {
             return Err(Error::NoItems);
         }
         let id_str = Self::ids_to_string(item_ids);
-        let url = format!(
-            "{}/{world_or_datacenter}/{id_str}",
-            Self::UNIVERSALIS_BASE_URL
-        );
+        let url = format!("{}/{world_or_datacenter}/{id_str}", self.api_url);
         info!("Getting current marketboard data: {url}");
         let response = self.send("current", &url).await?;
         let body = checked_body(&url, response).await?;
@@ -592,10 +623,7 @@ impl UniversalisClient {
             return Err(Error::NoItems);
         }
         let id_str = Self::ids_to_string(item_ids);
-        let url = format!(
-            "{}/aggregated/{world_or_datacenter}/{id_str}",
-            Self::UNIVERSALIS_BASE_URL
-        );
+        let url = format!("{}/aggregated/{world_or_datacenter}/{id_str}", self.api_url);
         info!("Getting aggregated marketboard data: {url}");
         let response = self.send("aggregated", &url).await?;
         checked_json(&url, response).await
@@ -609,8 +637,7 @@ impl UniversalisClient {
         let id_str = Self::ids_to_string(item_ids);
         let url = format!(
             "{}/history/{world_or_datacenter}/{}?entries=4800",
-            Self::UNIVERSALIS_BASE_URL,
-            id_str
+            self.api_url, id_str
         );
         info!("getting historical marketboard data: {url}");
         let response = self.send("history", &url).await?;
@@ -633,7 +660,7 @@ impl UniversalisClient {
         };
         let url = format!(
             "{}/extra/stats/most-recently-updated?entries={entries}&{world_filter_str}",
-            Self::UNIVERSALIS_BASE_URL
+            self.api_url
         );
         info!("getting recently updated items {url}");
         let response = self.send("recently_updated", &url).await?;
@@ -1231,5 +1258,26 @@ mod pure_tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::NoItems));
+    }
+}
+
+#[cfg(test)]
+mod origin_test {
+    use super::{api_url, origin, socket_url};
+
+    #[test]
+    fn unset_or_blank_uses_the_public_feed() {
+        for unset in [None, Some(String::new()), Some("  ".to_owned())] {
+            let origin = origin(unset);
+            assert_eq!(api_url(&origin), "https://universalis.app/api/v2");
+            assert_eq!(socket_url(&origin), "wss://universalis.app/api/ws");
+        }
+    }
+
+    #[test]
+    fn a_stand_in_moves_both_the_api_and_the_socket() {
+        let origin = origin(Some("http://127.0.0.1:9000/".to_owned()));
+        assert_eq!(api_url(&origin), "http://127.0.0.1:9000/api/v2");
+        assert_eq!(socket_url(&origin), "ws://127.0.0.1:9000/api/ws");
     }
 }

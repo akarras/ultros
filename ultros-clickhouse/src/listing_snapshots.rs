@@ -75,6 +75,8 @@ impl Key {
 struct Job {
     requested: Instant,
     due: Instant,
+    /// When readers start to refuse the published generation.
+    expires: Instant,
 }
 
 /// Shared by clones of one app client. A single worker bounds expensive work;
@@ -98,6 +100,7 @@ impl Queue {
                 Job {
                     requested: now,
                     due: now,
+                    expires: now,
                 },
             );
         }
@@ -105,13 +108,16 @@ impl Queue {
         self.notify.notify_one();
     }
 
+    /// The due job whose result expires first. A 90-day window can take minutes,
+    /// and a few of them in a row must not outlast the 15 minutes that a
+    /// one-day window stays valid.
     fn next(&self) -> Option<Key> {
         let now = Instant::now();
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         jobs.retain(|_, job| now.duration_since(job.requested) < ACTIVE_FOR);
         jobs.iter()
             .filter(|(_, job)| job.due <= now)
-            .min_by_key(|(_, job)| job.due)
+            .min_by_key(|(_, job)| job.expires)
             .map(|(key, _)| key.clone())
     }
 
@@ -139,13 +145,15 @@ impl Queue {
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(key)
         {
+            let now = Instant::now();
             // Begin before expiry; the read still independently checks freshness.
-            let delay = if success {
-                Duration::from_secs(cadence(key.days).unwrap_or(900) / 2)
+            if success {
+                let valid = Duration::from_secs(cadence(key.days).unwrap_or(900));
+                job.due = now + valid / 2;
+                job.expires = now + valid;
             } else {
-                RETRY_DELAY
-            };
-            job.due = Instant::now() + delay;
+                job.due = now + RETRY_DELAY;
+            }
         }
     }
 }
@@ -415,6 +423,34 @@ mod tests {
             "repeated HTTP requests must not reset failure backoff"
         );
         assert_eq!(queue.jobs.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_result_that_expires_first_is_refreshed_first() {
+        let queue = Queue::default();
+        let [long, short, new] = [(1, 90), (2, 1), (3, 90)].map(|(world, days)| {
+            let key = Key::new(&[world], days).unwrap();
+            queue.request(key.clone());
+            key
+        });
+        queue.finish(&long, true);
+        queue.finish(&short, true);
+        // Both are due again, the long window for longer.
+        let now = Instant::now();
+        {
+            let mut jobs = queue.jobs.lock().unwrap();
+            jobs.get_mut(&long).unwrap().due = now - Duration::from_secs(60);
+            jobs.get_mut(&short).unwrap().due = now;
+        }
+        assert_eq!(
+            queue.next(),
+            Some(new.clone()),
+            "a reader is waiting for it"
+        );
+        queue.finish(&new, true);
+        assert_eq!(queue.next(), Some(short.clone()));
+        queue.finish(&short, false);
+        assert_eq!(queue.next(), Some(long));
     }
 
     #[test]

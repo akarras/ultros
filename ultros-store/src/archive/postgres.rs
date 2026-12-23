@@ -50,26 +50,48 @@ pub fn export_sql(year: i32) -> Result<String, StoreError> {
 /// A live snapshot omits the exact sales still queued in the same MVCC
 /// snapshot. A later delivery (even if it races the export) supplies these.
 /// Every other post-activation sale was already synced by the bound store.
+///
+/// A full snapshot also reports how far back it speaks for: no sale exists
+/// between `covers_from` and the start of the year. It is 0 for the oldest
+/// year. Without it, nothing could show that older years are empty rather than
+/// not loaded yet, and a chart of all history would never be served.
 pub fn snapshot_sql(year: i32, live: bool) -> Result<String, StoreError> {
     year_bounds(year)?;
-    let (subscription, exclude, marker) = if live {
+    let start = format!("TIMESTAMP '{year}-01-01'");
+    let end = format!("TIMESTAMP '{}-01-01'", year + 1);
+    let exclude = if live {
+        " AND NOT EXISTS (SELECT FROM native_sale_outbox pending WHERE pending.pg_id = sale_history.id)"
+    } else {
+        ""
+    };
+    let predicate = format!("sold_date >= {start} AND sold_date < {end}{exclude}");
+    let (totals, marker, covers) = if live {
         (
-            "SELECT store_id AS owner FROM native_sale_subscription \\gset\n",
-            " AND NOT EXISTS (SELECT FROM native_sale_outbox pending WHERE pending.pg_id = sale_history.id)",
+            format!(
+                "SELECT store_id AS owner FROM native_sale_subscription \\gset\n\
+                 SELECT count(*) AS source_rows FROM sale_history WHERE {predicate} \\gset"
+            ),
             "ultros-sales-live-v1 :owner",
+            "",
         )
     } else {
-        ("", "", "ultros-sales-v1")
+        // No index leads with the sale time, so each statement reads the whole
+        // table. Get both numbers from one.
+        (
+            format!(
+                "SELECT count(*) FILTER (WHERE sold_date >= {start}) AS source_rows, \
+                 greatest(floor(extract(epoch FROM max(sold_date) FILTER (WHERE sold_date < {start})))::bigint + 1, 0) \
+                 AS covers_from FROM sale_history WHERE sold_date < {end} \\gset"
+            ),
+            "ultros-sales-v2",
+            " :covers_from",
+        )
     };
-    let predicate = format!(
-        "sold_date >= TIMESTAMP '{year}-01-01' AND sold_date < TIMESTAMP '{}-01-01'{exclude}",
-        year + 1
-    );
     Ok(format!(
         r"\set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
-{subscription}SELECT count(*) AS source_rows FROM sale_history WHERE {predicate} \gset
+{totals}
 COPY (
     SELECT sold_item_id AS item_id, hq::integer AS hq, world_id,
            floor(extract(epoch FROM sold_date))::bigint AS sold_date,
@@ -77,7 +99,7 @@ COPY (
     FROM sale_history WHERE {predicate}
 ) TO STDOUT WITH (FORMAT csv, HEADER true, DELIMITER E'\t');
 COMMIT;
-\echo {marker} {year} :source_rows complete
+\echo {marker} {year} :source_rows{covers} complete
 "
     ))
 }
@@ -123,6 +145,13 @@ fn parse_sale(line: &str) -> Result<SaleRecord, StoreError> {
 struct Source {
     runs: Vec<PathBuf>,
     rows: u64,
+    covers_from: Option<u32>,
+}
+
+/// What a complete export says about itself.
+struct Export {
+    rows: u64,
+    covers_from: Option<u32>,
 }
 
 impl Source {
@@ -139,12 +168,36 @@ impl Source {
     }
 }
 
+/// Check the completion marker. Returns the coverage it reports, which live
+/// exports and files written by `ultros-sales-v1` scripts do not have.
+fn completed(
+    marker: &str,
+    year: i32,
+    rows: u64,
+    owner: Option<&str>,
+    year_start: u32,
+) -> Option<Option<u32>> {
+    if let Some(id) = owner {
+        return (marker == format!("ultros-sales-live-v1 {id} {year} {rows} complete"))
+            .then_some(None);
+    }
+    if marker == format!("ultros-sales-v1 {year} {rows} complete") {
+        return Some(None);
+    }
+    let from = marker
+        .strip_prefix(&format!("ultros-sales-v2 {year} {rows} "))?
+        .strip_suffix(" complete")?
+        .parse()
+        .ok()?;
+    (from <= year_start).then_some(Some(from))
+}
+
 fn read_export(
     mut input: impl BufRead,
     year: i32,
     owner: Option<&str>,
     mut visit: impl FnMut(SaleRecord) -> Result<(), StoreError>,
-) -> Result<u64, StoreError> {
+) -> Result<Export, StoreError> {
     let (lo, hi) = year_bounds(year)?;
     let mut line = String::new();
     let mut rows = 0u64;
@@ -163,17 +216,15 @@ fn read_export(
         let row = line.trim_end_matches(['\r', '\n']);
         let done = row.starts_with("ultros-sales");
         if done {
-            let marker = match owner {
-                Some(id) => format!("ultros-sales-live-v1 {id}"),
-                None => "ultros-sales-v1".to_owned(),
-            };
-            if row != format!("{marker} {year} {rows} complete") || !input.fill_buf()?.is_empty() {
-                return Err(invalid("incorrect year or count, or trailing input"));
+            let covers_from = completed(row, year, rows, owner, lo)
+                .ok_or_else(|| invalid("incorrect year, count or coverage"))?;
+            if !input.fill_buf()?.is_empty() {
+                return Err(invalid("trailing input"));
             }
             if rows == 0 {
                 return Err(invalid("empty year"));
             }
-            return Ok(rows);
+            return Ok(Export { rows, covers_from });
         } else {
             let sale = parse_sale(row)
                 .map_err(|e| StoreError::InvalidInput(format!("row {}: {e}", rows + 1)))?;
@@ -210,7 +261,7 @@ fn stage(
 ) -> Result<Source, StoreError> {
     let mut runs = Vec::new();
     let mut chunk = Vec::with_capacity(run_rows);
-    let rows = read_export(input, year, None, |sale| {
+    let export = read_export(input, year, None, |sale| {
         chunk.push(sale);
         if chunk.len() == run_rows {
             spill(dir, &mut runs, &mut chunk)?;
@@ -218,7 +269,10 @@ fn stage(
         Ok(())
     })?;
     spill(dir, &mut runs, &mut chunk)?;
-    merge_runs(dir, runs, rows, fan_in)
+    Ok(Source {
+        covers_from: export.covers_from,
+        ..merge_runs(dir, runs, export.rows, fan_in)?
+    })
 }
 
 fn merge_runs(
@@ -244,7 +298,11 @@ fn merge_runs(
         runs = next;
         pass += 1;
     }
-    Ok(Source { runs, rows })
+    Ok(Source {
+        runs,
+        rows,
+        covers_from: None,
+    })
 }
 
 /// Import the output of [export_sql] without depending on a ClickHouse export.
@@ -351,7 +409,7 @@ mod tests {
 
     fn stream(rows: &[&str]) -> String {
         format!(
-            "{HEADER}\n{}ultros-sales-v1 2024 {} complete\n",
+            "{HEADER}\n{}ultros-sales-v2 2024 {} 0 complete\n",
             rows.iter()
                 .map(|row| format!("{row}\n"))
                 .collect::<String>(),
@@ -363,15 +421,19 @@ mod tests {
     fn export_counts_and_copies_the_same_closed_window() {
         let sql = export_sql(2024).unwrap();
         assert!(sql.contains("REPEATABLE READ READ ONLY"));
-        assert_eq!(
-            sql.matches(
-                "sold_date >= TIMESTAMP '2024-01-01' AND sold_date < TIMESTAMP '2025-01-01'"
-            )
-            .count(),
-            2
-        );
+        let (start, end) = ("TIMESTAMP '2024-01-01'", "TIMESTAMP '2025-01-01'");
+        assert!(sql.contains(&format!(
+            "count(*) FILTER (WHERE sold_date >= {start}) AS source_rows"
+        )));
+        assert!(sql.contains(&format!("FROM sale_history WHERE sold_date < {end} \\gset")));
+        assert!(sql.contains(&format!(
+            "FROM sale_history WHERE sold_date >= {start} AND sold_date < {end}\n)"
+        )));
         assert!(sql.contains("floor(extract(epoch FROM sold_date))"));
-        assert!(sql.contains("COMMIT;\n\\echo ultros-sales-v1 2024 :source_rows complete"));
+        assert!(
+            sql.contains("COMMIT;\n\\echo ultros-sales-v2 2024 :source_rows :covers_from complete")
+        );
+        assert_eq!(sql.matches("FROM sale_history").count(), 2, "one scan each");
         assert!(!sql.contains("ORDER BY"));
         assert!(export_sql(chrono::Utc::now().year()).is_err());
         assert!(export_sql(1969).is_err());
@@ -398,6 +460,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_full_export_reports_how_far_back_it_covers() {
+        let start = year_bounds(2024).unwrap().0;
+        let read = |marker: &str| completed(marker, 2024, 7, None, start);
+        assert_eq!(read("ultros-sales-v2 2024 7 0 complete"), Some(Some(0)));
+        assert_eq!(
+            read(&format!("ultros-sales-v2 2024 7 {start} complete")),
+            Some(Some(start))
+        );
+        assert_eq!(
+            read(&format!("ultros-sales-v2 2024 7 {} complete", start + 1)),
+            None
+        );
+        assert_eq!(read("ultros-sales-v2 2024 7 -1 complete"), None);
+        assert_eq!(read("ultros-sales-v2 2024 7 complete"), None);
+        assert_eq!(read("ultros-sales-v1 2024 7 complete"), Some(None));
+        let live = "ultros-sales-live-v1 store 2024 7 complete";
+        assert_eq!(read(live), None);
+        assert_eq!(completed(live, 2024, 7, Some("store"), start), Some(None));
+    }
+
+    #[test]
     fn incomplete_or_invalid_exports_never_publish_a_year() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
@@ -406,8 +489,8 @@ mod tests {
             String::new(),
             stream(&[]),
             format!("{HEADER}\n{A}\n"),
-            valid.replace("2024 1 complete", "2024 2 complete"),
-            valid.replace("2024 1 complete", "2023 1 complete"),
+            valid.replace("2024 1 0 complete", "2024 2 0 complete"),
+            valid.replace("2024 1 0 complete", "2023 1 0 complete"),
             format!("{valid}unexpected line\n"),
             valid.replace("1704067200", "1704067199"),
             valid.replace("1704067200", "1735689600"),

@@ -16,6 +16,7 @@
     "test:analyzer-consistency": "node ./analyzer-consistency.cjs",
     "test:listing-history-api": "node ./listing-history-api.cjs",
     "test:market-window": "node ./market-window.cjs",
+    "test:native-store": "node ./native-store.cjs",
     "build:topcoat-runtime": "node ./build-topcoat-runtime.cjs",
     "test:topcoat": "node ./topcoat.cjs",
     "test:topcoat-board": "node ./topcoat-board.cjs",
@@ -110,8 +111,10 @@
   },
   "devDependencies": {
     "axe-core": "4.14.1",
+    "bson": "8.0.0",
     "cross-env": "^7.0.3",
     "esbuild": "0.28.2",
-    "puppeteer": "^25.10.0"
+    "puppeteer": "^25.10.0",
+    "ws": "8.23.4"
   }
 }

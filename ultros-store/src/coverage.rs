@@ -1,7 +1,11 @@
 //! Readiness is earned by an exact comparison at a quiescent boundary and
 //! continued durable delivery. A new/unreconciled store can ingest immediately
 //! without advertising a complete pre-registration history.
-use super::{StoreError, UltrosStore, archive::ArchiveYearEntry, live_sales::sync_dir};
+use super::{
+    StoreError, UltrosStore,
+    archive::{ArchiveYearEntry, year_bounds},
+    live_sales::sync_dir,
+};
 use crate::records::{FixedRecord, SaleRecord};
 use chrono::{Datelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -20,6 +24,10 @@ struct Evidence {
     count: u64,
     archive: Option<ArchiveYearEntry>,
     daily: BTreeSet<String>,
+    /// PostgreSQL held no sale from this time to the start of the year.
+    /// Absent when the source did not say.
+    #[serde(default)]
+    covers_from: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -121,7 +129,12 @@ impl UltrosStore {
 
     /// A successful full comparison includes archive, late sales and the WAL.
     /// Unbound offline archives cannot grant readiness to a future worker.
-    pub(crate) fn certify_year(&self, year: i32, count: u64) -> Result<(), StoreError> {
+    pub(crate) fn certify_year(
+        &self,
+        year: i32,
+        count: u64,
+        covers_from: Option<u32>,
+    ) -> Result<(), StoreError> {
         let id = self.root_dir().join("native-sale-store-id");
         if !id.try_exists()? {
             return Ok(());
@@ -146,6 +159,7 @@ impl UltrosStore {
             count,
             archive,
             daily,
+            covers_from,
         };
         save(
             &self
@@ -156,8 +170,9 @@ impl UltrosStore {
     }
 
     /// Track only a contiguous interval ending with subscription activation.
-    /// Missing years leave older queries unavailable. Removed certified files
-    /// and changed archive editions require explicit reconciliation.
+    /// Missing years leave older queries unavailable, unless a certificate says
+    /// that PostgreSQL had nothing there either. Removed certified files and
+    /// changed archive editions require explicit reconciliation.
     pub fn activate_sales(&self, started: i64) -> Result<i64, StoreError> {
         let first = chrono::DateTime::<Utc>::from_timestamp(started, 0)
             .filter(|_| started >= 0)
@@ -170,7 +185,8 @@ impl UltrosStore {
             .iter()
             .filter_map(|p| p.file_name()?.to_str().map(ToOwned::to_owned))
             .collect::<BTreeSet<_>>();
-        for year in (1970..=first.year()).rev() {
+        let mut year = first.year();
+        loop {
             let path = root.join(format!("parquet/sales/reconciled-{year}.json"));
             if !path.try_exists()? {
                 break;
@@ -191,12 +207,19 @@ impl UltrosStore {
             {
                 return Err(invalid("invalid certified archive size"));
             }
-            from = chrono::NaiveDate::from_ymd_opt(year, 1, 1)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc()
-                .timestamp();
+            let (start, _) = year_bounds(year)?;
+            let covered = proof.covers_from.unwrap_or(start);
+            if covered > start {
+                return Err(invalid("invalid sale coverage certificate"));
+            }
+            from = i64::from(covered);
+            // Continue with the year of the sale just before this interval.
+            let Some(previous) = covered.checked_sub(1) else {
+                break;
+            };
+            year = chrono::DateTime::<Utc>::from_timestamp(i64::from(previous), 0)
+                .ok_or_else(|| invalid("invalid sale coverage certificate"))?
+                .year();
         }
         *self
             .sales_status
@@ -257,7 +280,7 @@ mod tests {
         assert_eq!(store.activate_sales(start)?, start);
         store.sales_progress(Some(start));
         assert!(!store.sales_ready(start - 1, start));
-        store.certify_year(2024, 1)?;
+        store.certify_year(2024, 1, None)?;
         assert_eq!(store.activate_sales(start)?, i64::from(row.sold_date));
         assert!(!store.sales_ready(start, start));
         store.sales_progress(Some(start));
@@ -266,6 +289,34 @@ mod tests {
         fs::remove_file(&store.list_daily_sales_parquet()?[0])?;
         assert!(store.activate_sales(start).is_err());
         assert!(store.check_sale_checkpoint(&[], 1).is_err());
+        Ok(())
+    }
+
+    /// PostgreSQL has sales in 2024 and 2021 only.
+    #[test]
+    fn years_without_sales_are_covered_once_a_certificate_says_so() -> Result<(), StoreError> {
+        let root = tempfile::tempdir()?;
+        let store = UltrosStore::open(StoreConfig::new(root.path()))?;
+        fs::write(root.path().join("native-sale-store-id"), "test")?;
+        let now = 1_704_067_300;
+        let (year_2024, _) = year_bounds(2024)?;
+        let last_of_2021 = year_bounds(2022)?.0 - 500;
+
+        store.certify_year(2024, 1, Some(last_of_2021 + 1))?;
+        assert_eq!(store.activate_sales(now)?, i64::from(last_of_2021 + 1));
+
+        store.certify_year(2021, 1, Some(0))?;
+        assert_eq!(store.activate_sales(now)?, 0);
+        store.sales_progress(Some(now));
+        assert!(store.sales_ready(0, now));
+
+        // An older certificate cannot stand in for a missing one.
+        store.certify_year(2024, 1, None)?;
+        assert_eq!(store.activate_sales(now)?, i64::from(year_2024));
+        assert!(!store.sales_ready(0, now));
+
+        store.certify_year(2024, 1, Some(year_2024 + 1))?;
+        assert!(store.activate_sales(now).is_err());
         Ok(())
     }
 }

@@ -84,7 +84,9 @@ pub(crate) fn sort<T: FixedRecord + Ord>(
 ) -> Result<impl Iterator<Item = Result<T, StoreError>>, StoreError> {
     let mut levels: Vec<Vec<Run>> = Vec::new();
     let mut buffer = Vec::with_capacity(chunk_rows);
-    let mut rows = rows.into_iter();
+    // The last chunk is usually short, and its loop below asks for one row more.
+    // A channel-backed source may answer that with an error or block forever.
+    let mut rows = rows.into_iter().fuse();
     loop {
         for row in rows.by_ref().take(chunk_rows) {
             buffer.push(row?);
@@ -113,4 +115,40 @@ pub(crate) fn sort<T: FixedRecord + Ord>(
         runs.insert(0, merged);
     }
     Merge::<T>::open(runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ListingObservation, records::PackedItemKey};
+
+    #[test]
+    fn a_finished_source_is_never_read_again() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        for total in [0, 3, 4, 5, 8] {
+            let mut left = Some(total);
+            let source = std::iter::from_fn(|| match left {
+                Some(0) => {
+                    left = None;
+                    None
+                }
+                Some(n) => {
+                    left = Some(n - 1);
+                    Some(Ok(ListingObservation {
+                        world: 1,
+                        key: PackedItemKey::new(2, false),
+                        retainer: n,
+                        reviewed: 0,
+                        price: 0,
+                        quantity: 0,
+                    }))
+                }
+                None => Some(Err(StoreError::InvalidInput("read past the end".into()))),
+            });
+            let sorted = sort(dir.path(), source, 4)?.collect::<Result<Vec<_>, _>>()?;
+            let ids: Vec<_> = sorted.iter().map(|row| row.retainer).collect();
+            assert_eq!(ids, (1..=total).collect::<Vec<_>>());
+        }
+        Ok(())
+    }
 }

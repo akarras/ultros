@@ -2,38 +2,110 @@
 //! same matching, pinning, floor and coverage reducers after this point.
 use super::*;
 use crate::undercut_pressure::UndercutEvent;
-use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Default)]
 pub struct RetainedBatch {
-    pub listings: Vec<ListingEventRow>,
+    pub listings: Vec<RetainedListing>,
     pub receipts: Vec<SaleReceiptRow>,
     pub floors: Vec<floor_history::WindowChange>,
     pub missing: BTreeMap<(i32, bool), u64>,
 }
 
-type Cut = (i32, u8, UndercutEvent);
+/// Two events of the same listing have equal identities. A region's window
+/// holds millions of events, so this is a 128-bit hash instead of the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Identity([u64; 2]);
 
-fn price_cuts(events: &[ListingEventRow], from: i64, to: i64) -> Vec<Cut> {
+impl Identity {
+    /// Rows from before the identity migration have only their PostgreSQL ID.
+    pub fn new(listing_id: &str, pg_listing_id: i64) -> Self {
+        let id = if listing_id.is_empty() {
+            &pg_listing_id.to_string()
+        } else {
+            listing_id
+        };
+        Self([0u8, 1].map(|half| {
+            let mut hasher = DefaultHasher::new();
+            (half, id).hash(&mut hasher);
+            hasher.finish()
+        }))
+    }
+}
+
+/// `ListingEventRow` without its allocation. The field order is the sort
+/// order, which keeps one listing's events together and in time order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RetainedListing {
+    pub item_id: i32,
+    pub hq: bool,
+    pub world_id: u16,
+    pub identity: Identity,
+    pub time: u32,
+    pub kind: ListingEventKind,
+    pub source: ListingEventSource,
+    /// Whether the listing had a Universalis ID.
+    pub named: bool,
+    pub pg_listing_id: i64,
+    pub retainer_id: i32,
+    pub price: u32,
+    pub quantity: u16,
+    pub prev_price: u32,
+    pub prev_quantity: u16,
+    pub reviewed_at: u32,
+}
+
+impl RetainedListing {
+    fn key(&self) -> (i32, bool, u16, Identity) {
+        (self.item_id, self.hq, self.world_id, self.identity)
+    }
+}
+
+impl From<&RetainedListing> for WindowEvent {
+    fn from(row: &RetainedListing) -> Self {
+        let date = |t: u32| chrono::DateTime::from_timestamp(i64::from(t), 0).unwrap_or_default();
+        Self {
+            event_time: date(row.time),
+            kind: row.kind,
+            source: row.source,
+            item_id: row.item_id,
+            hq: u8::from(row.hq),
+            world_id: i32::from(row.world_id),
+            retainer_id: row.retainer_id,
+            price_per_unit: row.price,
+            quantity: row.quantity,
+            prev_quantity: row.prev_quantity,
+            reviewed_at: date(row.reviewed_at),
+        }
+    }
+}
+
+type Cut = (i32, bool, UndercutEvent);
+
+fn price_cuts(events: &[RetainedListing], from: i64, to: i64) -> Vec<Cut> {
     let mut updates = Vec::new();
     let mut pairs = Vec::new();
     for e in events {
-        let t = e.event_time.timestamp();
+        let t = i64::from(e.time);
         if e.source == ListingEventSource::Snapshot || !(from - 600..to).contains(&t) {
             continue;
         }
-        let key = (e.item_id, e.hq, e.world_id, e.listing_id.as_str());
         if e.kind == ListingEventKind::Updated {
-            if t >= from && e.prev_price > e.price_per_unit {
-                updates.push((key, t, e.retainer_id, e.prev_price, e.price_per_unit));
+            if t >= from && e.prev_price > e.price {
+                let mut key = e.key();
+                if !e.named {
+                    // The SQL groups all of these under one empty ID.
+                    key.3 = Identity::default();
+                }
+                updates.push((key, t, e.retainer_id, e.prev_price, e.price));
             }
-        } else if !e.listing_id.is_empty() {
+        } else if e.named {
             pairs.push((
-                key,
+                e.key(),
                 t,
                 e.kind == ListingEventKind::Added,
                 e.retainer_id,
-                e.price_per_unit,
+                e.price,
             ));
         }
     }
@@ -84,14 +156,14 @@ fn price_cuts(events: &[ListingEventRow], from: i64, to: i64) -> Vec<Cut> {
 }
 
 /// Input has already been restricted to the pressure request's item, quality and world.
-pub fn retained_undercuts(events: &[ListingEventRow], from: i64, to: i64) -> Vec<UndercutEvent> {
+pub fn retained_undercuts(events: &[RetainedListing], from: i64, to: i64) -> Vec<UndercutEvent> {
     price_cuts(events, from, to)
         .into_iter()
         .map(|(_, _, row)| row)
         .collect()
 }
 
-fn reprices(events: &[ListingEventRow], from: i64, to: i64) -> Vec<RepriceRow> {
+fn reprices(events: &[RetainedListing], from: i64, to: i64) -> Vec<RepriceRow> {
     let mut grouped = BTreeMap::<_, (Vec<f64>, [u64; 24])>::new();
     for (item, hq, cut) in price_cuts(events, from, to) {
         let (values, hours) = grouped.entry((item, hq)).or_default();
@@ -105,7 +177,7 @@ fn reprices(events: &[ListingEventRow], from: i64, to: i64) -> Vec<RepriceRow> {
             let median = *values.select_nth_unstable_by(n / 2, f64::total_cmp).1;
             RepriceRow {
                 item_id,
-                hq,
+                hq: u8::from(hq),
                 undercuts: n as u64,
                 undercut_median: median,
                 undercut_hours: hours.into(),
@@ -114,28 +186,23 @@ fn reprices(events: &[ListingEventRow], from: i64, to: i64) -> Vec<RepriceRow> {
         .collect()
 }
 
-fn new_listings(events: &[ListingEventRow], from: i64, to: i64) -> Vec<NewListing> {
+fn new_listings(events: &[RetainedListing], from: i64, to: i64) -> Vec<NewListing> {
     let mut sorted = Vec::new();
     for e in events {
-        let time = e.event_time.timestamp();
+        let time = i64::from(e.time);
         if e.source == ListingEventSource::Snapshot
             || e.kind == ListingEventKind::Updated
             || !(from - 600..to).contains(&time)
         {
             continue;
         }
-        let id = if e.listing_id.is_empty() {
-            Cow::Owned(e.pg_listing_id.to_string())
-        } else {
-            Cow::Borrowed(e.listing_id.as_str())
-        };
         sorted.push((
-            (e.item_id, e.hq, e.world_id, id),
+            e.key(),
             time,
             e.kind == ListingEventKind::Added,
-            e.reviewed_at.timestamp(),
+            i64::from(e.reviewed_at),
             e.pg_listing_id,
-            e.listing_id.is_empty(),
+            e.named,
         ));
     }
     sorted.sort_unstable();
@@ -146,13 +213,12 @@ fn new_listings(events: &[ListingEventRow], from: i64, to: i64) -> Vec<NewListin
         if added
             && time >= from
             && !previous
-                .as_ref()
-                .is_some_and(|(k, t, add): &(_, i64, bool)| &key == k && !*add && time - *t <= 600)
+                .is_some_and(|(k, t, add): (_, i64, bool)| key == k && !add && time - t <= 600)
         {
             result.push(NewListing {
                 item_id: key.0,
-                hq: key.1,
-                world_id: key.2,
+                hq: u8::from(key.1),
+                world_id: i32::from(key.2),
                 seen: if reviewed > 0 {
                     time.min(reviewed)
                 } else {
@@ -207,6 +273,28 @@ mod tests {
     use super::super::tests::event;
     use super::*;
 
+    fn retained(rows: &[ListingEventRow]) -> Vec<RetainedListing> {
+        rows.iter()
+            .map(|r| RetainedListing {
+                item_id: r.item_id,
+                hq: r.hq != 0,
+                world_id: r.world_id as u16,
+                identity: Identity::new(&r.listing_id, r.pg_listing_id),
+                time: r.event_time.timestamp() as u32,
+                kind: r.kind,
+                source: r.source,
+                named: !r.listing_id.is_empty(),
+                pg_listing_id: r.pg_listing_id,
+                retainer_id: r.retainer_id,
+                price: r.price_per_unit,
+                quantity: r.quantity,
+                prev_price: r.prev_price,
+                prev_quantity: r.prev_quantity,
+                reviewed_at: r.reviewed_at.timestamp() as u32,
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn new_and_repriced_listings_use_separate_sql_identities() {
         let from = 1_000_000;
@@ -228,7 +316,7 @@ mod tests {
         let mut new = added.clone();
         new.listing_id = "0002".into();
         let input = RetainedBatch {
-            listings: vec![
+            listings: retained(&[
                 added.clone(),
                 added,
                 removed,
@@ -237,12 +325,12 @@ mod tests {
                 snapshot,
                 legacy,
                 new,
-            ],
+            ]),
             missing: BTreeMap::from([((99, true), 2)]),
             ..Default::default()
         };
-        let key = (input.listings[0].item_id, input.listings[0].hq != 0);
-        let world = input.listings[0].world_id;
+        let key = (input.listings[0].item_id, input.listings[0].hq);
+        let world = i32::from(input.listings[0].world_id);
         let rows = reduce_retained(&[world], 1, from + 86_400, &Default::default(), input).await;
         let stats = &rows[&key];
         assert_eq!(
@@ -268,13 +356,13 @@ mod tests {
         added.price_per_unit = 40;
         added.event_time = chrono::DateTime::from_timestamp(1600, 0).unwrap();
         let mut events = vec![added, removed];
-        assert_eq!(retained_undercuts(&events, 1600, 1700).len(), 1);
+        assert_eq!(retained_undercuts(&retained(&events), 1600, 1700).len(), 1);
         events[1].event_time = chrono::DateTime::from_timestamp(999, 0).unwrap();
-        assert!(retained_undercuts(&events, 1600, 1700).is_empty());
+        assert!(retained_undercuts(&retained(&events), 1600, 1700).is_empty());
         events[1].event_time = events[0].event_time;
         for event in &mut events {
             event.listing_id.clear();
         }
-        assert!(retained_undercuts(&events, 1600, 1700).is_empty());
+        assert!(retained_undercuts(&retained(&events), 1600, 1700).is_empty());
     }
 }
