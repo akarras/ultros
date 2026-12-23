@@ -152,7 +152,7 @@ async function test() {
             const url = new URL('/item/'+world+'/5057',base);
             if (lang) url.searchParams.set('lang',lang);
             const choice = preference ? '; i18n_pref_locale='+preference : '';
-            const res = await fetch(url,{headers:{'Accept-Language':browserLanguage,
+            const res = await fetch(url,{headers:{'Accept-Language':{cn:'zh-CN',tc:'zh-TW'}[browserLanguage]||browserLanguage,
                 cookie:'TOPCOAT=1; HIDE_ADS=true'+choice}});
             const step = JSON.stringify({locale,lang,preference,browserLanguage});
             assert.equal(res.status,200,step);
