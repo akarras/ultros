@@ -301,6 +301,19 @@ function apiChecks(api, feed) {
   return checks;
 }
 
+// One token at a time: a comment, a whole script or style, a tag, or text.
+const HTML = /(<!--[\s\S]*?--!?>|<!>)|<(script|style)\b[\s\S]*?<\/\2\b[^>]*>|<(?:"[^"]*"|'[^']*'|[^"'>])*>|([^<]+)/gi;
+
+/** What a visitor can read on a page: no markup, scripts or streamed data. */
+function visibleText(html) {
+  let text = "";
+  for (const [, comment, , words] of html.matchAll(HTML)) {
+    // Leptos separates pieces of one sentence with comments, so those join up.
+    if (!comment) text += words ?? " ";
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
 /** Server-rendered pages, checked for the numbers they are there to show. */
 function pageChecks(page, feed) {
   const money = (value) => value.toLocaleString("en-US");
@@ -325,4 +338,4 @@ function pageChecks(page, feed) {
   ];
 }
 
-module.exports = { apiChecks, pageChecks };
+module.exports = { apiChecks, pageChecks, visibleText };

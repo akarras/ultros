@@ -9,6 +9,8 @@ const {
   DAY, HOUR, WORLDS, boardStats, chartBuckets, createMarket, densityGrid, hourly, keys, saleStats, scope, select,
 } = require("./native-store-fixture.cjs");
 
+const { visibleText } = require("./native-store-checks.cjs");
+
 const now = Date.UTC(2026, 11, 23) / 1000;
 const sale = (soldAt, price, quantity = 1) => ({ soldAt, price, quantity });
 
@@ -93,6 +95,15 @@ test("the same retainer on two worlds is two sellers", () => {
   assert.deepEqual(boardStats([row(63, "1", 5, 9), row(63, "1", 6, 8), row(73, "1", 7, 7)]), {
     alive_count: 3, alive_units: 6, distinct_retainers: 2, oldest_reviewed_unix: 7, floor_alive: 5,
   });
+});
+
+test("only what a visitor can read counts as page text", () => {
+  const read = (html) => assert.equal(visibleText(html), "Floor 1,234 gil");
+  read("<p>Floor</p><b>1,<!--hk-->234<!> gil</b>");
+  read("<p>Floor <script>var a = '<b>9</b>';</script >1,234\n gil</p><STYLE>b { }</STYLE>");
+  read("<!-- <script> --><i title='9 > 8'>Floor 1,234 gil</i><!-- 9 </script> -->");
+  // As in a browser, removing one tag never joins its neighbours into another.
+  assert.equal(visibleText("<scr<script>ipt>9"), "ipt>9");
 });
 
 test("keys are ordered by item, then normal before high quality", () => {

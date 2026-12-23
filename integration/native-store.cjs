@@ -18,7 +18,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { apiChecks, pageChecks } = require("./native-store-checks.cjs");
+const { apiChecks, pageChecks, visibleText } = require("./native-store-checks.cjs");
 const market = require("./native-store-fixture.cjs");
 const {
   Server, freePorts, run, sleep, startPostgres, startTripwire, waitFor, windows,
@@ -72,22 +72,12 @@ async function get(url, body) {
   return text;
 }
 
-/** What a visitor can read on a page: no markup, scripts or streamed data. */
-async function readPage(url) {
-  const html = await get(url);
-  return html
-    .replace(/<(script|style)[\s\S]*?<\/\1>/g, " ")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ");
-}
-
 /** The site as seen through one web replica. */
 const through = (server) => ({
   get: async (path) => JSON.parse(await get(server.url + path)),
   post: async (path, body) => JSON.parse(await get(server.url + path, body)),
   status: async (path) => (await request(server.url + path)).status,
-  page: (path) => readPage(server.url + path),
+  page: async (path) => visibleText(await get(server.url + path)),
 });
 
 /** Lines a healthy run has no reason to log. */
