@@ -6,7 +6,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const {
-  DAY, HOUR, WORLDS, boardStats, chartBuckets, createMarket, densityGrid, hourly, keys, saleStats, scope, select,
+  DAY, HOUR, WORLDS, boardStats, chartBuckets, createMarket, densityGrid, freeSecond, hourly, keys, saleStats, scope, select,
 } = require("./native-store-fixture.cjs");
 
 const { visibleText } = require("./native-store-checks.cjs");
@@ -29,6 +29,13 @@ test("no sale is close enough to a window's edge to change sides during a run", 
 test("an item never sells twice in one second", () => {
   const { sales } = createMarket(now);
   assert.equal(new Set(sales.map((row) => `${row.item}:${row.soldAt}`)).size, sales.length);
+});
+
+test("a live sale gets a second of its own", () => {
+  const sales = [{ item: 5, soldAt: 100 }, { item: 5, soldAt: 99 }, { item: 6, soldAt: 98 }];
+  assert.equal(freeSecond(sales, 5, 100), 98);
+  assert.equal(freeSecond(sales, 5, 101), 101);
+  assert.equal(freeSecond(sales, 7, 100), 100);
 });
 
 test("some calendar year has no sales, whenever the test runs", () => {

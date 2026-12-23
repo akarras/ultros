@@ -217,9 +217,9 @@ async function runStack({ root, cleanup }) {
   await waitFor("the live socket", () => feed.subscribed("sales/add", "listings/add", "listings/remove"),
     { alive: [active] });
   const [gilgamesh] = market.WORLDS;
-  const liveSale = (price, extra = {}) => ({
-    world: gilgamesh.id, item: 5057, hq: false, price, quantity: 2,
-    soldAt: Math.floor(Date.now() / 1000), buyer: "Live Buyer", ...extra,
+  const liveSale = (price, buyer = "Live Buyer") => ({
+    world: gilgamesh.id, item: 5057, hq: false, price, quantity: 2, buyer,
+    soldAt: market.freeSecond(feed.sales, 5057, Math.floor(Date.now() / 1000) - 2),
   });
   feed.sell(liveSale(21_111));
   const sold = feed.listings.find((row) => row.world === gilgamesh.id && row.item === 5057 && !row.hq);
@@ -327,7 +327,7 @@ async function runStack({ root, cleanup }) {
     { alive: [active, standby] });
   const complaintsBefore = [active, ...webs].map((server) => [server.name, complaints(server.log())]);
   for (let index = 0; index < 40; index++) {
-    feed.sell(liveSale(20_500 + index, { soldAt: Math.floor(Date.now() / 1000) - index, buyer: `Burst ${index}` }));
+    feed.sell(liveSale(20_500 + index, `Burst ${index}`));
   }
   // The moment PostgreSQL has them, before the store has settled its queue.
   await landed([active], { interval: 10 });

@@ -111,6 +111,18 @@ function listing(world, item, hq, { retainer, price, quantity, reviewedAt, tag =
   };
 }
 
+/**
+ * The latest second, no later than `at`, in which an item has not sold yet.
+ *
+ * Live sales need one too, and it has to be in the past: a chart ends before the
+ * current second, so a sale made right now only shows up in the next one.
+ */
+function freeSecond(sales, item, at) {
+  const taken = new Set(sales.filter((sale) => sale.item === item).map((sale) => sale.soldAt));
+  while (taken.has(at)) at -= 1;
+  return at;
+}
+
 /** World IDs covered by a world, datacenter or region name. */
 function scope(name) {
   const ids = WORLDS.filter(
@@ -244,6 +256,7 @@ module.exports = {
   chartBuckets,
   createMarket,
   densityGrid,
+  freeSecond,
   hourly,
   keys,
   listing,
