@@ -124,7 +124,7 @@ module.exports = async function grid(tab, visit, world) {
             const quality=field('quality');
             const market=field('market-world');
             const path='/item/'+market+'/'+item+'?quality='+quality.toLowerCase();
-            return {path,quality,market,links:[...row.querySelectorAll('a')].map(a=>a.getAttribute('href'))};
+            return {path,quality,market,links:[...row.querySelectorAll('a:not(.tc-filter-toggle)')].map(a=>a.getAttribute('href'))};
         }));
         assert.ok(source.length,'Seed a regional metal market');
         for(const {links,path} of source)assert.deepEqual(links,[path,path]);

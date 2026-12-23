@@ -59,11 +59,14 @@ module.exports = async function search(tab,visit,world) {
 
     // Local index handles 3-letter prefix and multi-step typing with zero server calls and node reuse.
     await input('iro');
+    await tab.waitForSelector(list + ' a[href^="/item/"]', { visible: true });
+    // Shorter names outrank Iron Ingot until the second word begins.
+    await input('iron i');
     await tab.waitForSelector(list + ' a[href="/item/5057"]', { visible: true });
     await tab.evaluate(() => {
         window.__ironAnchor = document.querySelector('#tc-suggestions a[href="/item/5057"]');
     });
-    await input('iron i');
+    await input('iron in');
     assert.equal(await tab.$eval(list, box => box.hidden), false, 'Dropdown must stay visible while refining');
     assert.equal(
         await tab.evaluate(() => document.querySelector('#tc-suggestions a[href="/item/5057"]') === window.__ironAnchor),
