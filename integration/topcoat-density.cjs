@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const {join} = require('node:path');
+const {showTable,hideTable} = require('./topcoat-phone-controls.cjs');
 
 async function denseResults(tab, url) {
     const result = await tab.goto(url.href,{waitUntil:'domcontentloaded',timeout:90000});
@@ -20,11 +21,13 @@ async function layouts(browser,base,world,artifacts) {
     const open=async path=>{
         const r=await tab.goto(new URL(path,base).href,{waitUntil:'domcontentloaded',timeout:90000});
         assert.equal(r.headers()['x-ultros-renderer'],'server',path);
-        await tab.waitForSelector('#tc-dense',{visible:true});
+        await tab.waitForSelector('#tc-dense');
     };
     const toggle=async()=>{
+        await showTable(tab);
         await tab.focus('#tc-dense');
         await tab.keyboard.press('Space');
+        await hideTable(tab);
     };
     const geometry=async(dense,kind)=>{
         const details=await tab.evaluate(()=>{
@@ -48,7 +51,8 @@ async function layouts(browser,base,world,artifacts) {
         });
         assert.equal(details.enabled,dense,kind);
         assert.ok(details.extra<2,kind+' must fit the viewport');
-        assert.equal(details.row,dense?'table-row':'grid',kind);
+        // An analyzer card is one compact block. The rest are grids.
+        assert.equal(details.row,dense?'table-row':kind==='cards'?'block':'grid',kind);
         if(dense){
             assert.ok(details.dx>0,kind+' missing horizontal scroll');
             assert.ok(details.width<details.view*.60,kind+' pinned name leaves no space for a price');

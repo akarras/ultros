@@ -1412,7 +1412,9 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
             background: none;
             box-shadow: none;
         }
-        & tbody tr:is(:hover,.tc-selected) {
+        /* A touch leaves its row hovered, so only a real pointer tints one. */
+        @media (hover: hover) { & tbody tr:hover { background: var(--tc-tint); } }
+        & tbody tr.tc-selected {
             background: var(--tc-tint);
             box-shadow: inset 3px 0 var(--tc-accent);
         }

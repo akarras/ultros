@@ -268,6 +268,12 @@
     #tc-shopping .tc-line-check { min-width: 44px; justify-content: center; }
 }
 .tc-list-live .tc-list-back { margin-right:auto; }
+/* The live bar takes this link's place when it connects. Matching its height
+   keeps the list from moving down under a finger. */
+#tc-list-room .tc-title div > :is(a[href="/list"], .tc-back-shop):first-child {
+    display:block; width:fit-content; margin-block:.25rem 0; min-height:var(--tc-live-bar,2.18rem); align-content:center;
+}
+@media (max-width:720px), (pointer:coarse) { #tc-list-room { --tc-live-bar:2.75rem; } }
 .tc-shop-name { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem 1rem; }
 .tc-shop-name > div { min-width:0; flex:1 1 11rem; }
 .tc-shop-name .tc-to-items { font-weight:650; display:inline-flex; align-items:center; gap:.35rem; }

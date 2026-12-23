@@ -23,7 +23,6 @@ export async function enableLists(helpers) {
         }
         const jump=one('#tc-account-create');
         if(jump){
-            jump.hidden=false;
             jump.addEventListener('click',e=>{
                 e.preventDefault();
                 const name=one('#tc-create-list [name=title]');

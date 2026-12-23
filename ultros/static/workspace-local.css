@@ -135,7 +135,8 @@
 
 /* Lists directory. Keep the short action row in view for long list names. */
 #tc-directory { min-width:0; overflow-wrap:anywhere; }
-#tc-directory #tc-account-create:not([hidden]) { background:var(--tc-link); color:var(--tc-page); }
+#tc-directory #tc-account-create { background:var(--tc-link); color:var(--tc-page); }
+@media (scripting: none) { #tc-directory #tc-account-create { display:none; } }
 #tc-directory .tc-active-list {
     background:var(--tc-tint); color:var(--tc-link); margin-inline-end:.45rem;
     padding:.08rem .3rem; border-radius:.3rem; font-size:var(--tc-caption);
@@ -171,7 +172,6 @@
     #tc-directory > .tc-title:first-child { gap:.35rem; }
     #tc-directory nav[aria-label="List shortcuts"] { gap:.3rem; }
     #tc-directory nav[aria-label="List shortcuts"] a { display:flex; align-items:center; min-height:44px; padding:.4rem; font-size:var(--tc-label); }
-    #tc-directory #tc-account-create[hidden] { display:none; }
     #tc-directory #tc-list-join summary { min-height:44px; align-content:center; }
     #tc-directory #tc-create-list label { flex:1 1 8.3rem; }
     #tc-directory #tc-create-list :is(input,select) { width:100%; }

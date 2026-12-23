@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { mkdirSync } = require('node:fs');
+const { showTable } = require('./topcoat-phone-controls.cjs');
 
 // Imported layouts, native GET forms and the optional width editor must all
 // agree about the key of a column even after moving it to a new position.
@@ -11,6 +12,7 @@ module.exports = async function columnWidths(tab, visit, world) {
     const picker = '.tc-pick[popovertarget="tc-columns"]';
     const size = '#tc-size-toggle';
     const open = async () => {
+        await showTable(tab);
         await tab.click(picker);
         await tab.waitForSelector(size, {visible:true});
         await tab.focus(size);
@@ -127,6 +129,7 @@ module.exports = async function columnWidths(tab, visit, world) {
             await tab.setViewport({width,height:844,isMobile:true,hasTouch:true});
             await visit(screens[0][0]+'&col-widths=item.800');
             await tab.waitForSelector('#tc-dense[data-ready]');
+            await showTable(tab);
             if (!await tab.$eval('#tc-dense',n=>n.checked)) await tab.click('#tc-dense');
             assert.ok(await tab.$eval('#tc-table-page', wrap => {
                 const first = wrap.querySelector('thead th');
@@ -140,6 +143,7 @@ module.exports = async function columnWidths(tab, visit, world) {
             await tab.tap('#tc-adjust-widths');
             await tab.waitForSelector('.tc-size-bar',{visible:true});
             assert(await tab.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+            assert(!await tab.$('#tc-view-options:popover-open'),'The options must not cover the columns being sized');
             assert.equal(await tab.$eval('#tc-table-page',wrap=>wrap.scrollLeft),0);
             await tab.focus(grip('item'));
             await tab.keyboard.press('End');
@@ -153,6 +157,7 @@ module.exports = async function columnWidths(tab, visit, world) {
             await tab.screenshot({path:join(artifacts,'resize-'+width+'.png')});
             await tab.tap('.tc-size-bar .tc-view-button');
             assert(!await tab.$('.tc-size-grip'));
+            await showTable(tab);
             await tab.click('#tc-dense');
         }
         // A landscape phone (or a software keyboard) can leave less
