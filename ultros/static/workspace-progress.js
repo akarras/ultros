@@ -1,6 +1,11 @@
 // Pending shopping counts are separate from the full editor's CRDT. A
 // record represents an absolute acquired count, never an increment. No
 // title, item name, price, credentials or server HTML is persisted.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const root='ultros.shopping-progress.v1.';
 const number=n=>Number.isInteger(n) && n>=0 && n<=2147483647;
 const id=n=>number(n) && n>0;
@@ -85,13 +90,13 @@ export function progressDirectory({one,el,link},viewer) {
         try { drafts=records(viewer); } catch { return; }
         if (!drafts.length) return;
         banner.hidden=false;
-        banner.append(el('strong','Progress saved on this device'));
+        banner.append(el('strong',loc()==='en'?'Progress saved on this device':t('device_saved','Saved on this device')));
         for(const list of new Set(drafts.map(d=>d.body.list_id))){
             const title=one('.tc-directory-rows a[href="/list/'+list+'"]')?.textContent;
             const rows=drafts.filter(d=>d.body.list_id===list);
             const line=el('div');
-            line.append(link('/list/'+list+'#tc-pending-progress',(title||'List #'+list)+' · '+rows.length+' to review'));
-            const discard=button(el,'Discard',()=>{
+            line.append(link('/list/'+list+'#tc-pending-progress',(title||'List #'+list)+' · '+fmtNum(rows.length)+' to review'));
+            const discard=button(el,loc()==='en'?'Discard':t('remove','Remove'),()=>{
                 if(!confirm('Remove '+rows.length+' saved change(s) for this list from this device?'))return;
                 try { rows.forEach(d=>replace(d)); update(); }
                 catch {discard.textContent='Could not discard';}
@@ -137,7 +142,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
         input.dataset.confirmed='true';
         input.dispatchEvent(new Event('input',{bubbles:true}));
         const output=one('output',form);
-        output.textContent=prior===input.defaultValue?'Saved':'Saved '+body.acquired+'. New count unsaved.';
+        output.textContent=prior===input.defaultValue?t('saved','Saved'):t('saved','Saved')+' '+fmtNum(body.acquired)+(loc()==='en'?'. New count unsaved.':'');
         failure='';
         refresh();
     }
@@ -181,7 +186,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
             forms.set(row,form);
             titles.set(row,input.getAttribute('aria-label')?.replace(/^Acquired /,''));
             if(form.dataset.sending)continue;
-            const label=offline?'Save offline':'Save';
+            const label=offline?(loc()==='en'?'Save offline':t('save','Save')+' ('+t('offline','Offline')+')'):t('save','Save');
             if(submit.textContent!==label){
                 submit.textContent=label;
                 submit.setAttribute('aria-label',label+' progress for '+titles.get(row));
@@ -191,8 +196,8 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
                 submit.disabled=true;
                 input.readOnly=true;
                 const {body,state}=pending.get(row);
-                const text=body.acquired+' / '+body.quantity+
-                    (state==='queued'?' · Saved here':' · Review');
+                const text=fmtNum(body.acquired)+' / '+fmtNum(body.quantity)+
+                    (state==='queued'?(loc()==='en'?' · Saved here':' · '+t('device_saved','Saved on this device')):' · Review');
                 if(output.firstElementChild?.matches('a') && output.textContent===text)continue;
                 const badge=link('#tc-pending-progress',text);
                 badge.setAttribute('aria-label',titles.get(row)+' · '+badge.textContent+' · Review pending progress');
@@ -221,9 +226,9 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
             actions.replaceChildren();
             return;
         }
-        const waiting=drafts.length+' pending on this device. ';
+        const waiting=fmtNum(drafts.length)+' pending on this device. ';
         notice.textContent=failure || (syncing?'Checking current access and progress…':
-            !drafts.length?(offline?'Offline. Save progress here to sync when you reconnect.':'Totals may be out of date.'):
+            !drafts.length?(offline?(loc()==='en'?'Offline. Save progress here to sync when you reconnect.':t('offline','Offline')):'Totals may be out of date.'):
             waiting+(!editable()?'Editing is unavailable.':editorPending?
                 'Sync the full editor first.':offline?'Totals show confirmed counts.':
                 'Review any changes before retrying.'));
@@ -238,8 +243,8 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
         const snapshot=drafts.length && !offline && !refreshing && !stale && writable ? tripSnapshot?.() : undefined;
         for(const draft of drafts){
             const b=draft.body;
-            const title=titles.get(b.id)||'Item #'+b.item_id;
-            const quality=b.hq===null?'':b.hq?' HQ':' NQ';
+            const title=titles.get(b.id)||t('item','Item')+' #'+b.item_id;
+            const quality=b.hq===null?'':b.hq?' '+t('hq','HQ'):' '+t('nq','NQ');
             const current=draft.state==='changed' && !offline && !stale && !refreshing && writable &&
                 !duplicates.has(b.id) ?
                 confirmedCount(forms.get(b.id),draft,snapshot) : undefined;
@@ -247,7 +252,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
             const li=runtime.instantiate(change,{phase:draft.state,confirmed:current??'',desired:b.acquired,quantity:b.quantity,saving:syncing});
             li.dataset.change=draft.key.slice(scope.length);
             li.dataset.row=String(b.id);
-            li.firstElementChild.textContent=name+' · '+draft.expected+' → '+b.acquired+' / '+b.quantity;
+            li.firstElementChild.textContent=name+' · '+fmtNum(draft.expected)+' → '+fmtNum(b.acquired)+' / '+fmtNum(b.quantity);
             const [review,apply,minus,plus,discard]=li.lastElementChild.children;
             discard.setAttribute('aria-label',current===undefined?'Discard saved progress for '+name:
                 'Keep '+current+' for '+name+' and discard the saved count');
@@ -542,7 +547,7 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
         },
         unconfirmed(form,body){
             const output=one('output',form);
-            output.append(' ',button(el,'Keep for retry',()=>keep(form,body,'check')));
+            output.append(' ',button(el,loc()==='en'?'Keep for retry':t('retry_save','Retry save'),()=>keep(form,body,'check')));
         }
     };
 }

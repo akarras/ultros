@@ -1,5 +1,7 @@
 // Use the existing list and market streams as invalidation signals. Never
 // put socket payloads into the DOM or infer permission from their presence.
+const i18n = () => globalThis.__ultrosI18n;
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export async function followList(helpers,viewer,listId,attachEditors,trip){
     const {one,all,pendingLocalEdits,tabStrip,revision}=helpers;
     const room=one('#tc-list-room');
@@ -85,10 +87,10 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
         room.replaceChildren();
         room.dispatchEvent(new Event('ultros:list-access'));
         back.href='/list';
-        back.textContent='← Lists';
+        back.textContent='← '+t('lists','Lists');
         status.textContent='Account or list access changed. Reload to check access.';
         status.classList.remove('tc-online');
-        document.title='Shopping list • Ultros';
+        document.title=t('shopping_list','Shopping list')+' • Ultros';
         recovery.hidden=true;
         reload.hidden=false;
     }

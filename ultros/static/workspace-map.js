@@ -1,5 +1,26 @@
 // All distances are fractions of the viewport. A resize needs no measurements
 // and the destination stays the same size at every zoom level.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _nf = new Map();
+const fmtNum = (n, opts) => {
+    if (i18n()?.fmtNum) return i18n().fmtNum(n, opts);
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _nf.get(k);
+    if (!f) { if (_nf.size > 16) _nf.clear(); _nf.set(k, f = new Intl.NumberFormat(tag, opts)); }
+    return f.format(n);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+
 export function enableMap(box) {
     const frame = box.querySelector('figure');
     const image = frame.querySelector('img');
@@ -32,7 +53,7 @@ export function enableMap(box) {
         image.style.transform = 'translate(' + x*100 + '%, ' + y*100 + '%) scale(' + zoom + ')';
         pin.style.left = (x + px * zoom)*100 + '%';
         pin.style.top = (y + py * zoom)*100 + '%';
-        const label = Math.round(zoom*100) + '%';
+        const label = fmtNum(Math.round(zoom*100)) + '%';
         if (status.value !== label) status.value = label;
         minus.disabled = zoom <= 1;
         plus.disabled = zoom >= 8;
@@ -116,7 +137,7 @@ export function enableMap(box) {
         frame.addEventListener(kind,event=>{ if (pointers.delete(event.pointerId)) tap=null; });
     }
     const failed=()=>{
-        help.textContent='Map image unavailable. The coordinates above still work in game.';
+        help.textContent=t('error', 'Map image unavailable. The coordinates above still work in game.');
         bar.remove();
         frame.hidden=true;
     };

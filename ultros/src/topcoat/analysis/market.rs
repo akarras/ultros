@@ -4,7 +4,7 @@
 use super::*;
 use report::{Market, Subject};
 use std::sync::Arc;
-use ultros_app::recipe_report::RecipeQuote;
+use ultros_app::{i18n::Locale, recipe_report::RecipeQuote};
 use ultros_grid_core::metrics::{GridValue, MetricFilters, ValueExtractor};
 
 /// Only expose the full research menu when requested or when a URL uses it.
@@ -33,6 +33,8 @@ pub(super) struct Scan {
     pub export: bool,
     pub board: bool,
     world: i32,
+    pub locale: Locale,
+    pub data: &'static xiv_gen::Data,
 }
 
 impl std::ops::Deref for Scan {
@@ -49,6 +51,7 @@ impl Scan {
         tool: &str,
         world: &str,
         window: ResultWindow,
+        locale: Locale,
     ) -> Option<Self> {
         let rules: MetricFilters = match q.get("gf") {
             "" => Default::default(),
@@ -68,7 +71,9 @@ impl Scan {
             None
         } else {
             let scope = signals::market_name(state, world, signals::market_scope(q, tool))?;
-            let market = Market::load(state, scope, days(q, tool), keys.into_iter()).await?;
+            let market = Market::load(state, scope, days(q, tool), keys.into_iter())
+                .await?
+                .with_locale(locale);
             // Never treat an unavailable feed as a matching predicate, an
             // empty ranking, or a complete export.
             if market.unavailable(q.get("rank"))
@@ -94,6 +99,8 @@ impl Scan {
                 .lookup_world_by_name(world)?
                 .as_world()?
                 .id,
+            locale,
+            data: i18n::data_for_locale(locale),
         })
     }
     /// Hidden predicates and active ordering need the same inputs as

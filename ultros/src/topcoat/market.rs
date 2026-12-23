@@ -1,6 +1,6 @@
 use super::*;
 mod answer;
-pub(super) use answer::ago;
+pub(super) use answer::ago_in;
 mod history;
 mod overview;
 mod plot;
@@ -8,6 +8,7 @@ pub(crate) mod stream;
 use stream::Refresh;
 mod trade;
 use crate::web::agent::vendor_price_map;
+use ultros_app::i18n::{Locale, td_string};
 use xiv_gen::ItemId;
 
 const PAGE: usize = 32;
@@ -42,8 +43,18 @@ fn depth(rows: impl Iterator<Item = (i32, i32)>) -> Vec<Tier> {
         .collect()
 }
 
-fn amount(value: Option<i32>) -> String {
-    value.map(gil).unwrap_or_else(|| "—".to_owned())
+fn amount_in(locale: Locale, value: Option<i32>) -> String {
+    value
+        .map(|v| i18n::gil_in(locale, v))
+        .unwrap_or_else(|| "—".to_owned())
+}
+
+fn quality_in(locale: Locale, hq: bool) -> &'static str {
+    if hq {
+        td_string!(locale, lists_workspace_hq)
+    } else {
+        td_string!(locale, lists_workspace_nq)
+    }
 }
 
 #[derive(Default)]
@@ -102,9 +113,11 @@ struct RecentSale {
 }
 
 fn format_recent_samples(
+    locale: Locale,
     sales: Vec<RecentSale>,
     worlds: &ultros_api_types::world_helper::WorldHelper,
 ) -> Vec<Sample> {
+    let gil_unit = td_string!(locale, grid_unit_gil);
     sales
         .into_iter()
         .map(|s| Sample {
@@ -114,12 +127,12 @@ fn format_recent_samples(
             quartiles: None,
             quantity: i64::from(s.quantity),
             label: format!(
-                "{} UTC · {} · {} gil × {} · {}",
-                s.sold_date.format("%b %d %H:%M"),
+                "{} UTC · {} · {} {gil_unit} × {} · {}",
+                i18n::format_date_short_naive(locale, s.sold_date),
                 world_name_by_id(worlds, s.world_id),
-                gil(s.price_per_item),
+                i18n::gil_in(locale, s.price_per_item),
                 s.quantity,
-                quality(s.hq)
+                quality_in(locale, s.hq)
             ),
         })
         .collect()
@@ -185,11 +198,38 @@ fn datacenter_name(worlds: &ultros_api_types::world_helper::WorldHelper, world_i
         .unwrap_or("—")
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn section_skip_link(view: &str) -> Option<(&'static str, &'static str)> {
+    section_skip_link_in(Locale::en, view)
+}
+
+fn section_skip_link_in(locale: Locale, view: &str) -> Option<(&'static str, &'static str)> {
+    let is_en = locale == Locale::en;
     match view {
-        "basket" => Some(("#bulk-basket", "Skip to bulk basket")),
-        "sources" => Some(("#sources", "Skip to item sources")),
-        "verdicts" => Some(("#item-verdicts", "Skip to price verdicts")),
+        "basket" => Some((
+            "#bulk-basket",
+            if is_en {
+                "Skip to bulk basket"
+            } else {
+                td_string!(locale, bulk_basket_title)
+            },
+        )),
+        "sources" => Some((
+            "#sources",
+            if is_en {
+                "Skip to item sources"
+            } else {
+                td_string!(locale, item_view_nav_sources)
+            },
+        )),
+        "verdicts" => Some((
+            "#item-verdicts",
+            if is_en {
+                "Skip to price verdicts"
+            } else {
+                td_string!(locale, item_verdict_summary_aria)
+            },
+        )),
         _ => None,
     }
 }
@@ -197,6 +237,7 @@ fn section_skip_link(view: &str) -> Option<(&'static str, &'static str)> {
 #[::topcoat::view::component]
 async fn worlds_table(
     cx: &::topcoat::context::Cx,
+    locale: Locale,
     worlds: &ultros_api_types::world_helper::WorldHelper,
     q: &Query,
     id: i32,
@@ -209,23 +250,42 @@ async fn worlds_table(
     rows: &[(i32, WorldStock)],
 ) -> ::topcoat::Result<impl ::topcoat::view::View> {
     use ::topcoat::view::view;
+    let is_en = locale == Locale::en;
+    let col_world = td_string!(locale, world);
+    let col_dc = td_string!(locale, datacenter);
+    let col_stack = if is_en {
+        "Cheapest stack"
+    } else {
+        td_string!(locale, list_shop_lowest_label)
+    };
+    let col_listings = td_string!(locale, item_view_nav_listings);
+    let col_units = if is_en {
+        "Units available"
+    } else {
+        td_string!(locale, market_alive_units)
+    };
+    let meter_aria = if is_en {
+        "Units listed"
+    } else {
+        td_string!(locale, market_alive_units)
+    };
     Ok(view! {
-        <caption>"Available " if let Some(high)=quality_filter {(quality(high))" "} "stock on "(name.replace('-', " "))(if need.is_some(){" · lowest qualifying stack total first, before taxes. A dash means no single stack covers the target."}else{" · cheapest unit first, before taxes"})</caption>
-        <thead role="rowgroup"><tr role="row"><th role="columnheader">"World"</th>
-            if show_datacenter {<th role="columnheader">"Datacenter"</th>}
+        <caption>"Available " if let Some(high)=quality_filter {(quality_in(locale, high))" "} "stock on "(name.replace('-', " "))(if need.is_some(){" · lowest qualifying stack total first, before taxes. A dash means no single stack covers the target."}else{" · cheapest unit first, before taxes"})</caption>
+        <thead role="rowgroup"><tr role="row"><th role="columnheader">(col_world)</th>
+            if show_datacenter {<th role="columnheader">(col_dc)</th>}
             for (label,_) in stock_columns.into_iter().flatten() {<th role="columnheader">(label)</th>}
-            <th role="columnheader">"Cheapest stack"</th><th role="columnheader">"Listings"</th><th role="columnheader">"Units available"</th></tr></thead>
+            <th role="columnheader">(col_stack)</th><th role="columnheader">(col_listings)</th><th role="columnheader">(col_units)</th></tr></thead>
         <tbody role="rowgroup">
         for (world,s) in rows {
             let world_name = world_name_by_id(worlds, *world);
             <tr role="row"><th role="rowheader"><a (crate::topcoat::intent(cx, overview::world_href(q,&world_name,id)))>(world_name)</a></th>
                 if show_datacenter {<td role="cell" data-column="Datacenter">(datacenter_name(worlds, *world))</td>}
                 for (label,i) in stock_columns.into_iter().flatten() {
-                    <td role="cell" data-column=(label) class=(if s.lowest[i].is_some(){"tc-gil"}else{""})>(amount(s.lowest[i]))</td>
+                    <td role="cell" data-column=(label) class=(if s.lowest[i].is_some(){"tc-gil"}else{""})>(amount_in(locale, s.lowest[i]))</td>
                 }
-                <td role="cell" data-column="Cheapest stack">if let Some((cost,qty,is_hq))=s.stack {<span class="tc-gil tc-price">(gil(cost))</span>" · "(qty)" "(quality(is_hq))}else{"—"}</td>
+                <td role="cell" data-column="Cheapest stack">if let Some((cost,qty,is_hq))=s.stack {<span class="tc-gil tc-price">(i18n::gil_in(locale, cost))</span>" · "(qty)" "(quality_in(locale, is_hq))}else{"—"}</td>
                 <td role="cell" data-column="Listings">(s.offers)</td>
-                <td role="cell" data-column="Units"><meter class="tc-stock" min="0" max=(most_units) value=(s.units) aria-label="Units listed"></meter>(gil(s.units))</td>
+                <td role="cell" data-column="Units"><meter class="tc-stock" min="0" max=(most_units) value=(s.units) aria-label=(meter_aria)></meter>(i18n::gil_in(locale, s.units))</td>
             </tr>
         }
         </tbody>
@@ -235,6 +295,7 @@ async fn worlds_table(
 #[::topcoat::view::component]
 async fn listings_table(
     cx: &::topcoat::context::Cx,
+    locale: Locale,
     worlds: &ultros_api_types::world_helper::WorldHelper,
     q: &Query,
     id: i32,
@@ -247,9 +308,37 @@ async fn listings_table(
     )],
 ) -> ::topcoat::Result<impl ::topcoat::view::View> {
     use ::topcoat::view::view;
+    let is_en = locale == Locale::en;
+    let col_world = td_string!(locale, world);
+    let col_quality = td_string!(locale, lists_workspace_quality);
+    let col_retainer = if is_en {
+        "Retainer"
+    } else {
+        td_string!(locale, listings_col_retainer)
+    };
+    let col_dc = td_string!(locale, datacenter);
+    let listed_utc = if is_en {
+        "Listed · UTC".to_owned()
+    } else {
+        format!("{} · UTC", td_string!(locale, listings_col_first_seen))
+    };
+    let sort_cols = [
+        ("", td_string!(locale, cart_listing_unit_price).to_owned()),
+        ("quantity", td_string!(locale, cart_qty).to_owned()),
+        (
+            "total",
+            if is_en {
+                "Total gil"
+            } else {
+                td_string!(locale, bulk_basket_col_total)
+            }
+            .to_owned(),
+        ),
+        ("recent", listed_utc),
+    ];
     Ok(view! {
-        <thead><tr><th>"World"</th><th>"Quality"</th>
-        for (key,label) in [("","Unit price"),("quantity","Qty"),("total","Total gil"),("recent","Listed · UTC")]{
+        <thead><tr><th>(col_world)</th><th>(col_quality)</th>
+        for (key,label) in sort_cols{
             let active = order == key;
             let aria_sort = if active {
                 if ascending { "ascending" } else { "descending" }
@@ -263,24 +352,29 @@ async fn listings_table(
             } else {
                 "descending"
             };
-            if key=="recent"{<th>"Retainer"</th>}
+            let sort_title = if is_en {
+                format!("Sort by {label}, {next_label}")
+            } else {
+                td_string!(locale, cart_sort_column, column = &label)
+            };
+            if key=="recent"{<th>(col_retainer)</th>}
             <th scope="col" aria-sort=(aria_sort)>
                 <a aria-current=(active.to_string()) (crate::topcoat::intent(cx, listing_sort_href(q, order, ascending, key)))
-                    title=(format!("Sort by {label}, {next_label}"))>(label)
+                    title=(sort_title)>(label)
                     if active {<span aria-hidden="true">(if ascending{" ↑"}else{" ↓"})</span>}
                 </a>
             </th>
         }
-        if show_datacenter {<th scope="col">"Datacenter"</th>}
+        if show_datacenter {<th scope="col">(col_dc)</th>}
         </tr></thead>
         <tbody>
             for (l,r) in rows {
                 let listing_world = world_name_by_id(worlds, l.world_id);
                 <tr><th><a (crate::topcoat::intent(cx, overview::world_href(q,&listing_world,id)))>(listing_world)</a></th>
-                <td><span class="tc-grade" data-hq=(if l.hq{"true"}else{"false"})>(quality(l.hq))</span></td><td class="tc-price tc-gil">(gil(l.price_per_unit))</td><td>(l.quantity)</td>
-                <td class="tc-gil">(gil(i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
+                <td><span class="tc-grade" data-hq=(if l.hq{"true"}else{"false"})>(quality_in(locale, l.hq))</span></td><td class="tc-price tc-gil">(i18n::gil_in(locale, l.price_per_unit))</td><td>(l.quantity)</td>
+                <td class="tc-gil">(i18n::gil_in(locale, i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
                 <td><a href=(format!("/retainers/listings/{}",l.retainer_id))>(&r.name)</a></td>
-                <td>(l.timestamp.format("%b %d %H:%M").to_string())</td>
+                <td>(i18n::format_date_short_naive(locale, l.timestamp))</td>
                 if show_datacenter {<td data-column="Datacenter">(datacenter_name(worlds, l.world_id))</td>}
                 </tr>
             }
@@ -332,7 +426,13 @@ fn series_path(name: &str, id: i32, quality: Option<bool>) -> String {
     format!("/api/v1/price_series/{name}/{id}?group=region&hq={hq}")
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn plot_data(result: ultros_api_types::PriceSeries) -> PlotData {
+    plot_data_in(Locale::en, result)
+}
+
+fn plot_data_in(locale: Locale, result: ultros_api_types::PriceSeries) -> PlotData {
+    let gil_unit = td_string!(locale, grid_unit_gil);
     let wire = match &result.raw {
         Some(sales) => serde_json::json!({"sales": wire_sales(sales.iter().map(|s| (
             s.sold_date.and_utc().timestamp(), s.price_per_item, s.quantity, s.hq, s.world_id
@@ -359,7 +459,13 @@ fn plot_data(result: ultros_api_types::PriceSeries) -> PlotData {
                 (p.p25 > 0 && p.p25 <= p.p50 && p.p50 <= p.p75).then_some((p.p25, p.p75));
             let range = quartiles
                 .filter(|(low, high)| low != high)
-                .map(|(low, high)| format!(" · middle 50% {}–{}", gil(low), gil(high)))
+                .map(|(low, high)| {
+                    format!(
+                        " · middle 50% {}–{}",
+                        i18n::gil_in(locale, low),
+                        i18n::gil_in(locale, high)
+                    )
+                })
                 .unwrap_or_default();
             Sample {
                 timestamp: p.ts.and_utc().timestamp(),
@@ -368,10 +474,12 @@ fn plot_data(result: ultros_api_types::PriceSeries) -> PlotData {
                 quartiles,
                 quantity: p.units,
                 label: format!(
-                    "{} UTC · median {} gil{range} · {} units · {} {}",
-                    p.ts.format("%b %d %H:%M"),
-                    gil(p.p50),
-                    gil(p.units),
+                    "{} UTC · {} {} {gil_unit}{range} · {} {} · {} {}",
+                    i18n::format_date_short_naive(locale, p.ts),
+                    td_string!(locale, chart_stat_median),
+                    i18n::gil_in(locale, p.p50),
+                    i18n::gil_in(locale, p.units),
+                    td_string!(locale, market_movers_units_suffix),
                     p.sales,
                     if p.sales == 1 { "sale" } else { "sales" }
                 ),
@@ -403,6 +511,7 @@ fn sample_label(interval: Option<i64>) -> String {
 /// only for an explicit history window.
 async fn historical(
     api: &SsrApi,
+    locale: Locale,
     name: &str,
     id: i32,
     days: i64,
@@ -410,7 +519,9 @@ async fn historical(
     now: i64,
 ) -> Option<PlotData> {
     let path = history_path(name, id, days, quality, now);
-    public_get(api, &path).await.map(plot_data)
+    public_get(api, &path)
+        .await
+        .map(|series| plot_data_in(locale, series))
 }
 
 pub(super) fn excluded_worlds(q: &Query) -> std::collections::BTreeSet<i32> {
@@ -498,12 +609,20 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         return None;
     }
     let ascending = sort_ascending(order, dir);
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let id = id.parse::<i32>().ok()?;
-    let db = xiv_gen_db::data();
-    let entry = db.items.get(&ItemId(id))?;
-    if entry.name.trim().is_empty() {
+    let en = xiv_gen_db::data();
+    let en_entry = en.items.get(&ItemId(id))?;
+    if en_entry.name.trim().is_empty() {
         return None;
     }
+    let entry = site
+        .data
+        .items
+        .get(&ItemId(id))
+        .filter(|item| !item.name.trim().is_empty())
+        .unwrap_or(en_entry);
     let worlds = &site.state.world_helper;
     let selected = selected_market(worlds, q, scope)?;
     let name = selected.get_name();
@@ -641,7 +760,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         .iter()
         .map(|s| s.sold_date.and_utc().timestamp())
         .max();
-    let (freshness, updated) = overview::freshness(&data, options.len());
+    let (freshness, updated) = overview::freshness(locale, &data, options.len());
     let offers =
         overview::Offers::from_listings(data.listings.iter().map(|(l, _)| l), quality_filter);
     // The catalog describes what can be produced today. A legacy HQ offer
@@ -682,10 +801,10 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     use ultros_calc::analysis::{SalesCadence, get_sales_cadence};
     let rate = ultros_api_types::freshness::sales_per_day(&data.sales).unwrap_or_default();
     let cadence = match get_sales_cadence(rate, sales) {
-        SalesCadence::Fast => "Fast mover",
-        SalesCadence::Steady => "Steady mover",
-        SalesCadence::Slow => "Slow mover",
-        SalesCadence::NotEnoughData => "Not enough data",
+        SalesCadence::Fast => td_string!(locale, sales_cadence_fast),
+        SalesCadence::Steady => td_string!(locale, sales_cadence_steady),
+        SalesCadence::Slow => td_string!(locale, sales_cadence_slow),
+        SalesCadence::NotEnoughData => td_string!(locale, sales_cadence_not_enough_data),
     };
     let now = chrono::Utc::now().timestamp();
     // Defer 200-sale tooltip string formatting out of the initial TTFB path,
@@ -743,7 +862,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let offset = (page - 1) * PAGE;
     let path = path.as_str();
     let full = full.as_str();
-    let category = item_category_name(entry).unwrap_or("Item");
+    let category = site
+        .item_category_name(entry)
+        .unwrap_or_else(|| td_string!(locale, item));
     let counts = overview::Counts {
         listings: listing_count,
         sales,
@@ -785,9 +906,29 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         None
     };
     let scopes = [
-        home.map(|world| (world.name.as_str(), "Home world")),
-        dc.map(|dc| (dc.name.as_str(), "Data center")),
-        Some((region.name.as_str(), "Region")),
+        home.map(|world| {
+            (
+                world.name.as_str(),
+                if is_en {
+                    "Home world"
+                } else {
+                    td_string!(locale, home_world)
+                },
+                true,
+            )
+        }),
+        dc.map(|dc| {
+            (
+                dc.name.as_str(),
+                if is_en {
+                    "Data center"
+                } else {
+                    td_string!(locale, datacenter)
+                },
+                false,
+            )
+        }),
+        Some((region.name.as_str(), td_string!(locale, region), false)),
     ];
     // Cross-world savings check on single-world views against PRICE_ZONE
     // (falling back to region), evaluating both NQ and HQ when unfiltered.
@@ -813,10 +954,19 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             }
             Some((saving, other_world))
         });
-    let confidence =
-        overview::ConfidenceDisplay::resolve(stats_data.as_ref(), quality_filter, freshness, sales);
+    let confidence = overview::ConfidenceDisplay::resolve_in(
+        locale,
+        stats_data.as_ref(),
+        quality_filter,
+        freshness,
+        sales,
+    );
     use overview::{item_prices, item_sections};
-    let controls = [("", "All"), ("nq", "NQ"), ("hq", "HQ")];
+    let controls = [
+        ("", td_string!(locale, item_view_quality_all)),
+        ("nq", site.quality(false)),
+        ("hq", site.quality(true)),
+    ];
     use ::topcoat::{
         context::Cx,
         view::{ViewExt, view},
@@ -863,6 +1013,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             (recent(&sold[1]), sold[1].len()) > (recent(&sold[0]), sold[0].len())
         });
         Worth {
+            locale,
             high,
             fair: answer::fair(&sold[usize::from(high)], now),
             last: sold[usize::from(high)].iter().max_by_key(|s| s.at).copied(),
@@ -894,6 +1045,43 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         .as_world()
         .and_then(|_| trade::prepare(site, &data, q, name, id, quality_filter, vendor));
     let has_trade = verification.is_some();
+    let ilvl_prefix = if is_en {
+        " · Item level ".to_owned()
+    } else {
+        format!(" · {} ", td_string!(locale, item_level))
+    };
+    let copy_label = td_string!(locale, api_docs_copy);
+    let details_label = td_string!(locale, gil_col_details);
+    let add_list_label = td_string!(locale, add_to_list_tooltip);
+    let alert_label = td_string!(locale, item_view_price_alert_button);
+    let on_hand_label = td_string!(locale, craft_step_on_hand);
+    let market_label = td_string!(locale, recipe_breakdown_source_market);
+    let filter_worlds_label = if is_en {
+        "Filter worlds"
+    } else {
+        td_string!(locale, list_view_exclude_worlds)
+    };
+    let apply_exclusions_label = if is_en {
+        "Apply exclusions"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let show_all_worlds_label = if is_en {
+        "Show all worlds"
+    } else {
+        td_string!(locale, item_view_reset_exclusions)
+    };
+    let go_live_label = if is_en {
+        "Go live"
+    } else {
+        td_string!(locale, list_view_live_status_live)
+    };
+    let quality_filter_aria = if is_en {
+        "Filter by quality"
+    } else {
+        td_string!(locale, item_view_quality_filter_aria)
+    };
+    let home_short = td_string!(locale, home);
     let cx = &Cx::new();
     let content = view! {
         <section id="overview" data-item=(id) data-name=(&entry.name) data-scope=(name)
@@ -908,22 +1096,22 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         } else {
                             (category)
                         }
-                        " · Item level "(entry.level_item)
+                        (&ilvl_prefix)(entry.level_item)
                     </small>
                     <div class="tc-item-heading">
                         <h1>(&entry.name)</h1>
-                        <button class="tc-copy" hidden="hidden" type="button" data-copy=(&entry.name) aria-label="Copy item name">"Copy"</button>
+                        <button class="tc-copy" hidden="hidden" type="button" data-copy=(&entry.name) aria-label=(if is_en{"Copy item name"}else{td_string!(locale, item_explorer_copy_name)})>(copy_label)</button>
                         <span class="tc-sr" id="tc-copy-status" role="status"></span>
-                        <button class="tc-detail-toggle" type="button" popovertarget="tc-item-details">"Details"</button>
+                        <button class="tc-detail-toggle" type="button" popovertarget="tc-item-details">(details_label)</button>
                     </div></div>
                 </div>
-                <div class="tc-actions"><a href=(format!("{full}#item-add-to-list")) class="tc-button tc-add-link" data-list-quality=(list_quality(id,quality_filter))>"Add to list"</a><a href=(format!("/alerts?tab=new&item={id}&market={name}{}",if quality_filter==Some(true){"&hq=1"}else{""}))>"Price alert"</a>
-                    <button type="button" data-stock-open=(id) hidden="hidden">"On hand"</button></div>
+                <div class="tc-actions"><a href=(format!("{full}#item-add-to-list")) class="tc-button tc-add-link" data-list-quality=(list_quality(id,quality_filter))>(add_list_label)</a><a href=(format!("/alerts?tab=new&item={id}&market={name}{}",if quality_filter==Some(true){"&hq=1"}else{""}))>(alert_label)</a>
+                    <button type="button" data-stock-open=(id) hidden="hidden">(on_hand_label)</button></div>
             </div>
-            item_stats(entry:entry)
+            item_stats(locale:locale,data:site.data,entry:entry)
             <div class="tc-title tc-market-bar">
                 <form method="get" data-tc-browse="true" class="tc-controls" action=(origin_path)>
-                    <label><span class="tc-sr">"Market"</span><select name="market" data-place="true" autocomplete="off" title="Choose a world, data center or region">
+                    <label><span class="tc-sr">(market_label)</span><select name="market" data-place="true" autocomplete="off" title="Choose a world, data center or region">
                         <option value=(name)>(name.replace('-', " "))</option>
                         (::topcoat::view::Unescaped::new_unchecked(super::discovery::market_options_html(worlds, "", true)))
                     </select></label>
@@ -945,23 +1133,23 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     if !dir.is_empty() {<input type="hidden" name="dir" value=(dir)>}
                     <button aria-label="Go to selected market">"Go"</button>
                 </form>
-                <nav class="tc-tabs tc-quality" aria-label="Filter by quality">
+                <nav class="tc-tabs tc-quality" aria-label=(quality_filter_aria)>
                     for (key,label) in controls {
                         <a data-filter-quality=(key) (crate::topcoat::intent(cx, q.url(&[("quality",key),("page",""),("hq","")]))) aria-current=((key==q.get("quality")).to_string())>(label)</a>
                     }
                 </nav>
                 <div class="tc-nearby">
                     <nav class="tc-scopes" aria-label="Nearby markets">
-                        for (place,kind) in scopes.into_iter().flatten().filter(|(place,_)|*place!=name) {
+                        for (place,kind,is_home) in scopes.into_iter().flatten().filter(|(place,_,_)|*place!=name) {
                             <a (crate::topcoat::intent(cx, q.url(&[("market",place),("page",""),("pick","")])))
                                 title=(format!("{kind} · {place}"))
-                                aria-label=(format!("Switch to {kind} {}",place.replace('-', " ")))>(if kind=="Home world"{"Home".to_owned()}else{place.replace('-', " ")})</a>
+                                aria-label=(format!("Switch to {kind} {}",place.replace('-', " ")))>(if is_home{home_short.to_owned()}else{place.replace('-', " ")})</a>
                         }
                     </nav>
                     if options.len()>1 || hidden>0 {
                         <div class="tc-omit">
                             <details>
-                                <summary>(if hidden==0 {"Filter worlds".into()}else{format!("Hiding {hidden} of {} listing worlds",options.len())})</summary>
+                                <summary>(if hidden==0 {filter_worlds_label.to_owned()}else{format!("Hiding {hidden} of {} listing worlds",options.len())})</summary>
                                 <form method="get" data-tc-browse="true" action="#overview">
                                     for (key,value) in &q.0 {
                                         if !matches!(key.as_str(),"exclude-worlds"|"page"|"pick"|"full") && !value.is_empty() {
@@ -976,10 +1164,10 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                                             }
                                         </div>
                                     </fieldset>
-                                    <button type="submit" class="tc-view-button">"Apply exclusions"</button>
+                                    <button type="submit" class="tc-view-button">(apply_exclusions_label)</button>
                                 </form>
                             </details>
-                            if hidden>0 {<a (crate::topcoat::intent(cx, restore))>"Show all worlds"</a>}
+                            if hidden>0 {<a (crate::topcoat::intent(cx, restore))>(show_all_worlds_label)</a>}
                         </div>
                     }
                 </div>
@@ -987,18 +1175,18 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                 if !watch.is_empty() {
                     <div class="tc-live" id="tc-watch" hidden="hidden" data-filter=(&watch) data-recent=(days.is_none().to_string())>
                         <span id="tc-live-status" role="status"></span>
-                        <button type="button" id="tc-live-toggle" class="tc-view-button" title="Follow new listings and sales for this item">"Go live"</button>
+                        <button type="button" id="tc-live-toggle" class="tc-view-button" title="Follow new listings and sales for this item">(go_live_label)</button>
                     </div>
                 }
             </div>
-            <a class="tc-skip-source" href="#listings">"Skip to listings"</a>
+            <a class="tc-skip-source" href="#listings">(if is_en{"Skip to listings"}else{td_string!(locale, item_view_nav_listings)})</a>
             } else {
                 <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · " if confidence.suspicious {<span class="tc-confidence tc-loss" data-level=(confidence.level) data-suspicious="true" title=(&confidence.detail)>(&confidence.label)</span>" · "}(&updated)</span>
             }
             answer_card(worth:&worth,q:q,id:id)
             item_prices(snapshot:&snapshot,site:site,q:q)
             if detailed {
-                item_sections(sections:&sections,q:q)
+                item_sections(locale:locale,sections:&sections,q:q)
             }
         </section>
     };
@@ -1043,20 +1231,34 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         _ => false,
     };
     let show_datacenter = selected.as_region().is_some();
+    let all_qualities_label = td_string!(locale, all_qualities);
+    let listings_heading = td_string!(locale, item_view_nav_listings);
+    let sources_link_label = if is_en {
+        "Sources & uses"
+    } else {
+        td_string!(locale, item_view_nav_sources)
+    };
+    let prev_label = if is_en { "← Previous" } else { "←" };
+    let next_label = if is_en { "Next →" } else { "→" };
+    let sold_utc = if is_en {
+        "Sold · UTC".to_owned()
+    } else {
+        format!("{} · UTC", td_string!(locale, sale_history_col_time_sold))
+    };
     let mut secondary = view! {
         <section id="listings">
             if !detailed {
                 <div class="tc-book-heading">
                     <a href="#overview" title="Back to item overview">(&entry.name)</a>
-                    <span>(name.replace('-', " "))" · "(match quality_filter {Some(hq)=>quality(hq),None=>"All qualities"})</span>
+                    <span>(name.replace('-', " "))" · "(match quality_filter {Some(hq)=>site.quality(hq),None=>all_qualities_label})</span>
                 </div>
-                item_sections(sections:&sections,q:q)
+                item_sections(locale:locale,sections:&sections,q:q)
             } else {
-                <div class="tc-title"><h2>"Listings · "(name)</h2><a href="#market-history">"Back to chart ↑"</a></div>
+                <div class="tc-title"><h2>(listings_heading)" · "(name)</h2><a href="#market-history">"Back to chart ↑"</a></div>
             }
             if view=="worlds" {
                 <form method="get" data-tc-browse="true" action=(format!("{origin_path}#listings")) class="tc-controls tc-stack-search">
-                    if origin!=name {<a class="tc-return-market" (crate::topcoat::intent(cx, sections.back(q)))>"← Back to "(origin)</a>}
+                    if origin!=name {<a class="tc-return-market" (crate::topcoat::intent(cx, sections.back(q)))>"← "(origin)</a>}
                     <input type="hidden" name="view" value="worlds">
                     <input type="hidden" name="market" value=(name)>
                     for (key,value) in &q.0 {
@@ -1064,22 +1266,27 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                             <input type="hidden" name=(key) value=(value)>
                         }
                     }
-                    <label>"Minimum units"<input type="number" name="need" min="1" max="9999" required="required" value=(need.map(|n|n.to_string()).unwrap_or_default()) placeholder="Units"></label>
-                    <button>"Find cheapest stack"</button>
-                    if need.is_some(){<a class="tc-clear-target" (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("need",""),("page","")]))))>"Clear target"</a>}
+                    <label>(if is_en{"Minimum units"}else{td_string!(locale, bulk_basket_quantity_aria)})<input type="number" name="need" min="1" max="9999" required="required" value=(need.map(|n|n.to_string()).unwrap_or_default()) placeholder=(td_string!(locale, a11y_units))></label>
+                    <button>(if is_en{"Find cheapest stack"}else{td_string!(locale, search)})</button>
+                    if need.is_some(){<a class="tc-clear-target" (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("need",""),("page","")]))))>(if is_en{"Clear target"}else{td_string!(locale, inbox_clear_all)})</a>}
                 </form>
             }
-            if let Some((skip_href, skip_label)) = section_skip_link(view) {
+            if let Some((skip_href, skip_label)) = section_skip_link_in(locale, view) {
                 <a href=(skip_href) class="tc-skip-source">(skip_label)</a>
             } else if count==0 {
                 <div class="tc-no-offers">
-                    <p>"No matching records for "(name)" · "(if view=="sales"{"no recent sales"}else{"no available listings"})
-                        if let Some(high)=quality_filter {" in "(quality(high))}"."</p>
+                    if is_en {
+                        <p>"No matching records for "(name)" · "(if view=="sales"{"no recent sales"}else{"no available listings"})
+                            if let Some(high)=quality_filter {" in "(site.quality(high))}"."</p>
+                    } else {
+                        <p>(name)" · "(if view=="sales"{td_string!(locale, item_verdict_no_recent_sales)}else{td_string!(locale, no_listings)})
+                            if let Some(high)=quality_filter {" · "(site.quality(high))}</p>
+                    }
                     <nav class="tc-links" aria-label="Try another market or source">
-                        if quality_filter.is_some() {<a (crate::topcoat::intent(cx, q.url(&[("quality",""),("hq",""),("page","")])))>"All qualities"</a>}
-                        if hidden>0 && view!="sales" {<a (crate::topcoat::intent(cx, restore))>"Show all worlds"</a>}
-                        if name!=region.name {<a (crate::topcoat::intent(cx, q.url(&[("market",&region.name),("page","")])))>"Check "(&region.name)</a>}
-                        <a (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>"Sources & uses"</a>
+                        if quality_filter.is_some() {<a (crate::topcoat::intent(cx, q.url(&[("quality",""),("hq",""),("page","")])))>(all_qualities_label)</a>}
+                        if hidden>0 && view!="sales" {<a (crate::topcoat::intent(cx, restore))>(show_all_worlds_label)</a>}
+                        if name!=region.name {<a (crate::topcoat::intent(cx, q.url(&[("market",&region.name),("page","")])))>(if is_en{"Check "}else{""})(&region.name)</a>}
+                        <a (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>(sources_link_label)</a>
                     </nav>
                 </div>
             } else {
@@ -1087,6 +1294,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     if view=="worlds" {
                         let visible_stock = &stock[offset.min(stock.len())..(offset + PAGE).min(stock.len())];
                         worlds_table(
+                            locale:locale,
                             worlds:worlds,
                             q:q,
                             id:id,
@@ -1099,22 +1307,31 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                             rows:visible_stock,
                         )
                     } else if view=="sales" {
-                        <thead><tr><th>"World"</th><th>"Quality"</th><th>"Unit price"</th><th>"Qty"</th><th>"Total gil"</th><th>"Buyer"</th><th>"Sold · UTC"</th></tr></thead>
+                        <thead><tr>
+                            <th>(td_string!(locale, world))</th>
+                            <th>(td_string!(locale, lists_workspace_quality))</th>
+                            <th>(td_string!(locale, cart_listing_unit_price))</th>
+                            <th>(td_string!(locale, cart_qty))</th>
+                            <th>(if is_en{"Total gil"}else{td_string!(locale, bulk_basket_col_total)})</th>
+                            <th>(if is_en{"Buyer"}else{td_string!(locale, sale_history_col_purchaser)})</th>
+                            <th>(&sold_utc)</th>
+                        </tr></thead>
                         <tbody>
                             for s in data.sales.iter().skip(offset).take(PAGE){
-                                <tr><th>(site.world(s.world_id))</th><td><span class="tc-grade" data-hq=(if s.hq{"true"}else{"false"})>(quality(s.hq))</span></td><td class="tc-gil">(gil(s.price_per_item))</td><td>(s.quantity)</td>
-                                    <td class="tc-gil">(gil(i64::from(s.price_per_item)*i64::from(s.quantity)))</td><td>(s.buyer_name.as_deref().unwrap_or("—"))</td><td>(s.sold_date.format("%b %d %H:%M").to_string())</td></tr>
+                                <tr><th>(site.world(s.world_id))</th><td><span class="tc-grade" data-hq=(if s.hq{"true"}else{"false"})>(site.quality(s.hq))</span></td><td class="tc-gil">(site.gil(s.price_per_item))</td><td>(s.quantity)</td>
+                                    <td class="tc-gil">(site.gil(i64::from(s.price_per_item)*i64::from(s.quantity)))</td><td>(s.buyer_name.as_deref().unwrap_or("—"))</td><td>(site.date_short_naive(s.sold_date))</td></tr>
                             }
                         </tbody>
                     } else if view=="depth" {
                         <thead><tr><th>"Up to (gil)"</th><th>"Units at price"</th><th>"Cumulative units"</th><th>"Total cost before tax"</th></tr></thead>
                         <tbody>
                             for tier in book.iter().skip(offset).take(PAGE) {
-                                <tr><th class="tc-gil">(gil(tier.price))</th><td>(gil(tier.units))</td><td>(gil(tier.cumulative))</td><td class="tc-gil">(gil(tier.cost))</td></tr>
+                                <tr><th class="tc-gil">(site.gil(tier.price))</th><td>(site.gil(tier.units))</td><td>(site.gil(tier.cumulative))</td><td class="tc-gil">(site.gil(tier.cost))</td></tr>
                             }
                         </tbody>
                     } else {
                         listings_table(
+                            locale:locale,
                             worlds:worlds,
                             q:q,
                             id:id,
@@ -1126,30 +1343,41 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     }
                 </table></div>
                 <nav aria-label="Market pages" class="tc-pager">
-                    if page>1 {<a (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("page",&(page-1).to_string())]))))>"← Previous"</a>}
-                    <span>(offset+1)"–"((offset+PAGE).min(count))" of "(count)</span>
-                    if page*PAGE<count {<a (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("page",&(page+1).to_string())]))))>"Next →"</a>}
+                    if page>1 {<a (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("page",&(page-1).to_string())]))))>(prev_label)</a>}
+                    <span>(offset+1)"–"((offset+PAGE).min(count))(if is_en{" of "}else{" / "})(count)</span>
+                    if page*PAGE<count {<a (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("page",&(page+1).to_string())]))))>(next_label)</a>}
                 </nav>
             }
             if !matches!(view,"basket"|"sources"|"verdicts") {
             <nav class="tc-links" aria-label="More item tools">
-                    <a id="sources" (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>"Recipes & vendors"</a>
-                    <a id="related" (crate::topcoat::intent(cx, format!("{}#related",q.url(&[("view","sources"),("page","")]))))>"Related items"</a>
-                <a data-topcoat-link="never" href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>"Sell & craft →"</a>
-                <a data-topcoat-link="never" href=(format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])))>"Plan a bulk purchase →"</a>
+                    <a id="sources" (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>(if is_en{"Recipes & vendors"}else{td_string!(locale, item_view_nav_sources)})</a>
+                    <a id="related" (crate::topcoat::intent(cx, format!("{}#related",q.url(&[("view","sources"),("page","")]))))>(if is_en{"Related items"}else{td_string!(locale, related_items_title)})</a>
+                <a data-topcoat-link="never" href=(format!("{}#item-verdicts",q.url(&[("view","verdicts"),("page","")])))>(td_string!(locale, item_view_nav_sell_craft))" →"</a>
+                <a data-topcoat-link="never" href=(format!("{}#bulk-basket",q.url(&[("view","basket"),("page","")])))>(if is_en{"Plan a bulk purchase"}else{td_string!(locale, bulk_basket_title)})" →"</a>
                 <a href=(format!("/itemcard/{name}/{id}")) download=(format!("ultros-{name}-{id}.png")) rel="nofollow">"Download PNG ↓"</a>
             </nav>
             }
         </section>
     }.single().await.ok()?.render(cx);
-    let mut page = site.page(
-        format!("{} prices on {name}", entry.name),
+    let page_title = if is_en {
+        format!("{} prices on {name}", entry.name)
+    } else {
+        format!("{} · {name}", entry.name)
+    };
+    let page_desc = if is_en {
         format!(
             "Check current listings, market depth and recent sales for {} on {name}.",
             entry.name
-        ),
-        content,
-    );
+        )
+    } else {
+        td_string!(
+            locale,
+            item_view_meta_description,
+            name = entry.name.as_str(),
+            world = name
+        )
+    };
+    let mut page = site.page(page_title, page_desc, content);
     // Classic reads the market from the path, including after a change
     // made from the scope picker or the world comparison.
     page.classic_href = format!("{path}{}", site.query.url(&[("full", "1"), ("market", "")]));
@@ -1189,6 +1417,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     // Hold six small tiers across the stream, never the entire listing book.
     let tiers = book.iter().take(6).cloned().collect::<Vec<_>>();
     let mut markets = Markets {
+        locale,
         primary: name.to_owned(),
         series: Some(series_path(name, id, quality_filter)),
         facts,
@@ -1208,6 +1437,11 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let query = normalized;
     let api = site.api.clone();
     let deferred_worlds = site.state.world_helper.clone();
+    let chart_fallback = if is_en {
+        "<p>Chart unavailable.</p>".to_owned()
+    } else {
+        format!("<p>{}</p>", td_string!(locale, market_history_unavailable))
+    };
     page.deferred = Some(
         async move {
             let summary = async {
@@ -1216,12 +1450,21 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     Some(days) => {
                         let peer = query.get("against");
                         let (main, other) = futures::join!(
-                            historical(&api, &markets.primary, id, days, quality_filter, now),
+                            historical(
+                                &api,
+                                locale,
+                                &markets.primary,
+                                id,
+                                days,
+                                quality_filter,
+                                now
+                            ),
                             async {
                                 if peer.is_empty() {
                                     None
                                 } else {
-                                    historical(&api, peer, id, days, quality_filter, now).await
+                                    historical(&api, locale, peer, id, days, quality_filter, now)
+                                        .await
                                 }
                             }
                         );
@@ -1232,13 +1475,13 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         wire: serde_json::json!({"sales": wire_sales(recent_sales.iter().map(|s| (
                             s.sold_date.and_utc().timestamp(), s.price_per_item, s.quantity, s.hq, s.world_id
                         )))}),
-                        samples: format_recent_samples(recent_sales, &deferred_worlds),
+                        samples: format_recent_samples(locale, recent_sales, &deferred_worlds),
                         interval: None,
                     }),
                 };
                 charts(samples, &query, &tiers, markets)
                     .await
-                    .unwrap_or_else(|| "<p>Chart unavailable.</p>".into())
+                    .unwrap_or(chart_fallback)
             };
             if let Some(verification) = verification {
                 let (mut trade, chart) = futures::join!(verification, summary);
@@ -1260,8 +1503,8 @@ fn large_price(unit: i32, quantity: i32) -> bool {
 
 /// Keep the readings in the accessible list, and the geometry in one price
 /// line and one bar path. The client reads SVGPointList for the cursor.
-#[derive(Default)]
 struct Markets {
+    locale: Locale,
     refresh: Refresh,
     primary: String,
     world_pair: bool,
@@ -1271,8 +1514,24 @@ struct Markets {
     facts: String,
 }
 
+impl Default for Markets {
+    fn default() -> Self {
+        Self {
+            locale: Locale::en,
+            refresh: Refresh::default(),
+            primary: String::new(),
+            world_pair: false,
+            choices: Vec::new(),
+            other: None,
+            series: None,
+            facts: String::new(),
+        }
+    }
+}
+
 /// The figures behind the answer at the top of the page.
 struct Worth {
+    locale: Locale,
     high: bool,
     fair: Option<answer::Fair>,
     last: Option<answer::Sold>,
@@ -1288,11 +1547,10 @@ struct Worth {
 }
 
 impl Worth {
-    fn grade(&self) -> &'static str {
+    fn grade(&self) -> String {
         match (self.split, self.high) {
-            (false, _) => "",
-            (_, true) => "HQ ",
-            (_, false) => "NQ ",
+            (false, _) => String::new(),
+            (_, high) => format!("{} ", quality_in(self.locale, high)),
         }
     }
 
@@ -1301,7 +1559,7 @@ impl Worth {
         let Some((price, world)) = &self.floor else {
             return format!("No {}listings here right now.", self.grade());
         };
-        let asked = answer::short(*price);
+        let asked = answer::short_in(self.locale, *price);
         let place = if self.single {
             format!("here is {asked}")
         } else {
@@ -1310,7 +1568,7 @@ impl Worth {
         match &self.fair {
             Some(fair) => format!(
                 "The cheapest listing {place}, {}.",
-                answer::against(*price, fair)
+                answer::against_in(self.locale, *price, fair)
             ),
             None => format!("The cheapest listing {place}."),
         }
@@ -1326,7 +1584,10 @@ impl Worth {
         if let Some(npc) = self.vendor
             && market.is_none_or(|p| npc <= p)
         {
-            return Some(format!("Buy from an NPC for {}.", answer::short(npc)));
+            return Some(format!(
+                "Buy from an NPC for {}.",
+                answer::short_in(self.locale, npc)
+            ));
         }
         let dear = |price: i32| {
             self.fair
@@ -1337,10 +1598,13 @@ impl Worth {
             return Some(if dear(*price) {
                 format!(
                     "{world} is cheapest at {}, still more than people usually pay.",
-                    answer::short(*price)
+                    answer::short_in(self.locale, *price)
                 )
             } else {
-                format!("Buy on {world} for {}.", answer::short(*price))
+                format!(
+                    "Buy on {world} for {}.",
+                    answer::short_in(self.locale, *price)
+                )
             });
         }
         let price = floor?;
@@ -1355,6 +1619,7 @@ impl Worth {
     }
 
     fn reasons(&self) -> Vec<String> {
+        let locale = self.locale;
         let grade = self.grade();
         let mut why = Vec::new();
         if let Some(fair) = &self.fair {
@@ -1362,14 +1627,14 @@ impl Worth {
                 "{} {grade}sales in the last {} days. The middle half paid {}–{}, with {} in the middle.",
                 fair.sales,
                 fair.days,
-                gil(fair.low),
-                gil(fair.high),
-                gil(fair.mid)
+                i18n::gil_in(locale, fair.low),
+                i18n::gil_in(locale, fair.high),
+                i18n::gil_in(locale, fair.mid)
             ));
             if let Some((n, price)) = fair.drift {
                 why.push(format!(
                     "The latest {n} sales were around {}. That is too few to call it the new price.",
-                    answer::short(price)
+                    answer::short_in(locale, price)
                 ));
             }
             if fair.ignored > 0 {
@@ -1383,7 +1648,10 @@ impl Worth {
                     }
                 ));
             }
-            why.push(format!("Last sold {}.", answer::ago(self.now - fair.last)));
+            why.push(format!(
+                "Last sold {}.",
+                answer::ago_in(locale, self.now - fair.last)
+            ));
         } else {
             why.push(format!(
                 "A fair price needs at least 8 {grade}sales in 90 days. We know of {}.",
@@ -1396,7 +1664,7 @@ impl Worth {
         if let Some(at) = self.checked {
             why.push(format!(
                 "Listings here checked {}.",
-                answer::ago(self.now - at)
+                answer::ago_in(locale, self.now - at)
             ));
         }
         if self.elsewhere.is_some() {
@@ -1414,19 +1682,26 @@ async fn answer_card(
     id: i32,
 ) -> ::topcoat::Result<impl ::topcoat::view::View> {
     use ::topcoat::view::view;
-    let (level, label) = worth
-        .fair
-        .as_ref()
-        .map_or(("none", "Not enough sales"), |f| {
-            f.confidence(worth.flagged)
-        });
+    let locale = worth.locale;
+    let is_en = locale == Locale::en;
+    let (level, label) = worth.fair.as_ref().map_or(
+        (
+            "none",
+            if is_en {
+                "Not enough sales"
+            } else {
+                td_string!(locale, sales_cadence_not_enough_data)
+            },
+        ),
+        |f| f.confidence_in(locale, worth.flagged),
+    );
     let headline = match (&worth.fair, worth.last) {
-        (Some(fair), _) => format!("Fair {}price {}.", worth.grade(), fair.range()),
+        (Some(fair), _) => format!("Fair {}price {}.", worth.grade(), fair.range_in(locale)),
         (None, Some(last)) => format!(
             "Not enough {}sales for a fair price. Last sold for {}, {}.",
             worth.grade(),
-            answer::short(last.price),
-            answer::ago(worth.now - last.at)
+            answer::short_in(locale, last.price),
+            answer::ago_in(locale, worth.now - last.at)
         ),
         (None, None) => format!("No recent {}sales to price this by.", worth.grade()),
     };
@@ -1438,6 +1713,11 @@ async fn answer_card(
         .as_ref()
         .map(|(_, world)| world)
         .filter(|world| advice.as_ref().is_some_and(|a| a.contains(world.as_str())));
+    let flip_cta = if is_en {
+        "Check flip →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, item_compare_flip_route))
+    };
     Ok(view! {
         <section id="tc-answer" aria-label="Price summary" data-level=(level)>
             <p><strong>(headline)</strong>" "(worth.asking())
@@ -1453,7 +1733,7 @@ async fn answer_card(
             </details>
             if let Some((_,world))=&worth.elsewhere {
                 <span class="tc-actions">
-                    <a class="tc-view-button" (crate::topcoat::intent(cx, overview::flip_check_href(q, world, worth_high)))>"Check flip →"</a>
+                    <a class="tc-view-button" (crate::topcoat::intent(cx, overview::flip_check_href(q, world, worth_high)))>(flip_cta)</a>
                 </span>
             }
         </section>
@@ -1498,7 +1778,7 @@ fn market_facts(
                 "yield": recipe.amount_result.max(1),
                 "parts": ultros_crafting::cost::IngredientsIter::new(recipe)
                     .filter(|(part, n)| part.0 > 0 && *n > 0)
-                    .map(|(part, n)| json!([part.0, item_name(part.0), n, vendors.get(&part.0)]))
+                    .map(|(part, n)| json!([part.0, site.item_name(part.0), n, vendors.get(&part.0)]))
                     .collect::<Vec<_>>(),
             })
         })
@@ -1533,6 +1813,8 @@ async fn charts(
     book: &[Tier],
     markets: Markets,
 ) -> Option<String> {
+    let locale = markets.locale;
+    let is_en = locale == Locale::en;
     let unavailable = samples.is_none();
     let samples = samples.unwrap_or_default();
     let interval = samples.interval;
@@ -1583,7 +1865,7 @@ async fn charts(
         latest_overlap,
         show_band,
         split_quality,
-    } = plot::draw(&samples, other, [&markets.primary, against]);
+    } = plot::draw_in(locale, &samples, other, [&markets.primary, against]);
     let n = readings.len();
     let fill = if !show_band
         && !comparing
@@ -1602,8 +1884,8 @@ async fn charts(
     let history = serde_json::Value::from(parts).to_string();
     let extremes = format!(
         "Lowest {}, highest {}{}.",
-        gil(low),
-        gil(high),
+        i18n::gil_in(locale, low),
+        i18n::gil_in(locale, high),
         match clipped {
             0 => String::new(),
             1 => ", with 1 sale above that".to_owned(),
@@ -1623,21 +1905,85 @@ async fn charts(
     let axis_time = |timestamp| {
         chrono::DateTime::from_timestamp(timestamp, 0)
             .map(|time| {
-                time.format(if start.div_euclid(86_400) == end.div_euclid(86_400) {
-                    "%H:%M"
+                if start.div_euclid(86_400) == end.div_euclid(86_400) {
+                    time.format("%H:%M").to_string()
                 } else if end - start < 172_800 {
-                    "%b %d %H:%M"
+                    i18n::format_date_short(locale, time)
+                } else if is_en {
+                    time.format("%b %d").to_string()
                 } else {
-                    "%b %d"
-                })
-                .to_string()
+                    i18n::format_date_day(locale, time.date_naive())
+                }
             })
             .unwrap_or_default()
     };
+    let chart_heading = if is_en {
+        "Price & volume"
+    } else {
+        td_string!(locale, market_history_aria)
+    };
+    let period_tabs = [
+        (
+            "",
+            if is_en {
+                "Recent"
+            } else {
+                td_string!(locale, sale_history)
+            },
+        ),
+        (
+            "7",
+            if is_en {
+                "7D"
+            } else {
+                td_string!(locale, chart_range_7d)
+            },
+        ),
+        (
+            "30",
+            if is_en {
+                "30D"
+            } else {
+                td_string!(locale, chart_range_30d)
+            },
+        ),
+        (
+            "90",
+            if is_en {
+                "90D"
+            } else {
+                td_string!(locale, chart_range_90d)
+            },
+        ),
+        (
+            "365",
+            if is_en {
+                "1Y"
+            } else {
+                td_string!(locale, chart_range_1y)
+            },
+        ),
+    ];
+    let compare_btn = if period.is_empty() {
+        if is_en {
+            "Compare 30D"
+        } else {
+            td_string!(locale, item_compare_action)
+        }
+    } else {
+        td_string!(locale, item_compare_action)
+    };
+    let remove_label = td_string!(locale, lists_workspace_remove);
+    let chart_values_label = if is_en {
+        "Chart values"
+    } else {
+        td_string!(locale, a11y_chart_data)
+    };
+    let unit_price_label = td_string!(locale, cart_listing_unit_price);
     Some(markup! {cx;
         <details id="tc-chart-fold" open=(!period.is_empty() || !against.is_empty())>
         <summary>
-            <span>"Price & volume"<small>"Sales and listings"</small></span>
+            <span>(chart_heading)<small>"Sales and listings"</small></span>
             <svg viewBox="0 0 800 150" preserveAspectRatio="none" aria-hidden="true">
                 <use href="#tc-thumb-primary"></use>
                 <use href="#tc-thumb-peer" class="tc-thumb-alt"></use>
@@ -1647,9 +1993,9 @@ async fn charts(
             if markets.refresh != Refresh::Book {
             <section id="market-history">
                 if markets.refresh == Refresh::Full {
-                <div class="tc-title"><h2>"Price & volume"</h2>
+                <div class="tc-title"><h2>(chart_heading)</h2>
                     <nav class="tc-tabs" aria-label="Price history window">
-                        for (key,title) in [("","Recent"),("7","7D"),("30","30D"),("90","90D"),("365","1Y")]{
+                        for (key,title) in period_tabs{
                             <a (crate::topcoat::intent(cx, period_link(key))) aria-current=((key==period).to_string())>(title)</a>
                         }
                     </nav>
@@ -1663,13 +2009,13 @@ async fn charts(
                     <input type="hidden" name="period" value=(if period.is_empty(){"30"}else{period})>
                     <label for="tc-against">(&markets.primary)" vs"</label>
                     <select id="tc-against" name="against" data-place="true" required="required">
-                        <option value="">"Choose market"</option>
+                        <option value="">(if is_en{"Choose market"}else{td_string!(locale, a11y_choose_world)})</option>
                         for place in &markets.choices {<option selected=(place==against)>(place)</option>}
                     </select>
-                    <button class="tc-view-button">(if period.is_empty(){"Compare 30D"}else{"Compare"})</button>
+                    <button class="tc-view-button">(compare_btn)</button>
                     if !against.is_empty() {
                         <a (crate::topcoat::intent(cx, format!("{}#market-history",q.url(&[("market",against),("against",&markets.primary),("page","")])))) aria-label="Swap compared markets">"Swap"</a>
-                        <a (crate::topcoat::intent(cx, format!("{}#market-history",q.url(&[("against","")]))))>"Remove"</a>
+                        <a (crate::topcoat::intent(cx, format!("{}#market-history",q.url(&[("against","")]))))>(remove_label)</a>
                     }
                 </form>
                 if markets.world_pair && !against.is_empty() && q.get("compare-buy-from")!=against {
@@ -1678,7 +2024,7 @@ async fn charts(
                 }
                 <div id="tc-market-series" data-history=(history) data-series=(markets.series.as_deref()) data-period=(period) data-comparing=(comparing.to_string())>
                 if unavailable {
-                    <p class="tc-note">"This price history is unavailable. "<a (crate::topcoat::intent(cx, q.url(&[("period",""),("against","")])))>"See recent sales"</a>" or try again later."</p>
+                    <p class="tc-note">(if is_en{"This price history is unavailable. "}else{td_string!(locale, market_history_unavailable)}) if !is_en{" "}<a (crate::topcoat::intent(cx, q.url(&[("period",""),("against","")])))>(if is_en{"See recent sales"}else{td_string!(locale, sale_history)})</a> if is_en{" or try again later."}</p>
                 } else if n>1 || (comparing && n>0) {
                     if let Some(message)=&note {<p class="tc-chart-hint" role="status">(message)</p>}
                     if comparing {
@@ -1690,8 +2036,8 @@ async fn charts(
                     <div class="tc-axis">
                         <span class="tc-key">
                             if comparing {<span>(&markets.primary)</span><span class="tc-alt">(against)</span>}
-                            else if split_quality {<span>"NQ"</span><span class="tc-alt">"HQ"</span>}
-                            else {<span>(if interval.is_some(){"Median"}else{"Typical price"})</span>if show_band {<span class="tc-range">"Middle 50%"</span>}<span>"Units"</span>}
+                            else if split_quality {<span>(quality_in(locale, false))</span><span class="tc-alt">(quality_in(locale, true))</span>}
+                            else {<span>(if interval.is_some(){td_string!(locale, median_label)}else{"Typical price"})</span>if show_band {<span class="tc-range">"Middle 50%"</span>}<span>(td_string!(locale, market_movers_units))</span>}
                         </span><span>(n)" "(&label)</span>
                     </div>
                     <svg class="tc-plot" viewBox="0 0 800 195" preserveAspectRatio="none" role="img" aria-label=(&aria)>
@@ -1723,14 +2069,14 @@ async fn charts(
                     </svg>
                     <div class="tc-axis tc-time"><span>(axis_time(start))</span><span>"UTC"</span><span>(axis_time(end))</span></div>
                     <div class="tc-axis tc-observation"><output id="tc-point" aria-live="off">(readings.last().map(String::as_str).unwrap_or_default())</output></div>
-                    <details class="tc-chart-table"><summary>"Chart values"</summary>
+                    <details class="tc-chart-table"><summary>(chart_values_label)</summary>
                         <p class="tc-dim">(extremes)</p>
                         <ol>for reading in &readings {<li>(reading)</li>}</ol>
                     </details>
                 } else {
                     // The plot can still show what is listed today.
                     <svg class="tc-plot" role="img" aria-label=(&aria) hidden="hidden"></svg>
-                    <p class="tc-note">(if period.is_empty(){"At least two sales are needed to show price movement."}else{"Insufficient history for this window. Try Recent for individual sales."})</p>
+                    <p class="tc-note">(if period.is_empty(){"At least two sales are needed to show price movement."}else if is_en{"Insufficient history for this window. Try Recent for individual sales."}else{td_string!(locale, chart_no_sales_in_window)})</p>
                 }
                 </div>
                 if markets.refresh == Refresh::Full {
@@ -1745,18 +2091,18 @@ async fn charts(
             }
             <section id="tc-market-depth" data-market=(&markets.facts)>
                 <div class="tc-title"><h2>"Market depth"</h2><a (crate::topcoat::intent(cx, q.url(&[("view","depth"),("page","")])))>"All tiers →"</a></div>
-                if book.is_empty(){<p class="tc-note">"No active offers in this selection."</p>}
+                if book.is_empty(){<p class="tc-note">(if is_en{"No active offers in this selection."}else{td_string!(locale, no_listings)})</p>}
                 else {
-                    <div class="tc-axis"><span>"Unit price"</span><span>"Cumulative units"</span></div>
+                    <div class="tc-axis"><span>(unit_price_label)</span><span>"Cumulative units"</span></div>
                     for tier in book.iter().take(6){
-                        <div class="tc-depth"><span class="tc-gil">(gil(tier.price))</span><meter min="0" max=(max_units) value=(tier.cumulative) aria-label="Units available up to this price"></meter><span>(gil(tier.cumulative))</span></div>
+                        <div class="tc-depth"><span class="tc-gil">(i18n::gil_in(locale, tier.price))</span><meter min="0" max=(max_units) value=(tier.cumulative) aria-label="Units available up to this price"></meter><span>(i18n::gil_in(locale, tier.cumulative))</span></div>
                     }
                 }
             </section>
         </div>
         if markets.refresh == Refresh::Full {
             <details id="tc-travel" class="tc-explore" hidden="hidden"><summary>"Where to buy"<small>"What each world charges, best first"</small></summary><div></div></details>
-            <details id="tc-sources" class="tc-explore" hidden="hidden"><summary>"Buy, craft or vendor"<small>"The cheapest way to get it"</small></summary><div></div></details>
+            <details id="tc-sources" class="tc-explore" hidden="hidden"><summary>(if is_en{"Buy, craft or vendor"}else{td_string!(locale, item_verdict_craft_heading)})<small>"The cheapest way to get it"</small></summary><div></div></details>
         }
         </details>
     })
@@ -1844,6 +2190,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut worth = Worth {
+            locale: Locale::en,
             high: true,
             fair: answer::fair(&sales, NOW),
             last: sales.first().copied(),
@@ -2057,6 +2404,7 @@ mod tests {
         let q_default = &q_default;
         let html_asc = view! {
             listings_table(
+                locale:Locale::en,
                 worlds:worlds,
                 q:q_default,
                 id:5057,
@@ -2078,6 +2426,7 @@ mod tests {
         let q_desc = &q_desc;
         let html_desc = view! {
             listings_table(
+                locale:Locale::en,
                 worlds:worlds,
                 q:q_desc,
                 id:5057,
@@ -2135,6 +2484,7 @@ mod tests {
         let q = &q;
         let region_listings = view! {
             listings_table(
+                locale:Locale::en,
                 worlds:worlds,
                 q:q,
                 id:5057,
@@ -2163,6 +2513,7 @@ mod tests {
 
         let dc_listings = view! {
             listings_table(
+                locale:Locale::en,
                 worlds:worlds,
                 q:q,
                 id:5057,
@@ -2180,6 +2531,7 @@ mod tests {
 
         let region_worlds = view! {
             worlds_table(
+                locale:Locale::en,
                 worlds:worlds,
                 q:q,
                 id:5057,
@@ -2211,6 +2563,7 @@ mod tests {
 
         let dc_worlds = view! {
             worlds_table(
+                locale:Locale::en,
                 worlds:worlds,
                 q:q,
                 id:5057,
@@ -2228,6 +2581,42 @@ mod tests {
         .unwrap()
         .render(cx);
         assert!(!dc_worlds.contains("Datacenter"), "{dc_worlds}");
+    }
+
+    #[tokio::test]
+    async fn listings_table_localizes_headers_and_dates_for_japanese() {
+        let worlds = sample_worlds();
+        // 2026-12-18 14:30:00 UTC = 1797604200
+        let rows = [sample_listing(1, 63, 12_345, 5, 1_797_604_200)];
+        let q = Query::parse(&"/item/North-America/5057?lang=ja".parse().unwrap());
+        use ::topcoat::{
+            context::Cx,
+            view::{ViewExt, view},
+        };
+        let cx = &Cx::new();
+        let worlds = &worlds;
+        let rows = rows.as_slice();
+        let q = &q;
+        let html = view! {
+            listings_table(
+                locale:Locale::ja,
+                worlds:worlds,
+                q:q,
+                id:5057,
+                order:"",
+                ascending:true,
+                show_datacenter:true,
+                rows:rows,
+            )
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(html.contains(td_string!(Locale::ja, world)), "{html}");
+        assert!(html.contains(td_string!(Locale::ja, datacenter)), "{html}");
+        assert!(html.contains("12/18 14:30"), "{html}");
+        assert!(!html.contains("Dec 18"), "{html}");
     }
 
     #[test]

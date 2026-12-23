@@ -1,5 +1,10 @@
 // Signed-in pages load a count, not the full event history. Anonymous visits
 // with no local rules or inbox skip this module entirely.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const guestKey='ultros.guest_alerts.v1';
 const historyKey='ultros.inbox.local.v1';
 
@@ -67,11 +72,11 @@ function createSession(ctx) {
         const badges = current.all('[data-badge]');
         const local = current.read(historyKey);
         const unread = serverUnread + (Array.isArray(local) ? local.filter(i => i && !i.read).length : 0);
-        const text = unread ? (unread > 99 ? '99+' : String(unread)) : '';
+        const text = unread ? (unread > 99 ? fmtNum(99) + '+' : fmtNum(unread)) : '';
         for (const badge of badges) {
             if (badge.textContent !== text) badge.textContent = text;
             if (unread) {
-                const label = unread + ' unread notifications';
+                const label = loc() === 'en' ? unread + ' unread notifications' : fmtNum(unread) + ' · ' + t('alerts', 'Alerts');
                 if (badge.getAttribute('aria-label') !== label) badge.setAttribute('aria-label', label);
             } else if (badge.hasAttribute('aria-label')) {
                 badge.removeAttribute('aria-label');
@@ -85,7 +90,7 @@ function createSession(ctx) {
         const page = current.one('#tc-alerts');
         if (page) {
             const message = current.one('#tc-alert-message');
-            message?.replaceChildren(title + ' ', current.link('/alerts?tab=inbox', 'View inbox'));
+            message?.replaceChildren(title + ' ', current.link('/alerts?tab=inbox', loc() === 'en' ? 'View inbox' : t('alerts', 'Alerts')));
         } else if (!document.hidden) {
             const notice = current.one('#tc-toast') || current.el('div', '', 'tc-notice');
             notice.id = 'tc-toast';
@@ -148,7 +153,7 @@ function createSession(ctx) {
     }
     function accountEvent({Notification: row}) {
         if (!row) return;
-        announce(row.title || 'New Ultros notification', row.body || '');
+        announce(row.title || (loc() === 'en' ? 'New Ultros notification' : t('alerts', 'Alerts')), row.body || '');
         clearTimeout(checkCount);
         checkCount = setTimeout(refresh, 350);
     }

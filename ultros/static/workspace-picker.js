@@ -1,5 +1,10 @@
 // The table is authoritative for the item, quality
 // and calculated quantity. Server permissions are rechecked for each write.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export function enablePicker({one, link, read, storageSet, pendingLocalEdits, checkCopies, slot, template, runtime}) {
     const dialog = document.importNode(template, true);
     const {viewer, readonly, device} = one('.tc-tools').dataset;
@@ -72,11 +77,11 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
         const version = ++revision;
         send(form, 'mode', '');
         flush();
-        title.textContent = heading || 'Add ' + items[0].name;
+        title.textContent = heading || t('add','Add') + ' ' + items[0].name;
         editor.href = heading ? '/list' : items[0].href;
         editor.textContent = heading ? 'Create or manage lists →' : 'Create a list or use the full editor →';
         selected = review(items,!!heading);
-        status.textContent = 'Loading your lists…';
+        status.textContent = loc()==='en' ? 'Loading your lists…' : t('loading','Loading…');
         dialog.showModal();
         try {
             const [online,devices]=await Promise.allSettled([
@@ -137,7 +142,7 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
         const bulk = !batch.hidden;
         pending = true;
         send(form, 'mode', '');
-        status.textContent = 'Saving…';
+        status.textContent = loc()==='en' ? 'Saving…' : t('adding','adding…');
         try {
             if(local){
                 const {addToDevice}=await import(device);
@@ -145,7 +150,7 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
                 const id=await addToDevice(destination.value,localName.value.trim(),rows,selected.map(({item})=>item));
                 path=localPath(id);
                 editor.href=path;
-                editor.textContent='Open device list →';
+                editor.textContent=t('open_device','Open device list')+' →';
             }else{
                 const response = await fetch('/api/v1' + path + (bulk ? '/add/items' : '/add/item') + check, {
                     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(bulk ? rows : rows[0])
@@ -160,9 +165,12 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
                 location.replace(url);
                 return;
             }
-            const what = bulk ? rows.length + (rows.length === 1 ? ' item' : ' items') :
-                rows[0].quantity + ' × ' + selected[0].item.name;
-            status.replaceChildren('Added ' + what + '. ', link(path, 'View list →'));
+            const what = bulk ? fmtNum(rows.length) + (rows.length === 1 ? ' item' : ' items') :
+                fmtNum(rows[0].quantity) + ' × ' + selected[0].item.name;
+            status.replaceChildren(
+                loc()==='en' ? 'Added ' + what + '. ' : t('added_toast','Added to list!') + ' ' + what + ' · ',
+                link(path, loc()==='en' ? 'View list →' : t('lists','Lists') + ' →')
+            );
         } catch (error) {
             if (local && error.code==='project') {
                 status.replaceChildren('This list includes a crafting project. ', link(path+'?full=1','Open the project editor.'));

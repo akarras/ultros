@@ -4,8 +4,12 @@
 use super::discovery::market_select;
 use super::*;
 use crate::web::agent::{prices_for_items, vendor_price_map};
-use std::sync::LazyLock;
-use ultros_app::{ExplorerRow, has_equip_level, order_explorer_rows};
+use std::sync::{LazyLock, OnceLock};
+use ultros_app::{
+    ExplorerRow, has_equip_level,
+    i18n::{Locale, td_string},
+    order_explorer_rows,
+};
 use xiv_gen::Item;
 
 mod filters;
@@ -37,21 +41,42 @@ const COLUMNS: [Column; 6] = [
     ("world", "Best world"),
 ];
 
-fn selected_columns(q: &Query) -> Option<Vec<Column>> {
+fn default_columns(locale: Locale) -> [Column; 6] {
+    if locale == Locale::en {
+        COLUMNS
+    } else {
+        [
+            ("ilvl", td_string!(locale, item_explorer_ilvl)),
+            ("lv", td_string!(locale, level)),
+            ("price", td_string!(locale, nq)),
+            ("hq", td_string!(locale, hq)),
+            ("vendor", td_string!(locale, item_explorer_vendor)),
+            ("world", td_string!(locale, item_explorer_col_world)),
+        ]
+    }
+}
+
+fn selected_columns_in(locale: Locale, q: &Query) -> Option<Vec<Column>> {
+    let default_cols = default_columns(locale);
     if !["cols", "show-cols", "hide-cols", "metrics"]
         .iter()
         .any(|key| q.0.contains_key(*key))
     {
-        return Some(COLUMNS.to_vec());
+        return Some(default_cols.to_vec());
     }
-    let available = COLUMNS
+    let available = default_cols
         .into_iter()
-        .chain(metrics::columns())
+        .chain(metrics::columns_in(locale))
         .collect::<Vec<_>>();
-    let defaults = COLUMNS.map(|c| c.0);
+    let defaults = default_cols.map(|c| c.0);
     fields::columns(q, &available, &defaults, &["price"], |id| {
         defaults.contains(&id)
     })
+}
+
+#[cfg(test)]
+fn selected_columns(q: &Query) -> Option<Vec<Column>> {
+    selected_columns_in(Locale::en, q)
 }
 
 struct Entry {
@@ -73,18 +98,47 @@ struct Catalog {
     items: Vec<Entry>,
     groups: BTreeMap<Option<i32>, Group>,
     category_nav_html: String,
+    job_roles: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
 }
 
-static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+static CATALOGS: [OnceLock<Catalog>; 7] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
+fn catalog_for(locale: Locale) -> &'static Catalog {
+    CATALOGS[i18n::locale_index(locale)].get_or_init(|| build_catalog(locale))
+}
+
+fn build_catalog(locale: Locale) -> Catalog {
+    let is_en = locale == Locale::en;
+    let data = i18n::data_for_locale(locale);
+    let english = xiv_gen_db::data();
+    let other_cat = if is_en {
+        "Other"
+    } else {
+        td_string!(locale, market_heat_cat_other)
+    };
     let vendors = vendor_price_map();
     let mut items = Vec::new();
     let mut groups = BTreeMap::new();
-    for item in xiv_gen_db::data()
+    for en_item in english
         .items
         .values()
         .filter(|i| !i.name.is_empty() && i.item_search_category > 0)
     {
-        let category = item_category_name(item).unwrap_or("Other");
+        let item = data
+            .items
+            .get(&en_item.key_id)
+            .filter(|i| !i.name.trim().is_empty() && i.item_search_category > 0)
+            .unwrap_or(en_item);
+        let name = i18n::item_name_in(data, item.key_id.0);
+        let category = i18n::item_category_name_in(data, item).unwrap_or(other_cat);
         for key in [None, Some(item.item_search_category)] {
             let group = groups.entry(key).or_insert_with(Group::default);
             group.by_id.push(items.len());
@@ -93,7 +147,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         items.push(Entry {
             item,
             category,
-            lower_name: item.name.to_lowercase(),
+            lower_name: name.to_lowercase(),
             vendor: vendors
                 .get(&item.key_id.0)
                 .and_then(|&v| u32::try_from(v).ok()),
@@ -119,13 +173,19 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         group.category_options_html = opts;
     }
     let mut links = BTreeMap::new();
-    for cat in xiv_gen_db::data().item_search_categorys.values() {
+    for en_cat in english.item_search_categorys.values() {
+        let title = data
+            .item_search_categorys
+            .get(&en_cat.key_id)
+            .map(|c| c.name.as_str())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(en_cat.name.as_str());
         if let Some(group) =
-            ultros_api_types::market_heat::market_heat_category(cat.category, cat.key_id.0)
-            && !cat.name.is_empty()
-            && groups.contains_key(&Some(cat.key_id.0))
+            ultros_api_types::market_heat::market_heat_category(en_cat.category, en_cat.key_id.0)
+            && !title.is_empty()
+            && groups.contains_key(&Some(en_cat.key_id.0))
         {
-            links.insert((group, cat.order, cat.key_id.0), cat.name.as_str());
+            links.insert((group, en_cat.order, en_cat.key_id.0), title);
         }
     }
     let category_links: Vec<(u8, i32, &'static str)> = links
@@ -134,17 +194,16 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         .collect();
     let mut category_nav_html = String::with_capacity(category_links.len() * 110 + 512);
     for (id, label) in [
-        (1u8, "Weapons"),
-        (2, "Tools"),
-        (3, "Armor"),
-        (4, "Items"),
-        (5, "Housing"),
+        (1u8, td_string!(locale, market_heat_cat_weapons)),
+        (2, td_string!(locale, market_heat_cat_tools)),
+        (3, td_string!(locale, market_heat_cat_armor)),
+        (4, td_string!(locale, market_heat_cat_items)),
+        (5, td_string!(locale, market_heat_cat_housing)),
     ] {
         use std::fmt::Write as _;
-        let _ = write!(
-            category_nav_html,
-            r#"<details class="tc-jobs" name="tc-catalog"><summary>{label}</summary><div class="tc-links">"#
-        );
+        category_nav_html.push_str(r#"<details class="tc-jobs" name="tc-catalog"><summary>"#);
+        discovery::write_escaped_html(&mut category_nav_html, label);
+        category_nav_html.push_str(r#"</summary><div class="tc-links">"#);
         for &(group, key, title) in &category_links {
             if id == group {
                 let _ = write!(
@@ -157,18 +216,147 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         }
         category_nav_html.push_str("</div></details>");
     }
+    let job_label = |canonical: &'static str| -> &'static str {
+        if is_en {
+            return canonical;
+        }
+        english
+            .class_jobs
+            .iter()
+            .find(|(_, job)| job.abbreviation.eq_ignore_ascii_case(canonical))
+            .and_then(|(id, _)| data.class_jobs.get(id))
+            .map(|job| {
+                if !job.abbreviation.trim().is_empty() {
+                    job.abbreviation.as_str()
+                } else if !job.name.trim().is_empty() {
+                    job.name.as_str()
+                } else {
+                    canonical
+                }
+            })
+            .unwrap_or(canonical)
+    };
+    let job_roles = [
+        (
+            if is_en {
+                "Tank"
+            } else {
+                td_string!(locale, item_explorer_role_tank)
+            },
+            &["PLD", "WAR", "DRK", "GNB"][..],
+        ),
+        (
+            if is_en {
+                "Healer"
+            } else {
+                td_string!(locale, item_explorer_role_healer)
+            },
+            &["WHM", "SCH", "AST", "SGE"][..],
+        ),
+        (
+            if is_en {
+                "Melee"
+            } else {
+                td_string!(locale, item_explorer_role_melee)
+            },
+            &["MNK", "DRG", "NIN", "SAM", "RPR", "VPR"][..],
+        ),
+        (
+            if is_en {
+                "Ranged"
+            } else {
+                td_string!(locale, item_explorer_role_phys_ranged)
+            },
+            &["BRD", "MCH", "DNC"][..],
+        ),
+        (
+            if is_en {
+                "Caster"
+            } else {
+                td_string!(locale, item_explorer_role_caster)
+            },
+            &["BLM", "SMN", "RDM", "PCT", "BLU"][..],
+        ),
+        (
+            if is_en {
+                "Crafter"
+            } else {
+                td_string!(locale, item_explorer_role_hand)
+            },
+            &["CRP", "BSM", "ARM", "GSM", "LTW", "WVR", "ALC", "CUL"][..],
+        ),
+        (
+            if is_en {
+                "Gatherer"
+            } else {
+                td_string!(locale, item_explorer_role_land)
+            },
+            &["MIN", "BTN", "FSH"][..],
+        ),
+    ]
+    .into_iter()
+    .map(|(role, jobs)| {
+        (
+            role,
+            jobs.iter().map(|&slug| (slug, job_label(slug))).collect(),
+        )
+    })
+    .collect();
     Catalog {
         items,
         groups,
         category_nav_html,
+        job_roles,
     }
-});
+}
+
+fn resolve_category(data: &'static xiv_gen::Data, raw: &str) -> Option<(i32, &'static str)> {
+    let resolved = ultros_app::resolve_category_param(data, raw)
+        .or_else(|| ultros_app::resolve_category_param(xiv_gen_db::data(), raw))?;
+    let key = resolved.key_id;
+    let name = data
+        .item_search_categorys
+        .get(&key)
+        .map(|c| c.name.as_str())
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| {
+            xiv_gen_db::data()
+                .item_search_categorys
+                .get(&key)
+                .map(|c| c.name.as_str())
+                .filter(|n| !n.trim().is_empty())
+        })
+        .unwrap_or(resolved.name.as_str());
+    Some((key.0, name))
+}
 
 const FILTERS: &[(&str, &str)] = &[
     ("hq-only", "Can be HQ"),
     ("vendor-only", "Sold by vendor"),
     ("listed", "Listed now"),
 ];
+
+fn filters_for(locale: Locale) -> [(&'static str, &'static str); 3] {
+    if locale == Locale::en {
+        [
+            ("hq-only", "Can be HQ"),
+            ("vendor-only", "Sold by vendor"),
+            ("listed", "Listed now"),
+        ]
+    } else {
+        [
+            ("hq-only", td_string!(locale, item_explorer_filter_hq_only)),
+            (
+                "vendor-only",
+                td_string!(locale, item_explorer_filter_vendor_only),
+            ),
+            (
+                "listed",
+                td_string!(locale, item_explorer_filter_listed_only),
+            ),
+        ]
+    }
+}
 
 fn number(q: &Query, key: &str) -> Option<Option<i32>> {
     let value = q.get(key).trim();
@@ -193,7 +381,11 @@ fn sort_url(q: &Query, key: &str, sort: &str, dir: &str) -> String {
     ])
 }
 
-fn grid_settings(q: &Query, specs: &[fields::Spec]) -> Option<fields::GridSettings> {
+fn grid_settings_in(
+    locale: Locale,
+    q: &Query,
+    specs: &[fields::Spec],
+) -> Option<fields::GridSettings> {
     if !q.supports(&[
         "search",
         "page",
@@ -239,9 +431,9 @@ fn grid_settings(q: &Query, specs: &[fields::Spec]) -> Option<fields::GridSettin
         "90" => 90,
         _ => return None,
     };
-    let filters = filters::read(q, specs)?;
+    let filters = filters::read_in(locale, q, specs)?;
     let q = &filters.query;
-    let columns = selected_columns(q)?;
+    let columns = selected_columns_in(locale, q)?;
     Some(fields::GridSettings {
         filters,
         days,
@@ -249,25 +441,40 @@ fn grid_settings(q: &Query, specs: &[fields::Spec]) -> Option<fields::GridSettin
     })
 }
 
-fn sort_choices(columns: &[Column], sort: &str) -> Vec<Column> {
-    let mut choices: Vec<Column> = vec![
-        ("ilvl", "Item level"),
-        ("lv", "Equip level"),
-        ("name", "Item name"),
-        ("price", "NQ price"),
-        ("hq", "HQ price"),
-        ("vendor", "Vendor price"),
-        ("world", "Best world"),
-        ("key", "Added"),
-    ];
-    choices.extend(metrics::columns().filter(|c| {
-        c.0.starts_with("market-") && !traces::is_chart(c.0) && (columns.contains(c) || sort == c.0)
+fn sort_choices_in(locale: Locale, columns: &[Column], sort: &str) -> Vec<Column> {
+    let mut choices: Vec<Column> = if locale == Locale::en {
+        vec![
+            ("ilvl", "Item level"),
+            ("lv", "Equip level"),
+            ("name", "Item name"),
+            ("price", "NQ price"),
+            ("hq", "HQ price"),
+            ("vendor", "Vendor price"),
+            ("world", "Best world"),
+            ("key", "Added"),
+        ]
+    } else {
+        vec![
+            ("ilvl", td_string!(locale, item_level)),
+            ("lv", td_string!(locale, level)),
+            ("name", td_string!(locale, item_explorer_name)),
+            ("price", td_string!(locale, item_explorer_price)),
+            ("hq", td_string!(locale, item_explorer_col_hq_price)),
+            ("vendor", td_string!(locale, vendor_resale_vendor_price)),
+            ("world", td_string!(locale, item_explorer_col_world)),
+            ("key", td_string!(locale, item_explorer_added)),
+        ]
+    };
+    choices.extend(metrics::columns_in(locale).filter(|c| {
+        c.0.starts_with("market-")
+            && !traces::is_chart(c.0)
+            && (columns.iter().any(|(k, _)| *k == c.0) || sort == c.0)
     }));
     choices
 }
 
 pub(super) fn accepts_default(q: &Query) -> bool {
-    grid_settings(q, filters::schema()).is_some_and(|settings| {
+    grid_settings_in(Locale::en, q, filters::schema()).is_some_and(|settings| {
         let q = &settings.filters.query;
         let sort = q.get("sort").strip_prefix("grid:").unwrap_or(q.get("sort"));
         settings.filters.problem.is_none()
@@ -276,7 +483,7 @@ pub(super) fn accepts_default(q: &Query) -> bool {
                 .iter()
                 .all(|key| number(q, key).is_some())
             && (matches!(sort, "" | "item")
-                || sort_choices(&settings.columns, sort)
+                || sort_choices_in(Locale::en, &settings.columns, sort)
                     .iter()
                     .any(|(key, _)| *key == sort))
     })
@@ -287,20 +494,24 @@ pub(super) async fn browse(
     category_param: Option<&str>,
     zone: &str,
 ) -> Option<Page> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
+    let catalog = catalog_for(locale);
     let q = &site.query;
-    let specs = filters::schema();
+    let specs = filters::schema_in(locale);
     let fields::GridSettings {
         filters,
         days,
         mut columns,
-    } = grid_settings(q, specs)?;
+    } = grid_settings_in(locale, q, specs)?;
     let rules = filters.resolved();
-    let chips = filters.chips(specs);
+    let chips = filters.chips_in(locale, specs);
     let q = &filters.query;
     let research = q.get("research") == "1";
     let widths = fields::layout(q, &mut columns);
     let form_widths = column_controls::packed_widths(&widths);
-    let customized = columns != COLUMNS;
+    let default_cols = default_columns(locale);
+    let customized = columns != default_cols;
     let metrics = columns
         .iter()
         .map(|&(key, _)| key)
@@ -310,15 +521,15 @@ pub(super) async fn browse(
         .iter()
         .map(|&(key, label)| (key, label, true))
         .chain(
-            COLUMNS
+            default_cols
                 .into_iter()
-                .chain(metrics::columns().filter(|c| research || COMMON.contains(&c.0)))
-                .filter(|c| !columns.contains(c))
+                .chain(metrics::columns_in(locale).filter(|c| research || COMMON.contains(&c.0)))
+                .filter(|c| !columns.iter().any(|(k, _)| *k == c.0))
                 .map(|(key, label)| (key, label, false)),
         )
         .collect::<Vec<_>>();
     let category = match category_param {
-        Some(raw) => Some(ultros_app::resolve_category_param(xiv_gen_db::data(), raw)?),
+        Some(raw) => Some(resolve_category(site.data, raw)?),
         None => None,
     };
     let scope = site
@@ -333,14 +544,16 @@ pub(super) async fn browse(
     // The sheet contains named parent categories with no items of their own.
     // Keep the category picker available even for these empty links.
     static EMPTY: LazyLock<Group> = LazyLock::new(Group::default);
-    let group = CATALOG
+    let group = catalog
         .groups
-        .get(&category.map(|c| c.key_id.0))
+        .get(&category.map(|(id, _)| id))
         .unwrap_or(&EMPTY);
     let kind = q.get("category");
-    let heading = category
-        .map(|c| c.name.as_str())
-        .unwrap_or("Marketable items");
+    let heading = category.map(|(_, name)| name).unwrap_or(if is_en {
+        "Marketable items"
+    } else {
+        td_string!(locale, item_explorer_title_main)
+    });
     let term = q.get("q").trim().to_lowercase();
     let min_ilvl = number(q, "min-ilvl")?.unwrap_or(0);
     let max_ilvl = number(q, "max-ilvl")?.unwrap_or(i32::MAX);
@@ -353,7 +566,7 @@ pub(super) async fn browse(
         "" if group
             .by_level
             .first()
-            .is_some_and(|&i| CATALOG.items[i].item.level_item <= 1) =>
+            .is_some_and(|&i| catalog.items[i].item.level_item <= 1) =>
         {
             "name"
         }
@@ -392,7 +605,7 @@ pub(super) async fn browse(
             ids.iter()
                 .copied()
                 .filter(|&i| {
-                    let entry = &CATALOG.items[i];
+                    let entry = &catalog.items[i];
                     let item = entry.item;
                     (kind.is_empty() || entry.category == kind)
                         && (term.is_empty() || entry.lower_name.contains(&term))
@@ -410,9 +623,9 @@ pub(super) async fn browse(
     let market_sort = ultros_app::market_report::field(sort).is_some();
     let count = ids.len();
     let count_known = !listed && rules.is_empty();
-    let sort_options = sort_choices(&columns, sort);
+    let sort_options = sort_choices_in(locale, &columns, sort);
     let &(sort, sort_label) = sort_options.iter().find(|(key, _)| *key == sort)?;
-    let catalog_chips = filters::catalog_chips(q, market);
+    let catalog_chips = filters::catalog_chips_in(locale, q, market);
     let filter_count = catalog_chips.len() + chips.len();
     let clear = filters::clear(q, market);
     let reset = Query::default().url(&[("world", market), ("lang", q.get("lang")), ("page", "1")]);
@@ -429,23 +642,169 @@ pub(super) async fn browse(
         context::Cx,
         view::{ViewExt, view},
     };
+    use column_controls::{column_picker_in, table_tools_in};
+    use fields::rule_form_in;
+    let deck = if is_en {
+        if category.is_some() {
+            "Filter this category by name, level, quality, or vendor price on the selected market."
+        } else {
+            "Search marketable items by name, type, level, quality, and current market prices."
+        }
+    } else if category.is_some() {
+        td_string!(locale, item_explorer_default_sort_info)
+    } else {
+        td_string!(locale, item_explorer_default_desc)
+    };
+    let all_categories_back = if is_en {
+        "← All categories".to_owned()
+    } else {
+        format!("← {}", td_string!(locale, all_categories))
+    };
+    let explorer_eyebrow = if is_en {
+        "Item explorer"
+    } else {
+        td_string!(locale, item_explorer_title_main)
+    };
+    let count_label = if is_en {
+        format!(
+            "{}{}",
+            site.gil(count as u64),
+            if count == 1 { " result" } else { " results" }
+        )
+    } else {
+        td_string!(
+            locale,
+            vendor_resale_results_count,
+            n = site.gil(count as u64)
+        )
+    };
+    let data_tools_label = if is_en {
+        if research {
+            "Data tools ×".to_owned()
+        } else {
+            "Market data".to_owned()
+        }
+    } else if research {
+        format!("{} ×", td_string!(locale, analyzer_picker_group_market))
+    } else {
+        td_string!(locale, analyzer_picker_group_market).to_owned()
+    };
+    let data_tools_aria = if is_en {
+        if research {
+            "Hide market tools"
+        } else {
+            "Show market data tools"
+        }
+    } else if research {
+        td_string!(locale, tool_help_hide_info)
+    } else {
+        td_string!(locale, analyzer_picker_group_market)
+    };
+    let saved_views_label = if is_en {
+        "Saved views"
+    } else {
+        td_string!(locale, analyzer_saved_views)
+    };
+    let filters_fold_label = if is_en {
+        "Filters & sort"
+    } else {
+        td_string!(locale, vendor_resale_filters)
+    };
+    let item_name_label = if is_en {
+        "Item name"
+    } else {
+        td_string!(locale, analyzer_filter_name_label)
+    };
+    let item_name_placeholder = if is_en {
+        "Filter by name…"
+    } else {
+        td_string!(locale, item_explorer_filter_name)
+    };
+    let item_type_label = if is_en {
+        "Item type"
+    } else {
+        td_string!(locale, item_category)
+    };
+    let all_types_label = if is_en {
+        "All types"
+    } else {
+        td_string!(locale, all_categories)
+    };
+    let sort_by_label = if is_en {
+        "Sort by"
+    } else {
+        td_string!(locale, item_explorer_sort_by)
+    };
+    let order_label = if is_en {
+        "Order"
+    } else {
+        td_string!(locale, list_view_sort_label)
+    };
+    let asc_label = if is_en {
+        "Ascending"
+    } else {
+        td_string!(locale, grid_query_ascending)
+    };
+    let desc_label = if is_en {
+        "Descending"
+    } else {
+        td_string!(locale, grid_query_descending)
+    };
+    let any_placeholder = td_string!(locale, grid_filter_any);
+    let apply_label = if is_en {
+        "Apply"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let reset_label = if is_en {
+        "Reset"
+    } else {
+        td_string!(locale, api_docs_reset_filters)
+    };
+    let applied_filters_aria = if is_en {
+        "Applied filters"
+    } else {
+        td_string!(locale, vendor_resale_filters)
+    };
+    let clear_filters_label = if is_en {
+        "Clear filters"
+    } else {
+        td_string!(locale, cart_clear_filters)
+    };
+    let market_categories_aria = if is_en {
+        "Market categories"
+    } else {
+        td_string!(locale, item_explorer_categories)
+    };
+    let job_gear_label = if is_en {
+        "Job gear"
+    } else {
+        td_string!(locale, item_explorer_job_sets)
+    };
+    let days_window = if is_en {
+        format!("{days}d")
+    } else {
+        td_string!(locale, market_window_days, days = days)
+    };
+    let bound_inputs = filters::bound_fields(locale);
+    let toggle_filters = filters_for(locale);
     let cx = &Cx::new();
     let content = view! {
             <div class="tc-title">
                 <div><small>
-                    if category.is_some() {<a (crate::topcoat::intent(cx, &all_items))>"← All categories"</a>}
-                    else {"Item explorer"}
+                    if category.is_some() {<a (crate::topcoat::intent(cx, &all_items))>(all_categories_back)</a>}
+                    else {(explorer_eyebrow)}
                     " · "(market)
-                </small><h1>(heading)</h1></div>
-                <div class="tc-links">if count_known {<strong>(gil(count as u64))(if count==1{" result"}else{" results"})</strong>}
-                    <a class="tc-view-button" (crate::topcoat::intent(cx, research_link)) aria-label=(if research{"Hide market tools"}else{"Show market data tools"})>(if research{"Data tools ×"}else{"Market data"})</a>
-                    table_tools()
-                    <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">"Saved views"</button>
+                </small><h1>(heading)</h1><p class="tc-deck">(deck)</p></div>
+                <div class="tc-links">if count_known {<strong>(count_label)</strong>}
+                    <a class="tc-view-button" (crate::topcoat::intent(cx, research_link)) aria-label=(data_tools_aria)>(data_tools_label)</a>
+                    table_tools_in(locale: locale)
+                    <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">(saved_views_label)</button>
                 </div>
             </div>
-            column_picker(query: q, world: market, options: options, widths: &form_widths)
+            column_picker_in(locale: locale, query: q, world: market, options: options, widths: &form_widths)
             <details id="tc-filter-fold">
-                <summary>"Filters & sort"<span class="tc-dim">(sort_label)(if dir=="asc"{" ↑"}else{" ↓"})</span></summary>
+                <summary>(filters_fold_label)<span class="tc-dim">(sort_label)(if dir=="asc"{" ↑"}else{" ↓"})</span></summary>
             <form method="get" data-tc-browse="true" class="tc-controls tc-filters">
                 if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                 if customized { <input type="hidden" name="metrics" value=(&metrics)> }
@@ -453,12 +812,12 @@ pub(super) async fn browse(
                 for key in ["window","research","gf","v"]{
                     if !q.get(key).is_empty(){<input type="hidden" name=(key) value=(q.get(key))>}
                 }
-                <label class="tc-filter-text">"Item name"
-                    <input name="q" type="search" placeholder="Filter by name…" maxlength="160" value=(q.get("q"))>
+                <label class="tc-filter-text">(item_name_label)
+                    <input name="q" type="search" placeholder=(item_name_placeholder) maxlength="160" value=(q.get("q"))>
                 </label>
-                <label>"Item type"<select name="category">
+                <label>(item_type_label)<select name="category">
                     if !kind.is_empty(){<option value=(kind)>(kind)</option>}
-                    <option value="">"All types"</option>
+                    <option value="">(all_types_label)</option>
                     if kind.is_empty() {
                         (::topcoat::view::Unescaped::new_unchecked(group.category_options_html.as_str()))
                     } else {
@@ -468,72 +827,86 @@ pub(super) async fn browse(
                     }
                 </select></label>
                 market_select(site:site,market:market)
-                <label>"Sort by"<select name="sort">
+                <label>(sort_by_label)<select name="sort">
                     <option value=(sort)>(sort_label)</option>
                     for (id,label) in sort_options {
                         if id!=sort { <option value=(id)>(label)</option> }
                     }
                 </select></label>
-                <label>"Order"<select name="dir">
+                <label>(order_label)<select name="dir">
                     if dir=="asc" {
-                        <option value="asc">"Ascending"</option><option value="desc">"Descending"</option>
+                        <option value="asc">(asc_label)</option><option value="desc">(desc_label)</option>
                     } else {
-                        <option value="desc">"Descending"</option><option value="asc">"Ascending"</option>
+                        <option value="desc">(desc_label)</option><option value="asc">(asc_label)</option>
                     }
                 </select></label>
                 <div class="tc-controls tc-filter-range">
-                    for &(key,label,_) in filters::BOUNDS {
-                        <label>(label)<input type="number" min="0" max="2147483647" name=(key) value=(q.get(key)) placeholder="Any"></label>
+                    for (key,label) in bound_inputs {
+                        <label>(label)<input type="number" min="0" max="2147483647" name=(key) value=(q.get(key)) placeholder=(any_placeholder)></label>
                     }
-                    for (key,label) in FILTERS {
+                    for (key,label) in toggle_filters {
                         <label class="tc-toggle">
                             if q.get(key).trim()=="true" {
-                                <input type="checkbox" name=(*key) value="true" checked="checked">
+                                <input type="checkbox" name=(key) value="true" checked="checked">
                             } else {
-                                <input type="checkbox" name=(*key) value="true">
+                                <input type="checkbox" name=(key) value="true">
                             }
-                            (*label)
+                            (label)
                         </label>
                     }
-                    <button type="submit">"Apply"</button>
-                    <a (crate::topcoat::intent(cx, reset))>"Reset"</a>
-                    <a href=(q.url(&[("full","1"),("metrics","")]))>"Classic grid →"</a>
+                    <button type="submit">(apply_label)</button>
+                    <a (crate::topcoat::intent(cx, reset))>(reset_label)</a>
                 </div>
             </form>
             </details>
             if filter_count>0 {
-                <nav class="tc-links tc-rule-chips" aria-label="Applied filters">
+                <nav class="tc-links tc-rule-chips" aria-label=(applied_filters_aria)>
                     for (caption,target) in chips.iter().chain(&catalog_chips) {
-                        <a (crate::topcoat::intent(cx, if filter_count==1{&clear}else{target})) class="tc-view-button" aria-label=(format!("Remove {caption}"))>(caption)" ×"</a>
+                        let remove_aria = if is_en {
+                            format!("Remove {caption}")
+                        } else {
+                            format!("{}: {caption}", td_string!(locale, aria_remove_filter))
+                        };
+                        <a (crate::topcoat::intent(cx, if filter_count==1{&clear}else{target})) class="tc-view-button" aria-label=(remove_aria)>(caption)" ×"</a>
                     }
-                    if filter_count>1 {<a (crate::topcoat::intent(cx, &clear))>"Clear filters"</a>}
+                    if filter_count>1 {<a (crate::topcoat::intent(cx, &clear))>(clear_filters_label)</a>}
                 </nav>
             }
             if min_ilvl>max_ilvl {
-                <p class="tc-note" role="alert">"Minimum item level is higher than maximum. "
-                    <a (crate::topcoat::intent(cx, q.url(&[("min-ilvl",q.get("max-ilvl")),("max-ilvl",q.get("min-ilvl")),("page","1")])))>"Swap levels"</a>
+                <p class="tc-note" role="alert">
+                    (if is_en { "Minimum item level is higher than maximum. " } else { td_string!(locale, grid_filter_min_above_max) })
+                    if !is_en { " " }
+                    <a (crate::topcoat::intent(cx, q.url(&[("min-ilvl",q.get("max-ilvl")),("max-ilvl",q.get("min-ilvl")),("page","1")])))>(if is_en { "Swap levels" } else { reset_label })</a>
                 </p>
             }
             if research {
                 <details id="tc-research" open="open">
-                    <summary>"Market tools"<span class="tc-dim">(days)"d · "(market)</span></summary>
+                    <summary>(if is_en { "Market tools" } else { td_string!(locale, analyzer_picker_group_market) })<span class="tc-dim">(&days_window)" · "(market)</span></summary>
                     <div class="tc-title">
-                        <h2 id="tc-research-title">"Market data"</h2>
+                        <h2 id="tc-research-title">(if is_en { "Market data" } else { td_string!(locale, analyzer_picker_group_market) })</h2>
                         <div class="tc-links">
-                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","price,hq,market-quality,market-sale-median,market-sales-per-day,market-alive,market-last-sold"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>"Sales & stock"</a>
-                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","market-listing,market-quality,market-sale-median-1,market-sale-median-7,market-sale-median-30,market-sale-median-90"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>"Compare windows"</a>
-                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","market-listing,market-quality,market-trend-world,market-trend-7,market-drift-7,market-floor-30"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>"Price trends"</a>
-                            <button class="tc-view-button tc-pick" type="button" popovertarget="tc-columns">"All columns"</button>
+                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","price,hq,market-quality,market-sale-median,market-sales-per-day,market-alive,market-last-sold"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>(if is_en { "Sales & stock" } else { td_string!(locale, sale_history) })</a>
+                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","market-listing,market-quality,market-sale-median-1,market-sale-median-7,market-sale-median-30,market-sale-median-90"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>(if is_en { "Compare windows" } else { td_string!(locale, trends_window_label) })</a>
+                            <a (crate::topcoat::intent(cx, q.url(&[("metrics","market-listing,market-quality,market-trend-world,market-trend-7,market-drift-7,market-floor-30"),("cols",""),("show-cols",""),("hide-cols",""),("col-order",""),("page","")])))>(if is_en { "Price trends" } else { td_string!(locale, market_trends) })</a>
+                            <button class="tc-view-button tc-pick" type="button" popovertarget="tc-columns">(if is_en { "All columns" } else { td_string!(locale, analyzer_columns_button) })</button>
                         </div>
                     </div>
-                    rule_form(q:q,rules:&filters.raw,original:&site.query,specs:&specs,days:Some(days),invalid:filters.problem.is_some())
+                    rule_form_in(locale: locale, q:q,rules:&filters.raw,original:&site.query,specs:specs,days:Some(days),invalid:filters.problem.is_some())
                     if let Some(message)=filters.problem {<p role="alert" class="tc-note">(message)</p>}
-                    <p class="tc-dim">"Leave either range bound blank. Try 50k gil, 2h, or -7d for Last sale. Applying a filter replaces the previous filter for that field."</p>
-                    <p class="tc-dim">"Uses the cheapest listed quality, NQ on a tie or when unlisted. Columns marked with a period stay fixed."</p>
+                    if is_en {
+                        <p class="tc-dim">"Leave either range bound blank. Try 50k gil, 2h, or -7d for Last sale. Applying a filter replaces the previous filter for that field."</p>
+                        <p class="tc-dim">"Uses the cheapest listed quality, NQ on a tie or when unlisted. Columns marked with a period stay fixed."</p>
+                    } else {
+                        <p class="tc-dim">(td_string!(locale, market_cheapest_quality))</p>
+                    }
                 </details>
             }
             if market_fields && !research {
-                <p class="tc-dim tc-market-scope">"History · "(days)(if days==1{" day"}else{" days"})" on "(market)" · Cheapest quality, NQ on ties or without a listing. Columns with a period keep their own window."</p>
+                if is_en {
+                    <p class="tc-dim tc-market-scope">"History · "(days)(if days==1{" day"}else{" days"})" on "(market)" · Cheapest quality, NQ on ties or without a listing. Columns with a period keep their own window."</p>
+                } else {
+                    <p class="tc-dim tc-market-scope">(td_string!(locale, sale_history))" · "(&days_window)" · "(market)" · "(td_string!(locale, market_cheapest_quality))</p>
+                }
             }
             <form id="tc-category-form" method="get" data-tc-browse="true" action="/items">
                 <input type="hidden" name="world" value=(market)>
@@ -544,33 +917,25 @@ pub(super) async fn browse(
                     }
                 }
             </form>
-            <nav class="tc-catalog-links" aria-label="Market categories">
-                if let Some(active_cat) = category {
+            <nav class="tc-catalog-links" aria-label=(market_categories_aria)>
+                if let Some((active_id, _)) = category {
                     (::topcoat::view::Unescaped::new_unchecked(
-                        CATALOG.category_nav_html.replace(
-                            &format!(r#"formaction="/items/category/{}" aria-current="false""#, active_cat.key_id.0),
-                            &format!(r#"formaction="/items/category/{}" aria-current="page""#, active_cat.key_id.0),
+                        catalog.category_nav_html.replace(
+                            &format!(r#"formaction="/items/category/{active_id}" aria-current="false""#),
+                            &format!(r#"formaction="/items/category/{active_id}" aria-current="page""#),
                         )
                     ))
                 } else {
-                    (::topcoat::view::Unescaped::new_unchecked(CATALOG.category_nav_html.as_str()))
+                    (::topcoat::view::Unescaped::new_unchecked(catalog.category_nav_html.as_str()))
                 }
-                <details class="tc-jobs" name="tc-catalog"><summary>"Job gear"</summary>
+                <details class="tc-jobs" name="tc-catalog"><summary>(job_gear_label)</summary>
                     <div class="tc-job-roles">
-                        for (role, jobs) in [
-                            ("Tank", &["PLD","WAR","DRK","GNB"][..]),
-                            ("Healer", &["WHM","SCH","AST","SGE"][..]),
-                            ("Melee", &["MNK","DRG","NIN","SAM","RPR","VPR"][..]),
-                            ("Ranged", &["BRD","MCH","DNC"][..]),
-                            ("Caster", &["BLM","SMN","RDM","PCT","BLU"][..]),
-                            ("Crafter", &["CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL"][..]),
-                            ("Gatherer", &["MIN","BTN","FSH"][..]),
-                        ] {
+                        for (role, jobs) in &catalog.job_roles {
                             <div class="tc-job-group">
-                                <span class="tc-job-role">(role)</span>
+                                <span class="tc-job-role">(*role)</span>
                                 <div class="tc-links">
-                                    for &job in jobs {
-                                        <a (crate::topcoat::intent(cx, format!("/items/jobset/{job}?world={market}")))>(job)</a>
+                                    for &(slug, label) in jobs {
+                                        <a (crate::topcoat::intent(cx, format!("/items/jobset/{slug}?world={market}")))>(label)</a>
                                     }
                                 </div>
                             </div>
@@ -579,18 +944,31 @@ pub(super) async fn browse(
                 </details>
             </nav>
     }.single().await.ok()?.render(cx);
-    let mut page = site.page(
-        format!("{heading} · Items Explorer"),
+    let page_title = if is_en {
+        format!("{heading} · Items Explorer")
+    } else if category.is_some() {
+        td_string!(locale, item_explorer_title).replace("%name%", heading)
+    } else {
+        td_string!(locale, item_explorer_default_title).to_owned()
+    };
+    let page_desc = if is_en {
         "Search marketable FFXIV items by name, level, quality, price and vendor availability."
-            .into(),
-        content,
-    );
+            .to_owned()
+    } else if category.is_some() {
+        td_string!(locale, category_list_desc).replace("%category%", heading)
+    } else {
+        td_string!(locale, item_explorer_default_desc).to_owned()
+    };
+    let mut page = site.page(page_title, page_desc, content);
     page.styles = if market_fields {
         &["grid", "fields", "explorer"]
     } else {
         &["grid", "explorer"]
     };
     let report = results::Report {
+        locale,
+        data: site.data,
+        catalog,
         query: filters.query,
         market: market.to_owned(),
         filtered: filter_count > 0,
@@ -606,10 +984,20 @@ pub(super) async fn browse(
     };
     let state = site.state.clone();
     let api = site.api.clone();
+    let fallback_error = if is_en {
+        "<p class=\"tc-note\" role=\"status\">Could not load market results. Retry or open Classic view.</p>".to_owned()
+    } else {
+        let mut html = String::from("<p class=\"tc-note\" role=\"status\">");
+        discovery::write_escaped_html(&mut html, td_string!(locale, guest_workspace_prices_failed));
+        html.push_str("</p>");
+        html
+    };
     page.section_id = Some("tc-explorer");
-    page.deferred=Some(async move {
-        report.render(&state,&api).await.unwrap_or_else(|| "<p class=\"tc-note\" role=\"status\">Could not load market results. Retry or open Classic view.</p>".to_string())
-    }.boxed().shared());
+    page.deferred = Some(
+        async move { report.render(&state, &api).await.unwrap_or(fallback_error) }
+            .boxed()
+            .shared(),
+    );
     Some(page)
 }
 
@@ -619,28 +1007,70 @@ mod tests {
 
     #[test]
     fn default_catalog_is_ordered_once_and_category_counts_agree() {
-        let all = &CATALOG.groups[&None];
+        let catalog = catalog_for(Locale::en);
+        let all = &catalog.groups[&None];
         assert!(!all.by_level.is_empty());
-        for (key, group) in &CATALOG.groups {
+        for (key, group) in &catalog.groups {
             assert_eq!(group.by_id.len(), group.categories.values().sum::<usize>());
             assert!(
                 group
                     .by_id
                     .windows(2)
-                    .all(|p| CATALOG.items[p[0]].item.key_id.0 < CATALOG.items[p[1]].item.key_id.0)
+                    .all(|p| catalog.items[p[0]].item.key_id.0 < catalog.items[p[1]].item.key_id.0)
             );
             assert!(group.by_level.windows(2).all(
-                |p| CATALOG.items[p[0]].item.level_item >= CATALOG.items[p[1]].item.level_item
+                |p| catalog.items[p[0]].item.level_item >= catalog.items[p[1]].item.level_item
             ));
             if let Some(category) = key {
                 assert!(
                     group
                         .by_id
                         .iter()
-                        .all(|&i| CATALOG.items[i].item.item_search_category == *category)
+                        .all(|&i| catalog.items[i].item.item_search_category == *category)
                 );
             }
         }
+    }
+
+    #[test]
+    fn japanese_catalog_localizes_items_categories_and_jobs_with_english_slug_fallback() {
+        let en = catalog_for(Locale::en);
+        let ja = catalog_for(Locale::ja);
+        assert_eq!(en.items.len(), ja.items.len());
+        // Item 2 (Fire Shard) is marketable and has distinct EN/JA names and categories.
+        let en_shard = en
+            .items
+            .iter()
+            .find(|e| e.item.key_id.0 == 2)
+            .expect("Fire Shard in EN catalog");
+        let ja_shard = ja
+            .items
+            .iter()
+            .find(|e| e.item.key_id.0 == 2)
+            .expect("Fire Shard in JA catalog");
+        assert_eq!(en_shard.item.name, "Fire Shard");
+        assert_ne!(ja_shard.item.name, en_shard.item.name);
+        assert_ne!(ja_shard.category, en_shard.category);
+        assert_ne!(ja.category_nav_html, en.category_nav_html);
+        assert!(
+            ja.category_nav_html
+                .contains(td_string!(Locale::ja, market_heat_cat_weapons))
+        );
+        assert_ne!(ja.job_roles[0].0, en.job_roles[0].0);
+
+        // English category slug resolves under Japanese data and returns the localized JA name.
+        let ja_data = i18n::data_for_locale(Locale::ja);
+        let en_data = i18n::data_for_locale(Locale::en);
+        let (en_id, en_name) = resolve_category(en_data, "Tables").expect("EN Tables");
+        let (ja_id, ja_name) = resolve_category(ja_data, "Tables").expect("JA fallback Tables");
+        assert_eq!(en_id, 69);
+        assert_eq!(ja_id, en_id);
+        assert_ne!(ja_name, en_name);
+        assert_eq!(resolve_category(ja_data, ja_name), Some((ja_id, ja_name)));
+        assert_eq!(
+            resolve_category(ja_data, &ja_id.to_string()),
+            Some((ja_id, ja_name))
+        );
     }
 
     #[test]
@@ -679,5 +1109,32 @@ mod tests {
         );
         let url = sort_url(&q, "price", "price", "asc");
         assert_eq!(url, "?q=silver+ore&world=Jenova&sort=price&dir=desc");
+    }
+
+    #[test]
+    fn accepts_default_filters_valid_views_and_rejects_poisoned_cookies() {
+        let ok = |params: &str| {
+            accepts_default(&Query::parse(&format!("/items?{params}").parse().unwrap()))
+        };
+        for valid in [
+            "v=1",
+            "q=iron&v=1",
+            "metrics=price,hq&sort=grid:price&dir=asc&v=1",
+            "window=30&metrics=market-listing&v=1",
+            "gf=%7B%22item%22%3A%7B%22op%22%3A%22contains%22%2C%22value%22%3A%22iron%22%7D%7D&v=1",
+        ] {
+            assert!(ok(valid), "expected valid: {valid}");
+        }
+        for invalid in [
+            "search=iron&v=1",
+            "show-non-market=true&v=1",
+            "market=Gilgamesh&v=1",
+            "sort=bogus&v=1",
+            "sort=market-trend-7&v=1",
+            "cols=unknown&v=1",
+            "min-ilvl=abc&v=1",
+        ] {
+            assert!(!ok(invalid), "expected rejected: {invalid}");
+        }
     }
 }

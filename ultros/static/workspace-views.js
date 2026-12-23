@@ -1,6 +1,9 @@
 // Classic grid queries include filters, layout and sometimes a pinned world.
 // Replay known columns and filters in the server view. Keep records
 // as read-only and keep beta filters in their own namespace.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const validEntry = entry => entry && typeof entry.name === 'string' &&
     typeof entry.query === 'string' && entry.query.length <= 16384;
 
@@ -86,7 +89,9 @@ function landingView(context,holder,{send,invalidatePrefetches},announce,current
             invalidatePrefetches();
             if(query===null)use.focus();
             refresh();
-            announce(query===null?'Beta default cleared.':'Default updated on this device.');
+            announce(query===null
+                ? (loc()==='en' ? 'Beta default cleared.' : t('clear_filter', 'Beta default cleared.'))
+                : (loc()==='en' ? 'Default updated on this device.' : t('default_saved', 'Default saved')));
         }catch{announce('Could not update the default. Check your cookie settings.');}
     }
     use.addEventListener('click',()=>write(current().toString()));
@@ -124,7 +129,7 @@ export function openViews(context, {one, el, runtime, template, pageSignal}) {
             localStorage.setItem(key,JSON.stringify(next));
             draw();
             field.focus();
-            announce(entry.name+' removed.');
+            announce(loc()==='en' ? entry.name+' removed.' : entry.name+' · '+t('remove', 'Remove'));
         } catch { unavailable(); }
     };
     send(form, 'tool', tool);
@@ -157,8 +162,8 @@ export function openViews(context, {one, el, runtime, template, pageSignal}) {
         }
         for (const entry of entries) {
             const row=runtime.instantiate(saved,{
-                title:entry.name,label:'Remove '+entry.name,url:viewLink(context,entry,false),
-                market:entry.followWorld===true?'Current world':new URLSearchParams(entry.query).get('world')||''
+                title:entry.name,label:t('remove','Remove')+' '+entry.name,url:viewLink(context,entry,false),
+                market:entry.followWorld===true?(loc()==='en'?'Current world':t('world','World')):new URLSearchParams(entry.query).get('world')||''
             });
             entriesByRow.set(row,entry);
             beta.append(row);
@@ -186,7 +191,7 @@ export function openViews(context, {one, el, runtime, template, pageSignal}) {
         event.preventDefault();
         const name = field.value.trim();
         if (!name) {
-            announce('Enter a name for this view.');
+            announce(loc()==='en' ? 'Enter a name for this view.' : t('view_name', 'View name'));
             field.focus();
             return;
         }
@@ -210,7 +215,7 @@ export function openViews(context, {one, el, runtime, template, pageSignal}) {
             localStorage.setItem(key,JSON.stringify([...entries,entry]));
             field.value = '';
             draw();
-            announce(name + ' saved.');
+            announce(loc()==='en' ? name + ' saved.' : name + ' · ' + t('saved', 'Saved'));
         } catch { unavailable(); }
     });
     const refresh = event => {

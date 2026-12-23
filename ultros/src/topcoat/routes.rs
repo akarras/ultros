@@ -36,6 +36,11 @@ static ROUTER: LazyLock<Router> = LazyLock::new(|| {
         .route(currency)
         .route(guides)
         .route(guide)
+        .route(about)
+        .route(bot)
+        .route(changelog)
+        .route(privacy)
+        .route(cookie_policy)
         .route(recipe)
         .route(vendor)
         .route(history)
@@ -128,13 +133,8 @@ pub(crate) async fn dispatch(
     mut req: Request<axum::body::Body>,
 ) -> axum::response::Response {
     let query = Query::parse(req.uri());
-    let english = eligible_language(&query, req.headers(), &doc.region);
-    if !english || query.get("full") == "1" {
-        let frame = if english {
-            Site::new(&doc, req.uri(), req.headers()).frame(None).await
-        } else {
-            None
-        };
+    if query.get("full") == "1" {
+        let frame = Site::new(&doc, req.uri(), req.headers()).frame(None).await;
         return respond(&doc, req, frame).await;
     }
     // No connected page renders. A socket must never retain a request's
@@ -216,7 +216,7 @@ impl AsyncIntoResponse for Content {
             // Render the complete Topcoat shell directly into one buffer for
             // Topcoat runtime navigation, skipping Body streaming and UTF-8 re-decode.
             let html = Unescaped::new_unchecked(
-                shell::complete(doc, request::uri(cx).path(), request::headers(cx), frame).await,
+                shell::complete(doc, request::uri(cx), request::headers(cx), frame).await,
             );
             let mut response = view! { (html) }.single().await?.into_response(cx)?;
             let cache = if doc.user.is_some() {
@@ -279,7 +279,9 @@ async fn front(cx: &Cx) -> Result<Content> {
 async fn items(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(
-        if !s.query.get("search").trim().is_empty() && s.query.supports(&["search", "page"]) {
+        if !s.query.get("search").trim().is_empty()
+            && s.query.supports(&["search", "page", "world", "v"])
+        {
             discovery::search(&s).await
         } else {
             explorer::browse(&s, None, &s.zone).await
@@ -300,7 +302,7 @@ async fn gear(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(
         if s.query
-            .supports(&["market", "world", "page", "show-non-market"])
+            .supports(&["market", "world", "page", "items-page", "show-non-market"])
         {
             catalog::gear(&s, s.user, jobset(cx), None, &s.zone).await
         } else {
@@ -335,7 +337,7 @@ async fn world_item(cx: &Cx) -> Result<Content> {
 #[route(GET "/currency-exchange", with(Browse))]
 async fn currencies(cx: &Cx) -> Result<Content> {
     let s = site(cx);
-    Ok(Content(if s.query.supports(&["currency"]) {
+    Ok(Content(if s.query.supports(&["currency", "world", "v"]) {
         exchange::landing(&s).await
     } else {
         None
@@ -357,6 +359,56 @@ pub(super) async fn guide(cx: &Cx) -> Result<Content> {
     Ok(Content(
         discovery::guide(cx, &site(cx), Some(topic(cx))).await,
     ))
+}
+
+#[route(GET "/about", with(Browse))]
+async fn about(cx: &Cx) -> Result<Content> {
+    let s = site(cx);
+    Ok(Content(if s.query.supports(&[]) {
+        pages::about(&s).await
+    } else {
+        None
+    }))
+}
+
+#[route(GET "/bot", with(Browse))]
+async fn bot(cx: &Cx) -> Result<Content> {
+    let s = site(cx);
+    Ok(Content(if s.query.supports(&[]) {
+        pages::bot(&s).await
+    } else {
+        None
+    }))
+}
+
+#[route(GET "/changelog", with(Browse))]
+async fn changelog(cx: &Cx) -> Result<Content> {
+    let s = site(cx);
+    Ok(Content(if s.query.supports(&[]) {
+        pages::changelog(&s).await
+    } else {
+        None
+    }))
+}
+
+#[route(GET "/privacy", with(Browse))]
+async fn privacy(cx: &Cx) -> Result<Content> {
+    let s = site(cx);
+    Ok(Content(if s.query.supports(&[]) {
+        pages::privacy(&s).await
+    } else {
+        None
+    }))
+}
+
+#[route(GET "/cookie-policy", with(Browse))]
+async fn cookie_policy(cx: &Cx) -> Result<Content> {
+    let s = site(cx);
+    Ok(Content(if s.query.supports(&[]) {
+        pages::cookie_policy(&s).await
+    } else {
+        None
+    }))
 }
 
 #[route(GET "/recipe/{id}")]
@@ -602,6 +654,11 @@ mod tests {
             "/item/{world}/{id}",
             "/help/{topic}",
             "/currency-exchange/{id}",
+            "/about",
+            "/bot",
+            "/changelog",
+            "/privacy",
+            "/cookie-policy",
         ] {
             assert!(paths.contains(path), "{path}");
         }

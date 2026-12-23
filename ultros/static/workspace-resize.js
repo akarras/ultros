@@ -1,5 +1,8 @@
 // Optional, loaded from Columns → Widths. Preview against the visible rows
 // and commit through the same bounded GET form as the numeric editor.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export function resize(form, wrap, {one,all,el}) {
     const columnFields = new Map(all('.tc-size-field',form).map(n=>[n.id.slice('tc-size-'.length),n]));
     const columns = all('thead th[data-width-key]',wrap).flatMap(header=>{
@@ -23,8 +26,8 @@ export function resize(form, wrap, {one,all,el}) {
     hint.id='tc-resize-hint';
     const live=el('strong');
     live.setAttribute('role','status');
-    const cancel=el('button','Cancel','tc-view-button');
-    const apply=el('button','Apply columns','tc-button');
+    const cancel=el('button',t('cancel','Cancel'),'tc-view-button');
+    const apply=el('button',loc()==='en'?'Apply columns':t('confirm','Confirm'),'tc-button');
     apply.type=cancel.type='button';
     bar.append(hint,live,cancel,apply);
     const life=new AbortController();

@@ -203,7 +203,6 @@ impl Controller {
 
     pub(crate) fn restore_view(&self, uri: &Uri, headers: &HeaderMap) -> bool {
         self.returning(headers, |tool| policy::document(uri.path()) == Some(tool))
-            && assignment::english(uri, headers)
     }
 
     /// List sharing and group management post to the same handler. Only
@@ -319,7 +318,7 @@ impl Visit {
         }
         let Some(tool) = tool else { return visit };
         let fragment = assignment::fragment(path, headers);
-        if (!nav && !fragment) || !assignment::english(uri, headers) {
+        if !nav && !fragment {
             return visit;
         }
         let now = Utc::now().timestamp();
@@ -390,14 +389,12 @@ impl Visit {
         &mut self,
         server: bool,
         uri: &Uri,
-        headers: &HeaderMap,
+        _headers: &HeaderMap,
     ) -> Option<Observation> {
         let mut observation = self.observation.take()?;
         if self.selected && !server {
             observation.outcome = if Query::parse(uri).get("full") == "1" {
                 "full"
-            } else if !assignment::english(uri, headers) {
-                "locale"
             } else {
                 "fallback"
             };

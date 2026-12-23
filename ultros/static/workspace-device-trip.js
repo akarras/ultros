@@ -1,9 +1,14 @@
 // Price books are public. Device orders, counts and exclusions exist only
 // inside this tab and a short-lived local worker. No list snapshot is sent.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const revision=new URL(import.meta.url).search;
 const one=(s,root=document)=>root.querySelector(s);
 const all=(s,root=document)=>[...root.querySelectorAll(s)];
-const format=n=>BigInt(n).toLocaleString('en-US');
+const format=n=>fmtNum(BigInt(n));
 
 if(typeof document==='undefined'){
     self.onmessage=async({data:{bundle,market,input}})=>{
@@ -89,7 +94,7 @@ function cards(quote,orders,worlds,el,nameOf,runtime){
                 one('img',item).src='/static/itemicon/'+order.item_id+'?size=Small';
                 item.append(nameOf(order));
                 const [quality,count,unit,total]=all('td',tr);
-                quality.textContent=hq?'HQ':'NQ';
+                quality.textContent=hq?t('hq','HQ'):t('nq','NQ');
                 count.textContent='1 × '+format(quantity);
                 unit.firstElementChild.textContent=format(price);
                 total.firstElementChild.textContent=format(BigInt(price)*BigInt(quantity));

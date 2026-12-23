@@ -7,6 +7,7 @@ use ::topcoat::{
 };
 use std::collections::BTreeSet;
 use ultros_api_types::world_helper::{AnyResult, AnySelector, WorldHelper};
+use ultros_app::i18n::{Locale, td_string};
 use ultros_calc::list_travel::{TravelBlocked, TravelLimit, TravelPolicy};
 
 #[derive(Clone)]
@@ -174,27 +175,130 @@ pub(super) async fn travel_controls(
         ("page", ""),
         ("status", ""),
     ]);
+    let locale = site.locale;
     let limit = policy.limit;
+    let home_world_label = if locale == Locale::en {
+        "Home world"
+    } else {
+        td_string!(locale, list_shop_home_label)
+    };
+    let home_dc_label = if locale == Locale::en {
+        "Home data center"
+    } else {
+        td_string!(locale, list_travel_datacenter_unset)
+    };
     let title = match limit {
         TravelLimit::Scope => market,
-        TravelLimit::World => site.home.unwrap_or("Home world"),
+        TravelLimit::World => site.home.unwrap_or(home_world_label),
         TravelLimit::Datacenter => home_dc
             .and_then(|dc| dc.as_datacenter())
             .map(|dc| dc.name.as_str())
-            .unwrap_or("Home data center"),
+            .unwrap_or(home_dc_label),
     };
     let warning = match policy.blocked() {
-        Some(TravelBlocked::UnknownDatacenter) => {
-            Some("Unknown data center. Remove it below to resume market pricing.")
-        }
+        Some(TravelBlocked::UnknownDatacenter) => Some(if locale == Locale::en {
+            "Unknown data center. Remove it below to resume market pricing."
+        } else {
+            td_string!(locale, list_travel_unknown_datacenter)
+        }),
         Some(TravelBlocked::HomeWorld | TravelBlocked::HomeDatacenter) => {
-            Some("Set a home world or choose the full list market to see prices.")
+            Some(if locale == Locale::en {
+                "Set a home world or choose the full list market to see prices."
+            } else {
+                td_string!(locale, list_travel_missing_world)
+            })
         }
-        Some(TravelBlocked::WorldData) => {
-            Some("World information is unavailable. Retry before shopping.")
-        }
-        None if visible == 0 => Some("No worlds in this list’s market match your travel settings."),
+        Some(TravelBlocked::WorldData) => Some(if locale == Locale::en {
+            "World information is unavailable. Retry before shopping."
+        } else {
+            td_string!(locale, list_travel_missing_metadata)
+        }),
+        None if visible == 0 => Some(if locale == Locale::en {
+            "No worlds in this list’s market match your travel settings."
+        } else {
+            td_string!(locale, list_view_no_worlds_left)
+        }),
         None => None,
+    };
+    let travel_prefix = if locale == Locale::en {
+        "Travel"
+    } else {
+        td_string!(locale, list_travel_label)
+    };
+    let world_count = if locale == Locale::en {
+        if visible == all.len() {
+            format!(
+                "{visible}{}",
+                if visible == 1 { " world" } else { " worlds" }
+            )
+        } else {
+            format!(
+                "{visible} / {}{}",
+                all.len(),
+                if all.len() == 1 { " world" } else { " worlds" }
+            )
+        }
+    } else if visible == all.len() {
+        format!(
+            "{} {}",
+            site.gil(visible as u64),
+            if visible == 1 {
+                td_string!(locale, world)
+            } else {
+                td_string!(locale, worlds)
+            }
+        )
+    } else {
+        format!(
+            "{} / {} {}",
+            site.gil(visible as u64),
+            site.gil(all.len() as u64),
+            if all.len() == 1 {
+                td_string!(locale, world)
+            } else {
+                td_string!(locale, worlds)
+            }
+        )
+    };
+    let exclusions_on = if locale == Locale::en {
+        "Exclusions on"
+    } else {
+        td_string!(locale, list_view_exclusions_label)
+    };
+    let buy_within = if locale == Locale::en {
+        "Buy within"
+    } else {
+        td_string!(locale, list_travel_label)
+    };
+    let scope_prefix = if locale == Locale::en {
+        "List market"
+    } else {
+        td_string!(locale, list_travel_scope)
+    };
+    let apply_label = if locale == Locale::en {
+        "Apply travel"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let clear_label = if locale == Locale::en {
+        "Clear restrictions"
+    } else {
+        td_string!(locale, list_view_clear_world_exclusions)
+    };
+    let skip_hint = if locale == Locale::en {
+        "Check places to skip. This changes the prices in this view only. Your list’s market stays the same."
+    } else {
+        td_string!(locale, list_travel_changed)
+    };
+    let outside_legend = if locale == Locale::en {
+        "Outside this market"
+    } else {
+        td_string!(locale, list_view_exclude_worlds)
+    };
+    let set_home = if locale == Locale::en {
+        "Set home world"
+    } else {
+        td_string!(locale, set_home_world)
     };
     let hidden = policy
         .excluded_worlds
@@ -209,15 +313,9 @@ pub(super) async fn travel_controls(
     Ok(view! {
         <div class="tc-trip">
             <details id="tc-travel">
-                <summary>"Travel · "(title)<span>
-                        if visible==all.len() {
-                            (visible)(if visible==1 {" world"}else{" worlds"})
-                        }else{
-                            (visible)" / "(all.len())(if all.len()==1 {" world"}else{" worlds"})
-                        }
-                    </span>
+                <summary>(travel_prefix)" · "(title)<span>(world_count)</span>
                     if !policy.excluded_worlds.is_empty() || !trip.centers.is_empty(){
-                        <span>"Exclusions on"</span>
+                        <span>(exclusions_on)</span>
                     }
                 </summary>
                 <form method="get" action="#tc-travel">
@@ -227,26 +325,34 @@ pub(super) async fn travel_controls(
                         }
                     }
                     <div class="tc-controls">
-                        <label>"Buy within"
+                        <label>(buy_within)
                             <select name="travel">
-                                <option value="scope" selected=(limit==TravelLimit::Scope)>"List market · "(market)</option>
-                                <option value="dc" selected=(limit==TravelLimit::Datacenter)>"Home data center"
+                                <option value="scope" selected=(limit==TravelLimit::Scope)>(scope_prefix)" · "(market)</option>
+                                <option value="dc" selected=(limit==TravelLimit::Datacenter)>(home_dc_label)
                                     if let Some(dc)=home_dc {" · "(dc.get_name())}
                                 </option>
-                                <option value="world" selected=(limit==TravelLimit::World)>"Home world"
+                                <option value="world" selected=(limit==TravelLimit::World)>(home_world_label)
                                     if let Some(name)=site.home {" · "(name)}
                                 </option>
                             </select>
                         </label>
-                        <button type="submit">"Apply travel"</button>
-                        if policy.narrows(){<a href=(&reset)>"Clear restrictions"</a>}
+                        <button type="submit">(apply_label)</button>
+                        if policy.narrows(){<a href=(&reset)>(clear_label)</a>}
                     </div>
-                    <p class="tc-dim">"Check places to skip. This changes the prices in this view only. Your list’s market stays the same."</p>
+                    <p class="tc-dim">(skip_hint)</p>
                     <div class="tc-trip-stops">
                         for dc in &groups {
                             <fieldset>
-                                <legend>"Exclude from "(&dc.name)</legend>
-                                <label><input type="checkbox" name="excluded-datacenters" value=(&dc.name) checked=(trip.centers.contains(&dc.name))>"All of "(&dc.name)</label>
+                                <legend>(if locale == Locale::en {
+                                    format!("Exclude from {}", dc.name)
+                                } else {
+                                    td_string!(locale, item_view_exclude_datacenter_aria, datacenter = dc.name.as_str())
+                                })</legend>
+                                <label><input type="checkbox" name="excluded-datacenters" value=(&dc.name) checked=(trip.centers.contains(&dc.name))>(if locale == Locale::en {
+                                    format!("All of {}", dc.name)
+                                } else {
+                                    td_string!(locale, list_travel_datacenter, name = dc.name.as_str())
+                                })</label>
                                 for w in &dc.worlds {
                                     if all.contains(&w.id) {
                                         <label><input type="checkbox" name="excluded-worlds" value=(w.id) checked=(policy.excluded_worlds.contains(&w.id))>(&w.name)</label>
@@ -255,7 +361,7 @@ pub(super) async fn travel_controls(
                             </fieldset>
                         }
                         if !hidden.is_empty() || !other.is_empty() {
-                            <fieldset><legend>"Outside this market"</legend>
+                            <fieldset><legend>(outside_legend)</legend>
                                 for name in &other {
                                     <label><input type="checkbox" name="excluded-datacenters" value=(*name) checked="checked">(*name)</label>
                                 }
@@ -268,8 +374,8 @@ pub(super) async fn travel_controls(
                 </form>
             </details>
             if let Some(message)=warning{
-                <p class="tc-note" role="status">(message)" "<a href=(&reset)>"Clear restrictions"</a>
-                    if policy.home_world.is_none(){ " · "<a href="/settings">"Set home world"</a> }
+                <p class="tc-note" role="status">(message)" "<a href=(&reset)>(clear_label)</a>
+                    if policy.home_world.is_none(){ " · "<a href="/settings">(set_home)</a> }
                 </p>
             }
         </div>

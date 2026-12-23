@@ -10,9 +10,16 @@ pub struct Field(MarketMetric);
 /// These traces are calculated only for the rows on screen, so the catalog
 /// must not use them to filter or sort a whole market.
 pub fn visible_columns() -> impl Iterator<Item = (&'static str, String)> {
+    visible_columns_in(crate::i18n::Locale::en)
+}
+
+/// Localized variant of [`visible_columns`].
+pub fn visible_columns_in(
+    locale: crate::i18n::Locale,
+) -> impl Iterator<Item = (&'static str, String)> {
     market_metrics()
         .filter(|m| m.partial())
-        .map(|m| (m.id(), Field(m).label()))
+        .map(move |m| (m.id(), Field(m).label_in(locale)))
 }
 pub fn floor_batches(items: &[(i32, bool)], now: i64) -> impl Iterator<Item = FloorHistoryRequest> {
     floor_requests(items, now)
@@ -103,54 +110,122 @@ impl Field {
     /// Compact English labels for the server's table and column menu. A
     /// pinned column identifies its period even when the current one changes.
     pub fn label(self) -> String {
+        self.label_in(crate::i18n::Locale::en)
+    }
+
+    /// Localized label for the server's table and column menu.
+    /// Keeps the compact English strings verbatim for `Locale::en`.
+    pub fn label_in(self, locale: crate::i18n::Locale) -> String {
+        use crate::i18n::{Locale, td_string};
+        if locale == Locale::en {
+            let stat = |kind| match kind {
+                StatKind::Min => "Lowest sale",
+                StatKind::Median => "Median sale",
+                StatKind::Average => "Mean sale",
+                StatKind::SalesPerDay => "Sales/day",
+                StatKind::Cadence => "Hours per sale",
+                StatKind::Units => "Units sold",
+                StatKind::Sales => "Sales",
+                StatKind::Vwap => "Volume-weighted price",
+                StatKind::GilVolume => "Gil traded",
+            };
+            return match self.0 {
+                MarketMetric::Stat(kind, w) => format!("{} · {}d", stat(kind), w.days()),
+                MarketMetric::Follow(kind) => stat(kind).to_string(),
+                MarketMetric::Subject => "Market item".to_string(),
+                MarketMetric::Scope => "Market".to_string(),
+                MarketMetric::Quality => "Quality".to_string(),
+                MarketMetric::World => "Listing world".to_string(),
+                MarketMetric::Datacenter => "Data center".to_string(),
+                MarketMetric::Listing => "Lowest listing".to_string(),
+                MarketMetric::ListingAssessment => "Price check".to_string(),
+                MarketMetric::LastSold => "Last sale · 7d".to_string(),
+                MarketMetric::Confidence => "Confidence · 7d".to_string(),
+                MarketMetric::TrendWorld => "Trend world".to_string(),
+                MarketMetric::Listings(k) => match k {
+                    ListingKind::Alive => "Listings",
+                    ListingKind::AliveUnits => "Units listed",
+                    ListingKind::Sellers => "Retainers",
+                    ListingKind::MedianAge => "Median age",
+                    ListingKind::OldestAge => "Oldest listing",
+                }
+                .to_string(),
+                MarketMetric::ListingWindow(k) => match k {
+                    ListingWindowKind::FloorMin => "Lowest floor",
+                    ListingWindowKind::FloorMax => "Highest floor",
+                    ListingWindowKind::Additions => "New listings",
+                    ListingWindowKind::Removals => "Removed listings",
+                    ListingWindowKind::TimeToSell => "Time to sell",
+                    ListingWindowKind::DaysOfStock => "Days of stock",
+                    ListingWindowKind::UndercutsPerDay => "Undercuts/day",
+                    ListingWindowKind::UndercutMedian => "Median undercut",
+                    ListingWindowKind::ListingHours => "Peak listing hour · UTC",
+                    ListingWindowKind::UndercutHours => "Peak undercut hour · UTC",
+                }
+                .to_string(),
+                MarketMetric::FloorTrend => "Listing floor · 30d".to_string(),
+                MarketMetric::Trend7 => "Sales trend · 7d".to_string(),
+                MarketMetric::Drift7 => "Change · 7d".to_string(),
+            };
+        }
         let stat = |kind| match kind {
-            StatKind::Min => "Lowest sale",
-            StatKind::Median => "Median sale",
-            StatKind::Average => "Mean sale",
-            StatKind::SalesPerDay => "Sales/day",
-            StatKind::Cadence => "Hours per sale",
-            StatKind::Units => "Units sold",
-            StatKind::Sales => "Sales",
-            StatKind::Vwap => "Volume-weighted price",
-            StatKind::GilVolume => "Gil traded",
+            StatKind::Min => td_string!(locale, market_stat_sale_min),
+            StatKind::Median => td_string!(locale, market_stat_sale_median),
+            StatKind::Average => td_string!(locale, market_stat_sale_avg),
+            StatKind::SalesPerDay => td_string!(locale, market_stat_sales_per_day),
+            StatKind::Cadence => td_string!(locale, market_stat_cadence),
+            StatKind::Units => td_string!(locale, market_stat_units),
+            StatKind::Sales => td_string!(locale, market_stat_sales),
+            StatKind::Vwap => td_string!(locale, market_stat_vwap),
+            StatKind::GilVolume => td_string!(locale, market_stat_gil),
         };
         match self.0 {
-            MarketMetric::Stat(kind, w) => return format!("{} · {}d", stat(kind), w.days()),
-            MarketMetric::Follow(kind) => stat(kind),
-            MarketMetric::Subject => "Market item",
-            MarketMetric::Scope => "Market",
-            MarketMetric::Quality => "Quality",
-            MarketMetric::World => "Listing world",
-            MarketMetric::Datacenter => "Data center",
-            MarketMetric::Listing => "Lowest listing",
-            MarketMetric::ListingAssessment => "Price check",
-            MarketMetric::LastSold => "Last sale · 7d",
-            MarketMetric::Confidence => "Confidence · 7d",
-            MarketMetric::TrendWorld => "Trend world",
+            MarketMetric::Stat(kind, w) => {
+                td_string!(
+                    locale,
+                    market_stat_window,
+                    stat = stat(kind),
+                    days = w.days()
+                )
+            }
+            MarketMetric::Follow(kind) => stat(kind).to_string(),
+            MarketMetric::Subject => td_string!(locale, market_subject).to_string(),
+            MarketMetric::Scope => td_string!(locale, market_scope).to_string(),
+            MarketMetric::Quality => td_string!(locale, market_quality).to_string(),
+            MarketMetric::World => td_string!(locale, market_world).to_string(),
+            MarketMetric::Datacenter => td_string!(locale, market_datacenter).to_string(),
+            MarketMetric::Listing => td_string!(locale, market_listing).to_string(),
+            MarketMetric::ListingAssessment => {
+                td_string!(locale, market_listing_assessment).to_string()
+            }
+            MarketMetric::LastSold => td_string!(locale, market_last_sold).to_string(),
+            MarketMetric::Confidence => td_string!(locale, market_confidence).to_string(),
+            MarketMetric::TrendWorld => td_string!(locale, market_trend_world).to_string(),
             MarketMetric::Listings(k) => match k {
-                ListingKind::Alive => "Listings",
-                ListingKind::AliveUnits => "Units listed",
-                ListingKind::Sellers => "Retainers",
-                ListingKind::MedianAge => "Median age",
-                ListingKind::OldestAge => "Oldest listing",
-            },
+                ListingKind::Alive => td_string!(locale, market_alive),
+                ListingKind::AliveUnits => td_string!(locale, market_alive_units),
+                ListingKind::Sellers => td_string!(locale, market_sellers),
+                ListingKind::MedianAge => td_string!(locale, market_listing_age),
+                ListingKind::OldestAge => td_string!(locale, market_oldest_listing),
+            }
+            .to_string(),
             MarketMetric::ListingWindow(k) => match k {
-                ListingWindowKind::FloorMin => "Lowest floor",
-                ListingWindowKind::FloorMax => "Highest floor",
-                ListingWindowKind::Additions => "New listings",
-                ListingWindowKind::Removals => "Removed listings",
-                ListingWindowKind::TimeToSell => "Time to sell",
-                ListingWindowKind::DaysOfStock => "Days of stock",
-                ListingWindowKind::UndercutsPerDay => "Undercuts/day",
-                ListingWindowKind::UndercutMedian => "Median undercut",
-                ListingWindowKind::ListingHours => "Peak listing hour · UTC",
-                ListingWindowKind::UndercutHours => "Peak undercut hour · UTC",
-            },
-            MarketMetric::FloorTrend => "Listing floor · 30d",
-            MarketMetric::Trend7 => "Sales trend · 7d",
-            MarketMetric::Drift7 => "Change · 7d",
+                ListingWindowKind::FloorMin => td_string!(locale, market_floor_min),
+                ListingWindowKind::FloorMax => td_string!(locale, market_floor_max),
+                ListingWindowKind::Additions => td_string!(locale, market_listings_added),
+                ListingWindowKind::Removals => td_string!(locale, market_listings_removed),
+                ListingWindowKind::TimeToSell => td_string!(locale, market_time_to_sell),
+                ListingWindowKind::DaysOfStock => td_string!(locale, market_days_of_stock),
+                ListingWindowKind::UndercutsPerDay => td_string!(locale, market_undercuts),
+                ListingWindowKind::UndercutMedian => td_string!(locale, market_undercut_pct),
+                ListingWindowKind::ListingHours => td_string!(locale, market_listing_hours),
+                ListingWindowKind::UndercutHours => td_string!(locale, market_undercut_hours),
+            }
+            .to_string(),
+            MarketMetric::FloorTrend => td_string!(locale, market_floor_trend).to_string(),
+            MarketMetric::Trend7 => td_string!(locale, market_trend_7).to_string(),
+            MarketMetric::Drift7 => td_string!(locale, market_drift_7).to_string(),
         }
-        .to_string()
     }
 }
 

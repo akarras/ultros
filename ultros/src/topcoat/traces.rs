@@ -9,7 +9,10 @@ use ::topcoat::{
 };
 use std::collections::HashMap;
 use ultros_api_types::floor_history::{FloorHistoryBatch, FloorHistoryRequest};
-use ultros_app::market_report::{floor_batches, floor_points};
+use ultros_app::{
+    i18n::{Locale, td_string},
+    market_report::{floor_batches, floor_points},
+};
 
 const FLOOR: &str = "market-floor-30";
 const TREND: &str = "market-trend-7";
@@ -27,16 +30,23 @@ pub(super) struct Trace {
     pub url: String,
 }
 
+#[cfg(test)]
 fn trace(item: i32, hq: bool, place: &str, values: &[u32], floor: bool) -> Option<Trace> {
+    trace_in(Locale::en, item, hq, place, values, floor)
+}
+
+fn trace_in(
+    locale: Locale,
+    item: i32,
+    hq: bool,
+    place: &str,
+    values: &[u32],
+    floor: bool,
+) -> Option<Trace> {
     let mut prices = values.iter().copied().filter(|p| *p > 0);
     let first = prices.next()?;
     let last = prices.next_back();
-    let (days, source) = if floor {
-        (30, "listing floor")
-    } else {
-        (7, "hourly sales")
-    };
-    let quality = if hq { "HQ" } else { "NQ" };
+    let days = if floor { 30 } else { 7 };
     let change = last.and_then(|p| ultros_calc::analysis::first_to_last_pct(first, p));
     let class = match change {
         Some(pct) if pct > 0. => "tc-gain",
@@ -44,22 +54,54 @@ fn trace(item: i32, hq: bool, place: &str, values: &[u32], floor: bool) -> Optio
         _ => "tc-dim",
     };
     let delta = change.map_or_else(|| "—".to_string(), |pct| format!("{pct:+.1}%"));
-    let range = last.map_or_else(
-        || format!("One observation of {} gil", gil(first)),
-        |price| format!("{} to {} gil ({delta})", gil(first), gil(price)),
-    );
     // Keep the spacing between observations but trim the empty edges. A
     // handful of observations in a seven-day window can otherwise occupy
     // just a few pixels. Name the sample explicitly for nonvisual readers.
     let start = values.iter().position(|v| *v > 0)?;
     let end = values.iter().rposition(|v| *v > 0)?;
     let observed = &values[start..=end];
-    let count = observed.iter().filter(|v| **v > 0).count();
-    let unit = if floor { "days" } else { "hours" };
-    let summary = format!(
-        "{place}, {quality} {source} over {days} days. {range}. Chart spans {count} observations across {} {unit}. Open item history.",
-        observed.len()
-    );
+    let summary = if locale == Locale::en {
+        let source = if floor {
+            "listing floor"
+        } else {
+            "hourly sales"
+        };
+        let quality = if hq { "HQ" } else { "NQ" };
+        let range = last.map_or_else(
+            || format!("One observation of {} gil", gil(first)),
+            |price| format!("{} to {} gil ({delta})", gil(first), gil(price)),
+        );
+        let count = observed.iter().filter(|v| **v > 0).count();
+        let unit = if floor { "days" } else { "hours" };
+        format!(
+            "{place}, {quality} {source} over {days} days. {range}. Chart spans {count} observations across {} {unit}. Open item history.",
+            observed.len()
+        )
+    } else {
+        let quality = if hq {
+            td_string!(locale, lists_workspace_hq)
+        } else {
+            td_string!(locale, lists_workspace_nq)
+        };
+        let source = if floor {
+            td_string!(locale, market_floor_trend)
+        } else {
+            td_string!(locale, market_trend_7)
+        };
+        let gil_unit = td_string!(locale, grid_unit_gil);
+        let range = last.map_or_else(
+            || format!("{} {gil_unit}", i18n::gil_in(locale, first)),
+            |price| {
+                format!(
+                    "{}–{} {gil_unit} ({delta})",
+                    i18n::gil_in(locale, first),
+                    i18n::gil_in(locale, price)
+                )
+            },
+        );
+        let period = td_string!(locale, market_window_days, days = days);
+        format!("{place} · {quality} · {source} ({period}) · {range}")
+    };
     let url = format!(
         "/item/{place}/{item}?quality={}&period={days}#market-history",
         if hq { "hq" } else { "nq" }
@@ -91,7 +133,8 @@ impl History {
         }
     }
 
-    pub(super) async fn load(
+    pub(super) async fn load_in(
+        locale: Locale,
         state: &WebState,
         api: &SsrApi,
         market: &str,
@@ -129,9 +172,14 @@ impl History {
             for chunk in keys.chunks(crate::market_client::MAX_PRICE_IDS) {
                 for series in state.market_client.weekly_sparklines(chunk).await.ok()? {
                     let name = world_name_by_id(&state.world_helper, series.world_id);
-                    if let Some(line) =
-                        trace(series.item_id, series.hq != 0, &name, &series.points, false)
-                    {
+                    if let Some(line) = trace_in(
+                        locale,
+                        series.item_id,
+                        series.hq != 0,
+                        &name,
+                        &series.points,
+                        false,
+                    ) {
                         out.insert((series.item_id, series.hq != 0, series.world_id), line);
                     }
                 }
@@ -156,7 +204,8 @@ impl History {
                     continue;
                 };
                 for series in batch.series {
-                    if let Some(line) = trace(
+                    if let Some(line) = trace_in(
+                        locale,
                         series.item_id,
                         series.hq,
                         market,

@@ -5,6 +5,8 @@
 const revision = new URL(import.meta.url).search;
 const M = await import('./workspace-market.js' + revision);
 const {HOUR, DAY, gil, short, count, when, day, stamp} = M;
+const i18n = () => globalThis.__ultrosI18n;
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 const NS = 'http://www.w3.org/2000/svg';
 const TOP = 20, FOOT = 20, LEFT = 4;
 
@@ -66,7 +68,7 @@ export function exploreChart(one, all, root = document, signal) {
     one('.tc-note', box)?.remove();
     const tip = html('div', {class:'tc-plot-tip', hidden:true, 'aria-hidden':'true'});
     const tag = html('div', {class:'tc-price-tag tc-listed-tag', 'aria-hidden':'true', hidden:true});
-    const handle = html('div', {class:'tc-price-tag tc-ask-tag', role:'slider', tabindex:'0', 'aria-orientation':'vertical', 'aria-label':'Your price', hidden:true});
+    const handle = html('div', {class:'tc-price-tag tc-ask-tag', role:'slider', tabindex:'0', 'aria-orientation':'vertical', 'aria-label':t('price', 'Your price'), hidden:true});
     const extra = button('', 'tc-plot-tool'), reset = button('Reset zoom', 'tc-plot-tool tc-plot-reset');
     const legend = html('span', {class:'tc-key'}), total = html('span', {class:'tc-count'});
     let axis = one('.tc-axis', box);
@@ -94,8 +96,8 @@ export function exploreChart(one, all, root = document, signal) {
         const [start, end] = zoom || domain();
         const inside = t => t >= start && t <= end;
         const sides = split() && parts.length === 1 && parts[0].sales && parts[0].side === undefined
-            ? ['NQ', 'HQ'].map((name, hq) => ({name, side:hq, sales:parts[0].sales.filter(s => s.hq === hq)}))
-            : parts.map((part, i) => ({...part, name:part.name || (only === 1 ? 'HQ' : 'NQ'), side:part.side ?? i}));
+            ? [t('nq', 'NQ'), t('hq', 'HQ')].map((name, hq) => ({name, side:hq, sales:parts[0].sales.filter(s => s.hq === hq)}))
+            : parts.map((part, i) => ({...part, name:part.name || (only === 1 ? t('hq', 'HQ') : t('nq', 'NQ')), side:part.side ?? i}));
         const fitting = part => part.sales ? M.chooseBucket(part.sales.filter(s => inside(s.t)), start, end) : part.width;
         // Two markets compare only over the same stretches of time.
         const shared = comparing && Math.max(...sides.map(fitting));
@@ -123,11 +125,11 @@ export function exploreChart(one, all, root = document, signal) {
     const world = id => (facts.worlds || []).find(w => w[0] === id)?.[1];
     const period_ = b => b.t1 - b.t0 < DAY ? stamp(b.t0) : b.t1 - b.t0 === DAY ? day(b.t0) : day(b.t0) + '–' + day(Math.min(b.t1 - 1, now));
     const lines = mark => mark.sale ? [
-        [nameOf(mark.side) + gil(mark.sale.p) + ' gil', 'price'],
-        [count(mark.sale.u, 'unit') + (mark.sale.u > 1 ? ' · ' + gil(mark.sale.p * mark.sale.u) + ' total' : '')],
+        [nameOf(mark.side) + gil(mark.sale.p) + ' ' + t('gil', 'gil'), 'price'],
+        [count(mark.sale.u, 'unit') + (mark.sale.u > 1 ? ' · ' + gil(mark.sale.p * mark.sale.u) + ' ' + t('total', 'total') : '')],
         ...(world(mark.sale.w) ? [[world(mark.sale.w)]] : []),
     ] : [
-        [nameOf(mark.side) + (mark.b.n > 1 ? 'median ' : '') + gil(mark.b.p) + ' gil', 'price'],
+        [nameOf(mark.side) + (mark.b.n > 1 ? 'median ' : '') + gil(mark.b.p) + ' ' + t('gil', 'gil'), 'price'],
         ...(mark.b.n >= 4 && mark.b.a < mark.b.b ? [['Middle 50% ' + gil(mark.b.a) + '–' + gil(mark.b.b)]] : []),
         ...(mark.b.n > 1 && mark.b.high > mark.b.low ? [['Low ' + gil(mark.b.low) + ', high ' + gil(mark.b.high)]] : []),
         [count(mark.b.n, 'sale') + ' · ' + count(mark.b.u, 'unit')],
@@ -150,7 +152,7 @@ export function exploreChart(one, all, root = document, signal) {
         const fit = M.scale({prices, points:[...shown.flatMap(s => s.line), ...late], listed, everything});
         plot.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
         if (!fit) {
-            scene.replaceChildren(node('text', {class:'tc-empty', x:width / 2, y:height / 2, 'text-anchor':'middle'}, 'No sales or listings in this window'));
+            scene.replaceChildren(node('text', {class:'tc-empty', x:width / 2, y:height / 2, 'text-anchor':'middle'}, t('history_no_listings', 'No sales or listings in this window')));
             pointer.replaceChildren();
             handle.hidden = tag.hidden = true;
             view = undefined;
@@ -264,12 +266,12 @@ export function exploreChart(one, all, root = document, signal) {
             for (const [row, bin] of bins) out.push(node('rect', {class:'tc-stock-bar', x:from + 1, y:base - (row + 1) * step + .5, height:step - 1, width:Math.max(3, reach * Math.sqrt(bin.u / top))}));
             const shownCount = facts.listings > facts.book.length && over ? facts.listings - (visible.length - over) : over;
             if (over) out.push(node('text', {x:from + 4, y:TOP - 7}, width > 440 ? gil(shownCount) + ' listed higher' : '+' + gil(shownCount)));
-            out.push(node('text', {x:from + 4, y:height - 5}, width > 440 ? 'Listed now' : 'Listed'));
+            out.push(node('text', {x:from + 4, y:height - 5}, width > 440 ? t('market_listing', 'Listed now') : t('market_listing', 'Listed')));
             if (listed <= high) out.push(node('path', {class:'tc-listed', d:'M' + LEFT + ' ' + y(listed) + 'H' + (width - 4)}));
             for (const l of mine.listings) if (l.p <= high) out.push(node('path', {class:'tc-mine', d:'M' + (from + reach) + ' ' + (y(l.p) - 5) + 'l5 5l-5 5l-5 -5z'}));
         }
         for (const a of mine.alerts) if (a.p <= high && a.p >= low) out.push(node('path', {class:'tc-alert', d:'M' + LEFT + ' ' + y(a.p) + 'H' + right}),
-            node('text', {class:'tc-alert-name', x:LEFT + 4, y:y(a.p) - 4}, 'Alert'));
+            node('text', {class:'tc-alert-name', x:LEFT + 4, y:y(a.p) - 4}, t('alerts', 'Alert')));
         for (const s of sales) if (mine.names.some(([t, p]) => t === s.t && p === s.p) && s.p <= limit) out.push(node('circle', {class:'tc-bought', cx:x(s.t), cy:y(s.p), r:6}));
         scene.replaceChildren(...out);
 
@@ -328,7 +330,7 @@ export function exploreChart(one, all, root = document, signal) {
             .map(([text, name]) => html('span', {class:name}, text)));
         const away = fit ? fit.above + fit.below : 0;
         extra.hidden = !away && !everything;
-        extra.textContent = everything ? 'Fit usual prices' : !fit ? '' : fit.above && fit.below ? away + ' sales off scale · Show'
+        extra.textContent = everything ? 'Fit usual prices' : !fit ? '' : fit.above && fit.below ? gil(away) + ' sales off scale · Show'
             : fit.above ? (size.width < 440 ? gil(fit.above) : count(fit.above, 'sale')) + ' above ' + short(fit.limit) + ' · Show' : count(fit.below, 'sale') + ' below ' + short(fit.floor) + ' · Show';
         reset.classList.toggle('tc-idle', !zoom);
         reset.disabled = !zoom;
@@ -350,7 +352,7 @@ export function exploreChart(one, all, root = document, signal) {
             start:view?.start ?? now, now, label:nameOf(s.side)?.trim() || ''}).map(e => ({...e, side:s.side})));
         const few = shown.length && shown.every(s => !s.line.length) && shown.some(s => s.n);
         if (few) events.unshift({text:'Too few sales here for a trend. Each dot is one sale.'});
-        if (!shown.some(s => s.n)) events.unshift({text:'No sales here. Try a longer period.'});
+        if (!shown.some(s => s.n)) events.unshift({text:t('history_no_listings', 'No sales here. Try a longer period.')});
         events.sort((a, b) => (b.kind === 'jump') - (a.kind === 'jump'));
         const rows = events.slice(0, 3).map(e => html('li', {'data-kind':e.kind || 'note', 'data-side':e.side ? '1' : undefined}, e.text));
         story.replaceChildren(...rows);
@@ -364,7 +366,7 @@ export function exploreChart(one, all, root = document, signal) {
         for (const dot of focus || []) dot.setAttribute('visibility', 'hidden');
         rule?.setAttribute('visibility', 'hidden');
         tip.hidden = true;
-        const text = stop ? reading(stop) : 'No sales in this window';
+        const text = stop ? reading(stop) : t('history_no_listings', 'No sales in this window');
         if (output) output.textContent = text;
         plot.setAttribute('aria-valuenow', String(Math.max(1, next + 1)));
         plot.setAttribute('aria-valuetext', text);
@@ -400,7 +402,7 @@ export function exploreChart(one, all, root = document, signal) {
             const row = Math.floor((view.base - py) / view.step);
             const near = [0, 1, -1, 2, -2].map(d => view.bins.get(row + d)).find(Boolean);
             choose(index, false);
-            if (near) show(px, py, 'Listed now', [[near.low === near.high ? gil(near.low) + ' gil' : gil(near.low) + '–' + gil(near.high) + ' gil', 'tc-tip-price tc-stocked'],
+            if (near) show(px, py, t('market_listing', 'Listed now'), [[near.low === near.high ? gil(near.low) + ' ' + t('gil', 'gil') : gil(near.low) + '–' + gil(near.high) + ' ' + t('gil', 'gil'), 'tc-tip-price tc-stocked'],
                 [count(near.n, 'listing') + ' · ' + count(near.u, 'unit')], ...(world(near.w) ? [[(near.n > 1 ? 'cheapest on ' : '') + world(near.w)]] : [])]);
             return;
         }
@@ -515,7 +517,7 @@ export function exploreChart(one, all, root = document, signal) {
         handle.setAttribute('aria-valuemin', String(Math.max(1, Math.round(view.low))));
         handle.setAttribute('aria-valuemax', String(Math.max(p, Math.round(view.high))));
         handle.setAttribute('aria-valuenow', String(p));
-        handle.setAttribute('aria-valuetext', gil(p) + ' gil');
+        handle.setAttribute('aria-valuetext', gil(p) + ' ' + t('gil', 'gil'));
         view.ask.setAttribute('d', 'M' + LEFT + ' ' + y(p) + 'H' + view.right + 'M' + (view.right + view.column) + ' ' + y(p) + 'H' + (size.width - 4));
         view.ask.setAttribute('visibility', off ? 'hidden' : 'visible');
         view.ask.classList.toggle('tc-quiet', !memory.used);
@@ -568,13 +570,13 @@ export function exploreChart(one, all, root = document, signal) {
         input.addEventListener('input', () => { memory.used = true; if (Number(input.value) >= 1) setPrice(Number(input.value)); }, options);
         cost.addEventListener('input', () => { memory.cost = cost.value === '' ? undefined : Number(cost.value); answer(); }, options);
         basis.addEventListener('change', () => { memory.basis = basis.value; if (basis.value === 'craft') craft(); answer(); }, options);
-        if (facts.hq && only === null) for (const [text, high] of [['NQ', 0], ['HQ', 1]]) {
+        if (facts.hq && only === null) for (const [text, high] of [[t('nq', 'NQ'), 0], [t('hq', 'HQ'), 1]]) {
             const pick = button(text, '');
             pick.addEventListener('click', () => { memory.high = high; memory.price = start(); placeAsk(); answer(); }, options);
             sides.append(pick);
         }
         fields = {input, cost, basis, list:facts_, more, sides};
-        panel.replaceChildren(html('div', {class:'tc-ask-head'}, html('label', {for:'tc-ask-price'}, 'Your price'), input, sides,
+        panel.replaceChildren(html('div', {class:'tc-ask-head'}, html('label', {for:'tc-ask-price'}, t('price', 'Your price')), input, sides,
             html('label', {for:'tc-ask-cost'}, 'Cost'), basis, cost), facts_, more);
         panel.classList.add('tc-ready');
     }
@@ -606,7 +608,7 @@ export function exploreChart(one, all, root = document, signal) {
         basis.value = chosen[0];
         cost.hidden = chosen[0] !== 'own';
         if (!settled && !known.length) {
-            list.replaceChildren(html('div', {}, html('dt', {}, 'Recent sales'), html('dd', {}, 'Loading…')));
+            list.replaceChildren(html('div', {}, html('dt', {}, 'Recent sales'), html('dd', {}, t('loading', 'Loading…'))));
             return;
         }
         const result = M.ask({price, book:bookRows(), sales:known, now, high, complete:!!known.length && known[0].t <= now - 29 * DAY});
@@ -618,7 +620,7 @@ export function exploreChart(one, all, root = document, signal) {
             row('Listed for less', count(result.ahead, 'unit') + more_, result.ahead ? 'sell before yours' : 'yours would be the cheapest'),
             row('Sold at this price or more', result.sales ? gil(result.reached) + ' of ' + count(result.sales, 'sale') : 'No sales', result.sales ? span : 'in the history shown'),
             facts.world ? row('Likely time to sell', result.wait === null ? result.why : M.wait(result.wait), result.wait === null ? (result.why === 'Not enough sales' ? 'to estimate a wait' : 'in the ' + span) : result.level + ' confidence')
-                : row('Likely time to sell', 'Pick a world', 'to estimate a wait'),
+                : row('Likely time to sell', t('choose_world', 'Pick a world'), 'to estimate a wait'),
             profit === undefined ? row('You receive', gil(kept_), 'each, after 5% tax' + (memory.crafting ? ' · pricing materials…' : chosen[0] === 'craft' ? ' · material cost unknown' : ''))
                 : row(profit < 0 ? 'Loss after tax' : 'Profit after tax', (profit < 0 ? '−' : '') + gil(Math.abs(profit)), 'each · you receive ' + gil(kept_), profit < 0 ? 'bad' : 'good'));
         personal(more, price, high);
@@ -693,7 +695,7 @@ export function exploreChart(one, all, root = document, signal) {
     async function qualities(days, fallback) {
         if (!split()) return fallback;
         const both = await Promise.all(['nq', 'hq'].map(async hq => M.fromApi(await load(url(days, hq)))));
-        return both.map((part, side) => ({...part, name:side ? 'HQ' : 'NQ', side})).filter(p => (p.sales || p.buckets).length);
+        return both.map((part, side) => ({...part, name:side ? t('hq', 'HQ') : t('nq', 'NQ'), side})).filter(p => (p.sales || p.buckets).length);
     }
     const target = event => {
         const link = event.target.closest?.('a[href]');
@@ -822,9 +824,9 @@ export function exploreChart(one, all, root = document, signal) {
             if (!tool.open || tool.dataset.loaded) return;
             tool.dataset.loaded = 'true';
             const place = one(':scope > div', tool);
-            place.textContent = 'Loading prices…';
+            place.textContent = t('history_loading', 'Loading prices…');
             import('./workspace-compare.js' + revision).then(module => module[name]({place, facts:readFacts(), high:only ?? (facts.hq ? grade() : null), signal}))
-                .catch(() => { if (!signal?.aborted) { delete tool.dataset.loaded; place.textContent = 'These prices are unavailable. Close and open this to try again.'; } });
+                .catch(() => { if (!signal?.aborted) { delete tool.dataset.loaded; place.textContent = t('history_unavailable', 'These prices are unavailable. Close and open this to try again.'); } });
         };
         tool.addEventListener('toggle', open, options);
         open();

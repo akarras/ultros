@@ -1,5 +1,10 @@
 // The downloaded file is exactly the visible page, including the inspector
 // notes. This keeps the export consistent with the snapshot a player saw.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
 export function csvCell(input) {
     let value = (input ?? '').trim();
     if (value === '—') return '';
@@ -39,11 +44,11 @@ function exportButton({one, el, lifetime, source}) {
     const detail = el('small');
     // A board exports what its filters leave, not the few rows on screen.
     source.onchange = () => {
-        const count = source.size(), whole = Boolean(source.records);
+        const count = source.size(), whole = Boolean(source.records), shown = fmtNum(count);
         button.firstChild.data = whole ? 'Export view' : 'Export page';
-        button.title = 'Download the ' + count + (whole ? ' rows in this view as CSV' : ' rows on this page as CSV');
-        button.setAttribute('aria-label', (whole ? 'Export view as CSV, ' : 'Export page as CSV, ') + count + ' rows');
-        detail.textContent = count + (count === 1 ? ' row' : ' rows') + ' as shown';
+        button.title = 'Download the ' + shown + (whole ? ' rows in this view as CSV' : ' rows on this page as CSV');
+        button.setAttribute('aria-label', (whole ? 'Export view as CSV, ' : 'Export page as CSV, ') + shown + ' rows');
+        detail.textContent = shown + (count === 1 ? ' row' : ' rows') + ' as shown';
     };
     source.onchange();
     button.addEventListener('click',()=>{
@@ -79,14 +84,14 @@ function exportButton({one, el, lifetime, source}) {
 
 // Compare the displayed snapshot, including its rounding. Missing prices,
 // timestamps, durations and other text still appear but get no invented delta.
-const signed = new Intl.NumberFormat('en-US', {signDisplay:'exceptZero', maximumFractionDigits:6});
+const signedOpts = {signDisplay:'exceptZero', maximumFractionDigits:6};
 export function difference(selected, pinned) {
     const numeric = /^[+-]?\d+(?:\.\d{1,6})?%?$/;
     const a = csvCell(selected);
     const b = csvCell(pinned);
     if (!numeric.test(a) || !numeric.test(b) || a.endsWith('%') !== b.endsWith('%')) return '';
     const delta = parseFloat(a) - parseFloat(b);
-    return signed.format(delta).replace('-', '−') + (a.endsWith('%') ? ' pp' : '');
+    return fmtNum(delta, signedOpts).replace('-', '−') + (a.endsWith('%') ? ' pp' : '');
 }
 
 function closeExports(event) {
@@ -188,6 +193,7 @@ export function inspector(helpers, runtime) {
     next.addEventListener('click', () => move(1), {signal:lifetime});
     pin.addEventListener('click', togglePin, {signal:lifetime});
     pin.hidden = rows.length < 2;
+    const pinLabel = pin.textContent;
     // Phone rows leave their own button out to stay short.
     add.addEventListener('click', () => one('.tc-list-pick', selected())?.click(), {signal:lifetime});
     close.addEventListener('click', clear, {signal:lifetime});
@@ -287,8 +293,8 @@ export function inspector(helpers, runtime) {
         pinnedRow?.classList.remove('tc-pinned');
         pinnedRow = pinned;
         pinned?.classList.add('tc-pinned');
-        pin.textContent = pinned ? 'Unpin' : 'Pin';
-        pin.title = pinned ? 'Unpin ' + name(pinned) : 'Pin to compare results';
+        pin.textContent = pinned ? t('unpin', 'Unpin') : pinLabel;
+        pin.title = pinned ? t('unpin', 'Unpin') + ' ' + name(pinned) : loc() === 'en' ? 'Pin to compare results' : pinLabel;
         pin.setAttribute('aria-label', pin.title);
         pin.setAttribute('aria-pressed', String(Boolean(pinned)));
     }, lifetime);

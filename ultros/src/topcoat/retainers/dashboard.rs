@@ -33,10 +33,25 @@ pub(in crate::topcoat) async fn dashboard(
     undercuts: bool,
 ) -> Option<Page> {
     let q = &site.query;
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let title = if undercuts {
-        "Undercuts"
-    } else {
+        if is_en {
+            "Undercuts"
+        } else {
+            td_string!(locale, retainers_undercuts_title)
+        }
+    } else if is_en {
         "Retainer listings"
+    } else {
+        td_string!(locale, retainers_all_listings_title)
+    };
+    let description = if is_en {
+        "Compare your retainer prices with the lowest listings on each world."
+    } else if undercuts {
+        td_string!(locale, retainers_undercuts_description)
+    } else {
+        td_string!(locale, retainers_all_listings_desc)
     };
     let active = if undercuts { "undercuts" } else { "listings" };
     let target = format!("/retainers/{active}");
@@ -52,14 +67,69 @@ pub(in crate::topcoat) async fn dashboard(
     let tracked = prices
         .as_ref()
         .is_some_and(|p| !p.owned.retainers.is_empty());
+    let tabs_aria = if is_en {
+        "My retainers"
+    } else {
+        td_string!(locale, retainers_title)
+    };
+    let listings_tab = if is_en {
+        "My listings"
+    } else {
+        td_string!(locale, retainers_all_listings_tab)
+    };
+    let undercuts_tab = td_string!(locale, retainers_undercuts_tab);
+    let manage_tab = if is_en {
+        "Manage"
+    } else {
+        td_string!(locale, retainers_edit_tab)
+    };
+    let search_label = if is_en {
+        "Search listings"
+    } else {
+        td_string!(locale, search)
+    };
+    let sort_label = if is_en {
+        "Order"
+    } else {
+        td_string!(locale, item_explorer_sort_by)
+    };
+    let apply_label = if is_en {
+        "Apply"
+    } else {
+        td_string!(locale, grid_filter_apply)
+    };
+    let pause_label = td_string!(locale, gil_action_pause);
+    let refresh_label = td_string!(locale, refresh);
+    let alert_label = if undercuts {
+        if is_en {
+            "Add undercut alert"
+        } else {
+            td_string!(locale, undercut_alert_submit)
+        }
+    } else if is_en {
+        "Add sale alert"
+    } else {
+        td_string!(locale, sold_alert_submit)
+    };
+    let blank_title = if is_en {
+        "Know when you’ve been undercut"
+    } else {
+        td_string!(locale, retainers_empty_title)
+    };
+    let blank_body = if is_en {
+        "Follow your retainers to see every listing beside the cheapest price on its world."
+    } else {
+        td_string!(locale, retainers_empty_body)
+    };
+    let sign_in_label = td_string!(locale, sign_in_discord);
     let mut content = markup! {
         <header id="tc-retainers">
             <div class="tc-title">
                 <h1>(title)</h1>
-                <nav class="tc-tabs" aria-label="My retainers">
-                    <a aria-current=((!undercuts).to_string()) href=(format!("/retainers/listings{filters}"))>"My listings"</a>
-                    <a aria-current=(undercuts.to_string()) href=(format!("/retainers/undercuts{filters}"))>"Undercuts"</a>
-                    <a href="/retainers/edit">"Manage"</a>
+                <nav class="tc-tabs" aria-label=(tabs_aria)>
+                    <a aria-current=((!undercuts).to_string()) href=(format!("/retainers/listings{filters}"))>(listings_tab)</a>
+                    <a aria-current=(undercuts.to_string()) href=(format!("/retainers/undercuts{filters}"))>(undercuts_tab)</a>
+                    <a href="/retainers/edit">(manage_tab)</a>
                 </nav>
             </div>
             if tracked {
@@ -68,10 +138,10 @@ pub(in crate::topcoat) async fn dashboard(
                         if !q.get("retainer").is_empty() {
                             <input type="hidden" name="retainer" value=(q.get("retainer"))>
                         }
-                        <label>"Search listings"
-                            <input name="q" type="search" value=(q.get("q")) maxlength="120" placeholder="Item, seller" aria-label="Search listings by item, retainer, world or character">
+                        <label>(search_label)
+                            <input name="q" type="search" value=(q.get("q")) maxlength="120" placeholder=(if is_en { "Item, seller" } else { td_string!(locale, create_alert_search_placeholder) }) aria-label="Search listings by item, retainer, world or character">
                         </label>
-                        <label>"Order"
+                        <label>(sort_label)
                             <select name="sort">
                                 <option value="game">"In game"</option>
                                 if q.get("sort") == "gap" {
@@ -86,14 +156,14 @@ pub(in crate::topcoat) async fn dashboard(
                                 }
                             </select>
                         </label>
-                        <button type="submit">"Apply"</button>
+                        <button type="submit">(apply_label)</button>
                     </form>
                     <div class="tc-actions tc-live" data-report=(format!("/market-beta/retainers/{active}/report"))>
                         <span class="tc-dim" id="tc-live-status" role="status">"Market snapshot"</span>
-                        <button type="button" class="tc-view-button" id="tc-live-toggle" hidden="hidden">"Pause"</button>
-                        <a href=(format!("{target}{}",q.url(&[])))>"Refresh"</a>
+                        <button type="button" class="tc-view-button" id="tc-live-toggle" hidden="hidden">(pause_label)</button>
+                        <a href=(format!("{target}{}",q.url(&[])))>(refresh_label)</a>
                         <a href=(if undercuts{"/alerts?tab=new&kind=undercut"}else{"/alerts?tab=new&kind=sale"})>
-                            (if undercuts {"Add undercut alert"}else{"Add sale alert"})
+                            (alert_label)
                         </a>
                     </div>
                 </div>
@@ -103,21 +173,17 @@ pub(in crate::topcoat) async fn dashboard(
         if user.is_none() {
             (blank(
                 "FaUserTieSolid",
-                "Know when you’ve been undercut",
-                "Follow your retainers to see every listing beside the cheapest price on its world.",
+                blank_title,
+                blank_body,
                 &format!("/login?next={target}"),
-                "Sign in with Discord",
+                sign_in_label,
             ))
         }
     };
     if let Some(prices) = prices {
-        content.push_str(&report(site.state, prices, q, undercuts).await?);
+        content.push_str(&report(site.state, prices, q, undercuts, locale).await?);
     }
-    Some(site.page(
-        title.into(),
-        "Compare your retainer prices with the lowest listings on each world.".into(),
-        content,
-    ))
+    Some(site.page(title.into(), description.into(), content))
 }
 
 // A small, private HTML fragment. A page left open from another account
@@ -130,6 +196,19 @@ pub(crate) async fn refresh(
     user: Result<AuthDiscordUser, ApiError>,
 ) -> Response {
     let q = Query::parse(&uri);
+    let mut lang_q = q.clone();
+    if lang_q.get("lang").is_empty()
+        && let Some(referer) = headers
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| raw.parse::<Uri>().ok())
+    {
+        let ref_q = Query::parse(&referer);
+        if !ref_q.get("lang").is_empty() {
+            lang_q = ref_q;
+        }
+    }
+    let locale = i18n::resolve_locale(&lang_q, &headers, "");
     let mut values = headers.get_all("x-ultros-viewer").iter();
     let viewer = values.next().and_then(|v| v.to_str().ok());
     let detail = tab.parse::<i32>().ok().filter(|id| *id > 0);
@@ -151,7 +230,7 @@ pub(crate) async fn refresh(
     } else if !viewer_matches || values.next().is_some() {
         StatusCode::CONFLICT.into_response()
     } else {
-        let html = refreshed(&state, user.ok().map(|u| u.id), &tab, &q).await;
+        let html = refreshed(&state, user.ok().map(|u| u.id), &tab, &q, locale).await;
         match html {
             Some(html) => html.into_response(),
             None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -161,7 +240,7 @@ pub(crate) async fn refresh(
         [
             (header::CACHE_CONTROL, "private, no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::VARY, "Cookie, X-Ultros-Viewer"),
+            (header::VARY, "Cookie, Accept-Language, X-Ultros-Viewer"),
         ],
         result,
     )
@@ -173,12 +252,13 @@ pub(in crate::topcoat) async fn refreshed(
     viewer: Option<u64>,
     tab: &str,
     q: &Query,
+    locale: Locale,
 ) -> Option<String> {
     if let Some(id) = tab.parse::<i32>().ok().filter(|id| *id > 0) {
         if !q.supports(&["page"]) {
             return None;
         }
-        return super::offers(state, viewer.map(|v| v as i64), id, q)
+        return super::offers(state, viewer.map(|v| v as i64), id, q, locale)
             .await
             .map(|(_, _, html)| html);
     }
@@ -186,7 +266,7 @@ pub(in crate::topcoat) async fn refreshed(
         return None;
     }
     let prices = RetainerPrices::read(&state.db, viewer? as i64).await.ok()?;
-    report(state, prices, q, tab == "undercuts").await
+    report(state, prices, q, tab == "undercuts", locale).await
 }
 
 struct Row<'a> {
@@ -253,8 +333,11 @@ impl Row<'_> {
             i64::from(self.offer.price_per_unit - target) * i64::from(self.offer.quantity)
         })
     }
-    fn matches(&self, needle: &str) -> bool {
+    fn matches(&self, needle: &str, data: &'static xiv_gen::Data) -> bool {
         needle.is_empty()
+            || i18n::item_name_in(data, self.offer.item_id)
+                .to_lowercase()
+                .contains(needle)
             || item_name(self.offer.item_id)
                 .to_ascii_lowercase()
                 .contains(needle)
@@ -292,11 +375,27 @@ struct Verdict<'a> {
 }
 
 impl Verdict<'_> {
+    #[allow(dead_code)]
     fn headline(&self) -> String {
+        self.headline_in(Locale::en)
+    }
+
+    fn headline_in(&self, locale: Locale) -> String {
         let who = self
             .seller
             .map(|name| format!("{name}: "))
             .unwrap_or_default();
+        if locale != Locale::en {
+            if self.undercut == 0 {
+                return format!("{who}{}", td_string!(locale, retainers_undercuts_empty));
+            }
+            return format!(
+                "{who}{}: {} / {}",
+                td_string!(locale, retainers_undercuts_tab),
+                i18n::gil_in(locale, self.undercut as i64),
+                i18n::gil_in(locale, self.listed as i64),
+            );
+        }
         let listings = if self.listed == 1 {
             "listing"
         } else {
@@ -309,14 +408,29 @@ impl Verdict<'_> {
         } else {
             format!(
                 "{who}{} of {} {listings} {} undercut.",
-                gil(self.undercut as i64),
-                gil(self.listed as i64),
+                i18n::gil_in(locale, self.undercut as i64),
+                i18n::gil_in(locale, self.listed as i64),
                 if self.undercut == 1 { "is" } else { "are" },
             )
         }
     }
 
+    #[allow(dead_code)]
     fn detail(&self) -> String {
+        self.detail_in(Locale::en)
+    }
+
+    fn detail_in(&self, locale: Locale) -> String {
+        if locale != Locale::en {
+            if self.undercut == 0 {
+                return String::new();
+            }
+            return format!(
+                "−{} {}",
+                i18n::gil_in(locale, self.cut),
+                td_string!(locale, grid_unit_gil)
+            );
+        }
         if self.listed == self.unknown {
             return "Nobody else has these items for sale on the same world.".into();
         }
@@ -331,7 +445,7 @@ impl Verdict<'_> {
         };
         let mut text = format!(
             "Going 1 gil under the lowest {price} takes {} gil off what you’re asking",
-            gil(self.cut)
+            i18n::gil_in(locale, self.cut)
         );
         if self.seller.is_none() && self.sellers > 1 {
             text.push_str(&format!(", over {} retainers", self.sellers));
@@ -346,7 +460,10 @@ async fn report(
     mut data: RetainerPrices,
     q: &Query,
     undercuts: bool,
+    locale: Locale,
 ) -> Option<String> {
+    let data_pack = i18n::data_for_locale(locale);
+    let is_en = locale == Locale::en;
     // Never look up an arbitrary public shop on this private route. Keep
     // watching the full account so the other sellers' counts stay live.
     let selected = q.get("retainer").parse::<i32>().ok();
@@ -367,7 +484,7 @@ async fn report(
             worlds
                 .entry(retainer.world_id)
                 .or_insert_with(|| world_name_by_id(&state.world_helper, retainer.world_id));
-            ultros_app::sort_retainer_offers(xiv_gen_db::data(), offers);
+            ultros_app::sort_retainer_offers(data_pack, offers);
         }
     }
     let mut rows = Vec::new();
@@ -399,7 +516,7 @@ async fn report(
                     best: data.cheapest(offer),
                 };
                 shop.behind += usize::from(row.gap() > 0);
-                if !row.matches(&needle) {
+                if !row.matches(&needle, data_pack) {
                     continue;
                 }
                 shop.listings += 1;
@@ -460,45 +577,135 @@ async fn report(
         .chunk_by(|a, b| !by_shop || a.retainer.id == b.retainer.id)
         .collect::<Vec<_>>();
     let columns = if named { "8" } else { "7" };
+    let empty_title = if is_en {
+        "Follow your retainers"
+    } else {
+        td_string!(locale, retainers_empty_title)
+    };
+    let empty_body = if is_en {
+        "Find one by name and world. Its listings then sit beside the lowest price on that world."
+    } else {
+        td_string!(locale, retainers_add_to_start)
+    };
+    let add_retainer_cta = if is_en {
+        "Add a retainer"
+    } else {
+        td_string!(locale, retainers_add_title)
+    };
+    let stat_listings = if is_en {
+        "Listings"
+    } else {
+        td_string!(locale, item_view_nav_listings)
+    };
+    let stat_undercut = if is_en {
+        "Undercut"
+    } else {
+        td_string!(locale, retainers_undercuts_tab)
+    };
+    let stat_asking = if undercuts {
+        if is_en {
+            "Asking for these"
+        } else {
+            td_string!(locale, retainers_total)
+        }
+    } else if is_en {
+        "Asking in total"
+    } else {
+        td_string!(locale, retainers_total)
+    };
+    let col_item = td_string!(locale, retainers_item);
+    let col_retainer = td_string!(locale, retainers_title);
+    let col_qty = if is_en {
+        "Qty"
+    } else {
+        td_string!(locale, retainers_quantity)
+    };
+    let col_your_price = if is_en {
+        "Your price"
+    } else {
+        td_string!(locale, retainers_price_per_unit)
+    };
+    let col_lowest = if is_en {
+        "Lowest"
+    } else {
+        td_string!(locale, cheapest_found)
+    };
+    let col_new_price = if is_en {
+        "New price"
+    } else {
+        td_string!(locale, retainers_undercut_by_one)
+    };
+    let col_stack = if is_en {
+        "Stack"
+    } else {
+        td_string!(locale, retainers_total)
+    };
+    let col_checked = if is_en {
+        "Checked"
+    } else {
+        td_string!(locale, col_time)
+    };
+    let hq_label = td_string!(locale, lists_workspace_hq);
+    let copy_verb = td_string!(locale, api_docs_copy);
+    let clear_search = if is_en {
+        "Clear search"
+    } else {
+        td_string!(locale, search_box_clear_tooltip)
+    };
+    let show_listings = if is_en {
+        "Show listings"
+    } else {
+        td_string!(locale, retainers_all_listings_title)
+    };
     Some(markup! {cx;
         <section id="tc-retainer-report" aria-label="Current retainer prices" data-subscription=(&subscription) data-pairs=(&pairs)>
             if shops.is_empty() {
                 (blank(
                     "FaUserTieSolid",
-                    "Follow your retainers",
-                    "Find one by name and world. Its listings then sit beside the lowest price on that world.",
+                    empty_title,
+                    empty_body,
                     "/retainers/edit#tc-track",
-                    "Add a retainer",
+                    add_retainer_cta,
                 ))
-                <p class="tc-note tc-center">"Playing with Dalamud? "<a href="/plugin">"Import them from the game"</a>"."</p>
+                if is_en {
+                    <p class="tc-note tc-center">"Playing with Dalamud? "<a href="/plugin">"Import them from the game"</a>"."</p>
+                } else {
+                    <p class="tc-note tc-center"><a href="/plugin">(td_string!(locale, plugin_heading))</a></p>
+                }
             } else if selected.is_some() && active.is_none() {
-                <p class="tc-note">"This retainer isn’t in your tracked listings. "<a href=(&all)>"Show all retainers"</a>" or "<a href="/retainers/edit">"manage retainers"</a>"."</p>
+                <p class="tc-note">"This retainer isn’t in your tracked listings. "<a href=(&all)>(td_string!(locale, retainers_all_listings_tab))</a>" · "<a href="/retainers/edit">(td_string!(locale, retainers_edit_title))</a></p>
             } else {
                 <div class="tc-verdict" data-state=(if cheaper>0 {"behind"} else {"clear"})>
                     if matched > 0 {
-                        <p><strong>(verdict.headline())</strong>(verdict.detail())</p>
+                        <p><strong>(verdict.headline_in(locale))</strong>(verdict.detail_in(locale))</p>
                     } else if needle.is_empty() {
-                        <p><strong>"Nothing is on sale."</strong>"If you use the plug-in, open a retainer’s selling list in game with uploads enabled."</p>
-                    } else {
+                        if is_en {
+                            <p><strong>"Nothing is on sale."</strong>"If you use the plug-in, open a retainer’s selling list in game with uploads enabled."</p>
+                        } else {
+                            <p><strong>(td_string!(locale, retainers_listings_empty))</strong></p>
+                        }
+                    } else if is_en {
                         <p><strong>"Nothing matches."</strong>"No listings match this search."</p>
+                    } else {
+                        <p><strong>(td_string!(locale, search_no_results))</strong></p>
                     }
                     if !needle.is_empty() {
-                        <span>"Results for “"(q.get("q"))"” · "<a href=(&reset)>"Clear search"</a></span>
+                        <span>"“"(q.get("q"))"” · "<a href=(&reset)>(clear_search)</a></span>
                     }
                 </div>
                 <dl class="tc-stats">
-                    <div><dt>"Listings"</dt><dd><a href=(format!("/retainers/listings{filters}")) aria-label=(format!("Show {matched} listings"))>(gil(matched as i64))</a></dd></div>
-                    <div><dt>"Undercut"</dt><dd class=(if cheaper>0 {"tc-loss"} else {"tc-gain"})><a href=(format!("/retainers/undercuts{filters}")) aria-label=(format!("Show {cheaper} undercut listings"))>(gil(cheaper as i64))</a></dd></div>
+                    <div><dt>(stat_listings)</dt><dd><a href=(format!("/retainers/listings{filters}")) aria-label=(format!("{stat_listings}: {matched}"))>(i18n::gil_in(locale, matched as i64))</a></dd></div>
+                    <div><dt>(stat_undercut)</dt><dd class=(if cheaper>0 {"tc-loss"} else {"tc-gain"})><a href=(format!("/retainers/undercuts{filters}")) aria-label=(format!("{stat_undercut}: {cheaper}"))>(i18n::gil_in(locale, cheaper as i64))</a></dd></div>
                     if needle.is_empty() {
-                        <div><dt>"Free selling slots"</dt><dd>(gil(free as i64))</dd></div>
+                        <div><dt>"Free selling slots"</dt><dd>(i18n::gil_in(locale, free as i64))</dd></div>
                     }
-                    <div><dt>(if undercuts {"Asking for these"} else {"Asking in total"})</dt><dd class="tc-gil">(gil(value))</dd></div>
+                    <div><dt>(stat_asking)</dt><dd class="tc-gil">(i18n::gil_in(locale, value))</dd></div>
                 </dl>
                 if shops.len() > 1 {
                     <nav id="tc-shop-picker" aria-label="Filter by retainer">
                         <a href=(&all) aria-current=(selected.is_none().to_string())>
-                            <strong>"All retainers"</strong>
-                            <span>(shops.len())" followed"</span>
+                            <strong>(if is_en { "All retainers" } else { td_string!(locale, retainers_title) })</strong>
+                            <span>(shops.len())(if is_en { " followed" } else { "" })</span>
                             <small>(standing(all_listings,all_undercut))</small>
                         </a>
                         for shop in shops {
@@ -513,7 +720,7 @@ async fn report(
                     </nav>
                 }
                 <div class="tc-shop-tools">
-                    <a href="/profile/gil?category=retainer_sale#tc-ledger">"Recorded sales"</a>
+                    <a href="/profile/gil?category=retainer_sale#tc-ledger">(if is_en { "Recorded sales" } else { td_string!(locale, gil_cat_retainer_sale) })</a>
                     <details id="tc-shop-pricing" class="tc-pricing-info">
                         <summary>"How prices are compared"</summary>
                         <p>"Prices are per unit. HQ listings compete with HQ only. NQ competes with either quality. The new price is 1 gil below the lowest on that world. Totals use your asking price before tax."</p>
@@ -523,15 +730,15 @@ async fn report(
                 </div>
                 if count==0 {
                     if undercuts && matched>0 {
-                        <p class="tc-note"><a href=(format!("/retainers/listings{filters}"))>"Show listings"</a></p>
+                        <p class="tc-note"><a href=(format!("/retainers/listings{filters}"))>(show_listings)</a></p>
                     }
                 } else {
                     <div class="tc-scroll">
                         <table class="tc-offers tc-compact" aria-label="Your listings and competing prices" data-named=(named.then_some("true"))>
                             <thead><tr>
-                                <th>"Item"</th>
-                                if named {<th>"Retainer"</th>}
-                                <th>"Qty"</th><th>"Your price"</th><th>"Lowest"</th><th>"New price"</th><th>"Stack"</th><th>"Checked"</th>
+                                <th>(col_item)</th>
+                                if named {<th>(col_retainer)</th>}
+                                <th>(col_qty)</th><th>(col_your_price)</th><th>(col_lowest)</th><th>(col_new_price)</th><th>(col_stack)</th><th>(col_checked)</th>
                             </tr></thead>
                             for rows in groups {
                                 <tbody>
@@ -540,7 +747,7 @@ async fn report(
                                             <tr class="tc-seller-row"><th colspan=(columns) scope="rowgroup"><div>
                                                 <a href=(format!("/retainers/listings/{}",shop.retainer.id))>(&shop.retainer.name)</a>
                                                 <span>(shop.place())</span>
-                                                if shop.undercut>0 {<b>(shop.undercut)" to reprice"</b>}
+                                                if shop.undercut>0 {<b>(shop.undercut)(if is_en { " to reprice" } else { "" })</b>}
                                             </div></th></tr>
                                         }
                                     }
@@ -549,9 +756,9 @@ async fn report(
                                             <th scope="row" data-list-item=(row.offer.item_id) data-list-quality=(list_quality(row.offer.item_id,Some(row.offer.hq)))>
                                                 <div class="tc-list-choice"><a href=(market_link(row.world,row.offer.item_id,row.offer.hq))>
                                                     <img loading="lazy" width="32" height="32" alt="" src=(icon(row.offer.item_id))>
-                                                    <span>(item_name(row.offer.item_id))</span>
-                                                    if row.offer.hq {<span class="tc-grade">"HQ"</span>}
-                                                </a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,row.offer.item_id))></button><button (crate::topcoat::add_action(cx,row.offer.item_id))></button></span></div>
+                                                    <span>(i18n::item_name_in(data_pack, row.offer.item_id))</span>
+                                                    if row.offer.hq {<span class="tc-grade">(hq_label)</span>}
+                                                </a><span class="tc-row-tools"><button (crate::topcoat::copy_action_in(cx,locale,data_pack,row.offer.item_id))></button><button (crate::topcoat::add_action_in(cx,locale,data_pack,row.offer.item_id))></button></span></div>
                                             </th>
                                             if named {
                                                 <td data-column="Retainer">
@@ -559,26 +766,26 @@ async fn report(
                                                     <small>(row.world)</small>
                                                 </td>
                                             }
-                                            <td data-column="Qty"><span class="tc-times" aria-hidden="true">"×"</span>(gil(row.offer.quantity))</td>
-                                            <td data-column="Your price"><span class="tc-gil">(gil(row.offer.price_per_unit))</span></td>
+                                            <td data-column="Qty"><span class="tc-times" aria-hidden="true">"×"</span>(i18n::gil_in(locale, row.offer.quantity))</td>
+                                            <td data-column="Your price"><span class="tc-gil">(i18n::gil_in(locale, row.offer.price_per_unit))</span></td>
                                             <td data-column="Lowest">
                                                 if let Some(best) = row.best {
-                                                    <span class="tc-gil">(gil(best))</span>
+                                                    <span class="tc-gil">(i18n::gil_in(locale, best))</span>
                                                 } else {<span class="tc-dim">"—"</span>}
                                             </td>
                                             <td data-column="New price">
                                                 if let Some(target)=row.target() {
-                                                    <span class="tc-gil tc-target">(gil(target))</span>
+                                                    <span class="tc-gil tc-target">(i18n::gil_in(locale, target))</span>
                                                     if row.best.is_some_and(|best|best>1) {
-                                                        <button type="button" class="tc-copy-row" data-copy=(target) aria-label=(format!("Copy {target} gil, the new price for {}",item_name(row.offer.item_id)))></button>
+                                                        <button type="button" class="tc-copy-row" data-copy=(target) aria-label=(if is_en { format!("Copy {target} gil, the new price for {}",i18n::item_name_in(data_pack, row.offer.item_id)) } else { format!("{copy_verb} {} ({})",i18n::gil_in(locale, target),i18n::item_name_in(data_pack, row.offer.item_id)) })></button>
                                                     }
-                                                    <small class="tc-loss">"−"(gil(row.offer.price_per_unit-target))</small>
+                                                    <small class="tc-loss">"−"(i18n::gil_in(locale, row.offer.price_per_unit-target))</small>
                                                 } else if row.best.is_some() {
                                                     <span class="tc-gain">(if row.best==Some(row.offer.price_per_unit) {"Tied lowest"} else {"Lowest"})</span>
                                                 } else { <span class="tc-dim">"No rivals"</span> }
                                             </td>
-                                            <td data-column="Stack"><span class="tc-gil">(gil(row.total()))</span></td>
-                                            (checked(row.offer))
+                                            <td data-column="Stack"><span class="tc-gil">(i18n::gil_in(locale, row.total()))</span></td>
+                                            (checked(locale, row.offer))
                                         </tr>
                                     }
                                 </tbody>
@@ -588,7 +795,7 @@ async fn report(
                     if pages>1 {
                         <nav class="tc-pager" aria-label="Retainer listing results">
                             if page>1 {<a href=(q.url(&[("page",&(page-1).to_string())]))>"← Previous"</a>}
-                            <span>"Page "(page)" of "(pages)</span>
+                            <span>(if is_en { format!("Page {page} of {pages}") } else { format!("{page} / {pages}") })</span>
                             if page<pages {<a href=(q.url(&[("page",&(page+1).to_string())]))>"Next →"</a>}
                         </nav>
                     }
@@ -600,8 +807,18 @@ async fn report(
 
 /// When a price was last seen. Only a listing nobody else can see yet says
 /// where it came from; the rest would repeat "Universalis" on every row.
-pub(super) fn checked(offer: &RetainerListing) -> Unescaped<String> {
-    let when = moment(offer.timestamp.and_utc());
+pub(super) fn checked(locale: Locale, offer: &RetainerListing) -> Unescaped<String> {
+    let at = offer.timestamp.and_utc();
+    let when = if locale == Locale::en {
+        moment(at)
+    } else {
+        let exact = at.format("%Y-%m-%d %H:%M UTC");
+        let stamp = at.format("%Y-%m-%dT%H:%M:%SZ");
+        let text = i18n::format_date_short(locale, at);
+        Unescaped::new_unchecked(format!(
+            r#"<time datetime="{stamp}" title="{exact}">{text}</time>"#
+        ))
+    };
     let when = when.as_str();
     Unescaped::new_unchecked(if matches!(offer.id, RetainerListingId::InGame { .. }) {
         format!(

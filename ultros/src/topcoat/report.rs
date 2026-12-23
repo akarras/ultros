@@ -4,22 +4,33 @@ use super::*;
 use crate::web::agent::{decode_market_json, shared_heavy_semaphore};
 use futures::{StreamExt, stream};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 use ultros_api_types::listing_stats::{
     BulkListingStats, BulkListingStatsColumnar, ItemListingStats,
 };
-use ultros_app::market_report::{Feed, Observation, field, fields};
+use ultros_app::{
+    i18n::{Locale, td_string},
+    market_report::{Feed, Observation, field, fields},
+};
 use ultros_calc::pricing::StatsIndex;
 use ultros_grid_core::{metrics::GridValue, units::Unit};
 
-static EXTRA: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
-    fields()
-        .map(|f| (f.id(), f.label()))
-        .chain(ultros_app::market_report::visible_columns())
-        .collect()
-});
+static EXTRA: [OnceLock<Vec<(&'static str, String)>>; 7] = [const { OnceLock::new() }; 7];
+
+pub(super) fn columns_in(locale: Locale) -> impl Iterator<Item = (&'static str, &'static str)> {
+    EXTRA[i18n::locale_index(locale)]
+        .get_or_init(|| {
+            fields()
+                .map(|f| (f.id(), f.label_in(locale)))
+                .chain(ultros_app::market_report::visible_columns_in(locale))
+                .collect()
+        })
+        .iter()
+        .map(|(id, label)| (*id, label.as_str()))
+}
+
 pub(super) fn columns() -> impl Iterator<Item = (&'static str, &'static str)> {
-    EXTRA.iter().map(|(id, label)| (*id, label.as_str()))
+    columns_in(Locale::en)
 }
 
 // A tool picks its own quality, scope and price basis. In particular,
@@ -89,6 +100,8 @@ pub(super) struct Market {
     sales: HashMap<u16, Arc<StatsIndex>>,
     listings: Option<ListingIndex>,
     unavailable: HashSet<Feed>,
+    locale: Locale,
+    data: &'static xiv_gen::Data,
 }
 
 impl Market {
@@ -112,6 +125,8 @@ impl Market {
             sales: HashMap::new(),
             listings: None,
             unavailable: HashSet::new(),
+            locale: Locale::en,
+            data: i18n::data_for_locale(Locale::en),
         };
         if needed.is_empty() {
             return Some(result);
@@ -159,6 +174,12 @@ impl Market {
         Some(result)
     }
 
+    pub(super) fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = locale;
+        self.data = i18n::data_for_locale(locale);
+        self
+    }
+
     /// Recipes can reuse an already requested home/sales window and must
     /// not issue a second request if the first one failed.
     pub(super) fn sales(&self, days: u16) -> Option<Option<Arc<StatsIndex>>> {
@@ -177,10 +198,30 @@ impl Market {
         let mut notices: Vec<_> = self
             .unavailable
             .iter()
-            .map(|feed| match feed {
-                Feed::Sales(days) => format!("{days}d sales"),
-                Feed::Listings => "current listings".into(),
-                Feed::History(days) => format!("{days}d listing history"),
+            .map(|feed| {
+                if self.locale == Locale::en {
+                    match feed {
+                        Feed::Sales(days) => format!("{days}d sales"),
+                        Feed::Listings => "current listings".into(),
+                        Feed::History(days) => format!("{days}d listing history"),
+                    }
+                } else {
+                    match feed {
+                        Feed::Sales(days) => td_string!(
+                            self.locale,
+                            market_stat_window,
+                            stat = td_string!(self.locale, market_stat_sales),
+                            days = *days
+                        ),
+                        Feed::Listings => td_string!(self.locale, market_listing).to_owned(),
+                        Feed::History(days) => td_string!(
+                            self.locale,
+                            market_stat_window,
+                            stat = td_string!(self.locale, market_picker_group_listings),
+                            days = *days
+                        ),
+                    }
+                }
             })
             .collect();
         notices.sort();
@@ -206,7 +247,7 @@ impl Market {
             _ => None,
         };
         column.value(Observation {
-            name: item_name(row.item_id),
+            name: i18n::item_name_in(self.data, row.item_id),
             market: &self.name,
             world: place.map(|p| p.0.as_str()),
             datacenter: place.map(|p| p.1.as_str()),
@@ -236,6 +277,31 @@ impl Market {
             }
             _ => "",
         };
+        if self.locale != Locale::en
+            && let GridValue::Text(ref text) = value
+        {
+            let localized = match (id, text.as_str()) {
+                ("market-listing-assessment", "suspicious") => {
+                    Some(td_string!(self.locale, market_listing_suspicious))
+                }
+                ("market-listing-assessment", "plausible") => {
+                    Some(td_string!(self.locale, market_listing_plausible))
+                }
+                ("market-listing-assessment", "unverified") => {
+                    Some(td_string!(self.locale, market_listing_unverified))
+                }
+                ("market-quality", "HQ") => Some(td_string!(self.locale, lists_workspace_hq)),
+                ("market-quality", "NQ") => Some(td_string!(self.locale, lists_workspace_nq)),
+                ("market-confidence", "High") => Some(td_string!(self.locale, market_high)),
+                ("market-confidence", "Medium") => Some(td_string!(self.locale, market_medium)),
+                ("market-confidence", "Low") => Some(td_string!(self.locale, market_low)),
+                ("market-confidence", "Unknown") => Some(td_string!(self.locale, market_unknown)),
+                _ => None,
+            };
+            if let Some(label) = localized {
+                return (label.to_owned(), style);
+            }
+        }
         (column.format(value), style)
     }
 }
@@ -278,5 +344,20 @@ mod tests {
                 Feed::History(7)
             ])
         );
+    }
+
+    #[test]
+    fn columns_in_localizes_labels_for_japanese_and_matches_english_default() {
+        let en_default: Vec<_> = columns().collect();
+        let en_explicit: Vec<_> = columns_in(Locale::en).collect();
+        let ja: Vec<_> = columns_in(Locale::ja).collect();
+        assert_eq!(en_default, en_explicit);
+        assert_eq!(en_default.len(), ja.len());
+        for key in ["market-sale-median", "market-listing", "market-trend-7"] {
+            let en_label = en_default.iter().find(|(k, _)| *k == key).unwrap().1;
+            let ja_label = ja.iter().find(|(k, _)| *k == key).unwrap().1;
+            assert!(!ja_label.is_empty(), "{key}");
+            assert_ne!(ja_label, en_label, "{key} should localize in ja");
+        }
     }
 }

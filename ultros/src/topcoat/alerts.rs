@@ -8,6 +8,7 @@ use ::topcoat::{
 };
 use ultros_api_types::alert::*;
 use ultros_api_types::world_helper::AnySelector;
+use ultros_app::i18n::{Locale, td_string};
 
 pub(super) mod actions;
 mod destinations;
@@ -20,22 +21,56 @@ use rules::{create_rule, rule_table};
 const ACTION: &str = "/market-beta/alerts";
 const CHUNK: usize = 30;
 
-fn notice(status: &str) -> &'static str {
+pub(super) fn moment_in(
+    locale: Locale,
+    at: chrono::DateTime<chrono::Utc>,
+) -> ::topcoat::view::Unescaped<String> {
+    if locale == Locale::en {
+        return moment(at);
+    }
+    let exact = at.format("%Y-%m-%d %H:%M UTC");
+    let stamp = at.format("%Y-%m-%dT%H:%M:%SZ");
+    let text = i18n::format_date_short(locale, at);
+    ::topcoat::view::Unescaped::new_unchecked(format!(
+        r#"<time datetime="{stamp}" title="{exact}">{text}</time>"#
+    ))
+}
+
+fn notice_in(locale: Locale, status: &str) -> &'static str {
+    if locale == Locale::en {
+        return match status {
+            "created" => "Alert created. You can pause it or change where it’s delivered.",
+            "rule" => "Alert updated.",
+            "deleted" => "Alert deleted.",
+            "saved" => "Delivery destination saved.",
+            "removed" => "Destination removed. Check any rules that used it.",
+            "read" => "Marked as read.",
+            "cleared" => "Older notifications cleared.",
+            "sent" => "Message sent.",
+            "queued" => "Message queued.",
+            "changed" => {
+                "The signed-in account changed. Check the current account before continuing."
+            }
+            "failed" => {
+                "Couldn’t make that change. Check the selected rule, destination and permissions."
+            }
+            "unavailable" => "Delivery didn’t succeed. Check the destination and try again.",
+            _ => "",
+        };
+    }
     match status {
-        "created" => "Alert created. You can pause it or change where it’s delivered.",
-        "rule" => "Alert updated.",
-        "deleted" => "Alert deleted.",
-        "saved" => "Delivery destination saved.",
-        "removed" => "Destination removed. Check any rules that used it.",
-        "read" => "Marked as read.",
-        "cleared" => "Older notifications cleared.",
-        "sent" => "Message sent.",
-        "queued" => "Message queued.",
-        "changed" => "The signed-in account changed. Check the current account before continuing.",
-        "failed" => {
-            "Couldn’t make that change. Check the selected rule, destination and permissions."
-        }
-        "unavailable" => "Delivery didn’t succeed. Check the destination and try again.",
+        "created" => td_string!(locale, alert_drawer_created_toast),
+        "rule" => td_string!(locale, save),
+        "deleted" => td_string!(locale, alerts_alert_deleted),
+        "saved" => td_string!(locale, endpoints_created_toast),
+        "removed" => td_string!(locale, endpoints_deleted_toast),
+        "read" => td_string!(locale, inbox_mark_all_read),
+        "cleared" => td_string!(locale, inbox_clear_all),
+        "sent" => td_string!(locale, endpoints_test_delivered_toast),
+        "queued" => td_string!(locale, history_resend_success_toast),
+        "changed" => td_string!(locale, list_account_changed_help),
+        "failed" => td_string!(locale, error),
+        "unavailable" => td_string!(locale, endpoints_delivery_failed),
         _ => "",
     }
 }
@@ -48,8 +83,10 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
     ]) {
         return None;
     }
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let signed = user.is_some();
-    let account_kind = rules::requires_account(q).filter(|_| !signed);
+    let account_kind = rules::requires_account_in(locale, q).filter(|_| !signed);
     let viewer = user.map(|u| u.id).unwrap_or_default();
     let tab = match q.get("tab") {
         "new" => "new",
@@ -63,7 +100,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
     let db = &site.state.db;
     let owner = viewer as i64;
     let before = q.get("before").parse::<i64>().ok().filter(|n| *n > 0);
-    let status = notice(q.get("status"));
+    let status = notice_in(locale, q.get("status"));
     let (events, unread, targets, rules, guilds, lists) = tokio::join!(
         async {
             if !signed || tab != "inbox" {
@@ -123,106 +160,214 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>, zone: &str)
         .find(|ep| matches!(ep.method, EndpointMethod::InApp {}))
         .map(|ep| ep.id);
     let title = match tab {
-        "rules" => "Alert rules",
-        "new" => "New alert",
-        "destinations" => "Alert destinations",
-        _ => "Alert inbox",
+        "rules" => {
+            if is_en {
+                "Alert rules"
+            } else {
+                td_string!(locale, alerts_tab_rules)
+            }
+        }
+        "new" => {
+            if is_en {
+                "New alert"
+            } else {
+                td_string!(locale, add_alert_button)
+            }
+        }
+        "destinations" => {
+            if is_en {
+                "Alert destinations"
+            } else {
+                td_string!(locale, alerts_tab_endpoints)
+            }
+        }
+        _ => {
+            if is_en {
+                "Alert inbox"
+            } else {
+                td_string!(locale, alerts_page_heading)
+            }
+        }
+    };
+    let description = if is_en {
+        "Manage price alerts, delivery destinations and your notification inbox."
+    } else {
+        td_string!(locale, alerts_meta_desc)
+    };
+    let heading_label = if tab == "new" {
+        if is_en {
+            "New alert"
+        } else {
+            td_string!(locale, add_alert_button)
+        }
+    } else {
+        td_string!(locale, alerts)
+    };
+    let discord_bot_label = if is_en {
+        "Discord bot"
+    } else {
+        td_string!(locale, discord_bot)
+    };
+    let sign_in_label = td_string!(locale, sign_in_discord);
+    let new_alert_btn = if is_en {
+        "New alert"
+    } else {
+        td_string!(locale, add_alert_button)
+    };
+    let inbox_tab = if is_en {
+        "Inbox"
+    } else {
+        td_string!(locale, alerts_tab_history)
+    };
+    let rules_tab = if is_en {
+        "Rules"
+    } else {
+        td_string!(locale, alerts_tab_rules)
+    };
+    let dest_tab = if is_en {
+        "Destinations"
+    } else {
+        td_string!(locale, alerts_tab_endpoints)
+    };
+    let on_device_heading = td_string!(locale, local_lists_heading);
+    let mark_all_read = td_string!(locale, inbox_mark_all_read);
+    let clear_history = if is_en {
+        "Clear history"
+    } else {
+        td_string!(locale, history_clear)
+    };
+    let confirm_clear_local = if is_en {
+        "Confirm clearing local history"
+    } else {
+        td_string!(locale, inbox_clear_confirm)
+    };
+    let empty_inbox_title = if is_en {
+        "Nothing yet"
+    } else {
+        td_string!(locale, inbox_empty)
+    };
+    let empty_inbox_body = if is_en {
+        "When a price you are watching is reached, it shows up here."
+    } else {
+        td_string!(locale, alerts_empty_body)
+    };
+    let create_price_alert_cta = if is_en {
+        "Create a price alert"
+    } else {
+        td_string!(locale, alert_drawer_submit)
+    };
+    let enable_desktop = if is_en {
+        "Enable desktop notifications"
+    } else {
+        td_string!(locale, guest_alert_enable_browser)
+    };
+    let empty_rules_title = if is_en {
+        "Let the price come to you"
+    } else {
+        td_string!(locale, alerts_empty_title)
+    };
+    let empty_rules_body = if is_en {
+        "Pick an item and a price. Ultros tells you when a listing reaches it."
+    } else {
+        td_string!(locale, alerts_empty_body)
     };
     let cx = &Cx::new();
     let body=view!{
         <section class="tc-access" id="tc-alerts" data-tab=(tab) data-unread=(unread) data-inapp=(local.unwrap_or_default())>
             <div class="tc-title">
-                <h1>(if tab=="new"{"New alert"}else{"Alerts"})</h1>
+                <h1>(heading_label)</h1>
                 if signed || tab!="new"{
                     <nav class="tc-controls" aria-label="Alert tools">
-                        if signed{<a href="/bot">"Discord bot"</a>}
-                        else{<a href="/login?next=/alerts">"Sign in with Discord"</a>}
-                        if tab!="new"{<a href="/alerts?tab=new" class="tc-button">"New alert"</a>}
+                        if signed{<a href="/bot">(discord_bot_label)</a>}
+                        else{<a href="/login?next=/alerts">(sign_in_label)</a>}
+                        if tab!="new"{<a href="/alerts?tab=new" class="tc-button">(new_alert_btn)</a>}
                     </nav>
                 }
             </div>
             if !status.is_empty(){<p role="status" class="tc-notice">(status)</p>}
             <nav class="tc-tabs" aria-label="Alert sections">
-                <a href="?tab=inbox" aria-current=((tab=="inbox").to_string())>"Inbox"<span class="tc-unread" data-badge="true"></span></a>
-                <a href="?tab=rules" aria-current=((tab=="rules").to_string())>"Rules"</a>
-                if signed{<a href="?tab=destinations" aria-current=((tab=="destinations").to_string())>"Destinations"</a>}
+                <a href="?tab=inbox" aria-current=((tab=="inbox").to_string())>(inbox_tab)<span class="tc-unread" data-badge="true"></span></a>
+                <a href="?tab=rules" aria-current=((tab=="rules").to_string())>(rules_tab)</a>
+                if signed{<a href="?tab=destinations" aria-current=((tab=="destinations").to_string())>(dest_tab)</a>}
             </nav>
             <p id="tc-alert-message" role="status"></p>
             if !signed{
                 if tab=="new"{
                     if let Some(label)=account_kind{
                         <p class="tc-alert-delivery"><strong>(label)</strong>" · "
-                            <a id="tc-alert-login" href=(rules::login_path(q))>"Sign in with Discord"</a>" to create this alert."
+                            <a id="tc-alert-login" href=(rules::login_path(q))>(sign_in_label)</a>(if is_en { " to create this alert." } else { "" })
+                        </p>
+                    }else if is_en {
+                        <p class="tc-alert-delivery">"Browser alerts run while Ultros is open. "
+                            <a id="tc-alert-login" href=(rules::login_path(q))>(sign_in_label)</a>" for background alerts."
                         </p>
                     }else{
-                        <p class="tc-alert-delivery">"Browser alerts run while Ultros is open. "
-                            <a id="tc-alert-login" href=(rules::login_path(q))>"Sign in with Discord"</a>" for background alerts."
+                        <p class="tc-alert-delivery">(td_string!(locale, guest_alert_saved_on_device_note))" "
+                            <a id="tc-alert-login" href=(rules::login_path(q))>(sign_in_label)</a>
                         </p>
                     }
-                }else{
+                }else if is_en {
                     <p class="tc-alert-delivery">"Price alerts run while Ultros is open in this browser. Sign in for background delivery, Discord, list updates and retainer alerts."</p>
+                }else{
+                    <p class="tc-alert-delivery">(td_string!(locale, guest_alert_intro))" "(td_string!(locale, guest_alert_signin_pitch))</p>
                 }
                 <noscript><p>"Turn on JavaScript to manage alerts saved in this browser."</p></noscript>
             }
-            if signed && tab!="new"{adopt_controls()}
+            if signed && tab!="new"{adopt_controls(locale:locale)}
             if tab=="inbox"{
-                if signed{inbox(viewer:viewer,events:&events,unread:unread,older:before.is_some())}
+                if signed{inbox(site:site,viewer:viewer,events:&events,unread:unread,older:before.is_some())}
                 <section id="tc-local-history" hidden="hidden">
                     <div class="tc-title">
-                        <h2>"On this device"</h2>
+                        <h2>(on_device_heading)</h2>
                         <div class="tc-controls">
-                            <button type="button" class="tc-secondary">"Mark all read"</button>
-                            <details><summary>"Clear history"</summary>
-                                <button type="button" class="tc-secondary">"Confirm clearing local history"</button>
+                            <button type="button" class="tc-secondary">(mark_all_read)</button>
+                            <details><summary>(clear_history)</summary>
+                                <button type="button" class="tc-secondary">(confirm_clear_local)</button>
                             </details>
                         </div>
                     </div>
                     <ul class="tc-roster tc-notifications"></ul>
                     (blank(
                         "BsBell",
-                        "Nothing yet",
-                        "When a price you are watching is reached, it shows up here.",
+                        empty_inbox_title,
+                        empty_inbox_body,
                         "/alerts?tab=new",
-                        "Create a price alert",
+                        create_price_alert_cta,
                     ))
-                    <template>browser_row(history:true)</template>
+                    <template>browser_row(history:true,locale:locale)</template>
                 </section>
             }else if tab=="rules"{
                 if signed{rule_table(site:site,viewer:viewer,rules:&rules,targets:&targets,lists:&lists)}
                 if !signed{
                     <section id="tc-local-rules" hidden="hidden">
                         <div class="tc-title">
-                            <h2><span></span>" / 50 browser alerts"</h2>
-                            <div class="tc-controls"><button type="button" class="tc-secondary" hidden="hidden">"Enable desktop notifications"</button></div>
+                            <h2><span></span>(if is_en { " / 50 browser alerts" } else { " / 50" })</h2>
+                            <div class="tc-controls"><button type="button" class="tc-secondary" hidden="hidden">(enable_desktop)</button></div>
                         </div>
                         <ul class="tc-roster tc-notifications"></ul>
                         (blank(
                             "BsBell",
-                            "Let the price come to you",
-                            "Pick an item and a price. Ultros tells you when a listing reaches it.",
+                            empty_rules_title,
+                            empty_rules_body,
                             "/alerts?tab=new",
-                            "Create a price alert",
+                            create_price_alert_cta,
                         ))
-                        <template>browser_row(history:false)</template>
+                        <template>browser_row(history:false,locale:locale)</template>
                     </section>
                 }
             }else if tab=="new"{
                 if account_kind.is_some(){
-                    <a href=(q.url(&[("kind","price"),("list","")]))>"Create a browser price alert"</a>
+                    <a href=(q.url(&[("kind","price"),("list","")]))>(if is_en { "Create a browser price alert" } else { create_price_alert_cta })</a>
                 }else{
                     create_rule(site:site,viewer:viewer,targets:&targets,lists:&lists,zone:zone)
                 }
-                if signed{adopt_controls()}
+                if signed{adopt_controls(locale:locale)}
             }else{
-                delivery(viewer:viewer,targets:&targets,guilds:guilds,discord:q.get("discord")=="1")
+                delivery(locale:locale,viewer:viewer,targets:&targets,guilds:guilds,discord:q.get("discord")=="1")
             }
         </section>
     }.single().await.ok()?.render(cx);
-    Some(site.page(
-        title.into(),
-        "Manage price alerts, delivery destinations and your notification inbox.".into(),
-        body,
-    ))
+    Some(site.page(title.into(), description.into(), body))
 }
 
 fn event_path(event: &AlertEvent) -> Option<String> {
@@ -238,54 +383,150 @@ fn event_path(event: &AlertEvent) -> Option<String> {
     (event.item_id > 0).then(|| format!("/item/{}", event.item_id))
 }
 
-fn delivery_state(event: &AlertEvent) -> &'static str {
+fn delivery_state_in(locale: Locale, event: &AlertEvent) -> (&'static str, bool, bool) {
+    let is_en = locale == Locale::en;
     if event.pending_destinations > 0 {
-        "Queued"
+        (
+            if is_en {
+                "Queued"
+            } else {
+                td_string!(locale, online_pending)
+            },
+            true,
+            false,
+        )
     } else if event.delivered {
-        "Delivered"
+        (
+            if is_en {
+                "Delivered"
+            } else {
+                td_string!(locale, history_col_delivered)
+            },
+            false,
+            false,
+        )
     } else if event.delivery_error.is_some() {
-        "Delivery failed"
+        (
+            if is_en {
+                "Delivery failed"
+            } else {
+                td_string!(locale, endpoints_delivery_failed)
+            },
+            false,
+            true,
+        )
     } else if event.accepted_at.is_some() {
-        "Accepted"
+        (
+            if is_en {
+                "Accepted"
+            } else {
+                td_string!(locale, history_col_delivered)
+            },
+            false,
+            false,
+        )
     } else {
-        "Recorded"
+        (
+            if is_en {
+                "Recorded"
+            } else {
+                td_string!(locale, list_shop_recorded)
+            },
+            false,
+            false,
+        )
     }
 }
 
 #[component]
 async fn inbox(
     cx: &Cx,
+    site: &Site<'_>,
     viewer: u64,
     events: &[AlertEvent],
     unread: u64,
     older: bool,
 ) -> ::topcoat::Result<impl View> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let visible = &events[..events.len().min(CHUNK)];
+    let heading = if unread == 0 {
+        if is_en {
+            "Nothing new".to_owned()
+        } else {
+            td_string!(locale, inbox_empty).to_owned()
+        }
+    } else if is_en {
+        format!("{unread} unread")
+    } else {
+        td_string!(locale, inbox_unread_sr, count = unread)
+    };
+    let mark_all_label = if older && is_en {
+        "Mark these and older read"
+    } else {
+        td_string!(locale, inbox_mark_all_read)
+    };
+    let refresh_label = td_string!(locale, refresh);
+    let clear_history = if is_en {
+        "Clear history"
+    } else {
+        td_string!(locale, history_clear)
+    };
+    let clear_confirm = if is_en {
+        "Clear these and older notifications"
+    } else {
+        td_string!(locale, inbox_clear_confirm)
+    };
+    let empty_title = if is_en {
+        "Nothing yet"
+    } else {
+        td_string!(locale, inbox_empty)
+    };
+    let empty_body = if is_en {
+        "Sales, undercuts and prices you’re waiting for show up here."
+    } else {
+        td_string!(locale, alerts_empty_body)
+    };
+    let review_rules_cta = if is_en {
+        "Review your alert rules"
+    } else {
+        td_string!(locale, inbox_manage_alerts)
+    };
+    let resend_label = if is_en {
+        "Send again"
+    } else {
+        td_string!(locale, history_resend_button)
+    };
+    let older_label = if is_en {
+        "Older →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, history_load_more))
+    };
     Ok(view! {
         <section id="tc-inbox">
             <div class="tc-title">
-                <h2>(if unread==0{"Nothing new".to_owned()}else{format!("{unread} unread")})</h2>
+                <h2>(heading)</h2>
                 <div class="tc-controls">
                     if let Some(first)=visible.first(){
                         if unread>0{
                             <form method="post" action=(ACTION)>
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <input type="hidden" name="event" value=(first.id)>
-                                <button class="tc-secondary" name="action" value="read-all">(if older{"Mark these and older read"}else{"Mark all read"})</button>
+                                <button class="tc-secondary" name="action" value="read-all">(mark_all_label)</button>
                             </form>
                         }
                     }
                     <details class="tc-menu" name="row-menu">
                         <summary aria-label="More for the inbox"></summary>
                         <div>
-                            <a href="?tab=inbox">"Refresh"</a>
+                            <a href="?tab=inbox">(refresh_label)</a>
                             if let Some(first)=visible.first(){
                                 <details>
-                                    <summary>"Clear history"</summary>
+                                    <summary>(clear_history)</summary>
                                     <form method="post" action=(ACTION)>
                                         <input type="hidden" name="viewer" value=(viewer)>
                                         <input type="hidden" name="event" value=(first.id)>
-                                        <button class="tc-revoke" name="action" value="clear">"Clear these and older notifications"</button>
+                                        <button class="tc-revoke" name="action" value="clear">(clear_confirm)</button>
                                     </form>
                                 </details>
                             }
@@ -296,38 +537,39 @@ async fn inbox(
             if visible.is_empty(){
                 (blank(
                     "BsBell",
-                    "Nothing yet",
-                    "Sales, undercuts and prices you’re waiting for show up here.",
+                    empty_title,
+                    empty_body,
                     "?tab=rules",
-                    "Review your alert rules",
+                    review_rules_cta,
                 ))
             }
             <ul class="tc-roster tc-notifications">
                 for row in visible{
+                    let (state_label, queued, failed) = delivery_state_in(locale, row);
                     <li data-unread=(row.read_at.is_none().to_string()) data-event=(row.id)>
                         if row.item_id>0{<img loading="lazy" width="36" height="36" alt="" src=(icon(row.item_id))>}
                         <div>
                             <strong>
                                 if row.read_at.is_none(){<span class="tc-sr">"Unread: "</span>}
-                                if let Some(path)=event_path(row){<a href=(path)>(event_title(row))</a>}else{(event_title(row))}
+                                if let Some(path)=event_path(row){<a href=(path)>(event_title_in(site.data, row))</a>}else{(event_title_in(site.data, row))}
                             </strong>
                             if let Some(body)=&row.body{<p>(ultros_app::display_body(body))</p>}
-                            else if let Some(price)=row.matched_price{<p class="tc-gil">(gil(price))</p>}
+                            else if let Some(price)=row.matched_price{<p class="tc-gil">(site.gil(price))</p>}
                             <small>
-                                (moment(row.fired_at.to_utc()))
+                                (moment_in(locale, row.fired_at.to_utc()))
                                 // Arriving is what should happen. Only say so when it didn't.
-                                if matches!(delivery_state(row),"Delivery failed"|"Queued"){
-                                    " · "<span class=(if delivery_state(row)=="Queued"{""}else{"tc-loss"})>(delivery_state(row))</span>
+                                if queued || failed {
+                                    " · "<span class=(if queued{""}else{"tc-loss"})>(state_label)</span>
                                 }
                             </small>
                         </div>
                         <form class="tc-controls" method="post" action=(ACTION)>
                             <input type="hidden" name="viewer" value=(viewer)>
                             <input type="hidden" name="event" value=(row.id)>
-                            if row.read_at.is_none(){<button class="tc-secondary" name="action" value="read">"Mark read"</button>}
+                            if row.read_at.is_none(){<button class="tc-secondary" name="action" value="read">(if is_en { "Mark read" } else { td_string!(locale, history_col_read) })</button>}
                             <details class="tc-menu" name="row-menu">
-                                <summary aria-label=(format!("More for {}",event_title(row)))></summary>
-                                <div><button name="action" value="resend">"Send again"</button><p>(delivery_state(row))</p></div>
+                                <summary aria-label=(format!("More for {}",event_title_in(site.data, row)))></summary>
+                                <div><button name="action" value="resend">(resend_label)</button><p>(state_label)</p></div>
                             </details>
                         </form>
                     </li>
@@ -335,16 +577,16 @@ async fn inbox(
             </ul>
             <nav class="tc-pager" aria-label="Notification pages">
                 if older{<a href="?tab=inbox">"← Latest"</a>}
-                if events.len()>CHUNK{<a href=(format!("?tab=inbox&before={}",events[CHUNK-1].id))>"Older →"</a>}
+                if events.len()>CHUNK{<a href=(format!("?tab=inbox&before={}",events[CHUNK-1].id))>(older_label)</a>}
             </nav>
         </section>
     })
 }
 
-fn event_title(event: &AlertEvent) -> String {
+fn event_title_in(data: &'static xiv_gen::Data, event: &AlertEvent) -> String {
     event.title.clone().unwrap_or_else(|| {
         if event.item_id > 0 {
-            item_name(event.item_id).to_owned()
+            i18n::item_name_in(data, event.item_id).to_owned()
         } else {
             "Ultros alert".into()
         }
@@ -352,11 +594,17 @@ fn event_title(event: &AlertEvent) -> String {
 }
 
 #[component]
-async fn adopt_controls(cx: &Cx) -> ::topcoat::Result<impl View> {
+async fn adopt_controls(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let body = if is_en {
+        "Browser alerts stop checking prices while you’re signed in. Move them to your Ultros inbox for background delivery."
+    } else {
+        td_string!(locale, guest_alert_signin_pitch)
+    };
     Ok(view! {
                 <div id="tc-adopt" hidden="hidden">
-                    <p>"Browser alerts stop checking prices while you’re signed in. Move them to your Ultros inbox for background delivery."</p>
-                    <template>adoption()</template>
+                    <p>(body)</p>
+                    <template>adoption(locale:locale)</template>
                 </div>
     })
 }

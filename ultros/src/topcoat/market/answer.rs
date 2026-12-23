@@ -1,6 +1,7 @@
 //! What an item is worth, and where to get it. Everything here comes from
 //! completed sales. An asking price never counts as evidence of value.
-use super::gil;
+use super::i18n;
+use ultros_app::i18n::{Locale, td_string};
 
 const DAY: i64 = 86_400;
 
@@ -75,19 +76,41 @@ pub(super) fn fair(sales: &[Sold], now: i64) -> Option<Fair> {
 }
 
 impl Fair {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn confidence(&self, suspicious: bool) -> (&'static str, &'static str) {
+        self.confidence_in(Locale::en, suspicious)
+    }
+
+    pub(super) fn confidence_in(
+        &self,
+        locale: Locale,
+        suspicious: bool,
+    ) -> (&'static str, &'static str) {
+        let is_en = locale == Locale::en;
         let spread = f64::from(self.high - self.low) / f64::from(self.mid.max(1));
         if suspicious || self.sales < 12 || spread > 0.8 || self.drift.is_some_and(|d| d.0 >= 4) {
-            ("low", "Low confidence")
+            (
+                "low",
+                if is_en {
+                    "Low confidence"
+                } else {
+                    td_string!(locale, confidence_band_low)
+                },
+            )
         } else if self.sales >= 20 && self.days <= 30 && spread <= 0.35 && self.drift.is_none() {
-            ("high", "High confidence")
+            ("high", td_string!(locale, confidence_high))
         } else {
-            ("medium", "Medium confidence")
+            ("medium", td_string!(locale, confidence_medium))
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn range(&self) -> String {
-        let (low, high) = (short(self.low), short(self.high));
+        self.range_in(Locale::en)
+    }
+
+    pub(super) fn range_in(&self, locale: Locale) -> String {
+        let (low, high) = (short_in(locale, self.low), short_in(locale, self.high));
         if low == high {
             return low;
         }
@@ -100,7 +123,12 @@ impl Fair {
 }
 
 /// Three figures are enough to decide by. Small prices stay exact.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn short(price: i32) -> String {
+    short_in(Locale::en, price)
+}
+
+pub(super) fn short_in(locale: Locale, price: i32) -> String {
     let scaled = |unit: f64, suffix: &str| {
         let n = f64::from(price) / unit;
         let digits = if n < 10. {
@@ -119,7 +147,7 @@ pub(super) fn short(price: i32) -> String {
         format!("{text}{suffix}")
     };
     match price {
-        ..10_000 => gil(price),
+        ..10_000 => i18n::gil_in(locale, price),
         // Would round up to "1000K".
         10_000..999_500 => scaled(1e3, "K"),
         _ => scaled(1e6, "M"),
@@ -128,9 +156,14 @@ pub(super) fn short(price: i32) -> String {
 
 /// How an asking price compares with what people pay. Names the price it is
 /// measured from, as a wide range has no obvious one.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn against(price: i32, fair: &Fair) -> String {
+    against_in(Locale::en, price, fair)
+}
+
+pub(super) fn against_in(locale: Locale, price: i32, fair: &Fair) -> String {
     let ratio = f64::from(price) / f64::from(fair.mid.max(1));
-    let usual = format!("the usual {}", short(fair.mid));
+    let usual = format!("the usual {}", short_in(locale, fair.mid));
     if price >= fair.low && price <= fair.high {
         "inside that range".into()
     } else if ratio >= 1.95 {
@@ -143,14 +176,41 @@ pub(super) fn against(price: i32, fair: &Fair) -> String {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::topcoat) fn ago(seconds: i64) -> String {
-    let (n, unit) = match seconds.max(0) {
-        ..60 => return "just now".into(),
-        s @ ..3600 => (s / 60, "minute"),
-        s @ ..DAY => (s / 3600, "hour"),
-        s => (s / DAY, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    ago_in(Locale::en, seconds)
+}
+
+pub(in crate::topcoat) fn ago_in(locale: Locale, seconds: i64) -> String {
+    let s = seconds.max(0);
+    if locale == Locale::en {
+        let (n, unit) = match s {
+            ..60 => return "just now".into(),
+            s @ ..3600 => (s / 60, "minute"),
+            s @ ..DAY => (s / 3600, "hour"),
+            s => (s / DAY, "day"),
+        };
+        return format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    }
+    match s {
+        ..60 => td_string!(locale, analyzer_last_sold_just_now).to_owned(),
+        s @ ..3600 => {
+            let m = s / 60;
+            match locale {
+                Locale::ja => format!("{m}分前"),
+                Locale::de => format!("vor {m} Min."),
+                Locale::fr => format!("il y a {m} min"),
+                Locale::ko => format!("{m}분 전"),
+                Locale::cn => format!("{m}分钟前"),
+                Locale::tc => format!("{m}分鐘前"),
+                Locale::en => unreachable!(),
+            }
+        }
+        s @ ..DAY => td_string!(locale, analyzer_last_sold_hours_ago)
+            .replace("%count%", &(s / 3600).to_string()),
+        s => td_string!(locale, analyzer_last_sold_days_ago)
+            .replace("%count%", &(s / DAY).to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -232,5 +292,11 @@ mod tests {
         assert_eq!(ago(59), "just now");
         assert_eq!(ago(3_600), "1 hour ago");
         assert_eq!(ago(3 * DAY + 5), "3 days ago");
+        assert_eq!(ago_in(Locale::ja, 59), "たった今");
+        assert_eq!(ago_in(Locale::ja, 300), "5分前");
+        assert_eq!(ago_in(Locale::ja, 3_600), "1時間前");
+        assert_eq!(ago_in(Locale::ja, 3 * DAY + 5), "3日前");
+        assert_eq!(short_in(Locale::de, 9_999), "9.999");
+        assert_eq!(fair.confidence_in(Locale::ja, false).1, "信頼度: 高");
     }
 }

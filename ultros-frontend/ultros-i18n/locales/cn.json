@@ -3221,5 +3221,16 @@
     "gil_cat_other": "其他",
     "gil_transfer_to_pocket": "雇员 → 背包 ({{amount}})",
     "gil_transfer_to_retainer": "背包 → 雇员 ({{amount}})",
-    "gil_timeframe_aria": "时间范围"
+    "gil_timeframe_aria": "时间范围",
+  "topcoat_filters_applied": "已应用",
+  "topcoat_table_options": "表格选项",
+  "topcoat_previous_result": "上一个结果",
+  "topcoat_next_result": "下一个结果",
+  "topcoat_pin_result": "固定",
+  "topcoat_pinned_result": "已固定",
+  "topcoat_first_page": "前往第一页",
+  "topcoat_unpin_result": "取消固定",
+  "topcoat_high_first": "从高到低",
+  "topcoat_low_first": "从低到高",
+  "topcoat_matches": "条结果"
 }

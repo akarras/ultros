@@ -1,4 +1,13 @@
 const runtime = () => import('./workspace-runtime.js'+new URL(import.meta.url).search);
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtDate = (d, opts) => {
+    if (i18n()?.fmtDate) return i18n().fmtDate(d, opts);
+    const v = d instanceof Date ? d : new Date(d);
+    return Number.isNaN(v.getTime()) ? '' : new Intl.DateTimeFormat(bcp(), opts).format(v);
+};
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 
 // A listing delta can't tell us the new cheapest price after a removal.
 // Subscribe to just the markets on the page, then ask the server to reprice
@@ -51,7 +60,7 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
                 connect();
             }
             if (socket?.readyState === WebSocket.OPEN && result !== 'changed') {
-                state('Live · ' + new Date().toLocaleTimeString(),true);
+                state('Live · ' + fmtDate(new Date(), {timeStyle:'medium'}),true);
             }
             next = Date.now()+2500;
         } catch {
@@ -136,8 +145,8 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
         disconnect();
         resync?.();
         dirty = true;
-        if (paused || hidden) state('Paused');
-        else if (!navigator.onLine) state('Offline');
+        if (paused || hidden) state(t('paused','Paused'));
+        else if (!navigator.onLine) state(t('offline','Offline'));
         else connect();
     }
     signal?.addEventListener('abort',()=>{
@@ -149,7 +158,7 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
     toggle.addEventListener('click',()=>{
         paused = !paused;
         onToggle?.(!paused);
-        toggle.textContent = paused ? 'Resume' : 'Pause';
+        toggle.textContent = paused ? t('resume','Resume') : t('pause','Pause');
         resume();
     },{signal});
     document.addEventListener('visibilitychange',()=>{hidden = document.hidden; resume();},{signal});
@@ -286,7 +295,7 @@ export function watchItem({one,all,exploreChart,remember,signal:pageSignal}) {
             (CSS.supports('selector(:popover-open)') && !!one('#tc-real-prices:popover-open')) ||
             !!one('#tc-market-series:focus-within');
     };
-    toggle.textContent = 'Pause';
+    toggle.textContent = t('pause','Pause');
     remember(true);
     watchMarkets({subscriptions,status,toggle,signal:pageSignal,initial:true,
         resync(){ sales=true; },
@@ -305,7 +314,7 @@ export function watchItem({one,all,exploreChart,remember,signal:pageSignal}) {
                 const fragment=await snapshot('tc-book-update',address,full?'recent':'book',signal);
                 if (signal.aborted) return;
                 if (!fragment) {
-                    status.textContent='Refresh to resume live prices';
+                    status.textContent=loc()==='en'?'Refresh to resume live prices':t('refresh','Refresh');
                     status.classList.remove('tc-online');
                     return 'stop';
                 }

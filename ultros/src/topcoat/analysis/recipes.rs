@@ -10,6 +10,7 @@ use ultros_api_types::{
 };
 use ultros_app::{
     craft_options::{COOKIE_NAME, CraftOptions},
+    i18n::{Locale, td_string},
     recipe_report::{self, CrafterLevels, RecipeQuote},
 };
 use ultros_calc::{
@@ -24,6 +25,21 @@ pub(super) const SIGNALS: &[(&str, &str)] = &[
     ("sale-min", "Lowest sale"),
     ("sale-avg", "Mean sale"),
 ];
+
+pub(super) fn signal_label_in(locale: Locale, key: &str) -> &'static str {
+    if locale == Locale::en {
+        return SIGNALS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(SIGNALS[0].1, |(_, label)| *label);
+    }
+    match key {
+        "sale-median" => td_string!(locale, market_stat_sale_median),
+        "sale-min" => td_string!(locale, market_stat_sale_min),
+        "sale-avg" => td_string!(locale, market_stat_sale_avg),
+        _ => td_string!(locale, market_listing_basis),
+    }
+}
 
 pub(super) fn preferences(tool: &str, q: &mut Query, headers: &HeaderMap) -> CrafterLevels {
     if !matches!(tool, "recipe-analyzer" | "fc-crafting-analyzer") {
@@ -115,18 +131,33 @@ fn capped_rules<'a>(
         .collect()
 }
 
+#[cfg(test)]
 fn skipped_filters_note(skipped: &[&str]) -> Option<String> {
+    skipped_filters_note_in(Locale::en, skipped)
+}
+
+fn skipped_filters_note_in(locale: Locale, skipped: &[&str]) -> Option<String> {
+    let schema = columns::columns_in(locale, "recipe-analyzer");
     let labels = skipped
         .iter()
         .map(|key| {
-            columns::RECIPES
+            schema
                 .iter()
-                .find(|f| f.column.key == *key)
-                .map_or(*key, |f| f.column.label)
+                .find(|c| c.key == *key)
+                .map_or(*key, |c| c.label)
         })
         .collect::<Vec<_>>();
+    if labels.is_empty() {
+        return None;
+    }
+    if locale != Locale::en {
+        return Some(format!(
+            "{} ({})",
+            td_string!(locale, analyzer_picker_subcraft_cap_hint),
+            labels.join(", ")
+        ));
+    }
     let (subject, object) = match labels.as_slice() {
-        [] => return None,
         [one] => (format!("The {one} filter is"), "it"),
         many => (format!("The {} filters are", many.join(", ")), "them"),
     };
@@ -135,7 +166,20 @@ fn skipped_filters_note(skipped: &[&str]) -> Option<String> {
     ))
 }
 
+#[cfg(test)]
 fn history_unavailable_note(fell_back: bool, evidence_paused: bool) -> String {
+    history_unavailable_note_in(Locale::en, fell_back, evidence_paused)
+}
+
+fn history_unavailable_note_in(locale: Locale, fell_back: bool, evidence_paused: bool) -> String {
+    if locale != Locale::en {
+        return if fell_back {
+            td_string!(locale, recipe_analyzer_sale_stats_unavailable)
+        } else {
+            td_string!(locale, market_history_unavailable)
+        }
+        .to_owned();
+    }
     let mut note = String::from("Sale history is unavailable right now.");
     if fell_back {
         note.push_str(" Prices use current listings.");
@@ -203,7 +247,10 @@ pub(super) async fn calculate(
         Some(buy_scope),
     )
     .with_sell_scope(sell_scope);
-    let mut cols = columns::select(columns::RECIPES, q)?;
+    let locale = q.locale;
+    let loc_data = q.data;
+    let is_en = locale == Locale::en;
+    let mut cols = columns::select_in(locale, "recipe-analyzer", columns::RECIPES, q)?;
     // Hidden predicates and the active sort need the same price sources.
     for column in columns::RECIPES {
         let key = column.column.key;
@@ -271,7 +318,7 @@ pub(super) async fn calculate(
             .retain(|key, _| !skipped.contains(&key.as_str()));
         columns::grid(columns::RECIPES, &applied, "recipe-analyzer", |r| r.item_id)?
     };
-    let skipped_note = skipped_filters_note(&skipped);
+    let skipped_note = skipped_filters_note_in(locale, &skipped);
     let capped = wants
         .visible_cost
         .iter()
@@ -299,7 +346,8 @@ pub(super) async fn calculate(
     }
     let recent = recent.unwrap_or_default();
     let history_note = history_unavailable.then(|| {
-        history_unavailable_note(
+        history_unavailable_note_in(
+            locale,
             priced != formula,
             !revenue_loaded && (sold_only || last_sold_seconds.is_some()),
         )
@@ -322,7 +370,10 @@ pub(super) async fn calculate(
             .recipes
             .values()
             .filter(|r| {
-                if r.item_result <= 0 || !filters.matches_name(item_name(r.item_result)) {
+                if r.item_result <= 0
+                    || !(filters.matches_name(i18n::item_name_in(loc_data, r.item_result))
+                        || (!is_en && filters.matches_name(item_name(r.item_result))))
+                {
                     return false;
                 }
                 let level = data
@@ -411,33 +462,74 @@ pub(super) async fn calculate(
             rows,
             total,
             &q,
+            "recipe-analyzer",
             columns::RECIPES,
             |r: RecipeQuote, values| {
+                let job_abbr = crafter_job_abbr_in(loc_data, r.job);
                 let source = if r.line.is_none() {
-                    " · No sales in window".into()
+                    if is_en {
+                        " · No sales in window".into()
+                    } else {
+                        format!(" · {}", td_string!(locale, analyzer_price_no_sales))
+                    }
                 } else if r.revenue_world_id != 0 && r.revenue_world_id != home_world_id {
-                    format!(
-                        " · {} on {}",
-                        if r.fell_back {
-                            "Fallback listing"
-                        } else {
-                            "Listing"
-                        },
-                        world_name_by_id(&world_helper, r.revenue_world_id)
-                    )
+                    let place = world_name_by_id(&world_helper, r.revenue_world_id);
+                    if is_en {
+                        format!(
+                            " · {} on {place}",
+                            if r.fell_back {
+                                "Fallback listing"
+                            } else {
+                                "Listing"
+                            }
+                        )
+                    } else {
+                        format!(
+                            " · {} ({place})",
+                            if r.fell_back {
+                                td_string!(locale, market_listing_fallback)
+                            } else {
+                                td_string!(locale, market_listing)
+                            }
+                        )
+                    }
                 } else if r.fell_back {
-                    " · Listing fallback".into()
+                    if is_en {
+                        " · Listing fallback".into()
+                    } else {
+                        td_string!(locale, market_listing_fallback_badge).to_owned()
+                    }
                 } else {
                     String::new()
                 };
-                let mut warning = partial_warning(usize::from(r.missing));
+                let mut warning = partial_warning_in(locale, usize::from(r.missing));
                 if r.suspicious {
-                    warning.push_str(" · Unusually high listing");
+                    warning.push_str(if is_en {
+                        " · Unusually high listing"
+                    } else {
+                        " · "
+                    });
+                    if !is_en {
+                        warning.push_str(td_string!(locale, market_listing_suspicious));
+                    }
                 } else if r.unverified {
-                    warning.push_str(" · Unverified listing");
+                    warning.push_str(if is_en {
+                        " · Unverified listing"
+                    } else {
+                        " · "
+                    });
+                    if !is_en {
+                        warning.push_str(td_string!(locale, market_listing_unverified));
+                    }
                 }
                 let trip = match &r.travel_worlds {
-                    Some(worlds) if worlds.is_empty() => " · No travel needed".to_string(),
+                    Some(worlds) if worlds.is_empty() => {
+                        if is_en {
+                            " · No travel needed".to_string()
+                        } else {
+                            format!(" · {}", td_string!(locale, recipe_planner_route_stay_home))
+                        }
+                    }
                     Some(worlds) => {
                         let places = worlds
                             .iter()
@@ -445,29 +537,64 @@ pub(super) async fn calculate(
                                 format!("{} ({count})", world_name_by_id(&world_helper, *world))
                             })
                             .collect::<Vec<_>>();
-                        format!(
-                            " · Shopping stops by ingredient count · {}",
-                            places.join(", ")
-                        )
+                        if is_en {
+                            format!(
+                                " · Shopping stops by ingredient count · {}",
+                                places.join(", ")
+                            )
+                        } else {
+                            format!(
+                                " · {} · {}",
+                                td_string!(locale, analyzer_col_hop_worlds),
+                                places.join(", ")
+                            )
+                        }
                     }
                     None => String::new(),
                 };
-                let mut detail = format!("{} · Yields {}", r.job, r.yield_amount);
-                if let (Some(line), Some(per_day)) = (r.line, r.profit_per_day) {
-                    detail.push_str(&format!(
-                        " · {}% return · {} gil tax · {} gil/day",
-                        line.roi,
-                        gil(line.tax),
-                        gil(per_day)
-                    ));
+                let mut detail = if is_en {
+                    format!("{job_abbr} · Yields {}", r.yield_amount)
                 } else {
+                    format!(
+                        "{job_abbr} · {}",
+                        td_string!(locale, recipe_analyzer_yield_note, n = r.yield_amount)
+                    )
+                };
+                if let (Some(line), Some(per_day)) = (r.line, r.profit_per_day) {
+                    if is_en {
+                        detail.push_str(&format!(
+                            " · {}% return · {} gil tax · {} gil/day",
+                            line.roi,
+                            gil(line.tax),
+                            gil(per_day)
+                        ));
+                    } else {
+                        detail.push_str(&format!(
+                            " · {}% {} · {} {} · {} {}",
+                            line.roi,
+                            td_string!(locale, roi),
+                            i18n::gil_in(locale, line.tax),
+                            td_string!(locale, analyzer_col_tax),
+                            i18n::gil_in(locale, per_day),
+                            td_string!(locale, grid_unit_per_day)
+                        ));
+                    }
+                } else if is_en {
                     detail.push_str(&format!(
                         " · {} gil craft cost per unit",
                         gil(r.crafting_cost)
                     ));
+                } else {
+                    let cost_text = i18n::gil_in(locale, r.crafting_cost);
+                    detail.push_str(&format!(
+                        " · {}: {}",
+                        td_string!(locale, cost_per_unit),
+                        td_string!(locale, lists_workspace_gil, price = cost_text.as_str())
+                    ));
                 }
                 if r.line
                     .is_some_and(|l| l.roi == ultros_calc::analysis::ROI_DISPLAY_CEILING)
+                    && is_en
                 {
                     detail.push_str(&format!(
                         " · Return capped at {}% for rankings and filters",
@@ -477,13 +604,22 @@ pub(super) async fn calculate(
                 detail.push_str(&source);
                 detail.push_str(&warning);
                 if r.unverified {
-                    detail.push_str(". No matching sales comparison for this listing and quality. Check recent sales before crafting.");
+                    if is_en {
+                        detail.push_str(". No matching sales comparison for this listing and quality. Check recent sales before crafting.");
+                    } else {
+                        detail.push_str(". ");
+                        detail.push_str(td_string!(locale, analyzer_listing_unverified_help));
+                    }
                 }
                 detail.push_str(&trip);
                 Row {
                     item: r.item_id,
                     hq: Some(r.hq),
-                    meta: format!("{} {} · {}{source}", r.job, r.recipe_level, quality(r.hq)),
+                    meta: format!(
+                        "{job_abbr} {} · {}{source}",
+                        r.recipe_level,
+                        quality_in(locale, r.hq)
+                    ),
                     values,
                     detail,
                     warning,
@@ -492,29 +628,63 @@ pub(super) async fn calculate(
                     action: (!q.export).then(|| {
                         (
                             format!("/recipe/{}{planner}&output-hq={}", r.recipe_id, r.hq),
-                            "Plan craft",
+                            if is_en {
+                                "Plan craft"
+                            } else {
+                                td_string!(locale, craft_targets_open_plan)
+                            },
                         )
                     }),
                 }
             },
         )?;
         table.hidden_estimates = hidden_estimates;
-        let mut notes = Vec::new();
+        let mut notes = Vec::<String>::new();
         if let Some(note) = &history_note {
-            notes.push(note.as_str());
+            notes.push(note.clone());
         }
         if recent_unavailable {
-            notes.push("Recent sales are unavailable right now. Sales rates show as zero.");
+            notes.push(
+                if is_en {
+                    "Recent sales are unavailable right now. Sales rates show as zero."
+                } else {
+                    td_string!(locale, analyzer_recent_sample_unavailable)
+                }
+                .to_owned(),
+            );
         } else if context.is_none() {
-            notes.push("Seven-day history is unavailable. Sales rates use recent sales.");
+            notes.push(
+                if is_en {
+                    "Seven-day history is unavailable. Sales rates use recent sales."
+                } else {
+                    td_string!(locale, market_recent_fallback_title)
+                }
+                .to_owned(),
+            );
         }
         if let Some(note) = &skipped_note {
-            notes.push(note.as_str());
+            notes.push(note.clone());
         } else if capped {
-            notes.push("With subcrafts, only two extra cost estimates can run. Hide another estimate to see missing costs.");
+            notes.push(
+                if is_en {
+                    "With subcrafts, only two extra cost estimates can run. Hide another estimate to see missing costs."
+                } else {
+                    td_string!(locale, analyzer_picker_subcraft_cap_hint)
+                }
+                .to_owned(),
+            );
         }
         if sale != BuyScope::World {
-            notes.push("Wider selling prices are estimates. List on your home world. Sales rates use home sales.");
+            notes.push(if is_en {
+                "Wider selling prices are estimates. List on your home world. Sales rates use home sales.".to_owned()
+            } else {
+                let place = if sale == BuyScope::Region {
+                    td_string!(locale, analyzer_scope_region)
+                } else {
+                    td_string!(locale, analyzer_scope_datacenter)
+                };
+                td_string!(locale, recipe_analyzer_sell_scope_note, place = place)
+            });
         }
         if !notes.is_empty() {
             table.notice = Some(notes.join(" "));

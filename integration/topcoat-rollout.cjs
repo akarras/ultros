@@ -37,7 +37,7 @@ async function verify(origin, mode) {
         ['TOPCOAT=1', enabled, '?full=1'], ['TOPCOAT=1', enabled, '?lang=ja']
     ];
     for (const [preference, selected, query=''] of cases) {
-        const beta = selected && !query;
+        const beta = selected && query !== '?full=1';
         const label = (preference || 'no preference') + ' ' + item + query;
         const res = await request(item + query, preference);
         assert.ok(!res.headers.getSetCookie().some(c=>c.includes('__Host-ultros-study-')), label+' unexpected study cookie');

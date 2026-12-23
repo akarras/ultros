@@ -22,6 +22,7 @@ use ultros_api_types::{
 };
 use ultros_app::{
     craft_options::{COOKIE_NAME, CraftOptions},
+    i18n::{Locale, td_string},
     planner_inputs as links,
 };
 use ultros_calc::{
@@ -100,6 +101,7 @@ pub(super) fn valid(q: &Query) -> bool {
 }
 
 struct Plan {
+    locale: Locale,
     query: Query,
     root: &'static Recipe,
     quantity: i64,
@@ -143,6 +145,7 @@ impl Plan {
         id: i32,
         home: Option<&str>,
         headers: &HeaderMap,
+        locale: Locale,
     ) -> Option<Self> {
         if !valid(&q) {
             return None;
@@ -200,6 +203,7 @@ impl Plan {
         let exclude = flag(&q, "shards-exclude", options.exclude_shards);
         q.0.insert("shards-exclude".into(), exclude.to_string());
         Some(Self {
+            locale,
             root,
             quantity,
             home: world.id,
@@ -314,8 +318,13 @@ async fn calculate(state: &WebState, plan: Plan, private: PrivatePlan) -> Option
     let craft = match plan.expand(&private.stock) {
         Ok(rows) => rows,
         Err(message) => {
+            let reset_label = if plan.locale == Locale::en {
+                "Reset subcrafts"
+            } else {
+                td_string!(plan.locale, recipe_planner_reset_defaults)
+            };
             return Some(markup! {
-                <div id="tc-plan-results"><p class="tc-note" role="alert">(message)" "<a href=(plan.link(&[("craft","")],"tc-plan"))>"Reset subcrafts"</a></p></div>
+                <div id="tc-plan-results"><p class="tc-note" role="alert">(message)" "<a href=(plan.link(&[("craft","")],"tc-plan"))>(reset_label)</a></p></div>
             });
         }
     };
@@ -437,7 +446,9 @@ pub(super) async fn quote(
     if input.purchases.len() > 512 || !inventory::valid(&input.stock) {
         return None;
     }
-    let plan = Plan::new(state, Query::parse(uri), id, None, headers)?;
+    let q = Query::parse(uri);
+    let locale = i18n::resolve_locale(&q, headers, "");
+    let plan = Plan::new(state, q, id, None, headers, locale)?;
     calculate(state, plan, input).await
 }
 
@@ -543,7 +554,8 @@ pub(crate) async fn save(
         return StatusCode::FORBIDDEN.into_response();
     }
     let q = Query::parse(&uri);
-    let Some(plan) = Plan::new(&state, q, id, None, &headers) else {
+    let locale = i18n::resolve_locale(&q, &headers, "");
+    let Some(plan) = Plan::new(&state, q, id, None, &headers, locale) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let q = &plan.query;
@@ -581,11 +593,17 @@ pub(crate) async fn save(
 }
 
 #[component]
-async fn plan_draft(cx: &Cx, action: &'static str) -> ::topcoat::Result<impl View> {
+async fn plan_draft(cx: &Cx, locale: Locale, action: &'static str) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let undo_label = if is_en {
+        "Undo edits"
+    } else {
+        td_string!(locale, list_shop_undo)
+    };
     Ok(view! {
         <div class="tc-plan-pending tc-controls" hidden="hidden">
             <span role="status">"Totals and links still use the last plan. Choose "(action)" to apply edits."</span>
-            <button type="button">"Undo edits"</button>
+            <button type="button">(undo_label)</button>
         </div>
     })
 }
@@ -596,6 +614,8 @@ pub(super) async fn render(
     user: Option<&UserData>,
     zone: &str,
 ) -> Option<Page> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let id = id.parse::<i32>().ok()?;
     let request = Plan::new(
         site.state,
@@ -603,11 +623,16 @@ pub(super) async fn render(
         id,
         site.home.or(Some(zone)),
         site.headers,
+        locale,
     )?;
     let plan = &request;
     let q = &plan.query;
-    let title = item_name(plan.root.output);
-    let recipe = xiv_gen_db::data().recipes.get(&xiv_gen::RecipeId(id))?;
+    let title = site.item_name(plan.root.output);
+    let recipe = site
+        .data
+        .recipes
+        .get(&xiv_gen::RecipeId(id))
+        .or_else(|| xiv_gen_db::data().recipes.get(&xiv_gen::RecipeId(id)))?;
     let show_save = q.get("save") == "1" && !plan.buy;
     let local_request = if show_save
         && lists::device::bundle().is_some()
@@ -654,6 +679,31 @@ pub(super) async fn render(
     ]);
     let actions = q.url(&[("save", ""), ("project", "")]);
     let private = flag(q, "stock", false) || flag(q, "purchases", false);
+    let submit_plan = if is_en {
+        "Plan purchases"
+    } else {
+        td_string!(locale, craft_shop_footer_open)
+    };
+    let options_heading = if is_en {
+        "Options"
+    } else {
+        td_string!(locale, recipe_planner_settings)
+    };
+    let world_hop_label = if is_en {
+        "World hop · gil"
+    } else {
+        td_string!(locale, recipe_planner_world_hop_cost)
+    };
+    let dc_hop_label = if is_en {
+        "Data center hop · gil"
+    } else {
+        td_string!(locale, recipe_planner_dc_hop_cost)
+    };
+    let hop_help = if is_en {
+        "Travel costs affect route ranking only. Your shopping total includes purchases alone."
+    } else {
+        td_string!(locale, recipe_planner_hop_cost_help)
+    };
     let cx = &Cx::new();
     let content = view! {
         <section id="tc-plan" data-recipe=(id) data-stock=(flag(q,"stock",false).to_string())
@@ -664,13 +714,13 @@ pub(super) async fn render(
                 data-buy=(plan.buy.to_string())>
             <div class="tc-title">
                 <div class="tc-identity"><img src=(icon(plan.root.output)) width="44" height="44" alt="">
-                    <div><small>(crafting::recipe_label(recipe))</small><h1>(title)</h1></div>
+                    <div><small>(crafting::recipe_label_in(locale, site.data, recipe))</small><h1>(title)</h1></div>
                 </div>
                 <nav class="tc-controls tc-plan-nav" aria-label="Recipe tools">
-                    <a href=(format!("/item/{}/{}?quality={}",plan.scope,plan.root.output,if plan.output_hq{"hq"}else{"nq"}))>"Item market"</a>
-                    <a href=(format!("/recipe-analyzer/{}",plan.world))>"Recipes"</a>
-                    <a id="tc-plan-estimate" href=(&estimate) aria-label="Quick estimate">"Estimate"</a>
-                    <a id="tc-plan-share" href=(format!("{base}{public}")) aria-label="Share plan">"Share"</a>
+                    <a href=(format!("/item/{}/{}?quality={}",plan.scope,plan.root.output,if plan.output_hq{"hq"}else{"nq"}))>(if is_en{"Item market"}else{td_string!(locale, recipe_breakdown_source_market)})</a>
+                    <a href=(format!("/recipe-analyzer/{}",plan.world))>(td_string!(locale, recipe_analyzer))</a>
+                    <a id="tc-plan-estimate" href=(&estimate) aria-label="Quick estimate">(if is_en{"Estimate"}else{td_string!(locale, cart_est_cost)})</a>
+                    <a id="tc-plan-share" href=(format!("{base}{public}")) aria-label="Share plan">(if is_en{"Share"}else{td_string!(locale, lists_share_list)})</a>
                 </nav>
             </div>
             <form action=(format!("{base}#tc-trip")) class="tc-controls tc-plan-controls" method="get" id="tc-plan-options">
@@ -680,81 +730,113 @@ pub(super) async fn render(
                         <input type="hidden" name=(k) value=(v)>
                     }
                 }
-                <label>"Output units"<input name="quantity" type="number" min="1" max=(MAX_UNITS) required="required" value=(plan.quantity)></label>
+                <label>(if is_en{"Output units"}else{td_string!(locale, craft_targets_count_label)})<input name="quantity" type="number" min="1" max=(MAX_UNITS) required="required" value=(plan.quantity)></label>
                 <label>"Source"<select name="output-source">
-                    <option value="craft" selected=(!plan.buy)>"Craft item"</option><option value="buy" selected=(plan.buy)>"Buy finished"</option>
+                    <option value="craft" selected=(!plan.buy)>(if is_en{"Craft item"}else{td_string!(locale, craft_choice_craft)})</option><option value="buy" selected=(plan.buy)>(if is_en{"Buy finished"}else{td_string!(locale, add_set_mode_buy_finished)})</option>
                 </select></label>
-                <label>"Start on"<select name="world" data-place="true">
+                <label>(if is_en{"Start on"}else{td_string!(locale, list_shop_home_label)})<select name="world" data-place="true">
                     world_options(site:site,selected:plan.world.as_str())
                 </select></label>
-                <label>"Buy within"<select name="buy-scope">
-                    for (k,v) in [("world","World"),("datacenter","Data center"),("region","Region")]{
+                <label>(if is_en{"Buy within"}else{td_string!(locale, recipe_analyzer_buy_from_label)})<select name="buy-scope">
+                    for (k,v) in [
+                        ("world", td_string!(locale, analyzer_scope_world)),
+                        ("datacenter", if is_en{"Data center"}else{td_string!(locale, analyzer_scope_datacenter)}),
+                        ("region", td_string!(locale, analyzer_scope_region)),
+                    ]{
                         <option value=(k) selected=(plan.kind==k)>(v)</option>
                     }
                 </select></label>
-                <button type="submit">"Plan purchases"</button>
+                <button type="submit">(submit_plan)</button>
                 <details class="tc-plan-more">
-                    <summary>"Options · "(quality(plan.output_hq)) if plan.input_hq{" · HQ ingredients"}
-                        (if plan.vendors{" · NPCs"}else{" · No NPCs"})(if plan.exclude{" · No crystals"}else{" · Crystals"})
+                    <summary>(options_heading)" · "(site.quality(plan.output_hq)) if plan.input_hq{" · "(if is_en{"HQ ingredients"}else{td_string!(locale, recipe_analyzer_filter_require_hq_label)})}
+                        " · "(if plan.vendors{if is_en{"NPCs"}else{td_string!(locale, recipe_breakdown_source_vendor)}}else{"No NPCs"})" · "(if plan.exclude{if is_en{"No crystals"}else{td_string!(locale, add_recipe_no_crystals)}}else{td_string!(locale, job_set_detail_materials_crystals)})
                     </summary>
                     <div class="tc-controls">
                         for (key,label,active,yes,no) in [
-                            ("require-hq","Ingredients",plan.input_hq,"Only HQ when possible","Any quality"),
-                            ("output-hq","Finished item",plan.output_hq,"HQ","NQ"),
-                            ("include-vendors","NPC shops",plan.vendors,"Include","Exclude"),
-                            ("shards-exclude","Crystals",plan.exclude,"Exclude","Include")
+                            (
+                                "require-hq",
+                                td_string!(locale, recipe_breakdown_ingredients),
+                                plan.input_hq,
+                                if is_en{"Only HQ when possible"}else{td_string!(locale, lists_workspace_hq_available)},
+                                td_string!(locale, list_shop_any_quality),
+                            ),
+                            (
+                                "output-hq",
+                                if is_en{"Finished item"}else{td_string!(locale, lists_workspace_finished)},
+                                plan.output_hq,
+                                site.quality(true),
+                                site.quality(false),
+                            ),
+                            (
+                                "include-vendors",
+                                if is_en{"NPC shops"}else{td_string!(locale, craft_summary_include_vendors)},
+                                plan.vendors,
+                                if is_en{"Include"}else{td_string!(locale, recipe_breakdown_source_vendor)},
+                                if is_en{"Exclude"}else{td_string!(locale, list_view_exclusions_label)},
+                            ),
+                            (
+                                "shards-exclude",
+                                td_string!(locale, job_set_detail_materials_crystals),
+                                plan.exclude,
+                                if is_en{"Exclude"}else{td_string!(locale, craft_summary_exclude_crystals)},
+                                if is_en{"Include"}else{td_string!(locale, add_recipe_include_crystals)},
+                            ),
                         ]{
                             if key!="output-hq"||can_hq(plan.root.output){
                                 <label>(label)<select name=(key)><option value="false" selected=(!active)>(no)</option><option value="true" selected=(active)>(yes)</option></select></label>
                             }
                         }
-                        <label>"World hop · gil"<input name="world-cost" min="0" max="10000000" type="number" value=(plan.weights.world_hop)></label>
-                        <label>"Data center hop · gil"<input name="dc-cost" min="0" max="10000000" type="number" value=(plan.weights.dc_hop)></label>
-                        <button type="submit">"Update plan"</button>
+                        <label>(world_hop_label)<input name="world-cost" min="0" max="10000000" type="number" value=(plan.weights.world_hop)></label>
+                        <label>(dc_hop_label)<input name="dc-cost" min="0" max="10000000" type="number" value=(plan.weights.dc_hop)></label>
+                        <button type="submit">(if is_en{"Update plan"}else{td_string!(locale, recipe_planner_retry)})</button>
                     </div>
-                    <p class="tc-dim">"Travel costs affect route ranking only. Your shopping total includes purchases alone."</p>
+                    <p class="tc-dim">(hop_help)</p>
                 </details>
-                plan_draft(action:"Plan purchases")
+                plan_draft(locale:locale,action:submit_plan)
             </form>
             <div class="tc-controls tc-plan-actions">
                 if !plan.buy{
-                    <button type="button" data-stock-open="true" hidden="hidden" aria-label="On hand · Edit inventory">"On hand"</button>
+                    <button type="button" data-stock-open="true" hidden="hidden" aria-label="On hand · Edit inventory">(td_string!(locale, craft_step_on_hand))</button>
                     if flag(q,"stock",false){<a href=(plan.link(&[("stock","")],"tc-plan"))>"Ignore stock"</a>}
-                    else{<button type="button" id="tc-plan-stock" hidden="hidden" aria-label="Use stock from on-hand inventory">"Use stock"</button>}
-                    if !show_save{<a href=(format!("{}#tc-plan-save",q.url(&[("save","1"),("project","")])))>"Save project"</a>}
+                    else{<button type="button" id="tc-plan-stock" hidden="hidden" aria-label="Use stock from on-hand inventory">(if is_en{"Use stock"}else{td_string!(locale, recipe_analyzer_filter_use_on_hand_label)})</button>}
+                    if !show_save{<a href=(format!("{}#tc-plan-save",q.url(&[("save","1"),("project","")])))>(if is_en{"Save project"}else{td_string!(locale, recipe_save_mode_craft_project)})</a>}
                 }
-                <a id="tc-plan-refresh" href=(format!("{base}{actions}")) aria-label="Refresh prices">"Refresh"</a>
-                if private{<a id="tc-plan-public" href=(format!("{base}{public}"))>"Reset private inputs"</a>}
+                <a id="tc-plan-refresh" href=(format!("{base}{actions}")) aria-label="Refresh prices">(td_string!(locale, refresh))</a>
+                if private{<a id="tc-plan-public" href=(format!("{base}{public}"))>(if is_en{"Reset private inputs"}else{td_string!(locale, recipe_planner_reset_defaults)})</a>}
                 <span class="tc-dim" id="tc-plan-message" role="status"></span>
             </div>
             if !plan.buy && produced>plan.quantity {
-                <p class="tc-dim">(gil(runs))(if runs==1{" craft yields "}else{" crafts yield "})(gil(produced))" units · "(gil(produced-plan.quantity))" extra."</p>
+                if is_en {
+                    <p class="tc-dim">(site.gil(runs))(if runs==1{" craft yields "}else{" crafts yield "})(site.gil(produced))" units · "(site.gil(produced-plan.quantity))" extra."</p>
+                } else {
+                    <p class="tc-dim">(td_string!(locale, craft_target_yield_note, crafts = site.gil(runs), surplus = site.gil(produced - plan.quantity)))</p>
+                }
             }
             if flag(q,"subcrafts",false) && !plan.buy && q.get("craft").is_empty(){
                 <p class="tc-note">"Your analyzer priced subcrafts. Choose Craft in the materials table to include them in this plan."</p>
             }
             if show_save{
                 <section id="tc-plan-save">
-                    <h2>"Save crafting project"</h2>
+                    <h2>(if is_en{"Save crafting project"}else{td_string!(locale, recipe_save_mode_craft_project)})</h2>
                     if let Some(viewer)=user{
                         if !q.get("project").is_empty(){
                             <p role="alert">"Couldn’t save this plan. Check the account, recipe and list permissions."</p>
                         }
                         if lists.is_empty(){<p><a href="/list">"Create a writable account list first"</a></p>}
                         else{
-                            <p>"Add "(gil(plan.quantity))" × "(title)" with the selected subcrafts, vendor and crystal settings. This updates these options for the list. Private stock and purchase checkmarks stay in this tab."</p>
+                            <p>"Add "(site.gil(plan.quantity))" × "(title)" with the selected subcrafts, vendor and crystal settings. This updates these options for the list. Private stock and purchase checkmarks stay in this tab."</p>
                             <form class="tc-controls" action=(format!("/market-beta/recipe/{id}/save{actions}")) method="post">
                                 <input type="hidden" name="viewer" value=(viewer.id)>
-                                <label>"Account list"<select name="list" required="required">
+                                <label>(if is_en{"Account list"}else{td_string!(locale, lists)})<select name="list" required="required">
                                     <option value="">"Choose list"</option>
                                     for option in &lists{<option value=(option.list.id)>(&option.list.name)</option>}
                                 </select></label>
-                                <button type="submit">"Add project"</button>
-                                <a href=(plan.link(&[],"tc-plan"))>"Cancel"</a>
+                                <button type="submit">(if is_en{"Add project"}else{td_string!(locale, recipe_breakdown_add_to_craft_list)})</button>
+                                <a href=(plan.link(&[],"tc-plan"))>(td_string!(locale, cancel))</a>
                             </form>
                         }
                     }else{
-                        <a href=(format!("/login{}",Query::default().url(&[("next",&format!("{base}{}#tc-plan-save",q.url(&[("project","")])))])))>"Sign in with Discord to save an account project"</a>
+                        <a href=(format!("/login{}",Query::default().url(&[("next",&format!("{base}{}#tc-plan-save",q.url(&[("project","")])))])))>(if is_en{"Sign in with Discord to save an account project"}else{td_string!(locale, sign_in_discord)})</a>
                     }
                     if let Some(input)=local_request{
                         <div class="tc-device-targets" data-craft-request=(input)>
@@ -770,18 +852,42 @@ pub(super) async fn render(
             }
         </section>
     }.single().await.ok()?.render(cx);
-    let mut page = site.page(
-        format!("{title} recipe planner"),
-        format!("Compare stack prices, vendors, subcrafts and travel for {title}."),
-        content,
-    );
+    let page_title = if is_en {
+        format!("{title} recipe planner")
+    } else {
+        format!("{title} · {}", td_string!(locale, recipe_analyzer))
+    };
+    let page_desc = if is_en {
+        format!("Compare stack prices, vendors, subcrafts and travel for {title}.")
+    } else {
+        format!(
+            "{title} · {}",
+            td_string!(locale, recipe_analyzer_meta_desc)
+        )
+    };
+    let mut page = site.page(page_title, page_desc, content);
     page.styles = &["plan"];
     page.placement = Placement::Recipe;
     if !private {
         let state = site.state.clone();
-        page.deferred=Some(async move{
-            calculate(&state,request,PrivatePlan::default()).await.unwrap_or_else(||"<p role=\"alert\">Couldn’t load ingredient prices. Refresh prices to retry.</p>".to_owned())
-        }.boxed().shared());
+        let err_html = if is_en {
+            "<p role=\"alert\">Couldn’t load ingredient prices. Refresh prices to retry.</p>"
+                .to_owned()
+        } else {
+            format!(
+                "<p role=\"alert\">{}</p>",
+                td_string!(locale, recipe_planner_update_failed)
+            )
+        };
+        page.deferred = Some(
+            async move {
+                calculate(&state, request, PrivatePlan::default())
+                    .await
+                    .unwrap_or(err_html)
+            }
+            .boxed()
+            .shared(),
+        );
     }
     Some(page)
 }

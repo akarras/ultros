@@ -1,5 +1,28 @@
 // Loaded exclusively by the isolated plugin document. Never log requests,
 // keep credentials in storage, or put their values in links or form actions.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _df = new Map();
+const fmtDate = (d, opts) => {
+    if (i18n()?.fmtDate) return i18n().fmtDate(d, opts);
+    const v = d instanceof Date ? d : new Date(d);
+    if (Number.isNaN(v.getTime())) return '';
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _df.get(k);
+    if (!f) { if (_df.size > 16) _df.clear(); _df.set(k, f = new Intl.DateTimeFormat(tag, opts)); }
+    return f.format(v);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+
 class ConsentError extends Error {}
 
 function message(status, code) {
@@ -59,10 +82,10 @@ export async function enable({one, all}) {
     } catch (reason) { fail(reason); }
 
     async function verify() {
-        reset('Checking your account…');
+        reset(t('loading', 'Checking your account…'));
         const session = await request('browser/approval');
         if (session.has_pending_link) {
-            reset('Opening request…');
+            reset(t('loading', 'Opening request…'));
             return review(await request('browser/link/select', {csrf: session.csrf}));
         }
         const form = one('#tc-plugin-select'), input = one('#plugin-code'), button = one('button', form);
@@ -71,7 +94,7 @@ export async function enable({one, all}) {
         form.addEventListener('submit', async event => {
             event.preventDefault();
             if (button.disabled) return;
-            reset('Opening request…');
+            reset(t('loading', 'Opening request…'));
             button.disabled = input.disabled = true;
             try {
                 const selection = await request('pairings/select', {csrf: session.csrf, user_code: input.value.trim()});
@@ -121,7 +144,7 @@ export async function enable({one, all}) {
             const fields = new URLSearchParams({csrf, nonce, decision: button.value});
             if (button === approve) for (const scope of selected()) fields.append('scope', scope);
             fieldset.disabled = approve.disabled = deny.disabled = true;
-            reset('Saving…');
+            reset(t('loading', 'Saving…'));
             try {
                 const result = await request('pairings/approve', fields);
                 const decision = clone(result.approved ? 'approved' : 'declined');
@@ -152,7 +175,7 @@ export async function enable({one, all}) {
         const panel = one('[data-testid=plugin-devices]'), list = one('#tc-plugin-sessions');
         const names = new Map(all('[data-scope]', one('#tc-plugin-scopes').content)
             .map(row => [row.dataset.scope, one('strong', row).textContent]));
-        const date = (iso, time) => new Date(iso).toLocaleString('en', {
+        const date = (iso, time) => fmtDate(iso, {
             timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric',
             ...(time && {hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short'}),
         });
@@ -161,7 +184,7 @@ export async function enable({one, all}) {
             if (busy) return;
             busy = true;
             all('button', panel).forEach(button => { button.disabled = true; });
-            reset(fields ? 'Disconnecting…' : 'Loading connected clients…');
+            reset(fields ? t('loading', 'Disconnecting…') : t('loading', 'Loading connected clients…'));
             try {
                 if (fields) await request('browser/devices/revoke', fields);
                 const data = await request('browser/devices');
@@ -173,8 +196,9 @@ export async function enable({one, all}) {
                     one('h3', item).textContent = session.label;
                     one('.tc-plugin-access', item).textContent = [...grouped(session.scopes)]
                         .map(scope => names.get(scope) || 'Unknown permission').join(' · ');
-                    one('.tc-plugin-dates', item).textContent = 'Connected ' + date(session.created_at) +
-                        ' · Last used ' + date(session.last_seen_at, true);
+                    one('.tc-plugin-dates', item).textContent = loc() === 'en'
+                        ? 'Connected ' + date(session.created_at) + ' · Last used ' + date(session.last_seen_at, true)
+                        : date(session.created_at) + ' · ' + date(session.last_seen_at, true);
                     const disconnect = one('button', item);
                     disconnect.setAttribute('aria-label', 'Disconnect client ' + session.label);
                     disconnect.addEventListener('click', () => load({csrf: data.csrf, device: session.id}));

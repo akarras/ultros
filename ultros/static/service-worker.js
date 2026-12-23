@@ -221,24 +221,60 @@ const DEVICE_ACTIVE='/__ultros_device_editor__';
 const DEVICE_PREFIX='ultros-device-editor-v1-';
 const DEVICE_DIR=/^\/pkg\/[a-f0-9]{7,64}\/device\/$/;
 const DEVICE_LOCK='ultros-device-editor';
+function normalizeSwLocale(raw){
+  if(!raw || typeof raw!=='string')return null;
+  const trimmed=raw.trim().toLowerCase().replace(/_/g,'-');
+  if(/^(en|ja|de|fr|cn|ko|tc)$/.test(trimmed))return trimmed;
+  const parts=trimmed.split('-');
+  if(parts[0]==='zh'){
+    if(parts.includes('hant') || parts.some(p=>p==='tw'||p==='hk'||p==='mo'))return 'tc';
+    return 'cn';
+  }
+  return /^(en|ja|de|fr|cn|ko|tc)$/.test(parts[0]) ? parts[0] : null;
+}
+async function editorLocale(active){
+  try{
+    const cookie=await self.cookieStore?.get?.('i18n_pref_locale');
+    const fromCookie=normalizeSwLocale(cookie?.value);
+    if(fromCookie)return fromCookie;
+  }catch{}
+  const fromActive=normalizeSwLocale(active?.lang);
+  if(fromActive)return fromActive;
+  try{
+    const gen=await activeGuestGeneration();
+    if(gen && await caches.has(gen)){
+      const stored=await (await caches.open(gen)).match(GUEST_MANIFEST);
+      const parsed=stored ? JSON.parse(await stored.text()) : null;
+      const fromManifest=normalizeSwLocale(parsed?.lang);
+      if(fromManifest)return fromManifest;
+    }
+  }catch{}
+  return normalizeSwLocale(self.navigator?.language) || 'en';
+}
 async function activeEditor(){
   const ref=await (await caches.open(GUEST_META)).match(DEVICE_ACTIVE);
   if(!ref)return;
   const value=await ref.json().catch(()=>null);
   if(!value)return;
-  const {generation,path}=value;
+  const {generation,path,lang}=value;
   if(typeof path!=='string' || !DEVICE_DIR.test(path) || typeof generation!=='string' || !generation.startsWith(DEVICE_PREFIX))return;
-  return {generation,path,cache:await caches.open(generation)};
+  return {generation,path,lang,cache:await caches.open(generation)};
 }
-async function stageEditor(path){
+async function stageEditor(path,lang){
   if(!self.navigator?.locks || typeof path!=='string' || !DEVICE_DIR.test(path))throw new Error('Invalid editor build');
+  const normalizedLang=normalizeSwLocale(lang);
   return self.navigator.locks.request(DEVICE_LOCK,async()=>{
     const active=await activeEditor();
     // Reap abandoned staging attempts before allocating more space.
     for(const name of await caches.keys()){
       if(name.startsWith(DEVICE_PREFIX) && name!==active?.generation)await caches.delete(name);
     }
-    if(active?.path===path && (await Promise.all(DEVICE_FILES.map(file=>active.cache.match(path+file)))).every(Boolean))return;
+    if(active?.path===path && (await Promise.all(DEVICE_FILES.map(file=>active.cache.match(path+file)))).every(Boolean)){
+      if(normalizedLang && active.lang!==normalizedLang){
+        await (await caches.open(GUEST_META)).put(DEVICE_ACTIVE,new Response(JSON.stringify({generation:active.generation,path,lang:normalizedLang})));
+      }
+      return;
+    }
     const generation=DEVICE_PREFIX+self.crypto.randomUUID();
     const cache=await caches.open(generation);
     try{
@@ -248,7 +284,8 @@ async function stageEditor(path){
         if(!response.ok || !response.headers.get('content-type')?.includes(expected))throw new Error('Missing editor asset');
         await cache.put(path+name,response);
       }
-      await (await caches.open(GUEST_META)).put(DEVICE_ACTIVE,new Response(JSON.stringify({generation,path})));
+      const meta=normalizedLang ? {generation,path,lang:normalizedLang} : {generation,path};
+      await (await caches.open(GUEST_META)).put(DEVICE_ACTIVE,new Response(JSON.stringify(meta)));
     }catch(error){await caches.delete(generation);throw error;}
     // A cleanup error cannot invalidate a successful publish.
     await caches.keys().then(names=>Promise.all(names.filter(name=>name.startsWith(DEVICE_PREFIX) &&
@@ -262,12 +299,17 @@ async function cachedEditor(request){
     const {cache,path}=active;
     if(request)return cache.match(request);
     if(!(await Promise.all(DEVICE_FILES.map(file=>cache.match(path+file)))).every(Boolean))return;
-    const html=`<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">
+    const loc=await editorLocale(active);
+    const bcp47=loc==='cn'?'zh-Hans':loc==='tc'?'zh-Hant':loc;
+    const [title,opening]=guestShellLabels[loc];
+    const heading=loc==='en'?'Device list':title.split(' · ')[0];
+    const status=loc==='en'?'Opening local storage…':opening;
+    const html=`<!doctype html><html lang="${bcp47}" data-locale="${loc}" data-theme="dark"><head><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Device lists · Ultros</title><link rel="stylesheet" href="${path}workspace.css">
+      <title>${title}</title><link rel="stylesheet" href="${path}workspace.css">
       <script type="module" src="${path}editor.js"></script></head>
       <body class="app-shell tc-offline"><main id="ultros-workspace"><div id="tc-page">
-      <section id="tc-device" data-offline-editor><h1>Device list</h1><p role="status">Opening local storage…</p></section>
+      <section id="tc-device" data-offline-editor><h1>${heading}</h1><p role="status">${status}</p></section>
       </div></main></body></html>`;
     return new Response(html,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}});
   };
@@ -276,7 +318,7 @@ async function cachedEditor(request){
 
 self.addEventListener('message', event => {
   if(event.data?.type==='ULTROS_PREPARE_DEVICE_EDITOR'){
-    event.waitUntil(stageEditor(event.data.path).then(async()=>{
+    event.waitUntil(stageEditor(event.data.path, event.data.lang).then(async()=>{
       await self.skipWaiting();
       event.ports?.[0]?.postMessage({ready:true});
     },()=>event.ports?.[0]?.postMessage({ready:false})));

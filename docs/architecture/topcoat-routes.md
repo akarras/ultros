@@ -1,8 +1,8 @@
 # Beta route inventory
 
-Every leaf pattern in the Ultros site router appears once below. The opt-in beta can render 49 patterns through Topcoat and five through shared SSR. Two are legacy redirects. One optional world parameter counts as one pattern. This inventory excludes JSON endpoints, assets, OAuth handlers and test fixtures.
+Every leaf pattern in the Ultros site router appears once below. The opt-in beta renders 54 patterns through Topcoat (plus native HTTP 404 pages). Two are HTTP 308 compatibility redirects to Flip Finder. One optional world parameter counts as one pattern. This inventory excludes JSON endpoints, assets, OAuth handlers and test fixtures.
 
-These counts describe the default path through the application. They say nothing about the fraction of a tool’s controls that have been ported. English, supported parameters, successful reads, account permissions and the absence of pending local work all matter. Ordinary pages can request the original client using `?full=1`. On plug-in pages only a language query is allowed. Switch back through Settings before opening those pages. See the [validation report](topcoat-validation.md) for measured results and the [beta runbook](topcoat-beta.md) for routing and rollback.
+These counts describe the default path through the application. They say nothing about the fraction of a tool’s controls that have been ported. All seven supported languages (`en`, `ja`, `de`, `fr`, `ko`, `cn`, `tc`) render natively in Topcoat; supported parameters, successful reads, account permissions and the absence of pending local work still matter. Ordinary pages can request the original client using `?full=1`. On plug-in pages only a language query is allowed. Switch back through Settings before opening those pages. See the [validation report](topcoat-validation.md) for measured results and the [beta runbook](topcoat-beta.md) for routing and rollback.
 
 | Renderer | Site routes | Capabilities and limits |
 | --- | --- | --- |
@@ -23,15 +23,15 @@ These counts describe the default path through the application. They say nothing
 | Topcoat | `/retainers/edit` | Search by name and world, track, remove, assign a character, reorder with buttons or drag. Preserves in-game groupings. Plug-in registration stays in device settings. |
 | Topcoat | `/retainers/listings/:id` | Public offers or the current owner’s view with unconfirmed in-game captures. Live market updates by seller and world, pause, refresh and price copying. |
 | Topcoat | `/help`, `/help/:topic` | Guide index and articles from the shared source content. |
-| Shared SSR | `/changelog`, `/about`, `/privacy`, `/cookie-policy`, `/bot` | Existing server-rendered articles and changelog. No Leptos hydration in the eligible beta view. |
+| Topcoat | `/changelog`, `/about`, `/privacy`, `/cookie-policy`, `/bot` | Server-rendered informational pages, bot command reference and changelog feed with Dalamud Labs filtering and localization. |
 | Topcoat | `/plugin`, `/plugin/verify`, `/plugin/devices`, `/plugin/*any` | Isolated setup, sign-in after link capture, explicit permission review, disconnect and error screens. Only consent and account controls require scripts. |
 | Topcoat | `/alerts` | Account inbox, seven rule types and delivery destinations. Guest rules and the local inbox use the existing browser storage, with optional adoption at sign-in. |
 | Topcoat | `/groups`, `/groups/:id`, `/group/invite/:invite_id` | Group creation, roster and role filters, Discord server discovery, manual and mirrored roles, invitations, sync and frozen groups. |
 | Topcoat | `/list/device/:device_id` | On-demand WASM for local lists and crafting projects. Includes backups, imports, offline edits, undo, stack estimates, private whole-stack trip comparisons and locked purchases, target history links when online, stale-write checks and explicit transfer to an account. Unresolved merges and unsupported documents keep the original editor. |
 | Topcoat | `/list/invite/:invite_id` | The signed-in account confirms before consuming a limited-use link. List owners can grant, change and revoke individual, group, role and invitation access from `?share=1`. |
-| Topcoat | `/settings`, `/welcome` | World and price zone, language, all theme palettes, crafter levels, ad opt-out and Labs. Changing language uses the translated client. |
+| Topcoat | `/settings`, `/welcome` | World and price zone, language (all seven supported locales stay in Topcoat), all theme palettes, crafter levels, ad opt-out and Labs. |
 | Topcoat | `/api-docs` | Searchable operations and data models, deep links, cURL and WebSocket examples, and bounded previews for public GET and batch POST reads. |
-| Redirect | `/analyzer`, `/analyzer/:world` | Existing compatibility redirects to Flip Finder. |
+| Redirect | `/analyzer`, `/analyzer/:world` | HTTP 308 compatibility redirects to Flip Finder preserving query parameters. |
 
 ## Design rules for the next page
 

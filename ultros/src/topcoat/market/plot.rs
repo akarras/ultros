@@ -1,7 +1,8 @@
 //! Geometry for the server-rendered item history. Keep the comparison and
 //! the accessible readings on exactly the same time and price axes.
-use super::{PlotData, Sample, gil};
+use super::{PlotData, Sample, i18n};
 use std::{collections::BTreeMap, fmt::Write};
+use ultros_app::i18n::{Locale, td_string};
 
 #[derive(Default)]
 pub(super) struct Trace {
@@ -83,47 +84,80 @@ fn timeline<'a>(main: &'a PlotData, other: Option<&'a PlotData>) -> Vec<Tick<'a>
     }
 }
 
-fn tick_time(t: i64) -> String {
+fn tick_time(locale: Locale, t: i64) -> String {
     chrono::DateTime::from_timestamp(t, 0)
-        .map(|d| d.format("%b %d %H:%M UTC").to_string())
+        .map(|d| format!("{} UTC", i18n::format_date_short(locale, d)))
         .unwrap_or_default()
 }
 
-fn reading(t: i64, names: [&str; 2], samples: [Option<&Sample>; 2]) -> String {
+fn reading(locale: Locale, t: i64, names: [&str; 2], samples: [Option<&Sample>; 2]) -> String {
+    let is_en = locale == Locale::en;
     let describe = |name: &str, sample: Option<&Sample>| match sample {
-        Some(s) => format!("{name} {} gil × {} units", gil(s.price), gil(s.quantity)),
-        None => format!("{name} no sales"),
+        Some(s) => {
+            if is_en {
+                format!(
+                    "{name} {} gil × {} units",
+                    i18n::gil_in(locale, s.price),
+                    i18n::gil_in(locale, s.quantity)
+                )
+            } else {
+                format!(
+                    "{name} {} {} × {}",
+                    i18n::gil_in(locale, s.price),
+                    td_string!(locale, grid_unit_gil),
+                    i18n::gil_in(locale, s.quantity)
+                )
+            }
+        }
+        None => {
+            if is_en {
+                format!("{name} no sales")
+            } else {
+                format!("{name} {}", td_string!(locale, no_data))
+            }
+        }
     };
     format!(
         "{} · {} · {}",
-        tick_time(t),
+        tick_time(locale, t),
         describe(names[0], samples[0]),
         describe(names[1], samples[1])
     )
 }
 
-fn spread(a: &Sample, b: &Sample, names: [&str; 2]) -> String {
+fn spread(locale: Locale, a: &Sample, b: &Sample, names: [&str; 2]) -> String {
     let diff = i64::from(a.price) - i64::from(b.price);
-    let when = tick_time(a.timestamp);
+    let when = tick_time(locale, a.timestamp);
+    let gil_unit = td_string!(locale, grid_unit_gil);
     if diff == 0 {
         return format!(
-            "{} and {} matched at {} gil · {when}",
+            "{} and {} matched at {} {gil_unit} · {when}",
             names[0],
             names[1],
-            gil(a.price)
+            i18n::gil_in(locale, a.price)
         );
     }
     let relation = if diff > 0 { "higher" } else { "lower" };
     let pct = 100.0 * diff.unsigned_abs() as f64 / f64::from(b.price);
     format!(
-        "{} was {} gil {relation} than {} ({pct:.1}%) · {when}",
+        "{} was {} {gil_unit} {relation} than {} ({pct:.1}%) · {when}",
         names[0],
-        gil(diff.abs()),
+        i18n::gil_in(locale, diff.abs()),
         names[1]
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn draw(main: &PlotData, other: Option<&PlotData>, names: [&str; 2]) -> Plot {
+    draw_in(Locale::en, main, other, names)
+}
+
+pub(super) fn draw_in(
+    locale: Locale,
+    main: &PlotData,
+    other: Option<&PlotData>,
+    names: [&str; 2],
+) -> Plot {
     let ticks = timeline(main, other);
     let split_quality = other.is_none()
         && main.interval.is_none()
@@ -175,7 +209,7 @@ pub(super) fn draw(main: &PlotData, other: Option<&PlotData>, names: [&str; 2]) 
     let mut readings = Vec::with_capacity(ticks.len());
     for (time, samples) in &ticks {
         if other.is_some() {
-            readings.push(reading(*time, names, *samples));
+            readings.push(reading(locale, *time, names, *samples));
         } else if let Some(sample) = samples[0] {
             readings.push(sample.label.clone());
         }
@@ -183,7 +217,7 @@ pub(super) fn draw(main: &PlotData, other: Option<&PlotData>, names: [&str; 2]) 
     let latest_overlap = ticks
         .iter()
         .rev()
-        .find_map(|(_, samples)| Some(spread(samples[0]?, samples[1]?, names)));
+        .find_map(|(_, samples)| Some(spread(locale, samples[0]?, samples[1]?, names)));
     let lines = std::array::from_fn(|index| {
         let mut trace = Trace::default();
         let mut run = Vec::<(i64, &Sample)>::new();

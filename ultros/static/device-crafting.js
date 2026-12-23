@@ -1,5 +1,9 @@
 // Only public recipe data goes in this cache. List records, progress and
 // purchase history continue to live in the existing revision-checked store.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const dbName = () => loc() === 'en' ? 'ultros.device.recipes.v1' : 'ultros.device.recipes.v1.' + loc();
 const version=new URL('./',import.meta.url).pathname;
 const fresh=new Set();
 const catalog={recipes:{},items:{}};
@@ -14,7 +18,7 @@ async function load(){
     if(loaded)return loaded;
     loaded=(async()=>{
         try{
-            const opening=indexedDB.open('ultros.device.recipes.v1',1);
+            const opening=indexedDB.open(dbName(),1);
             opening.onupgradeneeded=()=>{
                 opening.result.createObjectStore('recipes');
                 opening.result.createObjectStore('items');
@@ -55,7 +59,8 @@ async function cache(data){
 }
 
 async function fetchData(path,input){
-    const result=await fetch('/market-beta/device-'+path,{method:'POST',redirect:'error',cache:'no-store',
+    const q=path==='recipes'&&loc()!=='en'?'?lang='+encodeURIComponent(loc()):'';
+    const result=await fetch('/market-beta/device-'+path+q,{method:'POST',redirect:'error',cache:'no-store',
         headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
     if(!result.ok)throw Error('Unavailable');
     return result.json();
@@ -200,24 +205,24 @@ export function render(root,state,{el,button,apply,number,price}){
         return row;
     }
     const heading=el('div',undefined,'tc-title');
-    heading.append(el('h2','Crafting project'),link('Shopping list ↓','#dl-shopping'));
+    heading.append(el('h2','Crafting project'),link(t('shopping_list','Shopping list')+' ↓','#dl-shopping'));
     const options=el('form',undefined,'tc-controls');
     if(!plan){
         panel.append(heading,el('p',state.planError+' Only manual items are shown below. Saved progress is unchanged.','tc-note'));
         const fallback=el('ul');
         for(const [id,count,done] of state.targets)fallback.append(el('li','Recipe #'+id+' · '+number(done)+' / '+number(count)));
-        panel.append(fallback,action('Retry recipes',()=>location.reload()));
+        panel.append(fallback,action(loc()==='en'?'Retry recipes':t('retry','Retry'),()=>location.reload()));
         return;
     }
     const crystals=props(options,'Crystals',[[0,'Include'],[1,'Exclude']],+plan.exclude);
     const vendors=props(options,'Shops',[[0,'Exclude'],[1,'Include']],+plan.vendors);
-    submit(options,'Save options',()=>apply({action:'options',exclude:crystals.value==='1',vendors:vendors.value==='1'}));
+    submit(options,loc()==='en'?'Save options':t('save','Save'),()=>apply({action:'options',exclude:crystals.value==='1',vendors:vendors.value==='1'}));
     heading.append(options);
     panel.append(heading);
     if(!state.savedRecipes)panel.append(el('p','This browser could not cache the recipe data. Offline editing may be limited.','tc-note'));
     if(state.oldRecipes)panel.append(el('p','Using a previously saved recipe catalog. Reconnect to check for changes.','tc-note'));
     const summary=el('div',undefined,'tc-controls dl-project-summary');
-    summary.append(el('span',plan.summary.done+' / '+plan.summary.steps+(plan.summary.steps===1?' step':' steps')),
+    summary.append(el('span',number(plan.summary.done)+' / '+number(plan.summary.steps)+(plan.summary.steps===1?' step':' steps')),
         el('span',number(plan.summary.acquired)+' / '+number(plan.summary.need)+' materials'));
     if(!root.hasAttribute('data-offline-editor')){
         const output=el('div');
@@ -243,7 +248,7 @@ export function render(root,state,{el,button,apply,number,price}){
                     if(suggestion.revisions.length){
                         const changes=el('ul');
                         for(const [id,recipe] of suggestion.revisions){
-                            const name=state.ingredients[id]?.name||'Item #'+id;
+                            const name=state.ingredients[id]?.name||t('item','Item')+' #'+id;
                             changes.append(el('li',name+(recipe?' · Craft #'+recipe:' · Buy')));
                         }
                         result.append(changes,action('Apply suggestions',()=>apply({action:'optimize',choices:suggestion.revisions})));
@@ -258,7 +263,7 @@ export function render(root,state,{el,button,apply,number,price}){
         summary.append(check,output);
     }
     panel.append(summary);
-    const targets=more('Finished items · '+plan.targets.length,'targets');
+    const targets=more('Finished items · '+number(plan.targets.length),'targets');
     if(!panel.dataset.mounted)targets.open=true;
     targets.className='dl-group';
     panel.append(targets);
@@ -273,14 +278,14 @@ export function render(root,state,{el,button,apply,number,price}){
         const count=input(form,'Target units','count',target.count,1,1000000);
         const done=input(form,'Completed','completed',target.completed,0,target.count);
         count.oninput=()=>{done.max=count.value;};
-        submit(form,'Save target',()=>apply({action:'target',recipe:target.id,count:count.valueAsNumber,completed:done.valueAsNumber}));
-        const remove=more('Remove','remove-'+target.id);
-        remove.append(action('Confirm removal',()=>apply({action:'remove_target',recipe:target.id})));
+        submit(form,loc()==='en'?'Save target':t('save','Save'),()=>apply({action:'target',recipe:target.id,count:count.valueAsNumber,completed:done.valueAsNumber}));
+        const remove=more(t('remove','Remove'),'remove-'+target.id);
+        remove.append(action(loc()==='en'?'Confirm removal':t('confirm','Confirm'),()=>apply({action:'remove_target',recipe:target.id})));
         article.append(title,form,remove);
         targets.append(article);
     }
 
-    const steps=more('Crafting order · '+plan.steps.length,'order');
+    const steps=more('Crafting order · '+number(plan.steps.length),'order');
     if(!panel.dataset.mounted)steps.open=true;
     steps.className='dl-group';
     panel.dataset.mounted='1';
@@ -292,14 +297,14 @@ export function render(root,state,{el,button,apply,number,price}){
         icon(title,s.item);
         title.append(link(s.name,'/recipe/'+s.id),
             el('small',number(s.needed)+' needed · '+s.readiness),
-            el('small',number(s.remaining)+' remaining · Yields '+s.yield+(s.surplus?' · '+number(s.surplus)+' extra':'')));
+            el('small',number(s.remaining)+' '+(loc()==='en'?'remaining':t('remaining','Remaining'))+' · Yields '+number(s.yield)+(s.surplus?' · '+number(s.surplus)+' extra':'')));
         const form=el('form',undefined,'tc-controls');
         const source=props(form,'Source',[[0,'Buy'],[s.id,'Craft · '+s.job+' #'+s.id]],s.mode==='buy'?0:s.id);
-        const stock=input(form,'On hand','stock',s.owned,0,1000000);
+        const stock=input(form,loc()==='en'?'On hand':t('on_hand','On-hand items'),'stock',s.owned,0,1000000);
         const done=input(form,'Crafts done','done',s.crafted,0,s.crafts);
         done.parentElement.hidden=source.value==='0';
         source.onchange=()=>{done.parentElement.hidden=source.value==='0';};
-        submit(form,'Save step',()=>apply({action:'source',item:s.item,recipe:+source.value||null,
+        submit(form,loc()==='en'?'Save step':t('save','Save'),()=>apply({action:'source',item:s.item,recipe:+source.value||null,
             owned:stock.valueAsNumber,crafted:done.valueAsNumber}));
         article.append(title,form);
         if(s.ingredients.length){
@@ -319,7 +324,7 @@ export function render(root,state,{el,button,apply,number,price}){
 }
 
 export async function searchTarget(container,id,name,{button,apply,el}){
-    container.replaceChildren(el('p','Looking up recipes…'));
+    container.replaceChildren(el('p',loc()==='en'?'Looking up recipes…':t('loading','Loading…')));
     const choices=await find(id);
     if(!container.isConnected)return;
     container.replaceChildren();
@@ -333,5 +338,5 @@ export async function searchTarget(container,id,name,{button,apply,el}){
         add.dataset.recipe=String(recipe.id);
         container.append(add);
     }
-    container.append(button('Close','Close recipe results',()=>container.replaceChildren()));
+    container.append(button(t('close','Close'),'Close recipe results',()=>container.replaceChildren()));
 }

@@ -14,7 +14,7 @@ Serve both renderers from the same Ultros binary and origin. Each web replica re
 
 The [release console](topcoat-controls.md) adds optional aggregate measurements on the private metrics listener. Full feature parity requires a separate code review. Neither percentage assignment nor an A/A study can start in this build. Even after approval, automated releases require an explicit operator action.
 
-English users can join from **Settings → Labs → Topcoat beta**. The panel lists the current gaps, including languages, advanced analyzer controls and offline conflict recovery. **Classic view** opens the current page in Classic. **Beta view** returns to the same item and market. **Leave beta** in the sidebar and **Return to classic Ultros** in Labs turn off Topcoat on this browser. A translated exit remains available to opted-in users who change languages. Both directions use a same-origin HTML form and work without JavaScript. The redirect returns to `/settings#labs` and drops any `?full=1` override.
+Users in any supported language can join from **Settings → Labs → Topcoat beta**. The panel lists the current gaps, including advanced analyzer controls and offline conflict recovery. **Classic view** opens the current page in Classic. **Beta view** returns to the same item and market. **Leave beta** in the sidebar and **Return to classic Ultros** in Labs turn off Topcoat on this browser. Both directions use a same-origin HTML form and work without JavaScript. The redirect returns to `/settings#labs` and drops any `?full=1` override.
 
 The form sets only the host-only `TOPCOAT` cookie for one year, path `/`, SameSite Lax, secure on HTTPS. `1` selects Topcoat, `0` selects classic. Multiple or invalid values select classic. Turning off the server gate hides the control and ignores the preference. Both renderers share the same account, world, theme, ad settings, local storage, IndexedDB and APIs. Changes to real accounts are real writes. This setting grants no permissions.
 
@@ -76,9 +76,9 @@ Run the ordinary suite (`E2E_BLOCK_EXTERNAL=1 ./scripts/run_e2e.sh`) on the stan
 
 Axum handles authentication, rollout, locale, world bootstrap, writes and plugin isolation. After that boundary, the [Topcoat router](../../ultros/src/topcoat/routes.rs) matches the beta page, extracts its path parameters and runs the view. Both renderers use the same Leptos document and sidebar. Topcoat pages omit the Leptos hydration scripts, startup archive preload and serialized bootstrap object. Server HTML includes usable links, forms and pagination even with JavaScript disabled.
 
-Use the [route inventory](topcoat-routes.md) to check every default route and its outstanding controls. All 56 patterns are covered there. Five informational pages use their existing SSR markup, two old analyzer addresses redirect, and the remaining 49 have a Topcoat view.
+Use the [route inventory](topcoat-routes.md) to check every default route and its outstanding controls. All 56 patterns are covered there: 54 have a Topcoat view (plus native Topcoat HTTP 404 pages) and two old analyzer addresses issue HTTP 308 redirects.
 
-The **Classic view** link uses `?full=1` for one visit. Unsupported filters, non-English documents and unsuccessful page preparation still use the original renderer. A failure after the first streamed bytes needs an inline retry because a renderer switch would then require a second navigation.
+The **Classic view** link uses `?full=1` for one visit. Unsupported filters and unsuccessful page preparation still use the original renderer. A failure after the first streamed bytes needs an inline retry because a renderer switch would then require a second navigation.
 
 A signed-in list can stay in the beta when the server has already seen every operation in the browser’s saved copy. For an existing classic snapshot only, the browser uses the device WASM codec in a worker and checks against the authorized server version. List pickers batch up to 64 IDs per check. No local document bytes, hashes or client versions leave the browser during this check. The tab can reuse the result for an unchanged copy and server version. Unmerged classic operations, paused editor writes, missing proofs or a broken snapshot still open the original recovery editor. Device lists use the same local document format and separate WASM module for editing, planning a local project or explicitly transferring it. Keep its JavaScript, worker, WASM and versioned cache together. A build without the module keeps the original route. Guest alerts use the existing browser records. Private menus and writes recheck the viewer, and owner data stays out of shared caches.
 
@@ -136,7 +136,7 @@ See the [complete route inventory](topcoat-routes.md) for page-level coverage an
 
 ### What still needs the original client
 
-Keep the full runtime for non-English accounts, advanced query combinations, specialized grid controls, collaborative list reconciliation and unsupported device documents. Test old preferences, offline queues, simultaneous sessions and revoked permissions on a disposable account before retiring a fallback. New browser tests should verify the renderer as well as the result.
+Keep the full runtime for advanced query combinations, specialized grid controls, collaborative list reconciliation and unsupported device documents. Test old preferences, offline queues, simultaneous sessions and revoked permissions on a disposable account before retiring a fallback. New browser tests should verify the renderer as well as the result.
 
 ### Local reactivity
 
@@ -342,7 +342,7 @@ GROUP BY category_id
 ORDER BY category_id
 ```
 
-4. Repeat the one-at-a-time web recreation with `ULTROS_TOPCOAT=cookie` and the same pinned image. Environment changes need container recreation. Only invite testers once both agree. The Labs setting is discoverable by English users when enabled. Anyone can set their own preference.
+4. Repeat the one-at-a-time web recreation with `ULTROS_TOPCOAT=cookie` and the same pinned image. Environment changes need container recreation. Only invite testers once both agree. The Labs setting is discoverable when enabled, and anyone can set their own preference in any supported language.
 5. Check both origins directly. Each must return 200 and `Cache-Control: private, no-store`. Expect `x-ultros-renderer: leptos`, then `server`, then `leptos` for the three item requests. Confirm the same results through the public HTTPS origin with clean and opted-in profiles.
 
 ```sh

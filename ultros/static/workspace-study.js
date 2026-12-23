@@ -1,20 +1,51 @@
 // The Rust chart engine owns the geometry and observations. This module
 // handles only the cursor and range selection.
-const date = new Intl.DateTimeFormat('en', {
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _nf = new Map();
+const fmtNum = (v, opts) => {
+    if (i18n()?.fmtNum) return i18n().fmtNum(v, opts);
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _nf.get(k);
+    if (!f) { if (_nf.size > 16) _nf.clear(); _nf.set(k, f = new Intl.NumberFormat(tag, opts)); }
+    return f.format(v);
+};
+const _df = new Map();
+const fmtDate = (d, opts) => {
+    if (i18n()?.fmtDate) return i18n().fmtDate(d, opts);
+    const v = d instanceof Date ? d : new Date(d);
+    if (Number.isNaN(v.getTime())) return '';
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _df.get(k);
+    if (!f) { if (_df.size > 16) _df.clear(); _df.set(k, f = new Intl.DateTimeFormat(tag, opts)); }
+    return f.format(v);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+const DATE_OPTS = {
     timeZone:'UTC', year:'numeric', month:'short', day:'numeric',
     hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZoneName:'short',
-});
-const number = new Intl.NumberFormat('en');
-const n = v => number.format(v);
-const stamp = ts => date.format(ts*1000);
-const counted = (v,unit) => n(v)+' '+unit+(v===1?'':'s');
+};
+const PCT_OPTS = {minimumFractionDigits:2, maximumFractionDigits:2, useGrouping:false};
+const n = v => fmtNum(v);
+const stamp = ts => fmtDate(ts*1000, DATE_OPTS);
+const counted = (v,unit) => n(v)+' '+(loc() !== 'en' && unit === 'unit' ? t('units', 'units') : unit+(v===1?'':'s'));
 
 function label(mode,indexed,[,price,units,sales,a,b,c,d]) {
+    const gilWord = t('gil', 'gil');
     switch(mode) {
-        case 'density': return counted(a,'sale')+' · busiest band '+n(price)+'–'+n(units)+' gil ('+counted(sales,'sale')+')';
-        case 'candles': return 'Open '+n(a)+' · high '+n(b)+' · low '+n(c)+' · close '+n(d)+' gil';
-        case 'range': return n(a)+'–'+n(c)+' gil · median '+n(b);
-        default: return indexed ? (price>0?'+':'')+(price/100).toFixed(2)+'%' : n(price/100)+' gil';
+        case 'density': return counted(a,'sale')+' · busiest band '+n(price)+'–'+n(units)+' '+gilWord+' ('+counted(sales,'sale')+')';
+        case 'candles': return 'Open '+n(a)+' · high '+n(b)+' · low '+n(c)+' · close '+n(d)+' '+gilWord;
+        case 'range': return n(a)+'–'+n(c)+' '+gilWord+' · median '+n(b);
+        default: return indexed ? (price>0?'+':'')+fmtNum(price/100, PCT_OPTS)+'%' : n(price/100)+' '+gilWord;
     }
 }
 
@@ -70,8 +101,8 @@ function readingSteps(probe, slider, time, total, move, signal) {
             wire(b, by);
             return b;
         }
-        prev = button(-1, 'Previous reading');
-        next = button(1, 'Next reading');
+        prev = button(-1, t('back', 'Previous reading'));
+        next = button(1, t('next_page', 'Next reading'));
         slider.before(controls);
         controls.append(prev, slider, next, announce);
     }
@@ -129,7 +160,7 @@ function inspect(section, signal) {
             text.push((name?name+' · ':'')+value+volume);
             cellValues.set(row[0],value);
         }
-        if(floor!==null) text.push('Floor '+n(floor)+' gil');
+        if(floor!==null) text.push('Floor '+n(floor)+' '+t('gil', 'gil'));
         if(pressure){
             const [state,cuts,trims,sellers]=pressure;
             text.push(['','Calm','Churn','Price war'][state]+' · '+counted(cuts,'cut')+' · '+counted(trims,'trim')+' · '+counted(sellers,'seller'));

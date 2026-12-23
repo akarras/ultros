@@ -336,10 +336,17 @@ impl Study {
                 },
             );
             if model.overflow > 0 {
-                panel.messages.push(format!(
-                    "{} more markets. Choose specific markets below to bring them into view.",
-                    model.overflow
-                ));
+                if self.locale == Locale::en {
+                    panel.messages.push(format!(
+                        "{} more markets. Choose specific markets below to bring them into view.",
+                        model.overflow
+                    ));
+                } else {
+                    panel.messages.push(
+                        td_string!(self.locale, chart_grid_more)
+                            .replace("{n}", &model.overflow.to_string()),
+                    );
+                }
             }
             active = model.cells.iter().map(|cell| cell.name.clone()).collect();
             for (index, ts) in model.union.timestamps.iter().enumerate() {
@@ -389,17 +396,28 @@ impl Study {
             if self.floor && self.has_floor() && !panel.observed_floor {
                 panel.messages.push(
                     if floor.is_none() {
-                        "Listing history is unavailable."
-                    } else {
+                        if self.locale == Locale::en {
+                            "Listing history is unavailable."
+                        } else {
+                            td_string!(self.locale, market_history_floor_error)
+                        }
+                    } else if self.locale == Locale::en {
                         "No listing prices were recorded in this window."
+                    } else {
+                        td_string!(self.locale, market_history_no_listings)
                     }
                     .into(),
                 );
             }
             if self.pressure && self.has_pressure() && pressure.is_none() {
-                panel
-                    .messages
-                    .push("Undercut history is unavailable.".into());
+                panel.messages.push(
+                    if self.locale == Locale::en {
+                        "Undercut history is unavailable."
+                    } else {
+                        td_string!(self.locale, undercut_pressure_unavailable)
+                    }
+                    .into(),
+                );
             }
             let mut model = build_price_history_chart(
                 &self.zones,

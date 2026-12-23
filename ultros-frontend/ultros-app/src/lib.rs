@@ -34,7 +34,7 @@ pub use crate::analyzer_kit::connected_regions::{CONNECTED_REGIONS, partner_regi
 #[cfg(feature = "ssr")]
 pub use crate::analyzer_kit::market::report as market_report;
 #[cfg(feature = "ssr")]
-pub use crate::components::job_set_grouping::JobSetGroup;
+pub use crate::components::job_set_grouping::{GroupableItem, JobSetGroup, group_into_sets};
 #[cfg(feature = "ssr")]
 pub use crate::routes::api_docs::reference as api_reference;
 #[cfg(feature = "ssr")]
@@ -47,6 +47,18 @@ pub use crate::routes::help::{HELP_TOPICS, help_topic};
 pub use crate::routes::item_compare::{FlipSaleEstimates, cheapest_buy};
 #[cfg(feature = "ssr")]
 pub use crate::routes::item_explorer::{order_explorer_rows, resolve_category_param};
+#[cfg(feature = "ssr")]
+pub fn resolve_jobset_param(data: &xiv_gen::Data, raw_param: &str) -> Option<String> {
+    crate::routes::item_explorer::resolve_jobset_param(data, raw_param)
+}
+#[cfg(feature = "ssr")]
+pub fn collect_job_items_sorted<'a>(
+    data: &'a xiv_gen::Data,
+    canonical_abbr: &str,
+    market_only: bool,
+) -> Vec<(&'a xiv_gen::ItemId, &'a xiv_gen::Item)> {
+    crate::routes::item_explorer::collect_job_items_sorted(data, canonical_abbr, market_only)
+}
 #[cfg(feature = "ssr")]
 pub use crate::routes::item_explorer_filters::{ExplorerRow, has_equip_level};
 pub use crate::routes::job_set_detail::{

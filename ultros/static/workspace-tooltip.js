@@ -3,7 +3,26 @@
 const CACHE = new Map();
 const MAX_CACHE = 120;
 const TTL_MS = 45_000;
-const gilFmt = new Intl.NumberFormat('en-US');
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _nf = new Map();
+const fmtNum = (n, opts) => {
+    if (i18n()?.fmtNum) return i18n().fmtNum(n, opts);
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _nf.get(k);
+    if (!f) { if (_nf.size > 16) _nf.clear(); _nf.set(k, f = new Intl.NumberFormat(tag, opts)); }
+    return f.format(n);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 
 function parseItemLink(anchor) {
     if (!anchor || anchor.closest('#overview .tc-identity, #tc-item-tooltip')) return null;
@@ -28,11 +47,14 @@ function parseItemLink(anchor) {
 }
 
 function getCard(world, id, abort) {
-    const key = world + ':' + id;
+    const lang = loc();
+    const key = lang + ':' + world + ':' + id;
     const now = Date.now();
     const cached = CACHE.get(key);
     if (cached && now - cached.at < TTL_MS) return Promise.resolve(cached.data);
-    return fetch('/market-beta/item-card/' + encodeURIComponent(world) + '/' + id, {
+    const url = '/market-beta/item-card/' + encodeURIComponent(world) + '/' + id
+        + (lang !== 'en' ? '?lang=' + encodeURIComponent(lang) : '');
+    return fetch(url, {
         credentials: 'omit',
         signal: abort,
     }).then(r => {
@@ -61,9 +83,9 @@ function renderCard(card, data, world) {
     img.alt = '';
     const meta = mk('div', 'tc-tip-meta');
     meta.append(mk('strong', 'tc-tip-name', data.name));
-    const subParts = [data.category, 'iLvl ' + data.ilvl];
-    if (data.equip_level > 1) subParts.push('Lv ' + data.equip_level);
-    if (data.craftable) subParts.push('Craftable');
+    const subParts = [data.category, 'iLvl ' + fmtNum(data.ilvl)];
+    if (data.equip_level > 1) subParts.push('Lv ' + fmtNum(data.equip_level));
+    if (data.craftable) subParts.push(t('craftable', 'Craftable'));
     meta.append(mk('small', 'tc-tip-sub', subParts.join(' · ')));
     head.append(img, meta);
     card.append(head);
@@ -76,18 +98,18 @@ function renderCard(card, data, world) {
         if (isHq) badge.dataset.hq = 'true';
         dt.append(badge);
         const dd = mk('dd', offer ? 'tc-gil tc-price' : 'tc-dim',
-            offer ? gilFmt.format(offer.price) : '—');
+            offer ? fmtNum(offer.price) : '—');
         if (offer && offer.world && offer.world !== world) {
             dd.append(mk('small', 'tc-dim', ' · ' + offer.world));
         }
         row.append(dt, dd);
         prices.append(row);
     };
-    addPrice('NQ', false, data.nq);
-    if (data.can_be_hq) addPrice('HQ', true, data.hq);
+    addPrice(t('nq', 'NQ'), false, data.nq);
+    if (data.can_be_hq) addPrice(t('hq', 'HQ'), true, data.hq);
     if (data.vendor) {
         const row = mk('div', 'tc-tip-row');
-        row.append(mk('dt', '', 'Vendor'), mk('dd', 'tc-gil', gilFmt.format(data.vendor)));
+        row.append(mk('dt', '', t('vendor_available', 'Vendor')), mk('dd', 'tc-gil', fmtNum(data.vendor)));
         prices.append(row);
     }
     card.append(prices);

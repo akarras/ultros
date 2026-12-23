@@ -6,6 +6,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use ultros_app::craft_project::{self as engine, CraftProjectState};
+use ultros_app::i18n::{Locale, td_string};
 use ultros_calc::recipe_planner::{OptimizePlan, StepReadiness};
 use ultros_db::list_doc::StoredDoc;
 use ultros_list_doc::{
@@ -156,15 +157,27 @@ impl Project {
     }
 }
 
-pub(super) fn status(key: &str) -> &'static str {
+pub(super) fn status_in(locale: Locale, key: &str) -> &'static str {
+    if locale == Locale::en {
+        return match key {
+            "saved" => "List updated.",
+            "changed" => {
+                "This list or the signed-in account changed. Check the latest values before saving again."
+            }
+            "requote" => {
+                "Prices or choices changed. Review the new suggestions before applying them."
+            }
+            "invalid" => "Check the quantities and recipe choices. No changes were saved.",
+            "failed" => "Couldn’t save these changes. Check your list permissions and try again.",
+            _ => "",
+        };
+    }
     match key {
-        "saved" => "List updated.",
-        "changed" => {
-            "This list or the signed-in account changed. Check the latest values before saving again."
-        }
-        "requote" => "Prices or choices changed. Review the new suggestions before applying them.",
-        "invalid" => "Check the quantities and recipe choices. No changes were saved.",
-        "failed" => "Couldn’t save these changes. Check your list permissions and try again.",
+        "saved" => td_string!(locale, recipe_save_project_saved),
+        "changed" => td_string!(locale, list_account_changed_help),
+        "requote" => td_string!(locale, list_travel_review_updated),
+        "invalid" => td_string!(locale, error),
+        "failed" => td_string!(locale, list_shop_update_failed),
         _ => "",
     }
 }
@@ -196,17 +209,26 @@ pub(super) async fn render(
     editable: bool,
     mode: &'static str,
 ) -> Option<Page> {
+    let locale = site.locale;
+    let title_suffix = if mode == "activity" {
+        if locale == Locale::en {
+            "Activity"
+        } else {
+            td_string!(locale, list_view_activity_heading)
+        }
+    } else if locale == Locale::en {
+        "Crafting project"
+    } else {
+        td_string!(locale, craft_targets_heading)
+    };
+    let desc = if locale == Locale::en {
+        "Manage recipe targets, purchases and crafting progress.".into()
+    } else {
+        td_string!(locale, lists_tool_help).into()
+    };
     let mut page = site.page(
-        format!(
-            "{} · {}",
-            entry.list.name,
-            if mode == "activity" {
-                "Activity"
-            } else {
-                "Crafting project"
-            }
-        ),
-        "Manage recipe targets, purchases and crafting progress.".into(),
+        format!("{} · {title_suffix}", entry.list.name),
+        desc,
         String::new(),
     );
     page.styles = &["project"];
@@ -245,8 +267,16 @@ pub(super) async fn render(
             let Some((project, view, suggestion)) =
                 project.price(&state, worlds, mode == "optimize").await
             else {
-                return "<p role=\"alert\">Couldn’t load this project. <a href=\"\">Retry</a></p>"
-                    .to_string();
+                return if locale == Locale::en {
+                    "<p role=\"alert\">Couldn’t load this project. <a href=\"\">Retry</a></p>"
+                        .to_string()
+                } else {
+                    format!(
+                        "<p role=\"alert\">{} <a href=\"\">{}</a></p>",
+                        td_string!(locale, guest_workspace_prices_failed),
+                        td_string!(locale, connected_regions_retry)
+                    )
+                };
             };
             views::body(
                 &project,
@@ -255,10 +285,20 @@ pub(super) async fn render(
                 editable,
                 mode,
                 &selected,
+                locale,
             )
             .await
             .unwrap_or_else(|| {
-                "<p role=\"alert\">Couldn’t display this project. Reload to retry.</p>".to_string()
+                if locale == Locale::en {
+                    "<p role=\"alert\">Couldn’t display this project. Reload to retry.</p>"
+                        .to_string()
+                } else {
+                    format!(
+                        "<p role=\"alert\">{} · {}</p>",
+                        td_string!(locale, error),
+                        td_string!(locale, list_account_reload)
+                    )
+                }
             })
         }
         .boxed()

@@ -3221,5 +3221,16 @@
     "gil_cat_other": "その他",
     "gil_transfer_to_pocket": "リテイナー → 所持金 ({{amount}})",
     "gil_transfer_to_retainer": "所持金 → リテイナー ({{amount}})",
-    "gil_timeframe_aria": "期間"
+    "gil_timeframe_aria": "期間",
+  "topcoat_filters_applied": "適用中",
+  "topcoat_table_options": "表の設定",
+  "topcoat_previous_result": "前の結果",
+  "topcoat_next_result": "次の結果",
+  "topcoat_pin_result": "固定",
+  "topcoat_pinned_result": "固定中",
+  "topcoat_first_page": "最初のページへ",
+  "topcoat_unpin_result": "固定を解除",
+  "topcoat_high_first": "高い順",
+  "topcoat_low_first": "低い順",
+  "topcoat_matches": "件"
 }

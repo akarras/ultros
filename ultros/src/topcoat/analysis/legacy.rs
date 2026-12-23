@@ -615,45 +615,54 @@ pub(super) struct StartingView {
 }
 
 /// The links and captions are independent of the viewer and world. Build
-/// them once from the same queries and metric filters as the linked pages.
+/// them once per locale from the same queries and metric filters as the linked pages.
+#[cfg(test)]
 pub(super) fn starting_views(tool: &str) -> &'static [StartingView] {
-    use std::sync::LazyLock;
-    static VIEWS: LazyLock<BTreeMap<&str, Vec<StartingView>>> = LazyLock::new(|| {
+    starting_views_in(tool, ultros_app::i18n::Locale::en)
+}
+
+pub(super) fn starting_views_in(
+    tool: &str,
+    locale: ultros_app::i18n::Locale,
+) -> &'static [StartingView] {
+    use std::sync::OnceLock;
+    static VIEWS: [OnceLock<BTreeMap<&'static str, Vec<StartingView>>>; 7] =
+        [const { OnceLock::new() }; 7];
+    let map = VIEWS[i18n::locale_index(locale)].get_or_init(|| {
         TOOLS
             .into_iter()
             .map(|(tool, _)| {
-                let views =
-                    ultros_app::workspace::analyzer_presets(tool, ultros_app::i18n::Locale::en)
-                        .into_iter()
-                        .filter_map(|(label, query)| {
-                            let mut q = Query::parse(&format!("/{tool}{query}").parse().ok()?);
-                            translate(tool, &mut q, None)?;
-                            let specs = columns::specs(&columns::menu(tool, &q));
-                            let filters = fields::Filters::read(&q, &specs, &[])?;
-                            if filters.problem.is_some() || !supports(tool, &filters.query) {
-                                return None;
-                            }
-                            let mut description = filter_summary(tool, &filters.query);
-                            for (_, limit) in applied_limits(tool, &filters.query) {
-                                description.push_str(" · ");
-                                description.push_str(&limit);
-                            }
-                            for (name, _) in filters.chips(&specs) {
-                                description.push_str(" · ");
-                                description.push_str(&name);
-                            }
-                            Some(StartingView {
-                                label,
-                                query,
-                                description,
-                            })
+                let views = ultros_app::workspace::analyzer_presets(tool, locale)
+                    .into_iter()
+                    .filter_map(|(label, query)| {
+                        let mut q = Query::parse(&format!("/{tool}{query}").parse().ok()?);
+                        translate(tool, &mut q, None)?;
+                        let specs = columns::specs(&columns::menu_in(locale, tool, &q));
+                        let filters = fields::Filters::read_in(locale, &q, &specs, &[])?;
+                        if filters.problem.is_some() || !supports(tool, &filters.query) {
+                            return None;
+                        }
+                        let mut description = filter_summary_in(locale, tool, &filters.query);
+                        for (_, limit) in applied_limits_in(locale, tool, &filters.query) {
+                            description.push_str(" · ");
+                            description.push_str(&limit);
+                        }
+                        for (name, _) in filters.chips_in(locale, &specs) {
+                            description.push_str(" · ");
+                            description.push_str(&name);
+                        }
+                        Some(StartingView {
+                            label,
+                            query,
+                            description,
                         })
-                        .collect();
+                    })
+                    .collect();
                 (tool, views)
             })
             .collect()
     });
-    VIEWS.get(tool).map(Vec::as_slice).unwrap_or_default()
+    map.get(tool).map(Vec::as_slice).unwrap_or_default()
 }
 
 /// Column IDs are now canonical. GridLayout clips width values to its
@@ -1194,5 +1203,22 @@ mod tests {
                 "expected decline for {tool}?{raw}"
             );
         }
+    }
+
+    #[test]
+    fn starting_views_in_localizes_preset_titles_for_japanese() {
+        use ultros_app::i18n::Locale;
+        for (tool, _) in TOOLS {
+            let en = starting_views_in(tool, Locale::en);
+            let ja = starting_views_in(tool, Locale::ja);
+            assert_eq!(en.len(), ja.len(), "{tool}");
+            assert!(!ja.is_empty(), "{tool}");
+            assert_eq!(en[0].label, "Recommended");
+            assert_eq!(ja[0].label, "おすすめ");
+            assert_eq!(en[0].query, ja[0].query);
+        }
+        let en_recipes = starting_views_in("recipe-analyzer", Locale::en);
+        let ja_recipes = starting_views_in("recipe-analyzer", Locale::ja);
+        assert_ne!(en_recipes[0].description, ja_recipes[0].description);
     }
 }

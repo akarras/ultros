@@ -63,7 +63,6 @@ async function test() {
     // Invalid device IDs and legacy redirects still use the classic router.
     const classicPaths = [
         '/list/device/beta-test',
-        '/analyzer', '/analyzer/' + world,
     ];
     for (const path of classicPaths) {
         const html = await server(path);
@@ -71,6 +70,11 @@ async function test() {
         assert.doesNotMatch(html,/id="tc-page"/,path);
     }
     console.log('Verified',classicPaths.length,'classic fallback paths');
+    for (const [path,to] of [['/analyzer?lang=ja','/flip-finder?lang=ja'],['/analyzer/' + world,'/flip-finder/' + world]]) {
+        const res = await fetch(new URL(path,base),{redirect:'manual',headers:{cookie:'TOPCOAT=1'}});
+        assert.equal(res.status,308,path);
+        assert.equal(res.headers.get('location'),to);
+    }
     for (const path of nativePaths) {
         const html = await server(path);
         assert.match(html,/id="tc-page"/,path);
@@ -136,7 +140,7 @@ async function test() {
         assert.equal(response.headers.get('content-disposition'),null);
         await response.body?.cancel();
     }
-    assert.doesNotMatch(await server('/?lang=fr'),/id="ultros-workspace"/);
+    assert.match(await server('/?lang=fr'),/<html lang="fr"[^>]*>[^]*id="ultros-workspace"/);
     // Use the same item and preference through each locale-selection path.
     // Titles catch a translated shell accidentally paired with English records.
     const itemNames = {en:'Iron Ingot',cn:'黑铁锭',de:'Eisenbarren',fr:'Lingot de fer',ja:'アイアンインゴット',ko:'철 주괴',tc:'黑鐵錠'};
@@ -148,15 +152,15 @@ async function test() {
             const url = new URL('/item/'+world+'/5057',base);
             if (lang) url.searchParams.set('lang',lang);
             const choice = preference ? '; i18n_pref_locale='+preference : '';
-            const res = await fetch(url,{headers:{'Accept-Language':browserLanguage,
+            const res = await fetch(url,{headers:{'Accept-Language':{cn:'zh-CN',tc:'zh-TW'}[browserLanguage]||browserLanguage,
                 cookie:'TOPCOAT=1; HIDE_ADS=true'+choice}});
             const step = JSON.stringify({locale,lang,preference,browserLanguage});
             assert.equal(res.status,200,step);
-            assert.equal(res.headers.get('x-ultros-renderer'),locale==='en'?'server':'leptos',step);
+            assert.equal(res.headers.get('x-ultros-renderer'),'server',step);
             const html = await res.text();
-            assert.equal(html.match(/<html\b[^>]*?\blang="([^"]+)"/)?.[1],locale,step);
+            assert.equal(html.match(/<html\b[^>]*?\blang="([^"]+)"/)?.[1],{cn:'zh-Hans',tc:'zh-Hant'}[locale]||locale,step);
             assert.ok(html.match(/<title>([^<]+)/)?.[1].includes(name),step+' market item');
-            assert.equal(html.includes('__ULTROS_BOOTSTRAP__'),locale!=='en',step+' hydration');
+            assert.ok(!html.includes('__ULTROS_BOOTSTRAP__'),step+' hydration');
         }
     }
     console.log('Locale link, saved cookie and browser language precedence passed in all seven locales');

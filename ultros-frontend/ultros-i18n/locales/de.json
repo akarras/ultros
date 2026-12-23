@@ -3221,5 +3221,16 @@
     "gil_cat_other": "Sonstiges",
     "gil_transfer_to_pocket": "Gehilfe → Tasche ({{amount}})",
     "gil_transfer_to_retainer": "Tasche → Gehilfe ({{amount}})",
-    "gil_timeframe_aria": "Zeitraum"
+    "gil_timeframe_aria": "Zeitraum",
+  "topcoat_filters_applied": "aktiv",
+  "topcoat_table_options": "Tabellenoptionen",
+  "topcoat_previous_result": "Vorheriges Ergebnis",
+  "topcoat_next_result": "Nächstes Ergebnis",
+  "topcoat_pin_result": "Anheften",
+  "topcoat_pinned_result": "Angeheftet",
+  "topcoat_first_page": "Zur ersten Seite",
+  "topcoat_unpin_result": "Lösen",
+  "topcoat_high_first": "Höchste zuerst",
+  "topcoat_low_first": "Niedrigste zuerst",
+  "topcoat_matches": "Treffer"
 }

@@ -1,5 +1,26 @@
 // Shareable links always describe the complete shopping target. Only this
 // open document knows how many units the player chose to use from stock.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => {
+    const fn = i18n()?.locale;
+    if (fn) return fn();
+    const raw = ((typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hans' || raw.startsWith('zh-cn') || raw === 'zh') return 'cn';
+    if (raw === 'zh-hant' || raw.startsWith('zh-tw') || raw.startsWith('zh-hk') || raw.startsWith('zh-mo')) return 'tc';
+    const base = raw.split('-')[0];
+    return ['en', 'ja', 'de', 'fr', 'cn', 'ko', 'tc'].includes(base) ? base : 'en';
+};
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const _nf = new Map();
+const fmtNum = (n, opts) => {
+    if (i18n()?.fmtNum) return i18n().fmtNum(n, opts);
+    const tag = bcp(), k = opts ? tag + '|' + JSON.stringify(opts) : tag;
+    let f = _nf.get(k);
+    if (!f) { if (_nf.size > 16) _nf.clear(); _nf.set(k, f = new Intl.NumberFormat(tag, opts)); }
+    return f.format(n);
+};
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+
 export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetime) {
     const options = {signal:lifetime};
     const {item,zone} = panel.dataset;
@@ -11,7 +32,7 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
     const apply = form.querySelector('button');
     const restore = panel.querySelector('[data-restore]');
     const note = panel.querySelector('[role=status]');
-    const quantity = n=>n.toLocaleString();
+    const quantity = n => fmtNum(n);
     let visible = original;
     const saved = signal(0);
     const sameOrder = signal(true);
@@ -22,19 +43,22 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
 
     effect(()=>{
         panel.hidden = !saved() || !sameOrder();
-        panel.querySelector('strong').textContent = quantity(saved())+' on hand';
+        panel.querySelector('strong').textContent = loc() === 'en'
+            ? quantity(saved())+' on hand'
+            : quantity(saved())+' · '+t('on_hand', 'on hand');
     },lifetime);
     effect(()=>{
         const amount = entered();
-        apply.textContent = amount===null ? 'Apply stock' : amount===target ?
-            'Cover with stock' : 'Find '+quantity(target-amount)+' more';
+        apply.textContent = loc() === 'en'
+            ? (amount===null ? 'Apply stock' : amount===target ? 'Cover with stock' : 'Find '+quantity(target-amount)+' more')
+            : (amount===null ? t('apply_filter', 'Apply stock') : amount===target ? t('confirm', 'Cover with stock') : t('remaining', 'Remaining')+': '+quantity(target-amount));
         apply.disabled = !!request() || used()===amount;
         restore.hidden = !used();
     },lifetime);
     effect(()=>{
         if (request()) panel.setAttribute('aria-busy','true');
         else panel.removeAttribute('aria-busy');
-        note.textContent = request() ? 'Checking current stacks…' : message();
+        note.textContent = request() ? t('loading', 'Checking current stacks…') : message();
     },lifetime);
     lifetime.addEventListener('abort',()=>{
         request()?.abort();
@@ -70,15 +94,26 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
         used.set(amount);
         const plan=child.querySelector('#tc-basket');
         const full=original.querySelector('#tc-basket');
-        let result=quantity(amount)+' from stock · '+quantity(target-amount)+' to buy.';
-        if(amount===target) result+=' No purchase needed.';
-        if(plan?.dataset.complete==='true' && full?.dataset.complete==='true'){
-            const change=Number(full.dataset.cost)-Number(plan.dataset.cost);
-            if(Number.isSafeInteger(change) && change!==0) {
-                result+=' '+quantity(Math.abs(change))+' gil '+(change>0?'less':'more')+' than the original plan.';
+        if (loc() === 'en') {
+            let result=quantity(amount)+' from stock · '+quantity(target-amount)+' to buy.';
+            if(amount===target) result+=' No purchase needed.';
+            if(plan?.dataset.complete==='true' && full?.dataset.complete==='true'){
+                const change=Number(full.dataset.cost)-Number(plan.dataset.cost);
+                if(Number.isSafeInteger(change) && change!==0) {
+                    result+=' '+quantity(Math.abs(change))+' gil '+(change>0?'less':'more')+' than the original plan.';
+                }
             }
+            message.set(result+' Shared links keep the full target.');
+        } else {
+            let result=t('on_hand', 'On hand')+': '+quantity(amount)+' · '+t('remaining', 'Remaining')+': '+quantity(target-amount);
+            if(plan?.dataset.complete==='true' && full?.dataset.complete==='true'){
+                const change=Number(full.dataset.cost)-Number(plan.dataset.cost);
+                if(Number.isSafeInteger(change) && change!==0) {
+                    result+=' · '+(change>0?'−':'+')+quantity(Math.abs(change))+' '+t('gil', 'gil');
+                }
+            }
+            message.set(result);
         }
-        message.set(result+' Shared links keep the full target.');
     }
     async function recalculate(amount,link) {
         request()?.abort();
@@ -109,7 +144,7 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
             if(next?.id!==original.id || next.nextElementSibling)throw new Error();
             const plan=next.querySelector('#tc-basket');
             if(!plan || Number(plan.dataset.needed)!==target-amount) {
-                reset(next.querySelector('.tc-note')?.textContent || 'No plan available. Showing the original order.');
+                reset(next.querySelector('.tc-note')?.textContent || t('error', 'No plan available. Showing the original order.'));
                 return;
             }
             show(next,amount);
@@ -122,7 +157,7 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
                 }
             }
         } catch {
-            if(request()===controller) reset('Could not check these stacks. Showing the original order. Try again.');
+            if(request()===controller) reset(t('error', 'Could not check these stacks. Showing the original order. Try again.'));
         } finally {
             if(request()===controller) request.set(null);
         }
@@ -135,7 +170,7 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
         }
     },options);
     count.addEventListener('input',()=>{reset();readAmount();},options);
-    restore.addEventListener('click',()=>{reset('Showing the full order.');flush();apply.focus();},options);
+    restore.addEventListener('click',()=>{reset(loc() === 'en' ? 'Showing the full order.' : t('total', 'Total')+': '+quantity(target));flush();apply.focus();},options);
     order.addEventListener('input',refresh,options);
     const presets = document.querySelector('.tc-basket-presets');
     presets?.addEventListener('click',event=>{
@@ -147,7 +182,7 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
         }
         if (used()) {
             event.preventDefault();
-            reset('Showing the full order.');
+            reset(loc() === 'en' ? 'Showing the full order.' : t('total', 'Total')+': '+quantity(target));
         }
     },options);
     // Handle deductions before the document router sees the full-order

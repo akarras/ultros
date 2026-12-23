@@ -1,5 +1,16 @@
 // Shares the Leptos guest-alert and local-inbox records. No item catalogue,
 // live prices, webhooks or account notifications are stored in these records.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const fmtDate = (d, opts) => {
+    if (i18n()?.fmtDate) return i18n().fmtDate(d, opts);
+    const v = d instanceof Date ? d : new Date(d);
+    return Number.isNaN(v.getTime()) ? '' : new Intl.DateTimeFormat(bcp(), opts).format(v);
+};
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const dateTimeOpts = {dateStyle:'short', timeStyle:'short'};
 export function marketIndex(regions){
     const worlds=new Map(),names=new Map();
     for(const region of regions){
@@ -38,7 +49,6 @@ function save(key,rows){
     localStorage.setItem(key,JSON.stringify(rows));
 }
 const lock=action=>navigator.locks?navigator.locks.request('ultros.guest_alerts.v1',action):Promise.resolve().then(action);
-const money=new Intl.NumberFormat('en');
 
 export async function enable({page,viewer,one,guestKey,historyKey,counts,announce,subscribe,state,signal}){
     const signed=!!viewer;
@@ -93,7 +103,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
         for(const row of saved.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))){
             const path=/^\/item\/(?:[\w-]+\/)?\d+(?:\?quality=hq)?$/.test(row.url)?row.url:'/item/'+Number(row.item_id);
             const line=browserRow(history,row.item_id,path,{title:row.title,detail:row.body,flag:!row.read,
-                stamp:new Date(row.at).toLocaleString()});
+                stamp:fmtDate(row.at,dateTimeOpts)});
             line.dataset.unread=String(!row.read);
             bind(one('button',line),()=>change(row.id.Local));
             list.append(line);
@@ -128,19 +138,20 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
     }
     const items=new Map();
     const market={worlds:new Map(),names:new Map()};
-    const name=id=>items.get(id)||'Item #'+id;
+    const name=id=>items.get(id)||t('item','Item')+' #'+id;
     let selected='',catalog,revision=0;
     async function loadNames(rows){
         const ids=[...new Set(rows.map(r=>r.item_id).filter(id=>!items.has(id)))];
         if(!ids.length)return;
-        const data=await fetch('/market-beta/device-items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
+        const url='/market-beta/device-items'+(loc()!=='en'?'?lang='+encodeURIComponent(loc()):'');
+        const data=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
         if(data.ok)for(const row of await data.json())items.set(row.id,row.name);
     }
 
     function drawRules(rows){
         if(!rules || signed)return;
         rules.hidden=false;
-        one('h2 span',rules).textContent=rows.length;
+        one('h2 span',rules).textContent=fmtNum(rows.length);
         const permission=one('.tc-title button',rules);
         permission.hidden=window.Notification?.permission!=='default';
         if(!permission.hidden){
@@ -169,8 +180,9 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
             const where=marketName||key;
             const path='/item/'+(marketName?encodeURIComponent(marketName)+'/':'')+Number(row.item_id)+(row.hq_only?'?quality=hq':'');
             const item=browserRow(rules,row.item_id,path,{title:name(row.item_id),flag:row.enabled,
-                detail:where+' · '+(row.hq_only?'HQ only':'Any quality'),price:money.format(row.price_threshold),
-                stamp:row.cooldown_seconds/60,fired:row.last_fired_at?new Date(row.last_fired_at).toLocaleString():''});
+                detail:where+' · '+(row.hq_only?(loc()==='en'?'HQ only':t('hq','HQ')):(loc()==='en'?'Any quality':t('any','Any'))),
+                price:fmtNum(row.price_threshold),
+                stamp:row.cooldown_seconds/60,fired:row.last_fired_at?fmtDate(row.last_fired_at,dateTimeOpts):''});
             const [toggle,remove]=item.querySelectorAll('button');
             bind(toggle,()=>change(row.id,false));
             bind(remove,()=>change(row.id,true));
@@ -227,7 +239,8 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
                 row.last_fired_at=at;
                 notices.push({
                     id:{Local:crypto.randomUUID()},item_id:row.item_id,at,read:false,
-                    title:'Price alert · '+name(row.item_id),body:money.format(match.price_per_unit)+' gil each · '+(match.hq?'HQ':'NQ')+' · '+world,
+                    title:(loc()==='en'?'Price alert':t('alerts','Alerts'))+' · '+name(row.item_id),
+                    body:fmtNum(match.price_per_unit)+' '+t('gil','gil')+(loc()==='en'?' each':'')+' · '+(match.hq?t('hq','HQ'):t('nq','NQ'))+' · '+world,
                     url:'/item/'+encodeURIComponent(world)+'/'+row.item_id+(match.hq?'?quality=hq':''),source_key:row.id+':'+match.id
                 });
             }

@@ -5,11 +5,13 @@ use super::*;
 use ::topcoat::{
     Result,
     context::{Cx, context},
-    router::request::headers,
+    router::request,
     runtime::{Event, procedure, shard, signal},
     view::{HoistView, Unescaped, View, component, emit, live, view},
 };
 use ultros_api_types::{alert::baseline_is_usable, item_stats::ItemStatsVariant};
+use ultros_app::i18n::{Locale, td_string};
+
 fn reliable_median(rows: &[ItemStatsVariant], hq: bool) -> Option<u32> {
     rows.iter()
         .find(|row| row.hq == hq)
@@ -17,8 +19,45 @@ fn reliable_median(rows: &[ItemStatsVariant], hq: bool) -> Option<u32> {
         .map(|row| row.p50_30d)
 }
 
+fn shard_locale(cx: &Cx, page_uri: Option<&Uri>) -> Locale {
+    let req_headers = request::headers(cx);
+    let mut query = page_uri
+        .map(Query::parse)
+        .unwrap_or_else(|| Query::parse(request::uri(cx)));
+    if query.get("lang").is_empty() {
+        let req_query = Query::parse(request::uri(cx));
+        if !req_query.get("lang").is_empty() {
+            query = req_query;
+        } else if let Some(referer) = req_headers
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|raw| raw.parse::<Uri>().ok())
+        {
+            let ref_query = Query::parse(&referer);
+            if !ref_query.get("lang").is_empty() {
+                query = ref_query;
+            }
+        }
+    }
+    let region = ::topcoat::context::try_context::<String>(cx)
+        .map(String::as_str)
+        .unwrap_or("");
+    i18n::resolve_locale(&query, req_headers, region)
+}
+
+#[allow(dead_code)]
 #[component]
 pub(super) async fn update_panel(cx: &Cx, kind: &'static str) -> Result<impl View> {
+    Ok(view! { update_panel_in(kind: kind, locale: Locale::en) })
+}
+
+#[component]
+pub(super) async fn update_panel_in(
+    cx: &Cx,
+    kind: &'static str,
+    locale: Locale,
+) -> Result<impl View> {
+    let _ = locale;
     let address = signal(cx, String::new);
     let input = signal(cx, String::new);
     Ok(HoistView::new(view! {
@@ -72,7 +111,7 @@ async fn price(cx: &Cx, path: &str, quantities: &str) -> Option<String> {
                 context::<SsrApi>(cx),
                 kind,
                 &uri,
-                headers(cx),
+                request::headers(cx),
                 serde_json::from_str(quantities).ok()?,
             )
             .await
@@ -81,7 +120,7 @@ async fn price(cx: &Cx, path: &str, quantities: &str) -> Option<String> {
             planning::quote(
                 state,
                 id.parse().ok()?,
-                headers(cx),
+                request::headers(cx),
                 &uri,
                 serde_json::from_str(quantities).ok()?,
             )
@@ -108,7 +147,13 @@ pub(super) async fn sales(cx: &Cx, market: String) -> Result<impl View> {
     } else {
         let signed_in =
             ::topcoat::context::try_context::<Option<u64>>(cx).is_some_and(Option::is_some);
-        Box::pin(home::recent(context::<WebState>(cx), &market, signed_in)).await
+        Box::pin(home::recent_in(
+            context::<WebState>(cx),
+            &market,
+            signed_in,
+            shard_locale(cx, None),
+        ))
+        .await
     };
     Ok(view! { if !market.is_empty(){snapshot(html:html,denied:false)} })
 }
@@ -129,7 +174,7 @@ async fn market_view(cx: &Cx, raw: &str, mode: &str) -> Option<String> {
     if !matches!(mode, "book" | "recent") {
         return None;
     }
-    let mut h = headers(cx).clone();
+    let mut h = request::headers(cx).clone();
     h.insert("x-ultros-market", mode.parse().ok()?);
     let site = site(cx, &uri, &h);
     let parts = uri.path().trim_matches('/').split('/').collect::<Vec<_>>();
@@ -162,7 +207,7 @@ async fn list_view(cx: &Cx, raw: &str, options: &str) -> Option<String> {
     if opts.viewer != user.id.to_string() {
         return None;
     }
-    let mut h = headers(cx).clone();
+    let mut h = request::headers(cx).clone();
     h.insert("x-ultros-list", "snapshot".parse().ok()?);
     h.insert("x-ultros-viewer", opts.viewer.parse().ok()?);
     h.remove("x-ultros-trip");
@@ -203,11 +248,13 @@ pub(super) async fn sellers(cx: &Cx, address: String, viewer: String) -> Result<
             None => viewer != "guest" || tab.parse::<i32>().is_err(),
         };
         if !denied {
+            let locale = shard_locale(cx, Some(&uri));
             html = Box::pin(retainers::dashboard::refreshed(
                 context::<WebState>(cx),
                 current,
                 tab,
                 &Query::parse(&uri),
+                locale,
             ))
             .await;
         }
@@ -247,7 +294,27 @@ pub(super) async fn median(cx: &Cx, item: i32, market: String) -> Result<impl Vi
     Ok(view! {
         if !market.is_empty(){
             (live!{
-                emit!{ "Checking 30-day sales…" }?;
+                let locale = shard_locale(cx, None);
+                let is_en = locale == Locale::en;
+                let checking_label = if is_en {
+                    "Checking 30-day sales…"
+                } else {
+                    td_string!(locale, market_loading_prices)
+                };
+                let median_prefix = td_string!(locale, median_label);
+                let waiting_label = if is_en {
+                    "Waiting for reliable sales"
+                } else {
+                    td_string!(locale, below_median_alert_baseline_thin)
+                };
+                let unavailable_label = if is_en {
+                    "Median preview unavailable. You can still save the alert."
+                } else {
+                    td_string!(locale, market_history_unavailable)
+                };
+                let nq_label = td_string!(locale, lists_workspace_nq);
+                let hq_label = td_string!(locale, lists_workspace_hq);
+                emit!{ (checking_label) }?;
                 let state=context::<WebState>(cx);
                 let stats=if let Some(scope)=state.world_helper.lookup_world_by_name(&market)
                     && xiv_gen_db::data().items.contains_key(&xiv_gen::ItemId(item)){
@@ -257,14 +324,14 @@ pub(super) async fn median(cx: &Cx, item: i32, market: String) -> Result<impl Vi
                     if let Some(stats)=stats{
                         for hq in [false,true]{
                             <span data-hq=(hq.to_string())>
-                                (quality(hq))" · "
+                                (if hq { hq_label } else { nq_label })" · "
                                 if let Some(price)=reliable_median(&stats.variants,hq){
-                                    "Median "<span class="tc-gil" data-median=(price)>(gil(price))</span>
+                                    (median_prefix)" "<span class="tc-gil" data-median=(price)>(i18n::gil_in(locale, price))</span>
                                     <span data-cap=""><span></span><span class="tc-gil"></span></span>
-                                }else{"Waiting for reliable sales"}
+                                }else{(waiting_label)}
                             </span>
                         }
-                    }else{"Median preview unavailable. You can still save the alert."}
+                    }else{(unavailable_label)}
                 }
             })
         }
@@ -300,14 +367,16 @@ async fn review(
     let user = context::<Option<u64>>(cx)
         .filter(|id| id.to_string() == viewer)
         .ok_or(StatusCode::FORBIDDEN)?;
+    let locale = shard_locale(cx, Some(&uri));
     live_list::review_trip(
         context::<WebState>(cx),
         user,
         id,
         &uri,
-        headers(cx),
+        request::headers(cx),
         &version,
         skip,
+        locale,
     )
     .await
 }

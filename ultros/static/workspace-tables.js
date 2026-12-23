@@ -1,5 +1,9 @@
 // Topcoat restores the window. A dense table has its own scrollport, so
 // remember the last row opened from it for that browser history entry.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const viewsLabel = () => loc() === 'en' ? 'Saved views' : t('saved_views', 'Saved views');
 let lastRow;
 function rememberRow(grid, signal) {
     const key = window.navigation?.currentEntry?.key;
@@ -9,6 +13,8 @@ function rememberRow(grid, signal) {
         const link = Array.from(grid.querySelectorAll('a')).find(a => a.href === lastRow.href);
         if (link) {
             scroller.scrollTo(lastRow.x, lastRow.y);
+            // Swapping cards for the dense table can move the window as well.
+            window.scrollTo({top:lastRow.top, behavior:'instant'});
             link.focus({preventScroll:true});
         }
         lastRow = undefined;
@@ -16,7 +22,7 @@ function rememberRow(grid, signal) {
     grid.addEventListener('click',event=>{
         const link = event.target.closest('a[data-topcoat-link]');
         if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-            lastRow = {key, href:link.href, x:scroller.scrollLeft, y:scroller.scrollTop};
+            lastRow = {key, href:link.href, x:scroller.scrollLeft, y:scroller.scrollTop, top:window.scrollY};
         }
     }, {signal});
 }
@@ -46,7 +52,7 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             lang:new URLSearchParams(location.search).get('lang')
         };
         const existing = one('.tc-saved-views', title);
-        const button = existing || el('button','Saved views','tc-view-button tc-saved-views');
+        const button = existing || el('button',viewsLabel(),'tc-view-button tc-saved-views');
         button.type = 'button';
         button.setAttribute('aria-haspopup','dialog');
         button.hidden = false;
@@ -57,11 +63,11 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 views ??= Promise.all([import('./workspace-views.js' + revision), dialogControl('views')]);
                 const [{openViews}, control] = await views;
                 if (pageSignal.aborted || !button.isConnected) return;
-                button.textContent = 'Saved views';
+                button.textContent = viewsLabel();
                 openViews(context, {one,el,...control,pageSignal});
             } catch {
                 views = null;
-                button.textContent = 'Retry saved views';
+                button.textContent = loc() === 'en' ? 'Retry saved views' : t('retry', 'Retry') + ' · ' + viewsLabel();
             } finally { button.removeAttribute('aria-busy'); }
         }, {signal:pageSignal});
         if (!existing) target.append(button);

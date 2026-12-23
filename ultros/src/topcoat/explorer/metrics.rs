@@ -2,7 +2,7 @@
 use super::*;
 pub(super) use crate::topcoat::report::Market;
 use crate::topcoat::report::{self, Subject};
-use ultros_app::market_report::field;
+use ultros_app::{i18n::Locale, market_report::field};
 use ultros_grid_core::{
     metrics::{GridValue, MetricFilters, ValueKind, compare_values},
     units::Unit,
@@ -18,6 +18,15 @@ impl From<&ExplorerRow> for Subject {
             prices_loaded: row.prices_loaded,
         }
     }
+}
+
+pub(super) fn columns_in(locale: Locale) -> impl Iterator<Item = Column> {
+    let id_label = if locale == Locale::en {
+        "Item ID"
+    } else {
+        "ID"
+    };
+    report::columns_in(locale).chain([("key", id_label)])
 }
 
 pub(super) fn columns() -> impl Iterator<Item = Column> {

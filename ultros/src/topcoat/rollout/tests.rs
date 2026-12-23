@@ -415,7 +415,7 @@ async fn the_locked_planner_counts_requests_without_assigning_a_browser() {
         ("/item/5057?lang=en", "candidate"),
         ("/item/UnknownWorld/5057", "classic"),
         ("/item/2147483647", "classic"),
-        ("/item/5057?lang=ja", "classic"),
+        ("/item/5057?lang=ja", "candidate"),
         ("/item/5057?full=1", "classic"),
         ("/flip-finder/Gilgamesh", "candidate"),
         ("/flip-finder/UnknownWorld", "classic"),
@@ -617,7 +617,6 @@ async fn crawlers_preloads_overrides_language_and_privacy_signals_do_not_enroll(
         ("sec-purpose", "prefetch;prerender"),
         ("sec-fetch-mode", "cors"),
         ("sec-fetch-dest", "iframe"),
-        ("accept-language", "de-DE"),
         ("x-ultros-market", "book"),
         ("cookie", "TOPCOAT=0"),
         ("cookie", "__Host-ultros-study-item=invalid"),
@@ -632,7 +631,6 @@ async fn crawlers_preloads_overrides_language_and_privacy_signals_do_not_enroll(
     }
     for path in [
         "/item/42?full=1",
-        "/item/42?lang=fr",
         "/item/42?unknown=1",
         "/plugin",
         "/item/42?quality=hq",
@@ -640,6 +638,13 @@ async fn crawlers_preloads_overrides_language_and_privacy_signals_do_not_enroll(
         let v = visit(&controller, path, &browser()).await;
         assert!(!v.selected && v.cookie.is_none());
     }
+    // Non-English visits are eligible for Topcoat enrollment once localized.
+    let mut de = browser();
+    de.insert("accept-language", "de-DE".parse().unwrap());
+    let de_visit = visit(&controller, ITEM, &de).await;
+    assert!(de_visit.selected && de_visit.cookie.is_some());
+    let fr_visit = visit(&controller, "/item/5057?lang=fr", &browser()).await;
+    assert!(fr_visit.selected && fr_visit.cookie.is_some());
     let post = Visit::decide(
         Some(&controller),
         Rollout::Cookie,

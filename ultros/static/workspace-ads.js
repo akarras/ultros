@@ -1,5 +1,7 @@
 // Loaded on server-only documents with an AdSense preload. Slots, client,
 // sizes and responsive visibility remain owned by the shared Ad components.
+const i18n = () => globalThis.__ultrosI18n;
+const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 let loader;
 const unfilled = new WeakSet();
 
@@ -53,7 +55,7 @@ export function ads(signal) {
         notice.className = 'ad-block-notice tc-ad-notice';
         notice.setAttribute('aria-label', 'Ad preferences');
         const close = document.createElement('button');
-        close.textContent = 'Dismiss';
+        close.textContent = t('close', 'Dismiss');
         close.className = 'btn-ghost ad-block-notice-btn';
         close.addEventListener('click', () => {
             notice.remove();

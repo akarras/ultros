@@ -1,5 +1,10 @@
 // Topcoat owns the comparison, labels and constraints. This adapter reads
 // the selected option's saved values and converts civil time for FormData.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export function setupRule(form, {runtime,lifetime}) {
     const {field,op,bound,upper}=form.elements;
     const submit=form.querySelector('button[type=submit]');
@@ -95,7 +100,7 @@ export function setupRule(form, {runtime,lifetime}) {
         submit?.after(node);
         return node;
     })();
-    const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+    const fmt = n => fmtNum(n, { maximumFractionDigits: 2 });
     function parseShorthand(raw, kind) {
         const s = raw.trim();
         if (!s || editingDates || kind === 'text') return '';
@@ -105,12 +110,12 @@ export function setupRule(form, {runtime,lifetime}) {
             const u = dur[2].toLowerCase()[0];
             const unit = u === 'm' ? 'min' : u === 'h' ? 'hr' : u === 'd' ? 'day' : 'wk';
             const abs = Math.abs(val);
-            return fmt.format(abs) + ' ' + unit + (abs === 1 ? '' : 's') + (val < 0 ? ' ago' : '');
+            return fmt(abs) + ' ' + unit + (abs === 1 ? '' : 's') + (val < 0 ? ' ago' : '');
         }
         const num = s.match(/^([+-]?\d+(?:\.\d+)?)\s*([kmb])?$/i);
         if (num && num[2]) {
             const mult = { k: 1e3, m: 1e6, b: 1e9 }[num[2].toLowerCase()];
-            return fmt.format(Number(num[1]) * mult);
+            return fmt(Number(num[1]) * mult);
         }
         return '';
     }
@@ -118,9 +123,10 @@ export function setupRule(form, {runtime,lifetime}) {
         const kind = field.selectedOptions[0]?.dataset.kind || '';
         const a = parseShorthand(bound.value, kind);
         const b = !upper.disabled ? parseShorthand(upper.value, kind) : '';
-        if (a && b) preview.textContent = 'Interpreted: ' + a + ' – ' + b;
-        else if (a) preview.textContent = 'Interpreted: ' + a;
-        else if (b) preview.textContent = 'Interpreted: up to ' + b;
+        const prefix = loc() === 'en' ? 'Interpreted: ' : t('preview', 'Preview') + ': ';
+        if (a && b) preview.textContent = prefix + a + ' – ' + b;
+        else if (a) preview.textContent = prefix + a;
+        else if (b) preview.textContent = prefix + (loc() === 'en' ? 'up to ' : '≤ ') + b;
         else preview.textContent = '';
     }
     for (const input of inputs) input.addEventListener('input', updatePreview, { signal: lifetime });

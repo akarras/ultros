@@ -14,7 +14,10 @@ use ultros_api_types::{
     world::World,
     world_helper::{AnyResult, WorldHelper},
 };
-use ultros_app::freshness::derive_freshness_inputs;
+use ultros_app::{
+    freshness::derive_freshness_inputs,
+    i18n::{Locale, td_string},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Offer {
@@ -69,7 +72,12 @@ impl Offers {
 
 /// Compare against the market's last ingest, never the timestamp of the
 /// latest offer. A newly relisted stack can be on a very stale board.
-pub(super) fn freshness(data: &CurrentlyShownItem, world_count: usize) -> (&'static str, String) {
+pub(super) fn freshness(
+    locale: Locale,
+    data: &CurrentlyShownItem,
+    world_count: usize,
+) -> (&'static str, String) {
+    let is_en = locale == Locale::en;
     let inputs = derive_freshness_inputs(
         &data.last_updated,
         &data.sales,
@@ -77,18 +85,56 @@ pub(super) fn freshness(data: &CurrentlyShownItem, world_count: usize) -> (&'sta
         chrono::Utc::now().naive_utc(),
     );
     let Some(latest) = data.last_updated.iter().map(|v| v.updated_at).max() else {
-        return ("unknown", "Last check unknown".into());
+        return (
+            "unknown",
+            if is_en {
+                "Last check unknown".into()
+            } else {
+                td_string!(locale, list_shop_age_unknown).to_owned()
+            },
+        );
     };
     let (state, label) =
         match calculate_freshness_verdict(inputs.age, inputs.per_world_sales_per_day) {
-            FreshnessVerdict::Fresh => ("fresh", "Checked"),
-            FreshnessVerdict::Caution => ("caution", "Recheck prices"),
-            FreshnessVerdict::VerifyInGame => ("stale", "Stale · Verify in game"),
-            FreshnessVerdict::NoData => ("unknown", "Last check"),
+            FreshnessVerdict::Fresh => (
+                "fresh",
+                if is_en {
+                    "Checked"
+                } else {
+                    td_string!(locale, freshness_fresh)
+                },
+            ),
+            FreshnessVerdict::Caution => (
+                "caution",
+                if is_en {
+                    "Recheck prices"
+                } else {
+                    td_string!(locale, freshness_caution)
+                },
+            ),
+            FreshnessVerdict::VerifyInGame => (
+                "stale",
+                if is_en {
+                    "Stale · Verify in game"
+                } else {
+                    td_string!(locale, freshness_verify)
+                },
+            ),
+            FreshnessVerdict::NoData => (
+                "unknown",
+                if is_en {
+                    "Last check"
+                } else {
+                    td_string!(locale, freshness_no_data)
+                },
+            ),
         };
     (
         state,
-        format!("{label} · {} UTC", latest.format("%b %d %H:%M")),
+        format!(
+            "{label} · {} UTC",
+            i18n::format_date_short_naive(locale, latest)
+        ),
     )
 }
 
@@ -183,12 +229,24 @@ pub(super) struct ConfidenceDisplay {
 }
 
 impl ConfidenceDisplay {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn resolve(
         stats: Option<&ItemStatsResponse>,
         quality_filter: Option<bool>,
         freshness: &str,
         sales: usize,
     ) -> Self {
+        Self::resolve_in(Locale::en, stats, quality_filter, freshness, sales)
+    }
+
+    pub(super) fn resolve_in(
+        locale: Locale,
+        stats: Option<&ItemStatsResponse>,
+        quality_filter: Option<bool>,
+        freshness: &str,
+        sales: usize,
+    ) -> Self {
+        let is_en = locale == Locale::en;
         let variant = stats.and_then(|resp| match quality_filter {
             Some(hq) => resp.variant_for(hq),
             None => resp
@@ -205,45 +263,81 @@ impl ConfidenceDisplay {
             let (level, band_label, help) = match variant.confidence_band {
                 ConfidenceBand::High => (
                     "high",
-                    "High confidence",
-                    "Strong sample size, diverse buyers, very little launder noise.",
+                    td_string!(locale, confidence_high),
+                    if is_en {
+                        "Strong sample size, diverse buyers, very little launder noise."
+                    } else {
+                        td_string!(locale, confidence_band_high_help)
+                    },
                 ),
                 ConfidenceBand::Medium => (
                     "medium",
-                    "Medium confidence",
-                    "Usable, but treat as approximate.",
+                    td_string!(locale, confidence_medium),
+                    if is_en {
+                        "Usable, but treat as approximate."
+                    } else {
+                        td_string!(locale, confidence_band_medium_help)
+                    },
                 ),
                 ConfidenceBand::Low => (
                     "low",
-                    "Low confidence",
-                    "Thin market or noisy history — rough estimate only.",
+                    if is_en {
+                        "Low confidence"
+                    } else {
+                        td_string!(locale, confidence_band_low)
+                    },
+                    if is_en {
+                        "Thin market or noisy history — rough estimate only."
+                    } else {
+                        td_string!(locale, confidence_band_low_help)
+                    },
                 ),
                 ConfidenceBand::Unusable => (
                     "unusable",
-                    "Suspicious",
-                    "Half or more of recent sales look like currency-transfer launder.",
+                    td_string!(locale, confidence_band_unusable),
+                    if is_en {
+                        "Half or more of recent sales look like currency-transfer launder."
+                    } else {
+                        td_string!(locale, confidence_band_unusable_help)
+                    },
                 ),
                 ConfidenceBand::Unknown => unreachable!(),
             };
             let suspicion_pct = (variant.launder_suspicion.clamp(0.0, 1.0) * 100.0).round() as u32;
             let suspicious = variant.confidence_band == ConfidenceBand::Unusable
                 || variant.launder_suspicion > 0.5;
-            let cleaned = gil(variant.cleaned_sample_size_30d);
-            let label = if suspicious && suspicion_pct > 0 {
-                if variant.confidence_band == ConfidenceBand::Unusable {
-                    format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% flagged)")
+            let cleaned = i18n::gil_in(locale, variant.cleaned_sample_size_30d);
+            let label = if is_en {
+                if suspicious && suspicion_pct > 0 {
+                    if variant.confidence_band == ConfidenceBand::Unusable {
+                        format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% flagged)")
+                    } else {
+                        format!(
+                            "{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% suspicious)"
+                        )
+                    }
+                } else if variant.launder_suspicion >= 0.25 && suspicion_pct > 0 {
+                    format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% filtered)")
                 } else {
-                    format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% suspicious)")
+                    format!("{band_label} ({cleaned} cleaned · 30d)")
                 }
-            } else if variant.launder_suspicion >= 0.25 && suspicion_pct > 0 {
-                format!("{band_label} ({cleaned} cleaned · 30d · {suspicion_pct}% filtered)")
+            } else if suspicious && suspicion_pct > 0 {
+                format!("{band_label} ({cleaned} · 30d · {suspicion_pct}%)")
             } else {
-                format!("{band_label} ({cleaned} cleaned · 30d)")
+                format!("{band_label} ({cleaned} · 30d)")
             };
-            let detail = format!(
-                "{help} Based on {cleaned} cleaned of {} sales over 30 days ({suspicion_pct}% flagged).",
-                gil(variant.sample_size_30d),
-            );
+            let detail = if is_en {
+                format!(
+                    "{help} Based on {cleaned} cleaned of {} sales over 30 days ({suspicion_pct}% flagged).",
+                    i18n::gil_in(locale, variant.sample_size_30d),
+                )
+            } else {
+                format!(
+                    "{help} ({})",
+                    td_string!(locale, confidence_band_sample_size)
+                        .replace("%n%", &i18n::gil_in(locale, variant.sample_size_30d))
+                )
+            };
             return Self {
                 level,
                 label,
@@ -252,15 +346,40 @@ impl ConfidenceDisplay {
             };
         }
         let (level, label) = match (freshness, sales) {
-            ("stale", _) => ("low", "Low confidence"),
-            ("fresh", s) if s >= 20 => ("high", "High confidence"),
-            (_, s) if s >= 5 => ("medium", "Moderate confidence"),
-            _ => ("low", "Low confidence"),
+            ("stale", _) => (
+                "low",
+                if is_en {
+                    "Low confidence"
+                } else {
+                    td_string!(locale, confidence_band_low)
+                },
+            ),
+            ("fresh", s) if s >= 20 => ("high", td_string!(locale, confidence_high)),
+            (_, s) if s >= 5 => (
+                "medium",
+                if is_en {
+                    "Moderate confidence"
+                } else {
+                    td_string!(locale, confidence_medium)
+                },
+            ),
+            _ => (
+                "low",
+                if is_en {
+                    "Low confidence"
+                } else {
+                    td_string!(locale, confidence_band_low)
+                },
+            ),
         };
         Self {
             level,
             label: label.to_owned(),
-            detail: "Estimated from recent market freshness and sales count.".to_owned(),
+            detail: if is_en {
+                "Estimated from recent market freshness and sales count.".to_owned()
+            } else {
+                td_string!(locale, confidence_band_medium_help).to_owned()
+            },
             suspicious: false,
         }
     }
@@ -292,6 +411,8 @@ pub(super) async fn item_prices(
     site: &Site<'_>,
     q: &Query,
 ) -> ::topcoat::Result<impl View> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let offers = &snapshot.offers;
     let filter = snapshot.filter;
     let vendor = snapshot.vendor;
@@ -310,65 +431,132 @@ pub(super) async fn item_prices(
             .zip(vendor)
             .and_then(|(offer, npc)| (offer.price > npc).then_some(offer.price - npc))
     };
+    let no_listings_label = td_string!(locale, no_listings);
+    let lowest_stack_label = if is_en {
+        "Lowest stack"
+    } else {
+        td_string!(locale, list_shop_lowest_label)
+    };
+    let median_label_text = if is_en {
+        "Median / unit"
+    } else {
+        td_string!(locale, median_label)
+    };
+    let real_price_word = if is_en {
+        "Real price"
+    } else {
+        td_string!(locale, real_price)
+    };
+    let close_label = td_string!(locale, close);
+    let see_sales_cta = if is_en {
+        "See recent sales →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, sale_history))
+    };
+    let no_sales_label = td_string!(locale, item_verdict_no_recent_sales);
+    let units_listed_label = if is_en {
+        "Units listed"
+    } else {
+        td_string!(locale, market_alive_units)
+    };
+    let stacks_detail = if is_en {
+        format!(
+            "{}{}",
+            site.gil(listings as u64),
+            if listings == 1 { " stack" } else { " stacks" }
+        )
+    } else {
+        td_string!(
+            locale,
+            item_view_listings_count,
+            count = site.gil(listings as u64)
+        )
+    };
+    let vendor_heading = format!(
+        "{} · {}",
+        td_string!(locale, item_explorer_vendor),
+        site.quality(false)
+    );
+    let find_vendors_cta = if is_en {
+        "Find vendors →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, related_vendor_sources_title))
+    };
+    let unit_suffix = if is_en {
+        " / unit".to_owned()
+    } else {
+        format!(" · {}", td_string!(locale, item_compare_per_unit))
+    };
     Ok(view! {
         <dl class="tc-stats" data-market-prices="true" aria-label=(format!("Prices on {} before tax",snapshot.market))>
             for (high, floor) in [false,true].into_iter().zip(offers.floors) {
                 if !high || snapshot.hq_available {
                     <div class="tc-floor" data-quality=(quality(high)) data-match=(filter.is_none_or(|f|f==high).to_string())>
-                        <dt>(quality(high))" / unit"</dt>
+                        <dt>(site.quality(high))(&unit_suffix)</dt>
                         if let Some(offer)=floor {
                             <dd class="tc-gil">
                                 <a class="tc-mark-price" data-ultros-result=(if filter.is_none_or(|f|f==high){"price"}else{""})
                                     data-topcoat-link="never" href=(history::compare_listing(q,high,offer.price))
                                     title="Compare this unit price with sale history"
-                                    aria-label=(format!("Chart {} gil against {} sales",gil(offer.price),quality(high)))>(gil(offer.price))</a>
+                                    aria-label=(format!("Chart {} gil against {} sales",site.gil(offer.price),site.quality(high)))>(site.gil(offer.price))</a>
                             </dd>
-                            <dd class="tc-price-detail">(site.world(offer.world))" · ×"(gil(offer.quantity))</dd>
+                            <dd class="tc-price-detail">(site.world(offer.world))" · ×"(site.gil(offer.quantity))</dd>
                         } else {
                             <dd>"—"</dd>
-                            <dd class="tc-price-detail">"No listings"</dd>
+                            <dd class="tc-price-detail">(no_listings_label)</dd>
                         }
                     </div>
                 }
             }
             <div class="tc-stack-min">
-                <dt>"Lowest stack"</dt>
+                <dt>(lowest_stack_label)</dt>
                 if let Some(offer)=offers.stack {
                     <dd class="tc-gil"><a data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","listings"),("order","total"),("dir",""),("page","")])))
-                        aria-label=(format!("See lowest stack totals, from {} gil before tax",gil(offer.total())))>(gil(offer.total()))</a></dd>
-                    <dd class="tc-price-detail">(site.world(offer.world))" · "(gil(offer.quantity))" "(quality(offer.high))</dd>
+                        aria-label=(format!("See lowest stack totals, from {} gil before tax",site.gil(offer.total())))>(site.gil(offer.total()))</a></dd>
+                    <dd class="tc-price-detail">(site.world(offer.world))" · "(site.gil(offer.quantity))" "(site.quality(offer.high))</dd>
                 } else {
                     <dd>"—"</dd>
-                    <dd class="tc-price-detail">"No listings"</dd>
+                    <dd class="tc-price-detail">(no_listings_label)</dd>
                 }
             </div>
             <div class="tc-recent-sales">
-                <dt>"Median / unit"</dt>
-                <dd class=(if snapshot.median.is_some(){"tc-gil"}else{""})>(amount(snapshot.median))</dd>
+                <dt>(median_label_text)</dt>
+                <dd class=(if snapshot.median.is_some(){"tc-gil"}else{""})>(amount_in(locale, snapshot.median))</dd>
                 <dd class="tc-price-detail">
                     if real.primary().is_some() {
                         <button type="button" class="tc-check-price" popovertarget="tc-real-prices"
                             title="Compare recent sales with the lowest listings">
-                            if sales==0 {"Real price by quality"}else{"Real price · "(sales)(if sales==1{" sale"}else{" sales"})}
+                            if sales==0 {
+                                if is_en {"Real price by quality"} else {(real_price_word)}
+                            } else if is_en {
+                                "Real price · "(sales)(if sales==1{" sale"}else{" sales"})
+                            } else {
+                                (real_price_word)" · "(td_string!(locale, vendor_resale_n_sales, count = sales))
+                            }
                         </button>
                         <section popover="auto" id="tc-real-prices" role="dialog" aria-labelledby="tc-real-heading">
                             <div class="tc-title">
-                                <h2 id="tc-real-heading">"Real price · "(snapshot.market)</h2>
-                                <button class="tc-view-button" type="button" popovertarget="tc-real-prices" popovertargetaction="hide" autofocus="autofocus">"Close"</button>
+                                <h2 id="tc-real-heading">(real_price_word)" · "(snapshot.market)</h2>
+                                <button class="tc-view-button" type="button" popovertarget="tc-real-prices" popovertargetaction="hide" autofocus="autofocus">(close_label)</button>
                             </div>
                             <p>"Compare the cheapest listing with an estimate from recent sales of the same quality. Prices are per unit, before tax."</p>
                             <table>
-                                <thead><tr><th scope="col">"Quality"</th><th scope="col">"Lowest"</th><th scope="col">"Real price"</th><th scope="col">"Sales used"</th></tr></thead>
+                                <thead><tr>
+                                    <th scope="col">(td_string!(locale, lists_workspace_quality))</th>
+                                    <th scope="col">(if is_en{"Lowest"}else{td_string!(locale, price_basis_listing_min)})</th>
+                                    <th scope="col">(real_price_word)</th>
+                                    <th scope="col">(if is_en{"Sales used"}else{td_string!(locale, market_stat_sales)})</th>
+                                </tr></thead>
                                 <tbody>
                                     for (high,estimate) in [(false,real.nq),(true,real.hq)] {
                                         if !high || snapshot.hq_available {
                                             <tr>
-                                                <th scope="row">(quality(high))</th>
+                                                <th scope="row">(site.quality(high))</th>
                                                 <td>if let Some(offer)=offers.floors[usize::from(high)] {
-                                                    <span class="tc-gil">(gil(offer.price))</span>
+                                                    <span class="tc-gil">(site.gil(offer.price))</span>
                                                 } else {"—"}</td>
                                                 if let Some(value)=estimate {
-                                                    <td><span class="tc-gil">(gil(value.value))</span></td><td>(value.used)" of "(value.total)</td>
+                                                    <td><span class="tc-gil">(site.gil(value.value))</span></td><td>(value.used)(if is_en{" of "}else{" / "})(value.total)</td>
                                                 } else {
                                                     <td>"—"</td><td>"0"</td>
                                                 }
@@ -378,24 +566,27 @@ pub(super) async fn item_prices(
                                 </tbody>
                             </table>
                             <p>"Unusual prices can be filtered out. With too few sales for a reliable average, the estimate uses the median."</p>
-                            <a class="tc-view-button" data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","sales"),("page","")])))>"See recent sales →"</a>
+                            <a class="tc-view-button" data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","sales"),("page","")])))>(see_sales_cta)</a>
                         </section>
                     } else {
-                        "No recent sales"
+                        (no_sales_label)
                     }
                 </dd>
             </div>
             <div class="tc-available">
-                <dt>"Units listed"</dt>
-                <dd data-ultros-result=(if listings==0{"empty"}else{""})>(gil(units))</dd>
-                <dd class="tc-price-detail">(gil(listings as u64))(if listings==1{" stack"}else{" stacks"})</dd>
+                <dt>(units_listed_label)</dt>
+                <dd data-ultros-result=(if listings==0{"empty"}else{""})>(site.gil(units))</dd>
+                <dd class="tc-price-detail">(stacks_detail)</dd>
             </div>
             if let Some(npc)=vendor {
                 <div class="tc-vendor-offer" data-saves=(savings.is_some().to_string())>
-                    <dt>"Vendor · NQ"</dt>
-                    <dd class="tc-gil"><a (crate::topcoat::intent(cx, &source)) aria-label=(format!("Find vendors selling NQ for {} gil per unit",gil(npc)))>(gil(npc))</a></dd>
+                    <dt>(vendor_heading)</dt>
+                    <dd class="tc-gil"><a (crate::topcoat::intent(cx, &source)) aria-label=(format!("Find vendors selling NQ for {} gil per unit",site.gil(npc)))>(site.gil(npc))</a></dd>
                     <dd class="tc-price-detail">
-                        if let Some(diff)=savings {"Save "(gil(diff))" each"}else{"Find vendors →"}
+                        if let Some(diff)=savings {
+                            if is_en { "Save "(site.gil(diff))" each" }
+                            else { (td_string!(locale, item_view_savings_save))" "(site.gil(diff)) }
+                        } else { (&find_vendors_cta) }
                     </dd>
                 </div>
             }
@@ -477,39 +668,77 @@ pub(super) fn world_href(q: &Query, world: &str, id: i32) -> String {
 #[component]
 pub(super) async fn item_sections(
     cx: &Cx,
+    locale: Locale,
     sections: &Sections<'_>,
     q: &Query,
 ) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
     let active = sections.view;
     let counts = sections.counts;
     let tools = [
         ("depth", "Depth"),
-        ("basket", "Bulk basket"),
-        ("sources", "Sources & uses"),
-        ("verdicts", "Sell & craft"),
-        ("charts", "Charts"),
-        ("related", "Related"),
+        ("basket", td_string!(locale, bulk_basket_title)),
+        (
+            "sources",
+            if is_en {
+                "Sources & uses"
+            } else {
+                td_string!(locale, item_view_nav_sources)
+            },
+        ),
+        ("verdicts", td_string!(locale, item_view_nav_sell_craft)),
+        (
+            "charts",
+            if is_en {
+                "Charts"
+            } else {
+                td_string!(locale, item_view_nav_history)
+            },
+        ),
+        ("related", td_string!(locale, item_view_nav_related)),
     ];
     let selected = tools
         .iter()
         .find(|(key, _)| *key == active)
         .map(|(_, title)| *title);
+    let nav_aria = if is_en {
+        "Item sections"
+    } else {
+        td_string!(locale, item_view_nav_aria)
+    };
+    let more_label = if is_en {
+        "More"
+    } else {
+        td_string!(locale, online_more)
+    };
+    let main_tabs = [
+        (
+            "listings",
+            td_string!(locale, item_view_nav_listings),
+            counts.listings,
+        ),
+        ("sales", td_string!(locale, market_stat_sales), counts.sales),
+    ];
     Ok(view! {
-        <nav id="history" data-item-section-nav="true" class="tc-tabs tc-section-tabs" aria-label="Item sections">
-            for (key,label,count) in [("listings","Listings",counts.listings),("sales","Sales",counts.sales)] {
+        <nav id="history" data-item-section-nav="true" class="tc-tabs tc-section-tabs" aria-label=(nav_aria)>
+            for (key,label,count) in main_tabs {
                 <a (crate::topcoat::intent(cx, sections.href(q,key))) aria-current=((key==active).to_string())>
-                    (label)<span class="tc-tab-count" data-market-count=(key)>(gil(count as u64))</span>
+                    (label)<span class="tc-tab-count" data-market-count=(key)>(i18n::gil_in(locale, count as u64))</span>
                 </a>
             }
-            <a (crate::topcoat::intent(cx, sections.href(q,"worlds"))) aria-current=((active=="worlds").to_string()) class="tc-compare-worlds"><span>"Compare "</span>"worlds"</a>
+            if is_en {
+                <a (crate::topcoat::intent(cx, sections.href(q,"worlds"))) aria-current=((active=="worlds").to_string()) class="tc-compare-worlds"><span>"Compare "</span>"worlds"</a>
+            } else {
+                <a (crate::topcoat::intent(cx, sections.href(q,"worlds"))) aria-current=((active=="worlds").to_string()) class="tc-compare-worlds"><span>(td_string!(locale, item_compare_action))" "</span>(td_string!(locale, worlds))</a>
+            }
             <details>
-                <summary data-selected=(selected.is_some().to_string())>(selected.unwrap_or("More"))</summary>
+                <summary data-selected=(selected.is_some().to_string())>(selected.unwrap_or(more_label))</summary>
                 <div>
                     for (key,label) in tools {
                         <a data-topcoat-link=(if matches!(key,"depth"|"sources"|"related"){"intent"}else{"never"}) href=(if key=="charts" { if active=="charts" {"#market-history".to_owned()} else {history::expand(q)} } else {sections.href(q,key)})
                             aria-current=((key==active).to_string())>
                             (label)
-                            if key=="depth" {<span class="tc-tab-count" data-market-count="depth">(gil(counts.tiers as u64))</span>}
+                            if key=="depth" {<span class="tc-tab-count" data-market-count="depth">(i18n::gil_in(locale, counts.tiers as u64))</span>}
                         </a>
                     }
                 </div>

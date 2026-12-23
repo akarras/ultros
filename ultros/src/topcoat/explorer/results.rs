@@ -2,6 +2,7 @@
 //! Catalog indices borrow the shared static ordering on unfiltered pages.
 use super::*;
 use std::borrow::Cow;
+use ultros_app::i18n::{Locale, td_string};
 use ultros_grid_core::metrics::MetricFilters;
 
 fn unit_price(row: &ExplorerRow, key: &str) -> Option<i64> {
@@ -14,6 +15,9 @@ fn unit_price(row: &ExplorerRow, key: &str) -> Option<i64> {
 }
 
 pub(super) struct Report {
+    pub locale: Locale,
+    pub data: &'static xiv_gen::Data,
+    pub catalog: &'static Catalog,
     pub query: Query,
     pub market: String,
     pub filtered: bool,
@@ -31,6 +35,9 @@ pub(super) struct Report {
 impl Report {
     pub(super) async fn render(self, state: &WebState, api: &SsrApi) -> Option<String> {
         let Self {
+            locale,
+            data,
+            catalog,
             query,
             market,
             filtered,
@@ -44,9 +51,11 @@ impl Report {
             sort,
             dir,
         } = self;
+        let is_en = locale == Locale::en;
         let q = &query;
         let market = market.as_str();
-        let customized = columns != COLUMNS;
+        let default_cols = default_columns(locale);
+        let customized = columns != default_cols;
         let in_order = matches!((sort, dir), ("ilvl", "desc") | ("key", "asc"));
         let market_sort = ultros_app::market_report::field(sort).is_some();
         let keys = columns
@@ -65,7 +74,7 @@ impl Report {
                         state,
                         market,
                         ids.iter()
-                            .map(|&i| CATALOG.items[i].item.key_id.0)
+                            .map(|&i| catalog.items[i].item.key_id.0)
                             .collect(),
                     )
                     .await
@@ -77,7 +86,7 @@ impl Report {
             Some(prices)
         };
         let (index, prices) = tokio::join!(index, get_prices);
-        let index = index?;
+        let index = index?.with_locale(locale);
         let warnings = index.warnings();
         let prices = prices?;
         let (count, page, rows, available) = if in_order && !listed && rules.is_empty() {
@@ -96,7 +105,7 @@ impl Report {
                     market,
                     page_ids
                         .iter()
-                        .map(|&i| CATALOG.items[i].item.key_id.0)
+                        .map(|&i| catalog.items[i].item.key_id.0)
                         .collect(),
                 )
                 .await
@@ -107,7 +116,7 @@ impl Report {
             let rows = page_ids
                 .iter()
                 .map(|&i| {
-                    let entry = &CATALOG.items[i];
+                    let entry = &catalog.items[i];
                     ExplorerRow::build(
                         entry.item.key_id.0,
                         entry.item,
@@ -121,7 +130,7 @@ impl Report {
             let mut rows = ids
                 .iter()
                 .map(|&i| {
-                    let entry = &CATALOG.items[i];
+                    let entry = &catalog.items[i];
                     ExplorerRow::build(
                         entry.item.key_id.0,
                         entry.item,
@@ -166,39 +175,114 @@ impl Report {
             (count, page, rows, available)
         };
         let subjects = rows.iter().map(report::Subject::from).collect::<Vec<_>>();
-        let history = traces::History::load(state, api, market, &columns, &subjects).await;
+        let history =
+            traces::History::load_in(locale, state, api, market, &columns, &subjects).await;
         use ::topcoat::{
             context::Cx,
             view::{ViewExt, view},
         };
+        use column_controls::table_pager_in;
         use traces::chart_cell;
+        let other_cat = if is_en {
+            "Other"
+        } else {
+            td_string!(locale, market_heat_cat_other)
+        };
+        let item_col = td_string!(locale, item);
+        let result_count = if is_en {
+            format!(
+                "{}{}",
+                i18n::gil_in(locale, count as u64),
+                if count == 1 { " result" } else { " results" }
+            )
+        } else {
+            td_string!(
+                locale,
+                vendor_resale_results_count,
+                n = i18n::gil_in(locale, count as u64)
+            )
+        };
+        let retry_label = td_string!(locale, connected_regions_retry);
+        let clear_filters_label = if is_en {
+            "Clear filters"
+        } else {
+            td_string!(locale, cart_clear_filters)
+        };
+        let region_aria = if is_en {
+            "Item results"
+        } else {
+            td_string!(locale, search_results)
+        };
+        let table_aria = if is_en {
+            format!("Items on {market}")
+        } else {
+            format!(
+                "{} · {market}",
+                td_string!(locale, item_explorer_title_main)
+            )
+        };
+        let pager_label = if is_en {
+            "Results"
+        } else {
+            td_string!(locale, search_results)
+        };
+        let hq_label = td_string!(locale, lists_workspace_hq);
+        let nq_label = td_string!(locale, lists_workspace_nq);
+        let gil_unit = td_string!(locale, grid_unit_gil);
+        let unit_price_label = if is_en {
+            "Unit price"
+        } else {
+            td_string!(locale, cart_listing_unit_price)
+        };
+        let lowest_price_label = if is_en {
+            "Lowest shown unit price"
+        } else {
+            td_string!(locale, market_listing_basis)
+        };
         let cx = &Cx::new();
         let fragment = view! {
-            if listed || !rules.is_empty() { <p class="tc-dim">(gil(count as u64))(if count==1{" result"}else{" results"})</p> }
+            if listed || !rules.is_empty() { <p class="tc-dim">(result_count)</p> }
                 if !warnings.is_empty(){
-                    <p class="tc-note" role="status">"Unavailable · "(warnings.join(", "))". Filters on these fields kept rows with unknown data. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Retry"</a></p>
+                    if is_en {
+                        <p class="tc-note" role="status">"Unavailable · "(warnings.join(", "))". Filters on these fields kept rows with unknown data. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Retry"</a></p>
+                    } else {
+                        <p class="tc-note" role="status">(td_string!(locale, grid_query_partial))" · "(warnings.join(", "))" "<a (crate::topcoat::intent(cx, q.url(&[])))>(retry_label)</a></p>
+                    }
                 }
             if history.unavailable {
-                <p class="tc-note" role="status">"Some price history is temporarily unavailable. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Retry charts"</a></p>
+                if is_en {
+                    <p class="tc-note" role="status">"Some price history is temporarily unavailable. "<a (crate::topcoat::intent(cx, q.url(&[])))>"Retry charts"</a></p>
+                } else {
+                    <p class="tc-note" role="status">(td_string!(locale, market_history_unavailable))" "<a (crate::topcoat::intent(cx, q.url(&[])))>(retry_label)</a></p>
+                }
             }
                 if !available {
-                    <p class="tc-note">"Market prices are unavailable. " <a (crate::topcoat::intent(cx, q.url(&[])))>"Retry prices"</a></p>
+                    if is_en {
+                        <p class="tc-note">"Market prices are unavailable. " <a (crate::topcoat::intent(cx, q.url(&[])))>"Retry prices"</a></p>
+                    } else {
+                        <p class="tc-note">(td_string!(locale, guest_workspace_prices_failed))" "<a (crate::topcoat::intent(cx, q.url(&[])))>(retry_label)</a></p>
+                    }
                 }
                 if count == 0 {
-                    <p class="tc-note" role="status">"No matching items. "
+                    <p class="tc-note" role="status">
+                        (if is_en { "No matching items. " } else { td_string!(locale, lists_workspace_no_items) })
+                        if !is_en { " " }
                         if filtered {
-                            <a (crate::topcoat::intent(cx, filters::clear(q,market)))>"Clear filters"</a>" to keep browsing on "(market)"."
+                            <a (crate::topcoat::intent(cx, filters::clear(q,market)))>(clear_filters_label)</a>
+                            if is_en { " to keep browsing on "(market)"." }
                         }else{
-                            <a (crate::topcoat::intent(cx, format!("/items{}",filters::clear(q,market))))>"Browse all items on "(market)</a>
+                            <a (crate::topcoat::intent(cx, format!("/items{}",filters::clear(q,market))))>
+                                if is_en { "Browse all items on "(market) } else { (td_string!(locale, item_explorer_title_main))" · "(market) }
+                            </a>
                         }
                     </p>
                 } else {
-                    <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label="Item results"><table class=(if customized {"tc-compact tc-custom"}else{"tc-compact"}) aria-label=(format!("Items on {market}"))>
+                    <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label=(region_aria)><table class=(if customized {"tc-compact tc-custom"}else{"tc-compact"}) aria-label=(table_aria)>
                         <thead><tr>
-                            for (key,title) in std::iter::once(("name","Item")).chain(columns.iter().copied()) {
+                            for (key,title) in std::iter::once(("name", item_col)).chain(columns.iter().copied()) {
                                 <th scope="col" data-width-key=(if key=="name"{"item"}else{key}) style=(widths.get(if key=="name"{"item"}else{key}).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if dir=="desc"{"descending"}else{"ascending"})>
                                     if traces::is_chart(key) {
-                                        <span title="Charts use only the current page">(title)</span>
+                                        <span title=(if is_en { "Charts use only the current page" } else { title })>(title)</span>
                                     } else {
                                     <a (crate::topcoat::intent(cx, sort_url(q,key,sort,dir)))>(title)
                                         if key==sort {<span aria-hidden="true">(if dir=="desc"{" ↓"}else{" ↑"})</span>}
@@ -210,11 +294,12 @@ impl Report {
                         <tbody>
                             for row in &rows {
                                 let lowest=columns.iter().filter_map(|(key,_)|unit_price(row,key)).min();
+                                let row_name = i18n::item_name_in(data, row.item_id);
                                 <tr>
                                     <th scope="row" data-list-item=(row.item_id) data-list-quality=(list_quality(row.item_id,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{market}/{}",row.item_id)))>
                                         <img loading="lazy" alt="" width="28" height="28" src=(icon(row.item_id))>
-                                        <span>(&row.item.name)<small>(item_category_name(row.item).unwrap_or("Other"))</small></span>
-                                    </a><span class="tc-row-tools"><button (crate::topcoat::copy_action(cx,row.item_id))></button><button (crate::topcoat::add_action(cx,row.item_id))></button></span></div></th>
+                                        <span>(row_name)<small>(i18n::item_category_name_in(data, row.item).unwrap_or(other_cat))</small></span>
+                                    </a><span class="tc-row-tools"><button (crate::topcoat::copy_action_in(cx, locale, data, row.item_id))></button><button (crate::topcoat::add_action_in(cx, locale, data, row.item_id))></button></span></div></th>
                                     for &(key,label) in &columns {
                                         if traces::is_chart(key) {
                                             chart_cell(key:key,label:label,trace:history.at(row.into(),key))
@@ -229,24 +314,39 @@ impl Report {
                                             <td data-column=(label)>
                                                 if let Some(best)=row.cheapest {
                                                     let world=world_name_by_id(&state.world_helper,best.world_id);
+                                                    let q_str = if best.hq { hq_label } else { nq_label };
+                                                    let world_aria = if is_en {
+                                                        format!("{world} · Lowest {q_str} listings for {row_name}")
+                                                    } else {
+                                                        format!("{world} · {q_str} · {row_name}")
+                                                    };
                                                     <a (crate::topcoat::intent(cx, format!("/item/{world}/{}?quality={}#listings",row.item_id,if best.hq{"hq"}else{"nq"})))
-                                                        aria-label=(format!("{world} · Lowest {} listings for {}",quality(best.hq),row.item.name))>(world)</a>
+                                                        aria-label=(world_aria)>(world)</a>
                                                 } else { "—" }
                                             </td>
                                         } else {
                                             if let Some(price)=unit_price(row,key) {
-                                                let value=gil(price);
-                                                let basis=if lowest==Some(price){"Lowest shown unit price"}else{"Unit price"};
+                                                let value=i18n::gil_in(locale, price);
+                                                let basis=if lowest==Some(price){lowest_price_label}else{unit_price_label};
                                                 let target=match key {
                                                     "price"=>"quality=nq#listings",
                                                     "hq"=>"quality=hq#listings",
                                                     _=>"view=sources#tc-vendors",
                                                 };
+                                                let price_aria = if is_en {
+                                                    if key=="vendor" {
+                                                        format!("{value} gil · {basis} · Find vendors for {row_name}")
+                                                    } else {
+                                                        format!("{value} gil · {basis} · {label} listings for {row_name} on {market}")
+                                                    }
+                                                } else {
+                                                    format!("{value} {gil_unit} · {label} · {row_name}")
+                                                };
                                                 <td data-column=(label)>
                                                     <a (crate::topcoat::intent(cx, format!("/item/{market}/{}?{target}",row.item_id)))
                                                         class=(if lowest==Some(price){"tc-gil tc-price"}else{"tc-gil"})
                                                         title=(basis)
-                                                        aria-label=(if key=="vendor"{format!("{value} gil · {basis} · Find vendors for {}",row.item.name)}else{format!("{value} gil · {basis} · {label} listings for {} on {market}",row.item.name)})>(value)</a>
+                                                        aria-label=(price_aria)>(value)</a>
                                                 </td>
                                             }
                                             else {<td data-column=(label) class="tc-dim">"—"</td>}
@@ -256,7 +356,7 @@ impl Report {
                             }
                         </tbody>
                     </table></div>
-                    table_pager(query: q, number: page, pages: count.div_ceil(PER_PAGE), label: "Results")
+                    table_pager_in(locale: locale, query: q, number: page, pages: count.div_ceil(PER_PAGE), label: pager_label)
                 }
         }.single().await.ok()?.render(cx);
         Some(fragment)

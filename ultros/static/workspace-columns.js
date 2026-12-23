@@ -1,5 +1,10 @@
 // The form's checked DOM order is also its native GET order. Let Topcoat
 // update the search results and width mode, and keep focus on moved rows.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export function setupColumns(form, {one, all, el, runtime, lifetime}) {
     const list = one('.tc-col-choices', form);
     const status = one('#tc-col-status', form);
@@ -40,7 +45,7 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
                 row.toggleAttribute('hidden', !matches);
                 if (matches) count++;
             }
-            announce(term ? count + ' matching' : '');
+            announce(term ? (loc() === 'en' ? fmtNum(count) + ' matching' : count ? fmtNum(count) : t('columns_empty', 'No columns match your search.')) : '');
         }, lifetime);
     }
     list.addEventListener('click', event => {
@@ -54,7 +59,9 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
         if (!sibling) return;
         if (up) row.after(sibling);
         else row.before(sibling);
-        update(one('label', row).textContent + ' · ' + (next+1) + ' of ' + active.length);
+        update(one('label', row).textContent + ' · ' + (loc() === 'en'
+            ? fmtNum(next+1) + ' of ' + fmtNum(active.length)
+            : fmtNum(next+1) + ' / ' + fmtNum(active.length) + ' · ' + t('order_updated', 'Order updated')));
         row.scrollIntoView({block:'nearest'});
     }, {signal:lifetime});
     list.addEventListener('change', event => {
@@ -115,7 +122,7 @@ function widthEditor(form, list, {one, all, el, runtime, lifetime}) {
         row.append(field);
     }
     const first = one('.tc-size-first', form);
-    one('label', first).textContent = one('thead th', wrap || form)?.textContent.trim() || 'Item';
+    one('label', first).textContent = one('thead th', wrap || form)?.textContent.trim() || t('item', 'Item');
     add(first, 'item');
     function sync() {
         for (const row of list.children) {

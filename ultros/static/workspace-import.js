@@ -1,5 +1,10 @@
 // Shared by the online and device editors. Only names are sent to the
 // catalog. Quantities and the pasted text stay in the browser until Save.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const limit=2147483647;
 
 export function parse(text){
@@ -66,9 +71,11 @@ function loadStyles(){
 
 export async function openImport(trigger,save){
     const revision=new URL(import.meta.url).search;
+    const controlUrl=new URL('./workspace-controls/import.html'+revision,import.meta.url);
+    if(loc()!=='en')controlUrl.searchParams.set('lang',loc());
     const [runtime,response]=await Promise.all([
         import('./workspace-runtime.js'+revision),
-        fetch(new URL('./workspace-controls/import.html'+revision,import.meta.url),{redirect:'error'}),
+        fetch(controlUrl,{redirect:'error'}),
         loadStyles(),
     ]);
     const dialog=document.importNode(await runtime.template(response,'tc-import'),true);
@@ -94,18 +101,20 @@ export async function openImport(trigger,save){
         const selected=entries.filter(e=>e.include.checked);
         runtime.send(preview,'selection',selected.length);
         const total=selected.reduce((sum,e)=>sum+(e.qty.valueAsNumber||0),0);
-        status.textContent=selected.length+' selected · '+total.toLocaleString()+' units'+
-            (skipped?' · Skipped '+skipped+' breakdown lines.':'');
+        const unitLabel=loc()==='en'?'units':t('units','Units');
+        status.textContent=fmtNum(selected.length)+' selected · '+fmtNum(total)+' '+unitLabel+
+            (skipped?' · Skipped '+fmtNum(skipped)+' breakdown lines.':'');
     }
     source.onsubmit=async event=>{
         event.preventDefault();
         const button=one('[data-source] button');
         if(button.disabled)return;
         phase('checking');
-        status.textContent='Checking names…';
+        status.textContent=loc()==='en'?'Checking names…':t('loading','Loading…');
         try{
             const parsed=parse(text.value);
-            const result=await fetch('/market-beta/list/matches',{
+            const matchUrl='/market-beta/list/matches'+(loc()!=='en'?'?lang='+encodeURIComponent(loc()):'');
+            const result=await fetch(matchUrl,{
                 method:'POST',cache:'no-store',redirect:'error',signal:controller.signal,
                 headers:{'Content-Type':'application/json'},body:JSON.stringify(parsed.rows.map(row=>row.name))
             }).catch(()=>null);
@@ -151,7 +160,7 @@ export async function openImport(trigger,save){
         if(!selected.length)return;
         saving=true;
         phase('saving');
-        status.textContent='Adding items…';
+        status.textContent=loc()==='en'?'Adding items…':t('adding','adding…');
         try{
             await save(selected.map(({item,qty})=>({
                 id:0,list_id:0,item_id:item.id,quantity:qty.valueAsNumber,acquired:0,hq:null,target_price:null

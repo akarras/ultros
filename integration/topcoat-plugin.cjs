@@ -7,7 +7,7 @@ async function documents(base) {
         ['/plugin', 1, 200, 'server'], ['/plugin/', 1, 200, 'server'],
         ['/plugin/verify', 1, 200, 'server'], ['/plugin/devices', 1, 200, 'server'],
         ['/plugin/missing', 1, 200, 'server'], ['/plugin/verify?full=1', 1, 403],
-        ['/plugin?lang=ja', 1, 200, 'leptos'], ['/plugin/verify', 0, 200, 'leptos'],
+        ['/plugin?lang=ja', 1, 200, 'server'], ['/plugin/verify', 0, 200, 'leptos'],
     ]) {
         const response = await fetch(new URL(path, base), {
             headers: {'Accept-Language': 'en', cookie: 'TOPCOAT=' + beta},

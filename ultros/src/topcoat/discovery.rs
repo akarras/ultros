@@ -3,11 +3,11 @@ use super::*;
 use ::topcoat::{
     context::Cx,
     router::href,
-    runtime::link,
     view::{Unescaped, View, ViewExt, component, view},
 };
 use std::sync::{Arc, RwLock};
 use ultros_api_types::world_helper::WorldHelper;
+use ultros_app::i18n::{Locale, td_string};
 
 struct CachedWorldHtml {
     key: (usize, usize),
@@ -191,28 +191,70 @@ pub(super) async fn market_select(
     site: &Site<'_>,
     market: &str,
 ) -> ::topcoat::Result<impl View> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
+    let market_label = if is_en {
+        "Market"
+    } else {
+        td_string!(locale, analyzer_picker_group_market)
+    };
+    let select_label = if is_en {
+        "Select a market"
+    } else {
+        td_string!(locale, region_menu_no_zone)
+    };
     let options = market_options_html(&site.state.world_helper, market, false);
     Ok(view! {
-        <label class="tc-market-select"><span>"Market"</span><select name="world" data-place="true" autocomplete="off" required="required">
-            if market.is_empty() {<option value="">"Select a market"</option>}
+        <label class="tc-market-select"><span>(market_label)</span><select name="world" data-place="true" autocomplete="off" required="required">
+            if market.is_empty() {<option value="">(select_label)</option>}
             (Unescaped::new_unchecked(options))
         </select></label>
     })
 }
 
 pub(super) async fn guide(cx: &Cx, site: &Site<'_>, slug: Option<&str>) -> Option<Page> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     if let Some(slug) = slug {
         let topic = ultros_app::help_topic(slug)?;
+        let all_guides = if is_en {
+            "← All guides".to_owned()
+        } else {
+            format!("← {}", td_string!(locale, help_all_topics_link))
+        };
+        let sections = [
+            (td_string!(locale, help_section_inputs), topic.inputs),
+            (
+                td_string!(locale, help_section_assumptions),
+                topic.assumptions,
+            ),
+            (
+                if is_en {
+                    "Reading the results"
+                } else {
+                    td_string!(locale, help_section_how_to_read)
+                },
+                topic.results,
+            ),
+            (
+                if is_en {
+                    "Next steps"
+                } else {
+                    td_string!(locale, help_section_next_actions)
+                },
+                topic.next_actions,
+            ),
+        ];
         let content = view! {
             <article class="tc-guide">
-                link(href: href!(routes::guides), "← All guides")
+                <a (intent(cx, href!(routes::guides)))>(all_guides)</a>
                 <div class="tc-title"><h1>(topic.title)</h1><small>(topic.category)</small></div>
                 <p>(topic.summary)</p><p>(topic.purpose)</p>
                 if let Some(image)=topic.image {
                     <img src=(image.src) alt=(format!("{} example",topic.title)) width=(image.width) height=(image.height) loading="lazy">
                 }
                 <div class="tc-guide-grid">
-                    for (label,lines) in [("Inputs",topic.inputs),("Assumptions",topic.assumptions),("Reading the results",topic.results),("Next steps",topic.next_actions)] {
+                    for (label,lines) in sections {
                         <section><h2>(label)</h2><ul>
                             for line in lines.iter().copied() {<li>(line)</li>}
                         </ul></section>
@@ -224,18 +266,29 @@ pub(super) async fn guide(cx: &Cx, site: &Site<'_>, slug: Option<&str>) -> Optio
         page.placement = Placement::Guide;
         Some(page)
     } else {
+        let heading = if is_en {
+            "Help & guides"
+        } else {
+            td_string!(locale, help_page_heading)
+        };
         let content = view! {
-            <section><div class="tc-title"><h1>"Help & guides"</h1></div><div class="tc-guide-grid">
+            <section><div class="tc-title"><h1>(heading)</h1></div><div class="tc-guide-grid">
                 for topic in ultros_app::HELP_TOPICS {
                     <a (intent(cx, href!(routes::guide, topic: topic.slug)))><small>(topic.category)</small><h2>(topic.title)</h2><p>(topic.summary)</p></a>
                 }
             </div></section>
         }.single().await.ok()?.render(cx);
-        Some(site.page(
-            "Help".into(),
-            "Guides to Ultros market data, lists, crafting and analyzers.".into(),
-            content,
-        ))
+        let page_title = if is_en {
+            "Help"
+        } else {
+            td_string!(locale, help_page_heading)
+        };
+        let page_desc = if is_en {
+            "Guides to Ultros market data, lists, crafting and analyzers."
+        } else {
+            td_string!(locale, help_meta_desc)
+        };
+        Some(site.page(page_title.into(), page_desc.into(), content))
     }
 }
 
@@ -248,12 +301,23 @@ pub(super) fn result_intent(kind: &str) -> Option<&'static str> {
 }
 
 pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
     let q = &site.query;
     let term = q.get("search").trim();
     if term.len() > 320 {
         return None;
     }
-    let results = site.state.search_service.search(term);
+    let lang = ultros_app::social_card::game_language(locale);
+    let results = site
+        .state
+        .search_service
+        .search_in_locale_blocking(
+            lang,
+            term.to_owned(),
+            crate::search_service::DEFAULT_SEARCH_LIMIT,
+        )
+        .await;
     let count = results.len();
     // Search ranks several kinds of result and allows fuzzy matches. Only
     // offer the explorer's literal name filter when it can return an item.
@@ -266,58 +330,157 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
     let page = q.page(count, 40);
     let prev = q.url(&[("page", &(page - 1).to_string())]);
     let next = q.url(&[("page", &(page + 1).to_string())]);
+    let search_summary = if is_en {
+        format!(
+            "Search · {}{count}{}",
+            if count > 1 { "Top " } else { "" },
+            if count == 1 { " match" } else { " matches" }
+        )
+    } else {
+        format!(
+            "{} · {}",
+            td_string!(locale, search),
+            td_string!(
+                locale,
+                vendor_resale_results_count,
+                n = site.gil(count as u64)
+            )
+        )
+    };
+    let nav_aria = if is_en {
+        "Item explorer"
+    } else {
+        td_string!(locale, item_explorer_title_main)
+    };
+    let compare_label = if is_en {
+        "Compare item prices →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, item_compare_action))
+    };
+    let browse_label = if is_en {
+        "Browse all items"
+    } else {
+        td_string!(locale, item_explorer_title_main)
+    };
+    let empty_text = if is_en {
+        "No matches. Try a shorter name or browse a category."
+    } else {
+        td_string!(locale, search_no_results)
+    };
+    let list_aria = if is_en {
+        format!("Top {count} search results")
+    } else {
+        td_string!(locale, search_results).to_owned()
+    };
+    let pager_aria = if is_en {
+        "Results"
+    } else {
+        td_string!(locale, search_results)
+    };
+    let prev_label = if is_en { "← Previous" } else { "←" };
+    let next_label = if is_en { "Next →" } else { "→" };
     let content = markup! {cx;
         <section id="tc-search-results">
             <div class="tc-title">
-                <div><small>"Search · " if count>1 {"Top "}(count)(if count==1{" match"}else{" matches"})</small><h1>(term)</h1></div>
-                <nav class="tc-links" aria-label="Item explorer">
-                    if matches_name {<a class="tc-view-button" (crate::topcoat::intent(cx, compare))>"Compare item prices →"</a>}
-                    <a (crate::topcoat::intent(cx, browse))>"Browse all items"</a>
+                <div><small>(search_summary)</small><h1>(term)</h1></div>
+                <nav class="tc-links" aria-label=(nav_aria)>
+                    if matches_name {<a class="tc-view-button" (crate::topcoat::intent(cx, compare))>(compare_label)</a>}
+                    <a (crate::topcoat::intent(cx, browse))>(browse_label)</a>
                 </nav>
             </div>
-            if count==0 {<p class="tc-note">"No matches. Try a shorter name or browse a category."</p>}
+            if count==0 {<p class="tc-note">(empty_text)</p>}
             else {
-                <ol aria-label=(format!("Top {count} search results"))>
+                <ol aria-label=(list_aria)>
                     for hit in results.into_iter().skip((page-1)*40).take(40) {
+                        let title = if hit.result_type == "item" && hit.title.trim().is_empty() {
+                            hit.icon_id
+                                .filter(|id| *id > 0)
+                                .map(|id| site.item_name(id).to_owned())
+                                .unwrap_or(hit.title)
+                        } else {
+                            hit.title
+                        };
+                        let category = hit
+                            .category
+                            .filter(|c| !c.trim().is_empty())
+                            .or_else(|| {
+                                (hit.result_type == "item")
+                                    .then(|| {
+                                        let id = hit.icon_id.filter(|id| *id > 0)?;
+                                        let item = site
+                                            .data
+                                            .items
+                                            .get(&xiv_gen::ItemId(id))
+                                            .or_else(|| {
+                                                xiv_gen_db::data().items.get(&xiv_gen::ItemId(id))
+                                            })?;
+                                        site.item_category_name(item).map(str::to_owned)
+                                    })
+                                    .flatten()
+                            })
+                            .unwrap_or_default();
                         <li><a href=(&hit.url) data-topcoat-link=(result_intent(&hit.result_type))>
                             if let Some(id)=hit.icon_id.filter(|id|*id>0) {
                                 <img loading="lazy" alt="" width="28" height="28" src=(icon(id))>
                             }
-                            <span>(hit.title)</span>
-                            <small>(hit.category.unwrap_or_default())</small>
-                            <small>(destination(&hit.result_type))</small>
+                            <span>(title)</span>
+                            <small>(category)</small>
+                            <small>(destination(locale, &hit.result_type))</small>
                         </a></li>
                     }
                 </ol>
                 if count>40 {
-                    <nav class="tc-pager" aria-label="Results">
-                        if page>1 {<a (crate::topcoat::intent(cx, prev))>"← Previous"</a>}
-                        <span>"Page "(page)" of "(count.div_ceil(40))</span>
-                        if page*40<count {<a (crate::topcoat::intent(cx, next))>"Next →"</a>}
+                    <nav class="tc-pager" aria-label=(pager_aria)>
+                        if page>1 {<a (crate::topcoat::intent(cx, prev))>(prev_label)</a>}
+                        if is_en {
+                            <span>"Page "(page)" of "(count.div_ceil(40))</span>
+                        } else {
+                            <span>(page)" / "(count.div_ceil(40))</span>
+                        }
+                        if page*40<count {<a (crate::topcoat::intent(cx, next))>(next_label)</a>}
                     </nav>
                 }
             }
         </section>
     };
-    let mut page = site.page(
-        format!("{term} · Search"),
-        "Search FFXIV items, recipes, vendors and market tools.".into(),
-        content,
-    );
+    let page_title = if is_en {
+        format!("{term} · Search")
+    } else {
+        format!("{term} · {}", td_string!(locale, search))
+    };
+    let page_desc = if is_en {
+        "Search FFXIV items, recipes, vendors and market tools."
+    } else {
+        td_string!(locale, search_hint_items)
+    };
+    let mut page = site.page(page_title, page_desc.into(), content);
     page.styles = &["explorer"];
     Some(page)
 }
 
-fn destination(kind: &str) -> &str {
+fn destination(locale: Locale, kind: &str) -> &str {
+    if locale == Locale::en {
+        return match kind {
+            "item" => "Market",
+            "recipe" => "Recipe",
+            "category" => "Category",
+            "job equipment" => "Job gear",
+            "currency" => "Currency",
+            "venture" => "Venture",
+            "npc" => "NPC",
+            "scrip source" => "Scrips",
+            _ => kind,
+        };
+    }
     match kind {
-        "item" => "Market",
-        "recipe" => "Recipe",
-        "category" => "Category",
-        "job equipment" => "Job gear",
-        "currency" => "Currency",
-        "venture" => "Venture",
-        "npc" => "NPC",
-        "scrip source" => "Scrips",
+        "item" => td_string!(locale, search_type_item),
+        "recipe" => td_string!(locale, search_type_recipe),
+        "category" => td_string!(locale, search_type_category),
+        "job equipment" => td_string!(locale, search_type_job_equipment),
+        "currency" => td_string!(locale, search_type_currency),
+        "venture" => td_string!(locale, search_type_venture),
+        "npc" => td_string!(locale, search_type_npc),
+        "scrip source" => td_string!(locale, search_type_scrip_source),
         _ => kind,
     }
 }
@@ -325,24 +488,59 @@ fn destination(kind: &str) -> &str {
 /// Titles for history are fetched from small, public groups of adjacent item
 /// IDs. The ordered list itself is browser-only, just like the full editor.
 pub(super) async fn history(site: &Site<'_>) -> Option<Page> {
+    let locale = site.locale;
+    let is_en = locale == Locale::en;
+    let lang = site.lang();
+    let eyebrow = if is_en {
+        "On this device"
+    } else {
+        td_string!(locale, local_lists_heading)
+    };
+    let heading = if is_en {
+        "Viewing history"
+    } else {
+        td_string!(locale, history_title)
+    };
+    let clear_btn = if is_en {
+        "Clear history"
+    } else {
+        td_string!(locale, history_clear)
+    };
+    let cancel_btn = td_string!(locale, cancel);
+    let status_text = if is_en {
+        "Viewing history is stored in this browser. Enable JavaScript to see it."
+    } else {
+        td_string!(locale, history_empty_hint)
+    };
+    let pager_aria = if is_en {
+        "History pages"
+    } else {
+        td_string!(locale, search_history)
+    };
+    let browse_link = if is_en {
+        "Browse items →".to_owned()
+    } else {
+        format!("{} →", td_string!(locale, item_explorer_title_main))
+    };
     let content = markup! {
-        <section id="tc-history" data-version=(xiv_gen_db::pack_version("en")) data-block=(crate::web::static_files::ITEM_NAME_BLOCK)>
+        <section id="tc-history" data-lang=(lang) data-version=(xiv_gen_db::pack_version(lang)) data-block=(crate::web::static_files::ITEM_NAME_BLOCK)>
             <div class="tc-title">
-                <div><small>"On this device"</small><h1>"Viewing history"</h1></div>
+                <div><small>(eyebrow)</small><h1>(heading)</h1></div>
                 <div class="tc-controls">
-                    <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-clear">"Clear history"</button>
-                    <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-cancel">"Cancel"</button>
+                    <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-clear">(clear_btn)</button>
+                    <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-cancel">(cancel_btn)</button>
                 </div>
             </div>
-            <p id="tc-history-status" class="tc-dim" role="status">"Viewing history is stored in this browser. Enable JavaScript to see it."</p>
+            <p id="tc-history-status" class="tc-dim" role="status">(status_text)</p>
             <ol id="tc-history-items"></ol>
-            <nav class="tc-pager" aria-label="History pages"></nav>
-            <div class="tc-links"><a href="/items">"Browse items →"</a></div>
+            <nav class="tc-pager" aria-label=(pager_aria)></nav>
+            <div class="tc-links"><a href="/items">(browse_link)</a></div>
         </section>
     };
-    Some(site.page(
-        "Viewing history".into(),
-        "Revisit items viewed on this device.".into(),
-        content,
-    ))
+    let page_desc = if is_en {
+        "Revisit items viewed on this device."
+    } else {
+        td_string!(locale, history_meta_desc)
+    };
+    Some(site.page(heading.into(), page_desc.into(), content))
 }

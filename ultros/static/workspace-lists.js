@@ -1,6 +1,11 @@
 // Optional account and device list UI. Loaded on the first opening of the
 // drawer or on pages that actually have a list form. Reads and writes stay
 // bound to the account rendered into the page.
+const i18n = () => globalThis.__ultrosI18n;
+const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
+const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
+const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
+const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export async function enableLists(helpers) {
     const {one, all, el, link, read, storageSet, pendingLocalEdits} = helpers;
     const menu = one('.tc-dock');
@@ -39,7 +44,7 @@ export async function enableLists(helpers) {
             async function create(file){
                 if(busy) return;
                 busy=true;
-                status.textContent=file?'Checking backup…':'Creating list…';
+                status.textContent=loc()==='en'?(file?'Checking backup…':'Creating list…'):t('loading','Loading…');
                 try{
                     const {createDevice}=await import(one('.tc-tools').dataset.device);
                     const id=await createDevice(form.elements.title.value.trim(),file);
@@ -132,7 +137,7 @@ export async function enableLists(helpers) {
                         if(location.pathname+location.search===next.pathname+next.search)location.reload();
                         else location.replace(next.href);
                     });
-                }catch{importer.textContent='Retry import';}
+                }catch{importer.textContent=loc()==='en'?'Retry import':t('retry','Retry');}
                 finally{importer.disabled=false;}
             });
         }
@@ -147,7 +152,7 @@ export async function enableLists(helpers) {
                     selectRows(helpers,select,batch,runtime);
                     select.removeEventListener('click',start);
                 }catch{
-                    select.textContent='Retry selection';
+                    select.textContent=loc()==='en'?'Retry selection':t('retry','Retry');
                 }finally{select.disabled=false;}
             };
             select.addEventListener('click',start);
@@ -178,13 +183,13 @@ export async function enableLists(helpers) {
                     if (queued?.offline(form,body)) return;
                 } else {
                     const [kind,id] = form.elements.scope.value.split('-');
-                    if (!input.value.trim()) { output.textContent = 'Enter a list name.'; input.focus(); return; }
+                    if (!input.value.trim()) { output.textContent = loc()==='en'?'Enter a list name.':t('device_name','Give this list a name.'); input.focus(); return; }
                     url = '/api/v1/list/create' + viewerQuery;
                     body = {name:input.value.trim(), wdr_filter:{[kind]:Number(id)}};
                 }
                 submit.disabled = true;
                 form.dataset.sending = 'true';
-                output.textContent = 'Saving…';
+                output.textContent = loc()==='en'?'Saving…':t('loading','Loading…');
                 try {
                     const response = await fetch(url,{method:'POST',redirect:'error',
                         headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -245,7 +250,7 @@ export async function enableLists(helpers) {
         const empty = el('p','Create a list to track purchases on this device or across worlds.');
         function count() {
             const total=all('a',container).length;
-            one('#tc-count').textContent=total||'';
+            one('#tc-count').textContent=total?fmtNum(total):'';
             empty.hidden=!!total || !!one('[role=status]',container);
         }
         if (viewer) {
@@ -295,7 +300,7 @@ function enableCountShortcut({one,el},form) {
         const dirty=input.value!==input.defaultValue;
         const done=input.defaultValue===input.max;
         form.classList.toggle('tc-count-edited',dirty);
-        button.textContent=dirty?'Undo':done?'Reset':'Fill';
+        button.textContent=dirty?t('undo','Undo'):done?'Reset':'Fill';
         const action=dirty?'Undo count edit for '+name:
             done?'Reset '+name+' to zero':'Fill '+name+' to '+input.max;
         button.title=action+(dirty?'':'. Press Save to confirm.');
@@ -362,7 +367,7 @@ function enableRowEditing({one,all,link,pendingLocalEdits},viewer,listId,{send,f
         };
         pending = true;
         send(dialog,'saving','');
-        status.textContent = deleting ? 'Removing…' : 'Saving…';
+        status.textContent = deleting ? (loc()==='en'?'Removing…':t('remove','Remove')+'…') : (loc()==='en'?'Saving…':t('loading','Loading…'));
         try {
             const response = await fetch('/api/v1/list/item/'+path+'?'+query,options);
             if (response.status === 400) {

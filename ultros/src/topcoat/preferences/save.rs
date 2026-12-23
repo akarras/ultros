@@ -85,7 +85,7 @@ fn changes(fields: &Fields, worlds: &WorldHelper) -> Option<(&'static str, Vec<C
         "appearance" => {
             let mode = get("mode")?;
             let palette = get("palette")?;
-            if !MODES.iter().any(|(value, _)| *value == mode)
+            if !matches!(mode, "dark" | "light" | "system")
                 || !ThemePalette::ALL.iter().any(|p| p.as_str() == palette)
             {
                 return None;
@@ -146,11 +146,13 @@ pub(crate) async fn update(
         return StatusCode::FORBIDDEN.into_response();
     };
     let Some((url, updates)) = changes(&fields, &worlds) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            "Check your preferences and try again. No changes were saved.",
-        )
-            .into_response();
+        let locale = i18n::resolve_locale(&Query::default(), &headers, "");
+        let msg = if locale == Locale::en {
+            "Check your preferences and try again. No changes were saved."
+        } else {
+            td_string!(locale, error)
+        };
+        return (StatusCode::BAD_REQUEST, msg).into_response();
     };
     let mut response = Redirect::to(url).into_response();
     let choice = match fields.get("section").map(String::as_str) {

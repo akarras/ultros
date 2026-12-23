@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "high",
+  "title": "All seven languages and full catalog coverage in the beta",
+  "blurb": "The Topcoat beta now renders in English, Japanese, German, French, Korean, Simplified Chinese, and Traditional Chinese with localized item names, search, charts, and formatting. Item Explorer, job gear sets (including non-marketable and ungrouped pieces), currency exchange, and informational pages also stay in the beta without falling back to Classic.",
+  "link": "/settings#worlds",
+  "labs": true
+}
