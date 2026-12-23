@@ -701,7 +701,7 @@ pub(super) const SCRIPS: &[Field<PublicScripRow>] = &[
     shown("source", "Source", Text, |r, locale, data| {
         Cell::Label(
             if let Some(job) = r.job {
-                crafter_job_name_in(data, job)
+                crafter_job_abbr_in(data, job)
             } else if r.acquisition == "gathered" {
                 if locale == Locale::en {
                     "Gathered"
