@@ -11,7 +11,7 @@ use ultros_clickhouse::{
     listing_snapshots::{Key, Queue, cadence},
 };
 use ultros_store::{
-    events::{ANCHORS, LISTINGS, RECEIPTS},
+    events::{ANCHORS, FLOORS, LISTINGS, RECEIPTS},
     listing_snapshots::ListingWindow,
 };
 
@@ -117,7 +117,12 @@ pub(super) fn generate(
     let mut output = ListingWindow::new();
     let mut received = HashSet::new();
     let mut visited = 0usize;
-    for items in snapshot.item_ranges(&members, from - 600, to) {
+    let base = store
+        .floor_base(&snapshot, key.days, from)
+        .map_err(unavailable)?;
+    let base = base.as_deref();
+    let streams = [LISTINGS, RECEIPTS, FLOORS];
+    for items in snapshot.item_ranges(&streams, &members, from - 600, to, base) {
         if token.is_cancelled() {
             return Err(unavailable("listing worker stopped"));
         }
@@ -126,8 +131,13 @@ pub(super) fn generate(
         received.clear();
         let receipts = load_receipts(&snapshot, &members, items.clone(), from..to, &mut received)
             .map_err(unavailable)?;
-        let (_, floors) =
-            load_floors(&snapshot, &members, items.clone(), None, from..to).map_err(unavailable)?;
+        let (_, floors) = load_floors(&snapshot, base, &members, items.clone(), None, from..to)
+            .inspect_err(|_| {
+                if let Err(e) = store.discard_floor_bases() {
+                    warn!(error=?e, "could not remove the floor cache");
+                }
+            })
+            .map_err(unavailable)?;
         let mut missing = BTreeMap::new();
         while let Some(sale) = next
             && sale.item_key.item_id() <= *items.end()

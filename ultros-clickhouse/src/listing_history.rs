@@ -378,7 +378,7 @@ async fn window_items(
 }
 
 mod retained;
-pub use retained::{RetainedBatch, reduce_retained, retained_undercuts};
+pub use retained::{Identity, RetainedBatch, RetainedListing, reduce_retained, retained_undercuts};
 
 struct Batch {
     events: Vec<WindowEvent>,
@@ -397,7 +397,7 @@ async fn reduce_batch(
 ) -> BTreeMap<(i32, bool), ListingWindowStats> {
     let from = to - i64::from(days) * 86400;
     let Batch {
-        events,
+        mut events,
         receipts,
         reprices,
         new_listings,
@@ -418,13 +418,12 @@ async fn reduce_batch(
             .or_insert(receipt);
     }
     let receipts = unique.into_values().collect::<Vec<_>>();
-    let mut grouped_events: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut grouped_receipts: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut grouped_floors: BTreeMap<_, Vec<_>> = BTreeMap::new();
     // A bounded SQL result can still take seconds to process locally. Let the
     // enclosing StatsCache deadline and other requests run during large loads.
     let mut observed: HashMap<(i32, i32), Vec<i64>> = HashMap::new();
-    for (index, event) in events.into_iter().enumerate() {
+    for (index, event) in events.iter().enumerate() {
         if index.is_multiple_of(4096) {
             tokio::task::yield_now().await;
         }
@@ -432,11 +431,13 @@ async fn reduce_batch(
             .entry((event.item_id, event.world_id))
             .or_default()
             .push(event.event_time.timestamp());
-        grouped_events
-            .entry((event.item_id, event.hq != 0))
-            .or_default()
-            .push(event);
     }
+    // Group in place. Events are the largest part of a batch.
+    events.sort_by_key(|e| (e.item_id, e.hq != 0));
+    let grouped_events = events
+        .chunk_by(|a, b| (a.item_id, a.hq != 0) == (b.item_id, b.hq != 0))
+        .map(|rows| ((rows[0].item_id, rows[0].hq != 0), rows))
+        .collect::<BTreeMap<_, _>>();
     for (index, receipt) in receipts.into_iter().enumerate() {
         if index.is_multiple_of(4096) {
             tokio::task::yield_now().await;
@@ -464,7 +465,7 @@ async fn reduce_batch(
     let mut output = BTreeMap::new();
     for key in keys {
         tokio::task::yield_now().await;
-        let events = grouped_events.remove(&key).unwrap_or_default();
+        let events = grouped_events.get(&key).copied().unwrap_or_default();
         let receipts = grouped_receipts.remove(&key).unwrap_or_default();
         let floors = grouped_floors.remove(&key).unwrap_or_default();
         let floors = floor_history::seeded(&floors, worlds, anchors);
@@ -498,7 +499,7 @@ async fn reduce_batch(
                 floor_known_secs: floor.known_secs,
                 floor_empty_secs: floor.empty_secs,
                 floor_unknown_secs: floor.unknown_secs,
-                matches: match_observations(&events, &receipts, from, to),
+                matches: match_observations(events, &receipts, from, to),
                 ..Default::default()
             },
         );
@@ -569,6 +570,9 @@ impl From<&ListingEventRow> for WindowEvent {
 
 // Key includes quality and world even though callers group by item/quality.
 type Key = (i32, i32, u8, u32, u16);
+/// World, item, quality, quantity and retainer. A seller who puts the same
+/// stack back up has only changed its price.
+type Relist = (i32, i32, u8, u16, i32);
 fn event_key(e: &WindowEvent) -> Key {
     (e.world_id, e.item_id, e.hq, e.price_per_unit, e.quantity)
 }
@@ -602,55 +606,44 @@ fn match_observations(
         receipt_coverage: coverage(receipts.iter().map(|s| s.received_at.timestamp()), from, to),
         ..Default::default()
     };
-    let mut removals: HashMap<Key, Vec<&WindowEvent>> = HashMap::new();
-    let mut sales: HashMap<Key, Vec<&SaleReceiptRow>> = HashMap::new();
-    let mut adds: HashMap<(i32, i32, u8, u16, i32), Vec<i64>> = HashMap::new();
+    // Sorted arrays, not maps. A busy item has a million events at hundreds of
+    // thousands of prices, and each map entry would need its own allocation.
+    let mut removals: Vec<&WindowEvent> = Vec::new();
+    let mut adds: Vec<(Relist, i64)> = Vec::new();
     for event in events
         .iter()
         .filter(|e| e.source != ListingEventSource::Snapshot)
     {
         match event.kind {
-            ListingEventKind::Removed => {
-                removals.entry(event_key(event)).or_default().push(event);
-            }
+            ListingEventKind::Removed => removals.push(event),
             ListingEventKind::Added | ListingEventKind::Updated => {
-                adds.entry((
-                    event.world_id,
-                    event.item_id,
-                    event.hq,
-                    event.quantity,
-                    event.retainer_id,
-                ))
-                .or_default()
-                .push(event.event_time.timestamp());
-                if event.kind == ListingEventKind::Updated {
-                    adds.entry((
+                let mut add = |quantity| {
+                    let key = (
                         event.world_id,
                         event.item_id,
                         event.hq,
-                        event.prev_quantity,
+                        quantity,
                         event.retainer_id,
-                    ))
-                    .or_default()
-                    .push(event.event_time.timestamp());
+                    );
+                    adds.push((key, event.event_time.timestamp()));
+                };
+                add(event.quantity);
+                if event.kind == ListingEventKind::Updated {
+                    add(event.prev_quantity);
                 }
             }
         }
     }
-    for sale in receipts {
-        sales.entry(sale_key(sale)).or_default().push(sale);
-    }
-    for rows in removals.values_mut() {
-        rows.sort_by_key(|e| e.event_time);
-    }
-    for rows in sales.values_mut() {
-        rows.sort_by_key(|s| s.received_at);
-    }
-    for times in adds.values_mut() {
-        times.sort_unstable();
-    }
+    let mut sales = receipts.iter().collect::<Vec<_>>();
+    removals.sort_unstable_by_key(|e| (event_key(e), e.event_time));
+    sales.sort_unstable_by_key(|s| (sale_key(s), s.received_at));
+    adds.sort_unstable();
     let mut ages = Vec::new();
-    for (key, candidates) in &removals {
+    for candidates in removals.chunk_by(|a, b| event_key(a) == event_key(b)) {
+        let key = event_key(candidates[0]);
+        let first = sales.partition_point(|s| sale_key(s) < key);
+        let bucket = &sales[first..];
+        let bucket = &bucket[..bucket.partition_point(|s| sale_key(s) == key)];
         for removal in candidates
             .iter()
             .filter(|e| e.event_time.timestamp() >= from && e.event_time.timestamp() < to)
@@ -660,13 +653,10 @@ fn match_observations(
                 result.pending += 1;
                 continue;
             }
+            let seller = (key.0, key.1, key.2, key.4, removal.retainer_id);
             if adds
-                .get(&(key.0, key.1, key.2, key.4, removal.retainer_id))
-                .is_some_and(|times| {
-                    times
-                        .get(times.partition_point(|t| *t < time - MATCH_SECS))
-                        .is_some_and(|t| *t <= time + MATCH_SECS)
-                })
+                .get(adds.partition_point(|add| *add < (seller, time - MATCH_SECS)))
+                .is_some_and(|add| *add <= (seller, time + MATCH_SECS))
             {
                 result.repriced += 1;
                 continue;
@@ -677,7 +667,6 @@ fn match_observations(
                 result.unmatched += 1;
                 continue;
             }
-            let bucket = sales.get(key).map_or(&[][..], |v| v.as_slice());
             let lo = bucket.partition_point(|s| s.received_at.timestamp() < time - MATCH_SECS);
             let hi = bucket.partition_point(|s| s.received_at.timestamp() <= time + MATCH_SECS);
             let possible = &bucket[lo..hi];

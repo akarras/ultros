@@ -1,0 +1,153 @@
+# Native store rollout
+
+How we get from "merged but switched off" to running Ultros without ClickHouse. The [retirement runbook](2026-12-14-retire-clickhouse.md) has the file formats, failure handling and measurements behind each step.
+
+## Where we are
+
+Checked against `main` and production on December 23, 2026.
+
+- Production reads and writes ClickHouse only. No store has ever registered, so the PostgreSQL capture triggers do nothing yet.
+- The code has a read switch for each of six query families, separate write switches, shadow comparison, backup and rollback scripts. Unsafe combinations refuse to start.
+- Web replicas never contact ClickHouse. They ask the market worker, so only that one process needs the store's volume.
+- The store holds 1.78 billion sales and 554 million events within the memory limits in the runbook.
+- ClickHouse's largest refresh peaks at 5.3 GiB for one query. The store's largest peaks at 342 MiB of process memory.
+
+## What is missing
+
+| # | Gap | Why it blocks |
+| --- | --- | --- |
+| 1 | The [whole-site test](../../native-store-e2e.md) covers one of four modes: ClickHouse absent. | Shadow comparison and the way back to ClickHouse have only been tested in parts. |
+| 2 | CI has no PostgreSQL or ClickHouse. The delivery, restart and rollback tests are `#[ignore]`d and run by hand. | A change can break capture without a failing check. |
+| 3 | The production image has no `ultros-store-import`. | There is no way to load history on the server. |
+| 4 | Certifying a year needs the worker stopped for the whole comparison. The busiest year took 50 minutes to import, and comparing it reads as much. | Ingest, alerts and the bot would be down for that long. |
+| 5 | Files built elsewhere cannot be installed into a live volume with a supported command. | Same downtime, for event history and yearly archives. |
+| 6 | There is no dashboard or alert for the native metrics. | A stalled queue grows inside PostgreSQL without anyone noticing. |
+| 7 | 370 combined-world medians differ from ClickHouse by more than the tolerance. | Expected from its estimates, but unexplained differences must not reach players. |
+| 8 | The production host has corrupted data in two unrelated programs. | See the hardware gate below. |
+
+## Stages
+
+Each stage can be undone on its own. Production deploys `main` automatically, so merging is a deploy. The switches keep new code inactive until its stage.
+
+| Stage | Result | Production change | Leave when |
+| --- | --- | --- | --- |
+| 0. Healthy baseline | Numbers we can compare against | ClickHouse repair, metrics back on, memory test | Refreshes succeed and metrics cover a week |
+| 1. End-to-end proof | The whole site passes with no ClickHouse | None | All four modes pass in CI |
+| 2. Capture | New sales and events recorded in both stores | Worker gets a volume and one switch | A week without backlog or quarantined rows |
+| 3. Load history | The store has everything ClickHouse has | Short worker restarts | Every year and stream reconciles exactly |
+| 4. Shadow | Native answers compared with real traffic | One switch | Every difference is explained |
+| 5. Native reads | Players see native answers | One switch per family | Two weeks with no regression |
+| 6. ClickHouse off | ClickHouse stopped, volume kept | Coordinated stop | Rollback rehearsed, window closed |
+| 7. Smaller PostgreSQL | The rest of the memory goal | Settings, one at a time | The full stack holds under 16 GiB |
+
+Stages 0 and 1 are independent and can start together. Stage 2 needs neither, only this change deployed.
+
+### 0. Healthy baseline
+
+- Repair the damaged `listing_events` part with the [recovery guide](../../clickhouse-recovery.md). `listing_alive` has not refreshed since December 18. Stage 3 also depends on this, because the event export reads every row and would fail there.
+- Start Prometheus again and add the native metrics to a dashboard. Alert on `ultros_native_sales_oldest_seconds` and `ultros_native_market_oldest_seconds` above five minutes, any quarantined row, and free disk.
+- Record a week of refresh times, API latency, error rates and memory.
+
+**Hardware gate.** ClickHouse found flipped bits, and Prometheus found a damaged write-ahead log on the same host. Production runs in a virtual machine, which cannot see memory errors. Check the physical machine's kernel log and disk health first, then test its RAM for at least one full pass before stage 6. Until then ClickHouse and PostgreSQL both keep what the store has, so stages 1 to 5 can go ahead. After stage 6 the store has the only copy of listing, floor and receipt history. PostgreSQL runs on the same RAM, so a fault matters whatever we do here.
+
+### 1. End-to-end proof
+
+**The ClickHouse-absent mode is done** and runs in CI. It found three defects that the unit tests and the full-size rehearsal had missed. Each would have broken pages at the first read switch, and all are fixed:
+
+- A chart with no start date asks for all history, which was always refused. That is the item page's default.
+- The listing board never finished a refresh, so listing statistics stayed unavailable.
+- Floor history and undercut pressure were refused for the default range. They now start at the first covered time and say so.
+
+The other three modes need a real ClickHouse beside the same stack: PostgreSQL, the market worker and two web replicas, seeded with a small synthetic market. It must cover the path a sale takes: websocket or catch-up, PostgreSQL, outbox, WAL, sealed file, refreshed table, worker API, web replica, page.
+
+| Mode | ClickHouse | Checks |
+| --- | --- | --- |
+| `clickhouse` | Running | Today's behaviour, the reference |
+| `shadow` | Running | Same pages, no unexplained differences |
+| `native` | Running, writes on | Same pages from the store |
+| `native` | **Container absent**, writes off | Done: right answers, no connection attempts, clean logs |
+
+Listing windows also belong here. They need a day or more of listing events, which has to be imported from ClickHouse.
+
+Run the existing browser suite in each mode, then these faults:
+
+- kill the worker during a WAL append, a seal and a merge (done for a burst of sales in delivery)
+- stop PostgreSQL for a minute, then let the queue drain
+- fill the store's disk, then free it
+- start with a missing or mismatched volume, which must refuse to start (done for an empty one)
+- return from native to ClickHouse with the delta replay
+
+Add the ignored PostgreSQL and ClickHouse tests to CI as their own job with service containers.
+
+### 2. Capture
+
+Give the worker a persistent volume, set `ULTROS_STORE_DIR` and `ULTROS_NATIVE_INGEST=on`, and leave every read on ClickHouse. Allow it 35 seconds to stop, as in `docker-compose.split.yml`.
+
+**Do this before January 1, 2027 UTC if possible.** The store then records all of 2027 itself, and 2026 can be loaded as a closed year. If capture starts later, `merge-snapshot` has to add the missing days of 2027 with the worker stopped. That takes minutes for a few days and grows with each one.
+
+The first start takes a short write lock on `sale_history` and `active_listing`. If it cannot get one within five seconds the worker exits, so do this in a quiet hour. Compare write latency on both tables before and after, since each insert now also queues a row.
+
+**Undo.** Remove the switch and restart. Capture stays on in PostgreSQL and the queue keeps growing, so either resume within a few days or remove the subscription as the runbook describes.
+
+### 3. Load history
+
+Take every export **after** capture starts. A sale stored between an export and the start of capture would be in neither.
+
+1. Add the import tool to the image (gap 3).
+2. Build outside the live volume. From January 1, 2026 and every earlier year is closed. Each year needs two sequential scans of `sale_history`, which is 133 GB, so run one year at a time in quiet hours and watch latency. Archives from the rehearsal can be reused for a year if they reconcile.
+3. Export the four event streams from ClickHouse and import them the same way. End the export just after capture started, once ClickHouse's own queue has drained. Both stores stamp a listing change with the same observation time and a receipt with the same sale ID, so a row in both counts once. An export that ends earlier leaves a gap, and native reads for that period stay unavailable.
+4. Install the finished files with the worker stopped (gap 5). On one filesystem that is a few links and a restart.
+5. Certify from a copy (gap 4). Stop the worker, hard-link the volume, open one PostgreSQL snapshot and start the worker again. The comparison can then take as long as it needs. This needs `reconcile-snapshot` to accept a snapshot that leaves out queued rows, which the live export already does.
+6. Take a backup, restore it on another machine and verify it there.
+
+### 4. Shadow
+
+`ULTROS_ANALYTICS_BACKEND=shadow`. ClickHouse answers, and 10 in 1,000 answers are also computed natively and compared. A slow or wrong native answer cannot reach a player.
+
+- Sort every difference into explained or defect, using the rules in section 4 of the runbook. Start with the 370 medians, for which PostgreSQL's exact percentile is the judge.
+- Compare alert decisions as well as numbers. A small median change can send or suppress a notification.
+- Raise the rate to 100 in 1,000 once memory and CPU are steady.
+
+### 5. Native reads
+
+Move one family at a time with `ULTROS_ANALYTICS_READS`, lowest risk first, with at least two days including a weekend peak for each:
+
+1. `charts`: computed on request, easy to compare
+2. `board`: the listing board, which ClickHouse is failing to refresh today
+3. `floors`: floor history and undercut pressure
+4. `rollups`: sale statistics, used by every analyzer
+5. `listings`: listing windows, the most expensive refresh
+6. `live`: market pulse and trends
+
+ClickHouse stays current throughout, so undoing a step is one switch and a restart. Go back if errors or p95 latency exceed the stage 0 baseline, or a refresh misses its interval twice in a row.
+
+### 6. ClickHouse off
+
+Needs the hardware gate, a restored backup from stage 3 and a rehearsed rollback on production-sized data.
+
+1. Stop all writers, drain both queues and run `scripts/analytics-stop-clickhouse.sql`.
+2. Start with `ULTROS_CLICKHOUSE_WRITES=off`, then stop the container. **Keep its volume.**
+3. For the length of the rollback window, export a delta every day. `scripts/replay_market_delta.py` and `scripts/analytics-restore-clickhouse.sql` bring ClickHouse back up to date from it.
+4. When the window closes, deleting the volume and removing the ClickHouse code are separate decisions.
+
+Schedule off-host backups of the store before this stage. It has no other copy afterwards.
+
+### 7. Smaller PostgreSQL
+
+The store does not shrink PostgreSQL by itself. `sale_history` is 133 GB with 105 GB of indexes, and PostgreSQL is the largest user of memory.
+
+1. Read item page history from the store. That removes most random reads of `sale_history`.
+2. Lower `shared_buffers` from 8 GB in steps, comparing latency and hit rate (89% today) after each.
+3. Then decide how much history PostgreSQL has to keep. It is the recovery source for sales, so this waits for proven off-host backups.
+4. Run the whole stack in a 16 GiB limit, with the largest refresh, a merge and a worker replacement at the same time.
+
+## Order of work
+
+1. Merge and deploy the store changes with everything switched off.
+2. Turn on capture (stage 2), before January 1 if the baseline repair is done.
+3. Add the modes with ClickHouse to the end-to-end test, and a CI job for the ignored tests (gaps 1 and 2).
+4. Add the import tool, the install command and the certification from a copy (gaps 3 to 5).
+5. Dashboard and alerts (gap 6).
+6. Load, compare and explain (stages 3 and 4, gap 7).
+
+Every production step needs the owner's go-ahead when it is due. Before each one, note the current state, the exact change and the command that undoes it.

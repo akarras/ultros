@@ -269,6 +269,37 @@ codegen-units = 16
 incremental = false
 lto = false
 
+# The data engine spends its time decompressing, checksumming and scanning, so
+# optimize it for speed. Measured on listing windows over 554 million events:
+# 1.4 to 1.9 times faster than "z". The browser bundle contains none of these
+# crates. The server profile inherits the overrides.
+[profile.release.package.ultros-store]
+opt-level = 3
+[profile.release.package.ultros-clickhouse]
+opt-level = 3
+[profile.release.package.parquet]
+opt-level = 3
+[profile.release.package.arrow-array]
+opt-level = 3
+[profile.release.package.arrow-buffer]
+opt-level = 3
+[profile.release.package.arrow-cmp]
+opt-level = 3
+[profile.release.package.arrow-data]
+opt-level = 3
+[profile.release.package.arrow-schema]
+opt-level = 3
+[profile.release.package.arrow-select]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.zstd]
+opt-level = 3
+[profile.release.package.zstd-safe]
+opt-level = 3
+[profile.release.package.zstd-sys]
+opt-level = 3
+
 [profile.dev]
 # opt-level = 1
 # codegen-units = 256

@@ -3,16 +3,25 @@
 use super::*;
 use std::ops::{Range, RangeInclusive};
 use ultros_api_types::market_event::{ListingAction, ListingSource, MarketEvent};
-use ultros_clickhouse::rows::{
-    ListingEventKind, ListingEventRow, ListingEventSource, SaleReceiptRow,
+use ultros_clickhouse::{
+    listing_history::{Identity, RetainedListing},
+    rows::{ListingEventKind, ListingEventSource, SaleReceiptRow},
 };
 use ultros_store::{
     StoreError,
-    events::{ANCHORS, EventFilter, EventSnapshot, FLOORS, LISTINGS, RECEIPTS},
+    events::{ANCHORS, EventFilter, EventSnapshot, FloorBase, LISTINGS, RECEIPTS},
 };
 
-const MAX_ROWS: usize = 2_000_000;
+/// One item's rows, at most. In December 2026 the busiest item had 1.85 million
+/// listing events in 90 days across a region of 32 worlds.
+const MAX_ROWS: usize = 4_000_000;
 const MAX_DRAIN_AGE: i64 = 30;
+/// A sale is received after it is made, so receipts before a window belong to
+/// earlier sales. Allow a day for clocks that disagree. None of the first 105
+/// million receipts needed it.
+const RECEIPT_LEAD: i64 = 86_400;
+/// An undercut is judged against listings seen this long before it.
+const UNDERCUT_LOOKBACK: i64 = 600;
 
 pub(super) fn unavailable(reason: impl std::fmt::Display) -> ClickHouseError {
     ClickHouseError::SnapshotUnavailable(reason.to_string())
@@ -42,6 +51,19 @@ pub(super) fn need(
         .map_err(unavailable)
 }
 
+/// For charts, which start where our observations do and report it. Item pages
+/// ask for all history, so refusing whatever we never saw would leave them empty.
+fn covered(
+    snapshot: &EventSnapshot,
+    streams: &[u8],
+    members: &[u16],
+    window: Range<i64>,
+) -> Result<i64, ClickHouseError> {
+    snapshot
+        .covered_from(streams, members, window, MAX_DRAIN_AGE)
+        .map_err(unavailable)
+}
+
 pub(super) fn anchors(snapshot: &EventSnapshot, worlds: &[u16]) -> FloorAnchors {
     worlds
         .iter()
@@ -65,7 +87,7 @@ pub(super) fn load_listings(
     items: RangeInclusive<i32>,
     hq: Option<bool>,
     window: Range<i64>,
-) -> Result<Vec<ListingEventRow>, StoreError> {
+) -> Result<Vec<RetainedListing>, StoreError> {
     let mut rows = Vec::new();
     snapshot.scan(
         &EventFilter {
@@ -75,51 +97,37 @@ pub(super) fn load_listings(
             time: window,
         },
         |row| {
-            if let MarketEvent::Listing {
-                at,
-                world,
-                item,
-                hq: quality,
-                price,
-                quantity,
-                action,
-                source,
-                listing_id,
-                pg_id,
-                retainer,
-                previous_price,
-                previous_quantity,
-                reviewed_at,
-            } = row.event()?
-                && hq.is_none_or(|q| q == quality)
+            if let Some(row) = row.listing()?
+                && hq.is_none_or(|q| q == row.hq)
             {
                 if rows.len() == MAX_ROWS {
                     return Err(StoreError::InvalidInput("listing batch too large".into()));
                 }
-                rows.push(ListingEventRow {
-                    event_time: dates(at)?,
-                    kind: match action {
+                rows.push(RetainedListing {
+                    item_id: row.item,
+                    hq: row.hq,
+                    world_id: row.world,
+                    identity: Identity::new(row.listing_id, row.pg_id),
+                    time: row.at,
+                    kind: match row.action {
                         ListingAction::Added => ListingEventKind::Added,
                         ListingAction::Updated => ListingEventKind::Updated,
                         ListingAction::Removed => ListingEventKind::Removed,
                     },
-                    source: match source {
+                    source: match row.source {
                         ListingSource::Websocket => ListingEventSource::Websocket,
                         ListingSource::Catchup => ListingEventSource::Catchup,
                         ListingSource::Manual => ListingEventSource::Manual,
                         ListingSource::Snapshot => ListingEventSource::Snapshot,
                     },
-                    item_id: item,
-                    hq: u8::from(quality),
-                    world_id: world,
-                    listing_id,
-                    pg_listing_id: pg_id,
-                    retainer_id: retainer,
-                    price_per_unit: price as u32,
-                    quantity: quantity as u16,
-                    prev_price: previous_price as u32,
-                    prev_quantity: previous_quantity as u16,
-                    reviewed_at: dates(reviewed_at)?,
+                    named: !row.listing_id.is_empty(),
+                    pg_listing_id: row.pg_id,
+                    retainer_id: row.retainer,
+                    price: row.price,
+                    quantity: row.quantity,
+                    prev_price: row.previous_price,
+                    prev_quantity: row.previous_quantity,
+                    reviewed_at: row.reviewed_at,
                 });
             }
             Ok(())
@@ -141,7 +149,7 @@ pub(super) fn load_receipts(
             streams: &[RECEIPTS],
             worlds: members,
             items,
-            time: 0..window.end,
+            time: window.start - RECEIPT_LEAD..window.end,
         },
         |row| {
             if let MarketEvent::Receipt {
@@ -185,6 +193,7 @@ pub(super) fn load_receipts(
 /// timestamp. At a tie the cheaper price wins, including a zero (empty board).
 pub(super) fn load_floors(
     snapshot: &EventSnapshot,
+    base: Option<&FloorBase>,
     members: &[u16],
     items: RangeInclusive<i32>,
     hq: Option<bool>,
@@ -192,36 +201,28 @@ pub(super) fn load_floors(
 ) -> Result<(Option<i64>, Vec<WindowChange>), StoreError> {
     let mut first = None;
     let mut changes = HashMap::new();
-    snapshot.scan(
-        &EventFilter {
-            streams: &[FLOORS],
-            worlds: members,
-            items,
-            time: 0..window.end,
-        },
-        |row| {
-            if let MarketEvent::Floor {
-                at,
-                world,
-                item,
-                hq: quality,
-                price,
-                ..
-            } = row.event()?
-                && hq.is_none_or(|q| q == quality)
-            {
-                first = Some(first.map_or(at, |t: i64| t.min(at)));
-                let key = (item, quality, world, at.max(window.start));
-                let candidate = (at, std::cmp::Reverse(price));
-                let current = changes.entry(key).or_insert(candidate);
-                *current = (*current).max(candidate);
-                if changes.len() > MAX_ROWS {
-                    return Err(StoreError::InvalidInput("floor batch too large".into()));
-                }
+    snapshot.scan_floors(base, members, items, window.end, |row| {
+        if let MarketEvent::Floor {
+            at,
+            world,
+            item,
+            hq: quality,
+            price,
+            ..
+        } = row.event()?
+            && hq.is_none_or(|q| q == quality)
+        {
+            first = Some(first.map_or(at, |t: i64| t.min(at)));
+            let key = (item, quality, world, at.max(window.start));
+            let candidate = (at, std::cmp::Reverse(price));
+            let current = changes.entry(key).or_insert(candidate);
+            *current = (*current).max(candidate);
+            if changes.len() > MAX_ROWS {
+                return Err(StoreError::InvalidInput("floor batch too large".into()));
             }
-            Ok(())
-        },
-    )?;
+        }
+        Ok(())
+    })?;
     let rows = changes
         .into_iter()
         .map(
@@ -252,20 +253,18 @@ impl AnalyticsBackend {
         let members = scope(worlds)?;
         let quality = Self::hq_opt(hq);
         disk_read(move || {
-            need(&snapshot, &[ANCHORS], &members, requested_from..to)?;
+            let from = covered(&snapshot, &[ANCHORS], &members, requested_from..to)?;
             let (first, rows) = load_floors(
                 &snapshot,
+                None,
                 &members,
                 item_id..=item_id,
                 quality,
-                requested_from..to,
+                from..to,
             )
             .map_err(unavailable)?;
             Ok(ultros_clickhouse::floor_history::reduce_history(
-                first,
-                &rows,
-                requested_from,
-                to,
+                first, &rows, from, to,
             ))
         })
         .await
@@ -281,7 +280,12 @@ impl AnalyticsBackend {
         let worlds = worlds.to_vec();
         let request = request.clone();
         disk_read(move || {
-            need(&snapshot, &[ANCHORS], &members, request.from..request.to)?;
+            let from = covered(&snapshot, &[ANCHORS], &members, request.from..request.to)?;
+            // The reducer reports everything before the anchors as unknown.
+            let mut anchors = anchors(&snapshot, &members);
+            if from > request.from {
+                anchors.values_mut().for_each(|at| *at = from.max(*at));
+            }
             let mut rows = Vec::new();
             for item in request
                 .item_ids
@@ -291,10 +295,11 @@ impl AnalyticsBackend {
             {
                 let (_, changes) = load_floors(
                     &snapshot,
+                    None,
                     &members,
                     item..=item,
                     request.hq,
-                    request.from..request.to,
+                    from..request.to,
                 )
                 .map_err(unavailable)?;
                 if rows.len() + changes.len() > MAX_ROWS {
@@ -303,10 +308,7 @@ impl AnalyticsBackend {
                 rows.extend(changes);
             }
             Ok(ultros_clickhouse::floor_history::reduce_batch(
-                &rows,
-                &anchors(&snapshot, &members),
-                &worlds,
-                &request,
+                &rows, &anchors, &worlds, &request,
             ))
         })
         .await
@@ -328,7 +330,7 @@ impl AnalyticsBackend {
         item_id: i32,
         world_id: i32,
         hq: HqFilter,
-        params: PressureParams,
+        mut params: PressureParams,
     ) -> Result<UndercutPressure, ClickHouseError> {
         let snapshot = self.require_store()?.event_snapshot();
         let members = scope(&[world_id])?;
@@ -336,19 +338,24 @@ impl AnalyticsBackend {
         disk_read(move || {
             let from = params.from.min(params.now - 86_400);
             let to = params.to.max(params.now);
-            need(&snapshot, &[LISTINGS, ANCHORS], &members, from - 600..to)?;
-            let rows = load_listings(
+            let read_from = from - UNDERCUT_LOOKBACK;
+            let start = covered(&snapshot, &[LISTINGS, ANCHORS], &members, read_from..to)?;
+            // The reducer reports everything before the anchor as unknown.
+            if start > read_from {
+                params.anchor = params.anchor.map(|at| at.max(start));
+            }
+            let rows = load_listings(&snapshot, &members, item_id..=item_id, quality, start..to)
+                .map_err(unavailable)?;
+            let cuts = ultros_clickhouse::listing_history::retained_undercuts(&rows, from, to);
+            let (_, floors) = load_floors(
                 &snapshot,
+                None,
                 &members,
                 item_id..=item_id,
                 quality,
-                from - 600..to,
+                from.max(start)..to,
             )
             .map_err(unavailable)?;
-            let cuts = ultros_clickhouse::listing_history::retained_undercuts(&rows, from, to);
-            let (_, floors) =
-                load_floors(&snapshot, &members, item_id..=item_id, quality, from..to)
-                    .map_err(unavailable)?;
             Ok(ultros_clickhouse::undercut_pressure::pressure(
                 &cuts, &floors, &params,
             ))

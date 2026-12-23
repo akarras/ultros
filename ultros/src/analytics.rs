@@ -1455,10 +1455,18 @@ impl AnalyticsBackend {
         };
         crate::native_sales::prepare(&db, store.clone()).await?;
         let events = crate::native_market::Delivery::recover(db.clone(), store.clone()).await?;
+        let footers = store.clone();
+        // Not one of the workers below, which must never finish.
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = footers.warm_sale_footers() {
+                warn!(?error, "could not preload sale file footers");
+            }
+        });
         let vendor_prices = self.vendor_prices.clone();
         let scopes = self.materialized_scopes.clone();
         let mut workers = tokio::task::JoinSet::new();
         workers.spawn(events.run(token.clone()));
+        workers.spawn(crate::native_market::compact(store.clone(), token.clone()));
         workers.spawn(windows::run(
             self.native_windows.clone(),
             store.clone(),

@@ -838,6 +838,15 @@ impl UltrosStore {
         ))
     }
 
+    /// Load the footer of every live sale file. A busy year's takes a few
+    /// tenths of a second, which the first long chart would otherwise wait for.
+    pub fn warm_sale_footers(&self) -> Result<(), StoreError> {
+        for path in self.live_sale_files(0, u32::MAX)?.iter() {
+            self.parquet_meta_cache.warm(path)?;
+        }
+        Ok(())
+    }
+
     /// Row-group + Page-Index pruned raw sales query over Parquet + WAL
     /// (replaces ClickHouse `raw_sales` — 42 ms p50 / 123 ms p95!).
     #[allow(clippy::too_many_arguments)]

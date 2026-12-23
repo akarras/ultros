@@ -373,7 +373,7 @@ impl WebsocketClient {
     async fn start_websocket(
         user_agent: &str,
     ) -> Result<WebSocketStream<ConnectStream>, crate::Error> {
-        let mut request = "wss://universalis.app/api/ws".into_client_request()?;
+        let mut request = crate::socket_url(&crate::configured_origin()).into_client_request()?;
         match HeaderValue::from_str(user_agent) {
             Ok(value) => {
                 request.headers_mut().insert(USER_AGENT, value);

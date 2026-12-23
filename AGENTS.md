@@ -104,6 +104,10 @@ Knobs:
 | `SKIP_ASSERTS=1` | Skip per-route content assertions (screenshot smoke only). |
 | `CONSOLE_ALLOW="foo,bar"` | Extra substrings to allow-list in console errors. |
 
+### Without ClickHouse
+
+`./scripts/run_native_e2e.sh` runs a market worker and two web replicas on the native store, with a scratch PostgreSQL, a stand-in for Universalis and no ClickHouse. It checks every analytics endpoint and the main pages against a small synthetic market. Run it after changing `ultros-store`, `ultros/src/analytics` or an analytics endpoint. It needs Docker and takes about a minute once built. See [docs/native-store-e2e.md](docs/native-store-e2e.md).
+
 ### test-auth feature
 
 Compile-time gated route `GET /test/login?user_id=...&username=...` that mints a session cookie + cache entry + DB row without any Discord round-trip. Defined in [ultros/src/web/oauth.rs](ultros/src/web/oauth.rs) under `#[cfg(feature = "test-auth")]` and registered in [ultros/src/web.rs](ultros/src/web.rs) via the `test_auth_routes()` helper. Prod Docker builds don't pass `--features test-auth`, so the route literally isn't in the binary.
@@ -208,7 +212,7 @@ Accepts `1`/`true`/`yes`/`on` (case-insensitive) to disable; unset, empty, `0`/`
 
 With it set, the app still fetches worlds/datacenters from Universalis at startup (nothing renders without them) and still serves whatever listings and sales are already in the database — they simply stop updating, so `ultros_world_ingest_staleness_seconds` will climb. On-demand refreshes (the periodic catch-up sweep in `item_update_service`, and manual sweeps) are unaffected.
 
-E2E is currently run locally only — not wired into GitHub Actions. Run `./scripts/run_e2e.sh` before merging anything that touches routing, hydration, or the analyzer service.
+The browser E2E is currently run locally only — not wired into GitHub Actions (the [native store test](docs/native-store-e2e.md) is). Run `./scripts/run_e2e.sh` before merging anything that touches routing, hydration, or the analyzer service.
 
 ## Cursor Cloud specific instructions
 

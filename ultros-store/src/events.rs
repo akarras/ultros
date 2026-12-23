@@ -1,8 +1,11 @@
 //! Private event history. An immutable imported snapshot and small sealed
 //! delivery files share a block index. New deliveries are visible immediately
 //! after their checksummed WAL frame is durable. There is no high-water cursor.
+mod compact;
 mod delta;
 pub use delta::verify_delta;
+mod floors;
+pub use floors::FloorBase;
 mod import;
 mod record;
 mod segment;
@@ -25,7 +28,7 @@ use std::{
 };
 use ultros_api_types::market_event::MarketEvent;
 
-pub use record::EventRecord;
+pub use record::{EventRecord, ListingRow};
 
 pub const LISTINGS: u8 = 1;
 pub const RECEIPTS: u8 = 2;
@@ -39,7 +42,7 @@ fn invalid(message: &str) -> StoreError {
     StoreError::InvalidInput(message.to_owned())
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
     pub first: u32,
     pub last: u32,
@@ -90,7 +93,7 @@ impl EventSnapshot {
     pub fn delivered_rows(&self) -> u64 {
         self.segments
             .iter()
-            .filter(|s| matches!(s.origin, Origin::Delta { .. }))
+            .filter(|s| s.level().is_some())
             .map(|s| s.row_count())
             .sum::<u64>()
             + self.tail.iter().map(|r| r.len() as u64).sum::<u64>()
@@ -98,10 +101,20 @@ impl EventSnapshot {
 
     /// Partition at item boundaries, never between worlds of the same item.
     /// Block counts are estimates. The reducer enforces its hard limit too.
-    pub fn item_ranges(&self, worlds: &[u16], from: i64, to: i64) -> Vec<RangeInclusive<i32>> {
+    pub fn item_ranges(
+        &self,
+        streams: &[u8],
+        worlds: &[u16],
+        from: i64,
+        to: i64,
+        base: Option<&FloorBase>,
+    ) -> Vec<RangeInclusive<i32>> {
         let mut weights = BTreeMap::new();
+        if let Some(base) = base {
+            base.add_weights(worlds, &mut weights);
+        }
         for segment in &self.segments {
-            segment.item_weights(worlds, from, to, &mut weights);
+            segment.item_weights(streams, worlds, from, to, &mut weights);
         }
         let mut ranges = Vec::new();
         let (mut start, mut count) = (0, 0u64);
@@ -122,9 +135,19 @@ impl EventSnapshot {
         filter: &EventFilter<'_>,
         mut visit: impl FnMut(EventRecord) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
+        let mut reader = segment::Reader::new()?;
+        let selection = segment::Selection::new(filter);
         for segment in &self.segments {
-            segment.scan(filter, &mut visit)?;
+            segment.scan(&selection, &mut reader, &mut visit)?;
         }
+        self.scan_tail(filter, visit)
+    }
+
+    fn scan_tail(
+        &self,
+        filter: &EventFilter<'_>,
+        mut visit: impl FnMut(EventRecord) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         for row in self.tail.iter().flat_map(|b| b.iter()) {
             if filter.streams.contains(&row.stream)
                 && filter.worlds.contains(&row.world)
@@ -191,6 +214,46 @@ impl EventSnapshot {
         Ok(())
     }
 
+    /// Where the longest covered part of `window` begins. It always reaches the
+    /// end of the window.
+    ///
+    /// A chart can start later than asked and say so. A statistic over a fixed
+    /// window cannot, and must use [`Self::require`] instead.
+    pub fn covered_from(
+        &self,
+        streams: &[u8],
+        worlds: &[u16],
+        window: Range<i64>,
+        tolerance: i64,
+    ) -> Result<i64, StoreError> {
+        // Coverage can only begin at one of these times.
+        let mut starts = vec![window.start];
+        starts.extend(self.capture_start);
+        starts.extend(self.gaps.iter().map(|gap| gap.to));
+        if let Some(history) = &self.history {
+            starts.push(history.start);
+            starts.extend(
+                self.coverage
+                    .iter()
+                    .filter(|((stream, world), _)| {
+                        streams.contains(stream) && worlds.contains(world)
+                    })
+                    .map(|(_, span)| i64::from(span.first)),
+            );
+        }
+        starts.retain(|start| window.contains(start));
+        starts.sort_unstable();
+        starts.dedup();
+        let mut refused = invalid("invalid market history scope");
+        for start in starts {
+            match self.require(streams, worlds, start..window.end, tolerance) {
+                Ok(()) => return Ok(start),
+                Err(error) => refused = error,
+            }
+        }
+        Err(refused)
+    }
+
     /// Re-read every compressed block, check its checksum, index and row count.
     pub fn verify(&self) -> Result<u64, StoreError> {
         let mut count = self.tail.iter().map(|r| r.len() as u64).sum::<u64>();
@@ -224,6 +287,9 @@ pub(crate) struct Journal {
     dir: PathBuf,
     writer: Mutex<Writer>,
     snapshot: RwLock<EventSnapshot>,
+    /// One merge at a time. Delivery and queries never wait for it.
+    compaction: Mutex<()>,
+    floors: Mutex<floors::FloorBases>,
 }
 
 fn identity(rows: &[EventRecord]) -> String {
@@ -267,12 +333,8 @@ impl Journal {
         };
         let digest = (!recovered.is_empty()).then(|| identity(&recovered));
         let mut sealed = false;
-        for file in fs::read_dir(&dir)? {
-            let path = file?.path();
-            if path.extension().is_none_or(|ext| ext != "market") {
-                continue;
-            }
-            let segment = Segment::open(&path)?;
+        for segment in compact::recover(&dir)? {
+            let path = segment.path.clone();
             match &segment.origin {
                 Origin::History { start, end, .. } => {
                     if *start >= *end
@@ -294,6 +356,12 @@ impl Journal {
                             return Err(invalid("incomplete sealed market WAL"));
                         }
                         sealed = true;
+                    }
+                }
+                Origin::Floors { .. } => return Err(invalid("floor cache among market files")),
+                Origin::Merged { inputs, .. } => {
+                    if path != dir.join(compact::filename(inputs)) {
+                        return Err(invalid("unexpected merged market path"));
                     }
                 }
             }
@@ -323,6 +391,8 @@ impl Journal {
                 flushing: false,
             }),
             snapshot: RwLock::new(snapshot),
+            compaction: Mutex::default(),
+            floors: Mutex::default(),
         })
     }
 }
@@ -409,20 +479,36 @@ impl UltrosStore {
             .flat_map(|b| b.iter().copied())
             .collect();
         let digest = identity(&rows);
+        rows.sort_unstable();
         let path = self.events.dir.join(format!("delta-{digest}.market"));
         let origin = Origin::Delta { digest };
-        let segment = if path.try_exists()? {
-            let existing = Segment::open(&path)?;
-            if existing.origin != origin || existing.verify()? != rows.len() as u64 {
-                return Err(invalid("conflicting sealed market segment"));
+        // The WAL is the only other copy of these rows. Read the file back
+        // before giving that up, and replace a damaged one on the next call.
+        let check = |segment: &Segment| -> Result<(), StoreError> {
+            if segment.origin != origin || segment.verify()? != rows.len() as u64 {
+                return Err(invalid("sealed market segment does not match its WAL"));
             }
-            sync_dir(&self.events.dir)?;
-            existing
-        } else {
-            rows.sort_unstable();
-            let mut builder = Builder::new(&self.events.dir, origin)?;
-            builder.add(&rows)?;
-            builder.publish(&path)?
+            Ok(())
+        };
+        let existing = path
+            .try_exists()?
+            .then(|| Segment::open(&path).and_then(|s| check(&s).map(|()| s)));
+        let segment = match existing {
+            Some(Ok(segment)) => {
+                sync_dir(&self.events.dir)?;
+                segment
+            }
+            damaged => {
+                if let Some(Err(error)) = damaged {
+                    tracing::warn!(?error, "replacing a damaged market segment from the WAL");
+                    fs::remove_file(&path)?;
+                }
+                let mut builder = Builder::new(&self.events.dir, origin.clone())?;
+                builder.add(&rows)?;
+                let segment = builder.publish(&path)?;
+                check(&segment)?;
+                segment
+            }
         };
         writer.wal.reset()?;
         let mut state = self
@@ -557,6 +643,38 @@ mod tests {
         Ok(())
     }
 
+    /// The WAL must stay until the sealed file has been read back.
+    #[test]
+    fn a_damaged_sealed_file_is_replaced_from_the_wal() -> Result<(), StoreError> {
+        let rows = vec![
+            EventRecord::new(1, &listing(90, 1, "a"))?,
+            EventRecord::new(2, &listing(91, 2, "b"))?,
+        ];
+        let open = |dir: &Path| UltrosStore::open(StoreConfig::new(dir));
+        let first = tempfile::tempdir()?;
+        let store = open(first.path())?;
+        store.append_market(rows.clone())?;
+        store.seal_market()?;
+        let path = store.event_snapshot().segments[0].path.clone();
+        let intact = fs::read(&path)?;
+        // One flipped bit in the rows, one in the index and a torn file.
+        for (at, skip) in [(1, 0), (intact.len() - 40, 0), (0, 9)] {
+            let mut bytes = intact[skip..].to_vec();
+            bytes[at] ^= 64;
+            let dir = tempfile::tempdir()?;
+            let target = dir.path().join("events").join(path.file_name().unwrap());
+            let store = open(dir.path())?;
+            store.append_market(rows.clone())?;
+            fs::write(&target, bytes)?;
+            store.seal_market()?;
+            assert_eq!(fs::read(&target)?, intact);
+            assert_eq!(store.event_snapshot().verify()?, 2);
+            drop(store);
+            assert_eq!(open(dir.path())?.event_snapshot().verify()?, 2);
+        }
+        Ok(())
+    }
+
     #[test]
     fn require_coverage_for_each_stream_and_world_with_a_fresh_drain() -> Result<(), StoreError> {
         let temp = tempfile::tempdir()?;
@@ -602,6 +720,126 @@ mod tests {
         .into();
         assert!(state.require(&[LISTINGS], &[12], 100..250, 10).is_err());
         state.require(&[LISTINGS], &[12], 185..250, 10)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_chart_starts_at_the_first_covered_time_and_stays_covered() -> Result<(), StoreError> {
+        let temp = tempfile::tempdir()?;
+        let mut state = UltrosStore::open(StoreConfig::new(temp.path()))?.event_snapshot();
+        let from = |state: &EventSnapshot, worlds: &[u16], window: Range<i64>| {
+            state.covered_from(&[LISTINGS, ANCHORS], worlds, window, 10)
+        };
+        let span = |first| Span {
+            first,
+            last: 155,
+            rows: 2,
+        };
+        // Capture alone, as on the first day in production.
+        state.coverage.insert((ANCHORS, 12), span(203));
+        state.capture_start = Some(200);
+        state.drained_at = Some(250);
+        assert_eq!(from(&state, &[12], 0..250)?, 200);
+        assert_eq!(from(&state, &[12], 220..250)?, 220);
+        assert!(from(&state, &[12, 13], 0..250).is_err());
+        assert!(from(&state, &[12], 0..300).is_err(), "delivery is stale");
+
+        // Imported history starts where its last stream does.
+        state.history = Some(0..200);
+        state.coverage.insert((ANCHORS, 12), span(50));
+        state.coverage.insert((LISTINGS, 12), span(70));
+        assert_eq!(from(&state, &[12], 0..250)?, 70);
+        state.capture_start = Some(210);
+        assert_eq!(from(&state, &[12], 0..250)?, 210);
+        state.capture_start = Some(200);
+        state.gaps = vec![MarketGap {
+            world: None,
+            stream: Some(FLOORS),
+            from: 100,
+            to: 120,
+        }]
+        .into();
+        assert_eq!(from(&state, &[12], 0..250)?, 120);
+        assert_eq!(from(&state, &[12], 0..90)?, 70);
+        Ok(())
+    }
+
+    /// Skipping blocks by item, world or time must never change an answer.
+    /// Item 88 fills several blocks, so some hold only a few of its worlds.
+    #[test]
+    fn every_filter_matches_a_plain_scan() -> Result<(), StoreError> {
+        let temp = tempfile::tempdir()?;
+        let store = UltrosStore::open(StoreConfig::new(temp.path()))?;
+        let mut all = Vec::new();
+        for part in 0..3 {
+            let rows = (1..12_000i64)
+                .map(|i| {
+                    let n = i.wrapping_mul(2_654_435_761) >> 5;
+                    let at = 1000 * part + n % 1500 + 1;
+                    let mut event = listing(at, i, "001");
+                    let MarketEvent::Listing {
+                        world, item, hq, ..
+                    } = &mut event
+                    else {
+                        unreachable!()
+                    };
+                    *world = (n % 23 + 1) as i32;
+                    *item = if i % 3 == 0 { (n % 400 + 1) as i32 } else { 88 };
+                    *hq = n % 5 == 0;
+                    if i % 4 == 0 {
+                        event = MarketEvent::Floor {
+                            at,
+                            world: *world,
+                            item: *item,
+                            hq: *hq,
+                            price: 5,
+                            reason: 1,
+                        };
+                    }
+                    EventRecord::new(part * 20_000 + i, &event)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            all.extend(rows.iter().copied());
+            store.append_market(rows)?;
+            if part < 2 {
+                store.seal_market()?;
+            }
+        }
+        let snapshot = store.event_snapshot();
+        assert_eq!(snapshot.verify()?, all.len() as u64);
+        let everywhere: Vec<u16> = (1..=23).collect();
+        for streams in [&[LISTINGS][..], &[FLOORS], STREAMS] {
+            for worlds in [&[7][..], &[1, 23], &[99], &everywhere] {
+                for items in [1..=i32::MAX, 88..=88, 87..=89, 200..=260, 401..=500] {
+                    for time in [0..i64::MAX, 1200..1300, 2600..9999] {
+                        let filter = EventFilter {
+                            streams,
+                            worlds,
+                            items: items.clone(),
+                            time: time.clone(),
+                        };
+                        let mut expected: Vec<_> = all
+                            .iter()
+                            .filter(|r| {
+                                streams.contains(&r.stream)
+                                    && worlds.contains(&r.world)
+                                    && items.contains(&r.key.item_id())
+                                    && time.contains(&i64::from(r.at))
+                            })
+                            .copied()
+                            .collect();
+                        let mut found = Vec::new();
+                        snapshot.scan(&filter, |row| {
+                            found.push(row);
+                            Ok(())
+                        })?;
+                        expected.sort_unstable();
+                        found.sort_unstable();
+                        assert_eq!(found, expected, "{worlds:?} {items:?} {time:?}");
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

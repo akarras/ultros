@@ -201,7 +201,7 @@ impl UltrosStore {
             Ok(())
         };
         for segment in &snapshot.segments {
-            if matches!(segment.origin, Origin::Delta { .. }) {
+            if segment.level().is_some() {
                 segment.visit_all(&mut emit)?;
             }
         }

@@ -230,7 +230,7 @@ fn invalid_sale(field: &str) -> StoreError {
     StoreError::InvalidInput(format!("out-of-range sale field: {field}"))
 }
 
-fn year_bounds(year: i32) -> Result<(u32, u32), StoreError> {
+pub(crate) fn year_bounds(year: i32) -> Result<(u32, u32), StoreError> {
     let start = |y| {
         chrono::NaiveDate::from_ymd_opt(y, 1, 1)
             .and_then(|date| date.and_hms_opt(0, 0, 0))
