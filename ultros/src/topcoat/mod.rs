@@ -620,7 +620,7 @@ impl<'a> Site<'a> {
             context::Cx,
             view::{ViewExt, view},
         };
-        let cx = &Cx::new();
+        let cx = &Cx::new().with(self.locale);
         let mut panels = Vec::new();
         if server {
             if matches!(

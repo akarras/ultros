@@ -448,9 +448,14 @@ fn tool_matches(
     out
 }
 
-fn suggestion_locale(cx: &Cx) -> ultros_app::i18n::Locale {
-    let headers = request::headers(cx);
-    let mut req_query = super::Query::parse(request::uri(cx));
+/// Every page renders this shard once inside its toolbar, outside any router
+/// request. The toolbar puts the page's own locale on the context for that.
+fn suggestion_locale(cx: &Cx) -> Locale {
+    let Some(parts) = request::try_parts(cx) else {
+        return try_context::<Locale>(cx).copied().unwrap_or(Locale::en);
+    };
+    let headers = &parts.headers;
+    let mut req_query = super::Query::parse(&parts.uri);
     if req_query.get("lang").is_empty()
         && let Some(referer) = headers
             .get(header::REFERER)
@@ -711,6 +716,15 @@ mod tests {
         assert!(!html.contains("outside"));
         assert!(html.contains("&lt;strong"));
         assert!(!html.contains("<strong>"));
+    }
+
+    #[tokio::test]
+    async fn the_search_panel_renders_in_a_page_without_a_router_request() {
+        assert_eq!(suggestion_locale(&Cx::new()), Locale::en);
+        let cx = &Cx::new().with(Locale::ja);
+        assert_eq!(suggestion_locale(cx), Locale::ja);
+        let html = view! { search_panel() }.single().await.unwrap().render(cx);
+        assert!(html.contains("suggest"), "{html}");
     }
 
     #[tokio::test]
