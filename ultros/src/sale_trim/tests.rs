@@ -4,7 +4,8 @@ use chrono::{Duration as Days, NaiveDateTime, Utc};
 use migration::{Migrator, MigratorTrait};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, FromQueryResult};
 use std::process::{Command, Stdio};
-use ultros_store::{StoreConfig, archive::postgres};
+use ultros_api_types::market_event::MarketEvent;
+use ultros_store::{StoreConfig, archive::postgres, backup};
 use universalis::{ItemId, SaleView, WorldId};
 use uuid::Uuid;
 
@@ -327,5 +328,138 @@ async fn old_sales_leave_postgres_without_changing_a_page_or_coming_back() -> Re
             .execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
             .await?;
     }
+    Ok(())
+}
+
+/// Runs the worker's two deliveries until PostgreSQL has nothing left to send.
+async fn work(db: &UltrosDb, store: &Arc<UltrosStore>) -> Result<()> {
+    crate::native_sales::prepare(db, store.clone()).await?;
+    let market = crate::native_market::Delivery::recover(db.clone(), store.clone()).await?;
+    let token = CancellationToken::new();
+    let market = tokio::spawn(market.run(token.clone()));
+    let sales = deliver(db, store).await;
+    let events = tokio::time::timeout(Duration::from_secs(60), async {
+        while db.native_market_backlog().await?.approx_pending_rows > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    token.cancel();
+    market.await?;
+    sales.and(events?)
+}
+
+#[tokio::test]
+#[ignore = "requires psql and a disposable ULTROS_PLUGIN_TEST_DATABASE_URL"]
+async fn a_store_from_a_backup_catches_up_with_postgres() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let (schema, conn) = fixture.site().await?;
+    let db = UltrosDb::from_connection(conn.clone());
+    let dir = tempfile::tempdir()?;
+    let [live, cold, restored] = ["live", "cold", "restored"].map(|name| dir.path().join(name));
+    let open = |root: &std::path::Path| UltrosStore::open(StoreConfig::new(root));
+
+    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp(), 0)
+        .unwrap()
+        .naive_utc();
+    let seconds = now.and_utc().timestamp();
+    let long_ago = now - Days::days(400);
+    let sell = async |count: i32, first: NaiveDateTime| {
+        conn.execute_unprepared(&format!(
+            "INSERT INTO sale_history
+                 (quantity,price_per_item,buying_character_id,hq,sold_item_id,sold_date,world_id)
+             SELECT 1+n%3, 100+n, 77, n%2=0, 5, TIMESTAMP '{first}' + n * INTERVAL '1 second', {A}
+             FROM generate_series(0, {count}-1) n"
+        ))
+        .await
+    };
+    let observe = async |at: i64| {
+        db.enqueue_native_floors(&[MarketEvent::Anchor { at, world: A }])
+            .await
+    };
+
+    // The first hundred sales get the last numbers before they turn negative.
+    conn.execute_unprepared("SELECT setval('sale_history_id_seq', 2147483547)")
+        .await?;
+    let store = open(&live)?;
+    work(&db, &store).await?;
+    sell(100, now - Days::days(7)).await?;
+    observe(seconds - 1_000).await?;
+    work(&db, &store).await?;
+    drop(store);
+    backup::backup(&live, &cold)?;
+
+    let store = open(&live)?;
+    sell(50, now - Days::days(6)).await?;
+    sell(3, long_ago).await?;
+    observe(seconds - 500).await?;
+    work(&db, &store).await?;
+    drop(store);
+
+    // That store is lost. Its backup lacks 53 sales and one observation, and
+    // more are waiting. It has one of those, but never got to say so.
+    backup::restore(&cold, &restored)?;
+    sell(5, now - Days::hours(1)).await?;
+    observe(seconds - 1).await?;
+    let store = open(&restored)?;
+    assert!(work(&db, &store).await.is_err(), "it is behind");
+    let waiting = db.native_sale_batch().await?;
+    assert_eq!(waiting.len(), 5);
+    store.append_sales(&[crate::native_sales::record(&waiting[0])?])?;
+    drop(store);
+
+    postgres::catch_up_sql(&restored, seconds - 1, std::io::sink())?;
+    let mut script = Vec::new();
+    let gap = postgres::catch_up_sql(&restored, seconds, &mut script)?;
+    assert_eq!((gap.from, gap.to), (seconds - 1_000 - 3_600, seconds));
+    for (harm, mend, reason) in [
+        (
+            "UPDATE native_sale_subscription SET store_id = 'x' || store_id",
+            "UPDATE native_sale_subscription SET store_id = substr(store_id, 2)",
+            "another store",
+        ),
+        (
+            "UPDATE native_sale_subscription SET sales_acknowledged = sales_acknowledged - 100",
+            "UPDATE native_sale_subscription SET sales_acknowledged = sales_acknowledged + 100",
+            "ahead of this database",
+        ),
+        (
+            "UPDATE native_sale_subscription SET sales_acknowledged = sales_acknowledged - 1",
+            "UPDATE native_sale_subscription SET sales_acknowledged = sales_acknowledged + 1",
+            "lacks 53 sales, but only 52",
+        ),
+    ] {
+        conn.execute_unprepared(harm).await?;
+        let refused = fixture.psql(&schema, &script).unwrap_err().to_string();
+        assert!(refused.contains(reason), "{refused}");
+        conn.execute_unprepared(mend).await?;
+    }
+    fixture.psql(&schema, &script)?;
+    assert_eq!(db.native_sale_backlog().await?.quarantined_rows, 0);
+    assert_eq!(db.native_sale_batch().await?.len(), 58);
+
+    let store = open(&restored)?;
+    work(&db, &store).await?;
+    let snapshot = store.event_snapshot();
+    assert_eq!(snapshot.delivered_rows(), 2, "one observation is lost");
+    assert_eq!(snapshot.gaps.len(), 1);
+    drop(store);
+
+    // Row for row, as an operator would.
+    let all = rows(&conn).await?;
+    assert_eq!(all.len(), 158);
+    assert!(all[0].id < 0 && all[157].id == i32::MAX);
+    let year = |at: NaiveDateTime| at.format("%Y").to_string().parse::<i32>().unwrap();
+    let export = postgres::history_sql(year(long_ago), year(now))?;
+    let export = fixture.psql(&schema, export.as_bytes())?;
+    postgres::certify_history(&restored, &export[..], |year, result| {
+        result.unwrap_or_else(|e| panic!("{year}: {e}"));
+    })?;
+
+    fixture
+        .admin
+        .execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await?;
     Ok(())
 }

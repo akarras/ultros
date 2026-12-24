@@ -9,10 +9,12 @@ use std::str::FromStr;
 use chrono::Datelike;
 
 mod backfill;
+mod catch_up;
 mod history;
 mod new_server;
 pub(crate) use backfill::finish_install;
 pub use backfill::{merge_snapshot, reconcile_snapshot};
+pub use catch_up::catch_up_sql;
 pub use history::{Certified, certify_history, history_sql, import_history};
 pub use new_server::{NEWEST_SALES, new_server_sql};
 

@@ -71,6 +71,17 @@ impl<W: Write> Writer<W> {
     }
 }
 
+/// The identity that PostgreSQL knows a store by, safe to put in a script.
+pub(super) fn store_id(root: &Path) -> Result<String, StoreError> {
+    let id = fs::read_to_string(root.join("native-sale-store-id"))
+        .map_err(|_| StoreError::InvalidInput("not a bound store".into()))?;
+    let id = id.trim();
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(StoreError::InvalidInput("invalid store identity".into()));
+    }
+    Ok(id.to_owned())
+}
+
 /// Writes a psql script and returns its number of sales. `root` must be a
 /// store that nothing else has open and that has every sale.
 ///
@@ -78,12 +89,7 @@ impl<W: Write> Writer<W> {
 /// Unlike `analytics-stop-clickhouse.sql` it accepts queued deliveries, because
 /// no ClickHouse here will ever need to catch up.
 pub fn new_server_sql(root: &Path, since: u32, out: impl Write) -> Result<u64, StoreError> {
-    let id = fs::read_to_string(root.join("native-sale-store-id"))
-        .map_err(|_| StoreError::InvalidInput("not a bound store".into()))?;
-    let id = id.trim();
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return Err(StoreError::InvalidInput("invalid store identity".into()));
-    }
+    let id = store_id(root)?;
     let store = UltrosStore::open(StoreConfig::new(root))?;
     let wal = store.recover_live_sales()?;
     if store.activate_sales(i64::from(since))? != 0 {
