@@ -487,6 +487,36 @@ async fn first_document_has_one_delivery_even_on_redirect_or_http_error() {
     }
 }
 
+/// Setting a first delivery twice is harmless, so a failed write keeps it for
+/// the next one. The totals are increments and could be counted twice.
+#[tokio::test]
+async fn a_failed_flush_keeps_first_deliveries_but_never_repeats_totals() {
+    // This store is disconnected, so every write fails.
+    let c = test_controller(reviewed(), Plan::default(), Store(Default::default()));
+    let first_visit = |id| Observation {
+        buffer: c.0.buffer.clone(),
+        tool: "market",
+        source: "aa_control",
+        outcome: "complete",
+        exposure: Some(id),
+    };
+    first_visit(42).finish("complete", 1024, Duration::from_millis(36));
+    c.flush().await;
+    // Nothing else was recorded: the kept delivery is retried on its own.
+    c.flush().await;
+    first_visit(43).finish("dropped", 0, Duration::ZERO);
+
+    let (counts, deliveries) = c.0.buffer.drain();
+    assert_eq!(counts.iter().map(|c| c.events).sum::<i64>(), 1);
+    assert_eq!(
+        deliveries
+            .iter()
+            .map(|d| (d.id, d.outcome, d.elapsed_us))
+            .collect::<Vec<_>>(),
+        [(42, "complete", 36_000), (43, "dropped", 0)]
+    );
+}
+
 #[tokio::test]
 async fn list_treatment_includes_sharing_but_not_group_management_or_accepting_invites() {
     let mut plan = study(Mode::Rollout, 100);
@@ -836,7 +866,19 @@ async fn replica_controls_assignment_reporting_and_rollback() -> anyhow::Result<
         .observation(landing.selected, &ITEM.parse()?, &h)
         .unwrap();
     observation.finish("complete", 1024, Duration::from_millis(36));
+    // Hold the table past the write deadline, as a stalled disk does. The
+    // first delivery must still land once the database recovers.
+    let stall = db.begin().await?;
+    stall
+        .execute_unprepared("LOCK TABLE topcoat_exposure IN ACCESS EXCLUSIVE MODE")
+        .await?;
     first.flush().await;
+    stall.rollback().await?;
+    first.flush().await;
+    let arms = store.arms().await?;
+    assert_eq!((arms[0].delivered, arms[0].unconfirmed), (1, 0));
+    // The interrupted totals are dropped or landed once, never added twice.
+    assert!(store.counts().await?.iter().all(|c| c.events == 1));
     let issued = landing.cookie.unwrap();
     h.insert(
         header::COOKIE,
