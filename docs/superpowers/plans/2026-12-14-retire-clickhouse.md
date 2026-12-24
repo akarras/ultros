@@ -109,6 +109,15 @@ For `bulk_sale_stats`, let the worker refresh each window with the configured da
 
 Investigate median differences by sorting the raw unit prices for the same item, HQ flag and worlds at the same inclusive cutoff. Count each sale once, regardless of stack size. The native result is the observation at zero-based index `(count - 1) / 2` using integer division. Clean deep scans use a different filter and rank. ClickHouse merges t-digests for raw sales, so keep recording differences above the shadow tolerance of one gil or 1% of the ClickHouse value, whichever is larger. Verify zero and missing results separately and review the effect of any exceptions before cutover.
 
+The two backends differ by design in a few places. Shadow mode will show these, and they are not defects:
+
+| Query | Difference | Reason |
+| --- | --- | --- |
+| `category_heat` | The percentage | ClickHouse mixes the prices of both qualities of an item into one change. The store weighs each quality separately. |
+| `top_movers` | The gil total, by a few gil | ClickHouse multiplies the average price of each hour, rounded to whole gil, with the units sold. The store adds up what was paid. |
+| `listing_snapshot` | `cutoff_mismatch` | Each side picks its own moment, so two snapshots with one cutoff are rare. Compare these through the whole-site test instead. |
+| `listing_snapshot` | `native_error` on the first request for a scope | That request only orders the snapshot. |
+
 - Require exact keys, counts, quantities, floor prices, OHLC values and bucket boundaries. Compare missing versus zero explicitly. Document acceptable quantile error per endpoint and measure changes to ranking, confidence and alerts.
 - Replay hot and cold traffic for worlds, datacenters and regions. Include charts, density, deep scans, listing windows and bot requests. Measure p50, p95, p99, errors and freshness against the same ClickHouse workload.
 - Test the intended 16 GiB host budget with PostgreSQL, both web replicas, the worker and OS together. Include mapped pages, cold startup, concurrent ingestion, the largest refresh, compaction and worker replacement. Record peak memory, page faults, swap, scratch disk and refresh duration. A fast single-query benchmark cannot establish host capacity.

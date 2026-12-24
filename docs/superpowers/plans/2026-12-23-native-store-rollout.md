@@ -16,8 +16,7 @@ Checked against `main` and production on December 23, 2026.
 
 | # | Gap | Why it blocks |
 | --- | --- | --- |
-| 1 | The [whole-site test](../../native-store-e2e.md) covers one of four modes: ClickHouse absent. | Shadow comparison and the way back to ClickHouse have only been tested in parts. |
-| 2 | CI has no PostgreSQL or ClickHouse. The delivery, restart and rollback tests are `#[ignore]`d and run by hand. | A change can break capture without a failing check. |
+| 1 | The [whole-site test](../../native-store-e2e.md) covers all four modes, but not a stopped PostgreSQL, a full disk, or a kill during a seal or a merge. | These are only tested in parts. |
 | 7 | 370 combined-world medians differ from ClickHouse by more than the tolerance. | Expected from its estimates, but unexplained differences must not reach players. |
 | 8 | The production host has corrupted data in two unrelated programs. | See the hardware gate below. |
 
@@ -25,12 +24,19 @@ Closed since, and ready to use once deployed:
 
 | # | Was missing | Now |
 | --- | --- | --- |
+| 1 | Shadow, native and the way back on the whole site | `run_native_e2e.sh modes` goes through every mode beside a real ClickHouse. |
+| 2 | Database tests in CI | `check_databases.sh` runs the delivery, restart and rollback tests that were run by hand. |
 | 3 | The import tool in the production image | It is at `/app/ultros-store-import`. |
 | 4 | Certifying without a long stop | `copy-store` and `certify-history` compare a linked copy while the worker runs. |
 | 5 | Installing prepared files into a live volume | `install` checks them while the worker runs, then links them in a moment. |
 | 6 | Alerts for a stalled queue | The worker reports a stalled queue, quarantined rows and a nearly full disk to the error tracker. No Prometheus is needed. The [dashboard](../../grafana-native-store-dashboard.json) is there for when it is back. |
 
-One defect turned up on the way. The first captured days are also in that year's archive, and the price heatmap counted their sales twice. It is fixed.
+These defects turned up on the way, and all are fixed:
+
+- The first captured days are also in that year's archive, and the price heatmap counted their sales twice.
+- Market heat put items in the game's own four groups instead of the five on the dashboard, and counted both qualities of an item as two.
+- Top movers with equal values changed places between requests.
+- A worker that was stopped during a ClickHouse refresh waited for it until its 30 seconds were up. A deploy then took that much longer and ended as a failed stop.
 
 ## Stages
 
@@ -57,6 +63,8 @@ Stages 0 and 1 are independent and can start together. Stage 2 needs neither, on
 
 **Hardware gate.** ClickHouse found flipped bits, and Prometheus found a damaged write-ahead log on the same host. Production runs in a virtual machine, which cannot see memory errors. Check the physical machine's kernel log and disk health first, then test its RAM for at least one full pass before stage 6. Until then ClickHouse and PostgreSQL both keep what the store has, so stages 1 to 5 can go ahead. After stage 6 the store has the only copy of listing, floor and receipt history. PostgreSQL runs on the same RAM, so a fault matters whatever we do here.
 
+The disk of the virtual machine also stops for seconds at a time, reads included, while it asks for less than usual. Between December 20 and 24, 2026 that took up to 40 minutes a day and held up commits for as long as 39 seconds. Nothing inside the virtual machine explains it, so look for a failing drive, another machine on the same storage or a scheduled job on the host. Capture waits out such a stop and catches up afterwards.
+
 ### 1. End-to-end proof
 
 **The ClickHouse-absent mode is done** and runs in CI. It found three defects that the unit tests and the full-size rehearsal had missed. Each would have broken pages at the first read switch, and all are fixed:
@@ -65,26 +73,24 @@ Stages 0 and 1 are independent and can start together. Stage 2 needs neither, on
 - The listing board never finished a refresh, so listing statistics stayed unavailable.
 - Floor history and undercut pressure were refused for the default range. They now start at the first covered time and say so.
 
-The other three modes need a real ClickHouse beside the same stack: PostgreSQL, the market worker and two web replicas, seeded with a small synthetic market. It must cover the path a sale takes: websocket or catch-up, PostgreSQL, outbox, WAL, sealed file, refreshed table, worker API, web replica, page.
+**The other three modes are done too.** They run beside a real ClickHouse on the same stack: PostgreSQL, the market worker and two web replicas, seeded with a small synthetic market. A sale takes the whole path: websocket or catch-up, PostgreSQL, outbox, WAL, sealed file, refreshed table, worker API, web replica, page.
 
 | Mode | ClickHouse | Checks |
 | --- | --- | --- |
 | `clickhouse` | Running | Today's behaviour, the reference |
 | `shadow` | Running | Same pages, no unexplained differences |
 | `native` | Running, writes on | Same pages from the store |
-| `native` | **Container absent**, writes off | Done: right answers, no connection attempts, clean logs |
+| `native` | **Container absent**, writes off | Right answers, no connection attempts, clean logs |
 
-Listing windows also belong here. They need a day or more of listing events, which has to be imported from ClickHouse.
+Listing windows are included, with 100 days of listing events imported from ClickHouse.
 
-Run the existing browser suite in each mode, then these faults:
+Still to do is the browser suite in each mode, and these faults:
 
 - kill the worker during a WAL append, a seal and a merge (done for a burst of sales in delivery)
 - stop PostgreSQL for a minute, then let the queue drain
 - fill the store's disk, then free it
 - start with a missing or mismatched volume, which must refuse to start (done for an empty one)
-- return from native to ClickHouse with the delta replay
-
-Add the ignored PostgreSQL and ClickHouse tests to CI as their own job with service containers.
+- return from native to ClickHouse with the delta replay (done)
 
 ### 2. Capture
 
@@ -192,7 +198,7 @@ The store does not shrink PostgreSQL by itself. `sale_history` is 133 GB with 10
 1. Merge and deploy the store changes with everything switched off.
 2. Turn on capture (stage 2) before January 1.
 3. Import tool, install, certification from a copy, and alerts (gaps 3 to 6). Done.
-4. Add the modes with ClickHouse to the end-to-end test, and a CI job for the ignored tests (gaps 1 and 2).
+4. Add the modes with ClickHouse to the end-to-end test, and the ignored tests to CI (gaps 1 and 2). Done, except for the remaining faults.
 5. Load, compare and explain (stages 3 and 4, gap 7).
 
 Every production step needs the owner's go-ahead when it is due. Before each one, note the current state, the exact change and the command that undoes it.

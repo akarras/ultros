@@ -76,18 +76,30 @@ jobs:
               # Node 24+: guest-offline.test.cjs uses the global URLPattern.
               run: node --test integration/*.test.cjs
 
+            - name: Run the tests that need PostgreSQL and ClickHouse
+              # Delivery to the native store, restarts and the way back to
+              # ClickHouse. Both databases run in Docker. The tests were already
+              # built above, so this job runs them and not one of its own.
+              timeout-minutes: 30
+              run: ./scripts/check_databases.sh
+
             - name: Run the site without ClickHouse
               # A worker and two web replicas on the native store, with a scratch
               # PostgreSQL in Docker. See docs/native-store-e2e.md.
               timeout-minutes: 30
-              run: ./scripts/run_native_e2e.sh
+              run: ./scripts/run_native_e2e.sh absent
+
+            - name: Run the site through every mode beside ClickHouse
+              # ClickHouse, shadow, native, ClickHouse stopped and back again.
+              timeout-minutes: 20
+              run: SKIP_BUILD=1 ./scripts/run_native_e2e.sh modes
 
             - name: Upload the server logs of a failed run
               if: ${{ failure() }}
               uses: actions/upload-artifact@v4
               with:
                   name: native-store-e2e-logs
-                  path: /tmp/ultros-native-e2e-*/logs
+                  path: /tmp/ultros-*-e2e-*/logs
                   if-no-files-found: ignore
 
             # Only main writes the cache (see the restore step above). Runs on
