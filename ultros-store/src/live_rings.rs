@@ -9,7 +9,7 @@
 //!   separating NQ & HQ!), `sparklines_batch`, and `sparklines_folded` in
 //!   **< 1 ms** (vs ClickHouse 100 ms p50 / 301 ms p95).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::records::{PackedItemKey, SaleRecord};
 
@@ -455,11 +455,15 @@ impl SalesHourlyRing {
             }
         }
 
-        let cmp = |a: &MoverRow, b: &MoverRow| match direction {
-            MoverDirection::Rising => b.pct_change_24h.total_cmp(&a.pct_change_24h),
-            MoverDirection::Falling => a.pct_change_24h.total_cmp(&b.pct_change_24h),
-            MoverDirection::Volume => b.volume_24h.cmp(&a.volume_24h),
-            MoverDirection::Gil => b.gil_volume_24h.cmp(&a.gil_volume_24h),
+        // Ties are common, so break them the same way on every request.
+        let cmp = |a: &MoverRow, b: &MoverRow| {
+            match direction {
+                MoverDirection::Rising => b.pct_change_24h.total_cmp(&a.pct_change_24h),
+                MoverDirection::Falling => a.pct_change_24h.total_cmp(&b.pct_change_24h),
+                MoverDirection::Volume => b.volume_24h.cmp(&a.volume_24h),
+                MoverDirection::Gil => b.gil_volume_24h.cmp(&a.gil_volume_24h),
+            }
+            .then_with(|| (a.item_id, a.hq).cmp(&(b.item_id, b.hq)))
         };
         if rows.len() > limit {
             rows.select_nth_unstable_by(limit, cmp);
@@ -505,8 +509,9 @@ impl SalesHourlyRing {
             }
         }
 
-        // category_id -> (item_count, weighted_pct_num, total_gil)
-        let mut by_cat: BTreeMap<u8, (u32, f64, u64)> = BTreeMap::new();
+        // category_id -> (items, weighted_pct_num, total_gil). Both qualities
+        // of an item weigh in, but it is one item.
+        let mut by_cat: BTreeMap<u8, (HashSet<i32>, f64, u64)> = BTreeMap::new();
         for (key, (first_vwap, last_vwap, gil, sales)) in per_item {
             if sales < 2 || first_vwap == 0 || last_vwap == 0 {
                 continue;
@@ -519,7 +524,7 @@ impl SalesHourlyRing {
             }
             let pct_ratio = (f64::from(last_vwap) - f64::from(first_vwap)) / f64::from(first_vwap);
             let e = by_cat.entry(cat).or_default();
-            e.0 += 1;
+            e.0.insert(key.item_id());
             e.1 += (gil as f64) * pct_ratio;
             e.2 = e.2.saturating_add(gil);
         }
@@ -527,9 +532,9 @@ impl SalesHourlyRing {
         by_cat
             .into_iter()
             .map(
-                |(category_id, (item_count, num, gil_volume_24h))| CategoryHeatRow {
+                |(category_id, (items, num, gil_volume_24h))| CategoryHeatRow {
                     category_id,
-                    item_count,
+                    item_count: items.len() as u32,
                     avg_pct_change_24h: (num * 100.0 / (gil_volume_24h.max(1) as f64)) as f32,
                     gil_volume_24h,
                 },
@@ -601,5 +606,48 @@ mod tests {
         assert_eq!(sparks.len(), 1);
         assert_eq!(sparks[0].first_price, 1000);
         assert_eq!(sparks[0].last_price, 1500);
+    }
+
+    #[test]
+    fn heat_counts_items_and_ties_keep_their_order() {
+        let mut hourly = SalesHourlyRing::default();
+        let now = 1_734_100_000u32;
+        let keys = [(102, false), (100, true), (101, false), (100, false)];
+        for (n, (item, hq)) in keys.into_iter().enumerate() {
+            for h in 0..6u32 {
+                hourly.record(&SaleRecord {
+                    item_key: PackedItemKey::new(item, hq),
+                    world_id: 40,
+                    quantity: 1,
+                    sold_date: now - (6 - h) * 3600,
+                    price_per_item: 1000 + h * 100,
+                    buying_character_id: 1,
+                    pg_id: (n as u32 * 10 + h) as i32,
+                });
+            }
+        }
+
+        let cats = HashMap::from([(100, 4u8), (101, 4), (102, 4)]);
+        let heat = hourly.category_heat(40, &cats, now);
+        assert_eq!(heat.len(), 1);
+        assert_eq!(heat[0].item_count, 3, "both qualities are one item");
+
+        for direction in [
+            MoverDirection::Rising,
+            MoverDirection::Falling,
+            MoverDirection::Volume,
+            MoverDirection::Gil,
+        ] {
+            let order = |limit| -> Vec<_> {
+                hourly
+                    .top_movers(40, &[40], MoverScope::World, direction, limit, now)
+                    .iter()
+                    .map(|row| (row.item_id, row.hq))
+                    .collect()
+            };
+            let all = [(100, 0), (100, 1), (101, 0), (102, 0)];
+            assert_eq!(order(10), all);
+            assert_eq!(order(2), all[..2]);
+        }
     }
 }

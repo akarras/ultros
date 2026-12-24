@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use arrow_array::{
@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::StoreError;
+use crate::live_sales::sync_dir;
 use crate::parquet_io::{
     DEFAULT_ROW_GROUP_ROWS, KWaySaleMerge, ParquetMetaCache, query_sales_parquet_cached,
     write_sales_parquet_stream,
@@ -155,8 +156,12 @@ pub fn write_manifest(
     let tmp = archive_dir.join("manifest.json.tmp");
     let body = serde_json::to_vec_pretty(manifest)
         .map_err(|e| StoreError::InvalidInput(format!("manifest serialize error: {e}")))?;
-    fs::write(&tmp, body)?;
+    let mut file = File::create(&tmp)?;
+    file.write_all(&body)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&tmp, &path)?;
+    sync_dir(archive_dir)?;
     Ok(path)
 }
 
@@ -390,10 +395,9 @@ pub fn import_external_parquet_to_year_archive(
     publish_year(archive_dir, staging.path(), entry)
 }
 
-// Both importers publish into one manifest. Exclude overlapping imports,
+// Every importer publishes into one manifest. Exclude overlapping imports,
 // including different years, to avoid losing a concurrent manifest update.
-fn begin_import(dir: &Path, year: i32) -> Result<File, StoreError> {
-    year_bounds(year)?;
+pub(crate) fn lock_imports(dir: &Path) -> Result<File, StoreError> {
     fs::create_dir_all(dir)?;
     let lock = File::options()
         .read(true)
@@ -402,6 +406,17 @@ fn begin_import(dir: &Path, year: i32) -> Result<File, StoreError> {
         .truncate(false)
         .open(dir.join(".import.lock"))?;
     lock.try_lock().map_err(|err| StoreError::Io(err.into()))?;
+    Ok(lock)
+}
+
+fn begin_import(dir: &Path, year: i32) -> Result<File, StoreError> {
+    year_bounds(year)?;
+    let lock = lock_imports(dir)?;
+    refuse_archived(dir, year)?;
+    Ok(lock)
+}
+
+fn refuse_archived(dir: &Path, year: i32) -> Result<(), StoreError> {
     if dir.join(format!("sales-{year}.parquet")).try_exists()?
         || read_manifest(dir)?.entries.iter().any(|e| e.year == year)
     {
@@ -409,10 +424,10 @@ fn begin_import(dir: &Path, year: i32) -> Result<File, StoreError> {
             "archive for {year} already exists"
         )));
     }
-    Ok(lock)
+    Ok(())
 }
 
-fn publish_year(
+pub(crate) fn publish_year(
     dir: &Path,
     staging: &Path,
     entry: ArchiveYearEntry,
@@ -420,6 +435,7 @@ fn publish_year(
     // Same-filesystem link is atomic and refuses to overwrite an existing archive.
     let destination = dir.join(&entry.filename);
     fs::hard_link(staging.join(&entry.filename), &destination)?;
+    sync_dir(dir)?;
     if let Err(err) = upsert_manifest_entry(dir, entry.clone()) {
         // Only remove the link we just created, so a retry can publish the year.
         fs::remove_file(&destination)?;

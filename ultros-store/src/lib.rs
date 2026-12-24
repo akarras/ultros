@@ -8,6 +8,7 @@ pub mod archive;
 pub mod backup;
 mod coverage;
 pub mod events;
+pub mod install;
 mod listing_alive;
 pub mod listing_snapshots;
 pub use listing_alive::ListingObservation;
@@ -63,6 +64,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use thiserror::Error;
@@ -271,6 +273,23 @@ impl UltrosStore {
             kpi_ring: RwLock::new(kpi_ring),
             hourly_ring: RwLock::new(hourly_ring),
         }))
+    }
+
+    /// Like [`Self::open`], but give the process that has the store, usually a
+    /// stopping worker, up to `wait` to let go of it.
+    pub fn open_within(cfg: StoreConfig, wait: Duration) -> Result<Arc<Self>, StoreError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match Self::open(cfg.clone()) {
+                Err(StoreError::Io(err))
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                other => return other,
+            }
+        }
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -891,7 +910,7 @@ impl UltrosStore {
     ) -> Result<Option<(u32, u32, Vec<PriceDensityCell>)>, StoreError> {
         let wal_guard = self.wal_tail.read().unwrap_or_else(|e| e.into_inner());
         let paths = parquet_files.into().in_window(self, from_ts, to_ts)?;
-        if wal_guard.may_overlap {
+        if wal_guard.may_overlap || live_sales::archive_overlaps_days(&paths) {
             let rows = query_raw_sales_files_cached(
                 Some(&self.parquet_meta_cache),
                 &paths,

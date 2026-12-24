@@ -17,6 +17,9 @@ const seconds = (timestamp) => Date.parse(`${timestamp}Z`) / 1000;
 const near = (actual, expected, label) =>
   assert(Math.abs(actual - expected) <= Math.abs(expected) * 1e-5 + 1e-3, `${label}: ${actual}, expected ${expected}`);
 
+const cheapestOf = (feed, worlds, item, hq) =>
+  select(feed.listings, { worlds, item, hq }).reduce((best, row) => (row.price < best.price ? row : best));
+
 /** One world, its datacenter, its region, and a world outside all three. */
 const SCOPES = ["Gilgamesh", "Aether", "North-America", "Cerberus"];
 
@@ -24,14 +27,18 @@ const SCOPES = ["Gilgamesh", "Aether", "North-America", "Cerberus"];
  * @param api `get(path)` and `post(path, body)` return parsed JSON and fail on
  *   anything but 200. `status(path)` returns the status code.
  * @param feed the stand-in's current `sales` and `listings`
+ * @param rounded ClickHouse keeps whole gil for the average price of an hour,
+ *   so its gil volumes can be short by up to one gil for each unit sold
  * @returns {[string, () => Promise<void>][]}
  */
-function apiChecks(api, feed) {
+function apiChecks(api, feed, { rounded = false } = {}) {
   const checks = [];
   const add = (name, test) => checks.push([name, test]);
+  const sameGil = (actual, expected, units, label) =>
+    assert(actual <= expected && expected - actual <= (rounded ? units : 0),
+      `${label}: ${actual} gil, expected ${expected}`);
   const recent = (worlds, age, more = {}) => select(feed.sales, { worlds, from: unix() - age, ...more });
-  const cheapest = (worlds, item, hq) =>
-    select(feed.listings, { worlds, item, hq }).reduce((best, row) => (row.price < best.price ? row : best));
+  const cheapest = (worlds, item, hq) => cheapestOf(feed, worlds, item, hq);
 
   for (const name of SCOPES) {
     const worlds = scope(name);
@@ -145,8 +152,9 @@ function apiChecks(api, feed) {
       });
       const found = Object.fromEntries(items.map((row) => [`${row.item_id}:${row.hq}`, row]));
       assert.equal(items.length, expected.length);
-      for (const { change, prices, ...row } of expected) {
+      for (const { change, prices, gil_volume_24h: gil, ...row } of expected) {
         const actual = found[`${row.item_id}:${row.hq}`];
+        sameGil(actual.gil_volume_24h, gil, row.volume_24h, `item ${row.item_id}`);
         assert.deepEqual(pick(actual, Object.keys(row)), row);
         near(actual.pct_change_24h, change, "change");
         assert.deepEqual(actual.sparkline.filter(Boolean), prices, "sparkline");
@@ -172,7 +180,10 @@ function apiChecks(api, feed) {
       .map(({ row }) => row)
       .sort((a, b) => b.gil_volume_24h - a.gil_volume_24h);
     assert.equal(expected.length, 2, "the fixture should have two of these");
-    assert.deepEqual(items.map((row) => pick(row, Object.keys(expected[0]))), expected);
+    assert.deepEqual(items.map((row) => [row.item_id, row.hq, row.volume_24h]),
+      expected.map((row) => [row.item_id, row.hq, row.volume_24h]));
+    expected.forEach((row, index) =>
+      sameGil(items[index].gil_volume_24h, row.gil_volume_24h, row.volume_24h, `item ${row.item_id}`));
   });
 
   add("sparklines", async () => {
@@ -189,11 +200,12 @@ function apiChecks(api, feed) {
   add("market_heat", async () => {
     const { categories } = await api.get("/api/v1/market_heat/Gilgamesh");
     const sales = recent([63], DAY);
-    // Everything in the fixture is a crafting material.
+    // Everything in the fixture is a crafting material, so in the fourth band.
     const busy = categories.filter((category) => category.item_count > 0);
-    assert.deepEqual(
-      busy.map((category) => [category.category_id, category.item_count, category.gil_volume_24h]),
-      [[3, keys(sales).length, sales.reduce((total, sale) => total + sale.price * sale.quantity, 0)]]);
+    assert.deepEqual(busy.map((category) => [category.category_id, category.item_count]),
+      [[4, new Set(sales.map((sale) => sale.item)).size]]);
+    const { gil_volume, units_sold } = saleStats(sales);
+    sameGil(busy[0].gil_volume_24h, gil_volume, units_sold, "band");
   });
 
   // These drop outliers first, so only the totals and bounds are predictable.
@@ -264,7 +276,14 @@ function apiChecks(api, feed) {
     }
   });
 
-  // Listing history starts with capture, a few seconds into this run.
+  return checks;
+}
+
+/** Without imported history, observations start with capture seconds ago. */
+function newHistoryChecks(api, feed) {
+  const checks = [];
+  const add = (name, test) => checks.push([name, test]);
+  const cheapest = (worlds, item, hq) => cheapestOf(feed, worlds, item, hq);
   for (const name of ["Gilgamesh", "North-America"]) {
     add(`floor_history ${name}, from the first observation`, async () => {
       for (const hq of [false, true]) {
@@ -298,6 +317,46 @@ function apiChecks(api, feed) {
     assert.equal(await api.status("/api/v1/listing_stats/Gilgamesh?window=1"), 503);
   });
 
+  return checks;
+}
+
+/** With `past` imported, every window reaches back to before capture. */
+function oldHistoryChecks(api, feed, past) {
+  const checks = [];
+  const add = (name, test) => checks.push([name, test]);
+  const windowOf = async (days, item) => {
+    const { stats } = await api.get(`/api/v1/listing_stats/Gilgamesh?window=${days}`);
+    return stats.find((row) => row.item_id === item && !row.hq).window;
+  };
+  for (const [days, { matched, ...expected }] of Object.entries(past.windows)) {
+    add(`listing window of ${days} days`, async () => {
+      const window = await windowOf(days, past.item);
+      assert.deepEqual(pick(window, Object.keys(expected)), expected);
+      assert.equal(window.matches.matched, matched, "matched sales");
+      assert.equal(window.floor_max, past.floor);
+      assert.equal(window.floor_known_secs, days * DAY, "known floor");
+    });
+    add(`listing window of ${days} days for a quiet item`, async () => {
+      const window = await windowOf(days, 2);
+      const { price } = cheapestOf(feed, [63], 2, false);
+      assert.deepEqual(
+        pick(window, ["additions", "removals", "undercuts", "floor_min", "floor_max", "floor_known_secs"]),
+        { additions: 0, removals: 0, undercuts: 0, floor_min: price, floor_max: price, floor_known_secs: days * DAY });
+      assert.equal(window.matches.sales_without_receipt, 0);
+    });
+  }
+  add("floor_history shows the undercut and the recovery", async () => {
+    const from = unix() - 3 * DAY;
+    const { from: start, points } = await api.get(`/api/v1/floor_history/Gilgamesh/${past.item}?hq=nq&from=${from}`);
+    assert.equal(start, from);
+    const prices = points.map((point) => point.price);
+    assert.deepEqual([prices[0], Math.min(...prices), prices.at(-1)], [past.floor, past.floor - 20, past.floor]);
+  });
+  add("undercut_pressure counts the undercut", async () => {
+    const pressure = await api.get(`/api/v1/undercut_pressure/Gilgamesh/${past.item}?hq=nq&from=${unix() - 3 * DAY}`);
+    assert.equal(pressure.buckets.reduce((total, { trims, cuts }) => total + trims + cuts, 0), 1);
+    assert(pressure.coverage_from < unix() - 90 * DAY, `covered from ${pressure.coverage_from}`);
+  });
   return checks;
 }
 
@@ -338,4 +397,4 @@ function pageChecks(page, feed) {
   ];
 }
 
-module.exports = { apiChecks, pageChecks, visibleText };
+module.exports = { apiChecks, newHistoryChecks, oldHistoryChecks, pageChecks, visibleText };

@@ -112,6 +112,48 @@ function listing(world, item, hq, { retainer, price, quantity, reviewedAt, tag =
 }
 
 /**
+ * What a worker observed about one item before the native store existed: a
+ * listing that was repriced and withdrawn, and one that sold.
+ *
+ * @returns rows for the ClickHouse tables, and what each window must report
+ */
+function createPast(now, { sales, listings }) {
+  const [world] = WORLDS;
+  const item = 5106;
+  const mine = { worlds: [world.id], item, hq: false };
+  const [sale] = select(sales, { ...mine, from: now - 6 * HOUR, to: now - 5 * HOUR + 1 });
+  const floor = Math.min(...select(listings, mine).map((row) => row.price));
+  const [withdrawn, sold] = ["withdrawn", "sold"].map((name, index) => ({
+    listing_id: `${world.id}-${item}-${name}`, pg_listing_id: 9_000_000 + index, retainer_id: 9_000 + index,
+  }));
+  const at = (time, kind, listing, price, quantity, previous) => ({
+    event_time: time, kind, source: "websocket", item_id: item, hq: 0, world_id: world.id, ...listing,
+    price_per_unit: price, quantity, prev_price: previous ?? 0, prev_quantity: previous ? quantity : 0,
+    reviewed_at: time,
+  });
+  const events = [
+    at(now - 30 * HOUR, "added", withdrawn, floor - 10, 9),
+    at(now - 28 * HOUR, "updated", withdrawn, floor - 20, 9, floor - 10),
+    at(now - 26 * HOUR, "removed", withdrawn, floor - 20, 9),
+    at(sale.soldAt - HOUR, "added", sold, sale.price, sale.quantity),
+    at(sale.soldAt + 30, "removed", sold, sale.price, sale.quantity),
+  ];
+  const floors = [floor - 10, floor - 20, floor, Math.min(floor, sale.price), floor]
+    .map((price, index) => ({ price, time: events[index].event_time }))
+    .filter(({ price }, index, all) => price !== (all[index - 1]?.price ?? floor));
+  const lately = { additions: 1, removals: 1, undercuts: 0, new_listings: 1, matched: 1, floor_min: Math.min(floor, sale.price) };
+  const all = { additions: 2, removals: 2, undercuts: 1, new_listings: 2, matched: 1, floor_min: floor - 20 };
+  return {
+    item, world, floor,
+    listing_events: events,
+    floor_changes: floors.map(({ price, time }) => ({
+      event_time: time, item_id: item, hq: 0, world_id: world.id, price_per_unit: price, reason: "listing",
+    })),
+    windows: { 1: lately, 7: all, 30: all, 90: all },
+  };
+}
+
+/**
  * The latest second, no later than `at`, in which an item has not sold yet.
  *
  * Live sales need one too, and it has to be in the past: a chart ends before the
@@ -255,6 +297,7 @@ module.exports = {
   boardStats,
   chartBuckets,
   createMarket,
+  createPast,
   densityGrid,
   freeSecond,
   hourly,

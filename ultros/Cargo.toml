@@ -19,6 +19,7 @@ ultros-crafting = { path = "../ultros-frontend/ultros-crafting" }
 uuid = { version = "1", features = ["v4"] }
 getrandom = "0.4.2"
 tempfile = "3.27.0"
+fs4 = "0.13"
 ultros-clickhouse = { path = "../ultros-clickhouse" }
 ultros-store = { path = "../ultros-store" }
 clickhouse = { workspace = true }

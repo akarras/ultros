@@ -1,8 +1,8 @@
 "use strict";
 
 /**
- * Processes for the whole-site test: a scratch PostgreSQL container, the market
- * worker, two web replicas, and a tripwire where ClickHouse would be.
+ * Processes for the whole-site tests: scratch databases, the market worker, two
+ * web replicas, and a tripwire where ClickHouse would be.
  *
  * Children get a fresh environment, not the caller's. A developer's `.env` or
  * shell can hold a real ClickHouse address, a Discord token or an error-report
@@ -96,8 +96,60 @@ async function startTripwire(name) {
   };
 }
 
-async function startPostgres({ image, name }) {
-  const user = "ultros";
+const user = "ultros";
+
+/**
+ * What the tests need from PostgreSQL, however it was started. `psqlIn` runs a
+ * script that reads files from a directory.
+ */
+const database = ({ port, psql, psqlIn, stop }) => ({
+  url: `postgres://${user}@127.0.0.1:${port}/${user}`,
+  psql,
+  psqlIn,
+  /** Rows of one query, as arrays of strings. */
+  async rows(sql) {
+    const out = await psql(sql, "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1");
+    return out.split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
+  },
+  stop,
+});
+
+/** PostgreSQL from local binaries, for machines without Docker. */
+async function startLocalPostgres({ bin, dir }) {
+  const tool = (name) => path.join(bin, windows ? `${name}.exe` : name);
+  const data = path.join(dir, "postgres");
+  await run(tool("initdb"), ["-D", data, "-U", user, "-A", "trust", "-E", "UTF8", "--no-locale", "--no-sync"]);
+  const [port] = await freePorts(1);
+  const log = fs.openSync(path.join(dir, "postgres.log"), "w");
+  const server = spawn(
+    tool("postgres"),
+    ["-D", data, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off"],
+    { stdio: ["ignore", log, log], windowsHide: true },
+  );
+  fs.closeSync(log);
+  const exited = new Promise((resolve) => server.once("exit", resolve));
+  const stop = async () => {
+    server.kill("SIGINT");
+    await exited;
+  };
+  const connect = (name, input, args = [], options = {}) =>
+    run(tool("psql"), ["-h", "127.0.0.1", "-p", String(port), "-U", user, "-d", name, "-Xq", ...args], { input, ...options });
+  try {
+    await waitFor("PostgreSQL", () =>
+      connect("postgres", `CREATE DATABASE ${user};`, ["-v", "ON_ERROR_STOP=1"]).then(() => true));
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return database({
+    port, stop,
+    psql: (input, ...args) => connect(user, input, args),
+    psqlIn: (dir, input) => connect(user, input, [], { cwd: dir }),
+  });
+}
+
+async function startPostgres({ image, name, bin, dir }) {
+  if (bin) return startLocalPostgres({ bin, dir });
   const docker = (...args) => run("docker", args);
   await docker(
     "run", "--detach", "--rm", "--name", name,
@@ -117,20 +169,121 @@ async function startPostgres({ image, name }) {
     await waitFor("PostgreSQL", () =>
       docker("exec", name, "psql", "-h", "127.0.0.1", "-U", user, "-d", user, "-Xqc", "SELECT 1"));
     const port = (await docker("port", name, "5432/tcp")).trim().split("\n")[0].split(":").pop();
-    return {
-      url: `postgres://${user}@127.0.0.1:${port}/${user}`,
-      psql,
-      /** Rows of one query, as arrays of strings. */
-      async rows(sql) {
-        const out = await psql(sql, "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1");
-        return out.split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
-      },
+    return database({
+      port, psql,
       stop: () => docker("rm", "--force", name),
-    };
+      async psqlIn(dir, input) {
+        await docker("cp", dir, `${name}:/tmp/files`);
+        return run("docker", ["exec", "-i", "-w", "/tmp/files", name, "psql", "-U", user, "-d", user, "-Xq"], { input });
+      },
+    });
   } catch (error) {
     await docker("rm", "--force", name).catch(() => {});
     throw error;
   }
+}
+
+const PASSWORD = "native-e2e-only";
+
+/** What a local ClickHouse needs to run beside others on one machine. */
+const clickhouseConfig = ({ dir, http, tcp }) => `<clickhouse>
+  <logger><level>warning</level><log>${dir}/server.log</log><errorlog>${dir}/error.log</errorlog></logger>
+  <listen_host>127.0.0.1</listen_host>
+  <http_port>${http}</http_port>
+  <tcp_port>${tcp}</tcp_port>
+  <path>${dir}/data/</path>
+  <tmp_path>${dir}/tmp/</tmp_path>
+  <part_log><database>system</database><table>part_log</table></part_log>
+  <user_directories><users_xml><path>${dir}/users.xml</path></users_xml></user_directories>
+</clickhouse>
+`;
+const clickhouseUsers = `<clickhouse>
+  <profiles><default/></profiles>
+  <quotas><default/></quotas>
+  <users><${user}>
+    <password>${PASSWORD}</password>
+    <networks><ip>127.0.0.1</ip></networks>
+    <profile>default</profile>
+    <quota>default</quota>
+  </${user}></users>
+</clickhouse>
+`;
+
+/** A real ClickHouse that can be stopped and started again with its data. */
+async function startClickhouse({ image, name, bin, dir }) {
+  const [http, tcp] = await freePorts(2);
+  const login = ["--user", user, "--password", PASSWORD];
+  let server;
+  let backend;
+  if (bin) {
+    const home = path.join(dir, "clickhouse");
+    fs.mkdirSync(home);
+    fs.writeFileSync(path.join(home, "config.xml"), clickhouseConfig({ dir: home, http, tcp }));
+    fs.writeFileSync(path.join(home, "users.xml"), clickhouseUsers);
+    const start = () => {
+      const log = fs.openSync(path.join(home, "console.log"), "a");
+      const child = spawn(bin, ["server", `--config-file=${path.join(home, "config.xml")}`], {
+        cwd: home, stdio: ["ignore", log, log],
+      });
+      fs.closeSync(log);
+      server = { child, exited: new Promise((resolve) => child.once("exit", resolve)) };
+    };
+    const stop = async () => {
+      server.child.kill("SIGTERM");
+      await server.exited;
+    };
+    backend = { start, stop, remove: stop, client: [bin, "client", "--host", "127.0.0.1", "--port", String(tcp), ...login] };
+    start();
+  } else {
+    const docker = (...args) => run("docker", args);
+    await docker(
+      "run", "--detach", "--name", name,
+      "--env", `CLICKHOUSE_DB=${user}`, "--env", `CLICKHOUSE_USER=${user}`, "--env", `CLICKHOUSE_PASSWORD=${PASSWORD}`,
+      "--ulimit", "nofile=262144:262144",
+      "--publish", `127.0.0.1:${http}:8123`,
+      image,
+    );
+    backend = {
+      start: () => docker("start", name),
+      stop: () => docker("stop", "--time", "60", name),
+      remove: () => docker("rm", "--force", "--volumes", name),
+      client: ["docker", "exec", "--interactive", name, "clickhouse-client", ...login],
+    };
+  }
+  const [program, ...args] = backend.client;
+  const query = (sql, database = user) => run(program, [...args, "--database", database], { input: sql });
+  // The image starts a temporary server for its setup that has no HTTP port.
+  const ready = () =>
+    waitFor("ClickHouse", async () => {
+      const response = await fetch(`http://127.0.0.1:${http}/ping`, { signal: AbortSignal.timeout(2_000) });
+      if (!response.ok) return false;
+      await query(`CREATE DATABASE IF NOT EXISTS ${user}`, "default");
+      return true;
+    }, { timeout: 120_000 });
+  try {
+    await ready();
+  } catch (error) {
+    await Promise.resolve(backend.remove()).catch(() => {});
+    throw error;
+  }
+  return {
+    env: {
+      CLICKHOUSE_URL: `http://127.0.0.1:${http}`,
+      CLICKHOUSE_DATABASE: user, CLICKHOUSE_USER: user, CLICKHOUSE_PASSWORD: PASSWORD,
+    },
+    /** Command line of a client, for the operator scripts. */
+    client: backend.client,
+    database: user,
+    query,
+    /** One number. */
+    count: async (sql) => Number(await query(sql)),
+    stop: async () => backend.stop(),
+    start: async () => {
+      await backend.start();
+      await ready();
+    },
+    remove: async () => backend.remove(),
+  };
 }
 
 /** One server process, its log file and its lifecycle. */
@@ -203,4 +356,6 @@ class Server {
   }
 }
 
-module.exports = { Server, freePorts, run, sleep, startPostgres, startTripwire, waitFor, windows };
+module.exports = {
+  Server, freePorts, run, sleep, startClickhouse, startPostgres, startTripwire, waitFor, windows,
+};

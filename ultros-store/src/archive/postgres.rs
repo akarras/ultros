@@ -9,12 +9,14 @@ use std::str::FromStr;
 use chrono::Datelike;
 
 mod backfill;
+mod history;
 pub(crate) use backfill::finish_install;
 pub use backfill::{merge_snapshot, reconcile_snapshot};
+pub use history::{Certified, certify_history, history_sql, import_history};
 
 use super::{
     ArchiveYearEntry, begin_import, compact_year_archive, external_sales, invalid_sale,
-    publish_year, read_manifest, verify_entry, year_bounds,
+    publish_year, read_manifest, refuse_archived, verify_entry, year_bounds,
 };
 use crate::StoreError;
 use crate::parquet_io::{
@@ -340,19 +342,23 @@ pub fn reconcile(dir: &Path, year: i32, input: impl BufRead) -> Result<u64, Stor
     let source = stage(input, year, scratch.path(), RUN_ROWS, FAN_IN)?;
     let mut pg = KWaySaleMerge::open(&source.runs, Vec::new(), lo, hi)?;
     let archive = external_sales(&path)?;
-    compare(year, &source, &mut pg, archive, Some(entry.row_count))
+    compare(year, &source, &mut pg, archive, Some(entry.row_count), &[])
 }
 
+/// `queued` holds the sorted IDs of sales that are still on their way, which
+/// the archive may lack. One that it does have must agree like any other.
 fn compare(
     year: i32,
     source: &Source,
     pg: &mut KWaySaleMerge,
     mut archive: impl Iterator<Item = Result<SaleRecord, StoreError>>,
     stored_count: Option<u64>,
+    queued: &[i32],
 ) -> Result<u64, StoreError> {
     let mut expected = pg.next_record()?;
     let mut actual = archive.next().transpose()?;
     let (mut matched, mut missing, mut extra, mut changed) = (0u64, 0u64, 0u64, 0u64);
+    let mut waiting = 0u64;
     let mut first = None;
     while expected.is_some() || actual.is_some() {
         let ordering = match (expected, actual) {
@@ -361,6 +367,13 @@ fn compare(
             (None, Some(_)) => Ordering::Greater,
             (None, None) => break,
         };
+        if ordering == Ordering::Less
+            && expected.is_some_and(|s| queued.binary_search(&s.pg_id).is_ok())
+        {
+            waiting += 1;
+            expected = pg.next_record()?;
+            continue;
+        }
         match ordering {
             Ordering::Less => missing += 1,
             Ordering::Greater => extra += 1,
@@ -381,7 +394,7 @@ fn compare(
             actual = archive.next().transpose()?;
         }
     }
-    source.check_count(matched + missing + changed)?;
+    source.check_count(matched + missing + changed + waiting)?;
     if stored_count.is_some_and(|count| matched + extra + changed != count) {
         return Err(StoreError::CorruptTable(
             "decoded archive row count mismatch".into(),

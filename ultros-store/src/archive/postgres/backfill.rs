@@ -220,6 +220,7 @@ pub fn reconcile_snapshot(root: &Path, year: i32, input: impl BufRead) -> Result
         &mut pg,
         std::iter::from_fn(|| actual.next_record().transpose()),
         None,
+        &[],
     )?;
     store.certify_year(year, matched, source.covers_from)?;
     Ok(matched)

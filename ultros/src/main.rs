@@ -6,6 +6,7 @@ mod fd_limit;
 pub mod leptos;
 mod market_client;
 mod market_server;
+mod native_health;
 mod native_market;
 mod native_sales;
 mod pkg_archive;
@@ -1005,6 +1006,13 @@ async fn main() -> Result<()> {
         analytics::AnalyticsBackend::stateless_web(ch_client.clone())
     };
     let native_store_workers = if roles.ingest && roles.market {
+        // Outside the supervised workers. It must neither stop them nor delay
+        // a shutdown.
+        tokio::spawn(native_health::run(
+            db.clone(),
+            analytics.store_dir(),
+            token.clone(),
+        ));
         analytics
             .spawn_native_workers(db.clone(), token.clone())
             .await?
