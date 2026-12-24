@@ -2,6 +2,8 @@
 
 How we get from "merged but switched off" to running Ultros without ClickHouse. The [retirement runbook](2026-12-14-retire-clickhouse.md) has the file formats, failure handling and measurements behind each step.
 
+**Update, December 24, 2026:** the site is going to [move to a smaller server](2026-12-24-smaller-server.md). Stages 0 to 4 stay as they are. Stages 5 to 7 then happen there, and ClickHouse is left behind instead of switched off.
+
 ## Where we are
 
 Checked against `main` and production on December 23, 2026.

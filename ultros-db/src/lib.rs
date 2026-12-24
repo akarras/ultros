@@ -24,6 +24,7 @@ pub mod pool_timeout;
 pub mod recent_sales;
 pub mod recently_updated;
 pub mod retainers;
+pub mod sale_retention;
 pub mod sales;
 pub mod topcoat;
 pub mod wakeup;

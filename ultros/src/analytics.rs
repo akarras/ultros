@@ -1459,6 +1459,7 @@ impl AnalyticsBackend {
     pub(crate) async fn spawn_native_workers(
         &self,
         db: UltrosDb,
+        sale_history_days: Option<u32>,
         token: CancellationToken,
     ) -> anyhow::Result<Option<JoinHandle<()>>> {
         let Some(store) = self.store.clone() else {
@@ -1488,6 +1489,14 @@ impl AnalyticsBackend {
             store.clone(),
             token.clone(),
         ));
+        if let Some(days) = sale_history_days {
+            workers.spawn(crate::sale_trim::run(
+                db.clone(),
+                store.clone(),
+                days,
+                token.clone(),
+            ));
+        }
         let shutdown = token.clone();
         // Keep board refreshes independent of multi-hour sale windows. Sale
         // generations are built serially, once coverage is available, and

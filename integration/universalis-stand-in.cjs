@@ -168,6 +168,11 @@ async function startStandIn({ worlds, market }) {
     for (const [socket] of listeners) socket.send(frame);
   }
 
+  const publishSale = (sale) =>
+    publish("sales/add", sale.world, sale.item, {
+      sales: [saleView(sale, byId.get(sale.world).name)],
+    });
+
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`,
@@ -180,10 +185,10 @@ async function startStandIn({ worlds, market }) {
       [...sockets.values()].some((channels) => events.every((event) => channels.has(event))),
     sell(sale) {
       sales.push(sale);
-      publish("sales/add", sale.world, sale.item, {
-        sales: [saleView(sale, byId.get(sale.world).name)],
-      });
+      publishSale(sale);
     },
+    /** Report a sale again, as Universalis does when a player opens the board. */
+    repeat: publishSale,
     list(listing) {
       listings = [...listings, listing];
       publish("listings/add", listing.world, listing.item, {
