@@ -222,6 +222,9 @@ async function startSite({ root, cleanup, name }) {
       const answers = await Promise.all(paths.map((path) => request(`${server.url}/api/v1/${path}`)));
       return answers.every(({ status }) => status === 200);
     }, { alive, timeout: 120_000, interval: 1_000 });
+  /** A native worker answers from the last board until it has read this one from PostgreSQL. */
+  site.boarded = (server) =>
+    waitFor("the listing board", () => server.log().includes("refreshed native listing_alive"), { alive: [server] });
   site.subscribed = (alive) =>
     waitFor("the live socket", () => feed.subscribed("sales/add", "listings/add", "listings/remove"), { alive });
 

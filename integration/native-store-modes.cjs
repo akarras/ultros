@@ -232,6 +232,7 @@ main("modes", async (site) => {
   await active.stop();
   await start("native", { ...capture, ULTROS_ANALYTICS_BACKEND: "native" });
   await site.subscribed([active]);
+  await site.boarded(active);
   await ask("native");
   feed.sell(site.liveSale(21_333));
   feed.list(site.liveListing(20_025, { retainer: 4, tag: "-native" }));
@@ -256,6 +257,7 @@ main("modes", async (site) => {
   await site.drained([active]);
   await active.stop();
   await start("retired", native);
+  await site.boarded(active);
   // Statistics keep their refresh time across a restart, so they rightly do not
   // have the last sales. Everything else is live.
   await ask("retired", { skip: /^(sale_stats|item_stats|resale_quality|trends|best_deals)/ });

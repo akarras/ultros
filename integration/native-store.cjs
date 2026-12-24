@@ -110,6 +110,7 @@ main("native", async (site) => {
   log("step 5: native only");
   active = worker("worker-4-native", native);
   await active.healthy();
+  await site.boarded(active);
   await site.refreshed([active, ...webs], webs[0]);
 
   log("step 6: every endpoint and page, on both replicas");
@@ -183,8 +184,7 @@ main("native", async (site) => {
   // Statistics keep their refresh time across a restart, so they rightly do
   // not include the last minute. Everything else is live.
   const refreshed = /^(sale_stats|item_stats|resale_quality|trends|best_deals)/;
-  await waitFor("the board to be refreshed", async () =>
-    (await replicas[0][1].status("/api/v1/listing_stats/Gilgamesh")) === 200, { alive: [standby] });
+  await site.boarded(standby);
   for (const [title, test] of everything(replicas[0][1])) {
     if (!refreshed.test(title)) await check(`after the takeover: ${title}`, test);
   }
