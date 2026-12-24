@@ -96,8 +96,51 @@ async function startTripwire(name) {
   };
 }
 
-async function startPostgres({ image, name }) {
-  const user = "ultros";
+const user = "ultros";
+
+/** What the test needs from PostgreSQL, however it was started. */
+const database = ({ port, psql, stop }) => ({
+  url: `postgres://${user}@127.0.0.1:${port}/${user}`,
+  psql,
+  /** Rows of one query, as arrays of strings. */
+  async rows(sql) {
+    const out = await psql(sql, "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1");
+    return out.split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
+  },
+  stop,
+});
+
+/** PostgreSQL from local binaries, for machines without Docker. */
+async function startLocalPostgres({ bin, dir }) {
+  const tool = (name) => path.join(bin, windows ? `${name}.exe` : name);
+  const data = path.join(dir, "postgres");
+  await run(tool("initdb"), ["-D", data, "-U", user, "-A", "trust", "-E", "UTF8", "--no-locale", "--no-sync"]);
+  const [port] = await freePorts(1);
+  const log = fs.openSync(path.join(dir, "postgres.log"), "w");
+  const server = spawn(
+    tool("postgres"),
+    ["-D", data, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off"],
+    { stdio: ["ignore", log, log], windowsHide: true },
+  );
+  fs.closeSync(log);
+  const exited = new Promise((resolve) => server.once("exit", resolve));
+  const stop = async () => {
+    server.kill("SIGINT");
+    await exited;
+  };
+  const connect = (name, input, ...args) =>
+    run(tool("psql"), ["-h", "127.0.0.1", "-p", String(port), "-U", user, "-d", name, "-Xq", ...args], { input });
+  try {
+    await waitFor("PostgreSQL", () => connect("postgres", `CREATE DATABASE ${user};`, "-v", "ON_ERROR_STOP=1").then(() => true));
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return database({ port, psql: (input, ...args) => connect(user, input, ...args), stop });
+}
+
+async function startPostgres({ image, name, bin, dir }) {
+  if (bin) return startLocalPostgres({ bin, dir });
   const docker = (...args) => run("docker", args);
   await docker(
     "run", "--detach", "--rm", "--name", name,
@@ -117,16 +160,7 @@ async function startPostgres({ image, name }) {
     await waitFor("PostgreSQL", () =>
       docker("exec", name, "psql", "-h", "127.0.0.1", "-U", user, "-d", user, "-Xqc", "SELECT 1"));
     const port = (await docker("port", name, "5432/tcp")).trim().split("\n")[0].split(":").pop();
-    return {
-      url: `postgres://${user}@127.0.0.1:${port}/${user}`,
-      psql,
-      /** Rows of one query, as arrays of strings. */
-      async rows(sql) {
-        const out = await psql(sql, "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1");
-        return out.split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
-      },
-      stop: () => docker("rm", "--force", name),
-    };
+    return database({ port, psql, stop: () => docker("rm", "--force", name) });
   } catch (error) {
     await docker("rm", "--force", name).catch(() => {});
     throw error;

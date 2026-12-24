@@ -11,7 +11,7 @@
  * stop ClickHouse, native. A tripwire listens where ClickHouse would be, so a
  * hidden call fails the test instead of being mistaken for an empty answer.
  *
- * Needs Docker for PostgreSQL. See docs/native-store-e2e.md.
+ * Needs Docker for PostgreSQL, or POSTGRES_BIN. See docs/native-store-e2e.md.
  */
 
 const assert = require("node:assert/strict");
@@ -32,6 +32,7 @@ const settings = {
   importer: path.resolve(process.env.IMPORT_BIN ?? path.join(repo, `target/debug/ultros-store-import${exe}`)),
   site: path.resolve(process.env.SITE_DIR ?? path.join(repo, "target/site")),
   postgres: process.env.POSTGRES_IMAGE ?? "postgres:17-alpine",
+  postgresBin: process.env.POSTGRES_BIN,
   // Leave everything running at the end, to look around or point a browser at.
   keep: process.env.KEEP === "1",
 };
@@ -125,7 +126,12 @@ async function runStack({ root, cleanup }) {
 
   log("starting PostgreSQL, the stand-in feed and the ClickHouse tripwires");
   const [db, feed, workerWire, webWire, ports] = await Promise.all([
-    startPostgres({ image: settings.postgres, name: `ultros-native-e2e-${process.pid}` }),
+    startPostgres({
+      image: settings.postgres,
+      name: `ultros-native-e2e-${process.pid}`,
+      bin: settings.postgresBin,
+      dir: root,
+    }),
     startStandIn({ worlds: market.WORLDS, market: fixture }),
     startTripwire("worker"),
     startTripwire("web"),
@@ -229,22 +235,51 @@ async function runStack({ root, cleanup }) {
   }));
   await landed([active]);
   await drained([active]);
-  await active.stop();
 
+  // The steps of the rollout plan. The slow ones run beside the worker.
   log("step 3: load and certify every year PostgreSQL holds");
-  const importer = async (command, sql, year) => {
-    const script = await run(settings.importer, [sql, "--year", String(year)]);
-    const rows = await db.psql(script);
-    return run(settings.importer, [command, "--store-dir", store, "--year", String(year)], { input: rows });
-  };
+  const tool = (command, args, input) => run(settings.importer, [command, ...args], { input });
   const years = (await db.rows(
     "SELECT DISTINCT extract(year FROM sold_date)::int FROM sale_history ORDER BY 1")).map(([year]) => Number(year));
-  await check(`history of ${years.join(", ")} loads and matches PostgreSQL`, async () => {
-    for (const year of years) {
-      await importer("merge-snapshot", "postgres-live-sql", year);
-      await importer("reconcile-snapshot", "snapshot-sql", year);
-    }
+  const thisYear = new Date().getUTCFullYear();
+  const history = async (through) =>
+    db.psql(await tool("history-sql", ["--from", String(years[0]), "--through", String(through)]));
+  const built = path.join(root, "built");
+  const copy = path.join(root, "copy");
+  /** Start the installation, let it check its files, then stop the worker for it. */
+  const install = async (from) => {
+    const installing = tool("install", ["--input", from, "--store-dir", store]);
+    const [output] = await Promise.all([installing, sleep(1_000).then(() => active.stop())]);
+    return output;
+  };
+  await check("closed years are built beside the worker and installed", async () => {
+    fs.mkdirSync(built);
+    await tool("import-history", ["--store-dir", built], await history(thisYear - 1));
+    const output = await install(built);
+    for (const year of years.filter((year) => year < thisYear)) assert.match(output, new RegExp(`\\b${year}\\b`));
   });
+  await active.stop();
+  // Production has capture on before the year begins and can skip this.
+  await check(`the sales of ${thisYear} before capture are merged`, async () => {
+    const rows = await db.psql(await tool("postgres-live-sql", ["--year", String(thisYear)]));
+    await tool("merge-snapshot", ["--store-dir", store, "--year", String(thisYear)], rows);
+  });
+  let frozen;
+  await check("the stopped store is copied", async () => {
+    await tool("copy-store", ["--store-dir", store, "--output", copy]);
+    frozen = await history(thisYear);
+  });
+  active = worker("worker-3-capture", capture);
+  await active.healthy();
+  feed.sell(liveSale(21_222));
+  await landed([active]);
+  await drained([active]);
+  await check(`the copy matches PostgreSQL in ${years.join(", ")} and certifies the live store`, async () => {
+    const output = await tool("certify-history", ["--store-dir", copy], frozen);
+    for (const year of years) assert.match(output, new RegExp(`^OK ${year} \\| [1-9]\\d* sales match, 0 still queued$`, "m"));
+    assert.match(await install(copy), new RegExp(`certified \\[${years.join(", ")}\\]`));
+  });
+  await active.stop();
 
   // ------------------------------------------------------------------- cutover
   log("step 4: stop ClickHouse");
@@ -275,7 +310,7 @@ async function runStack({ root, cleanup }) {
 
   // -------------------------------------------------------------------- native
   log("step 5: native only");
-  active = worker("worker-3-native", native);
+  active = worker("worker-4-native", native);
   await active.healthy();
   await waitFor("the sale statistics to be built", async () => {
     const responses = await Promise.all([1, 7, 30, 90].map((days) =>
@@ -320,9 +355,18 @@ async function runStack({ root, cleanup }) {
       return true;
     }, { alive: [active], timeout: 15_000 }));
 
+  await check("every metric on the native store dashboard exists", async () => {
+    const dashboard = fs.readFileSync(path.join(repo, "docs/grafana-native-store-dashboard.json"), "utf8");
+    const metrics = await get(`http://127.0.0.1:${ports[1]}/metrics`);
+    const names = new Set(dashboard.match(/ultros_native_[a-z_]+/g));
+    // Counters appear with their first event, and nothing has gone wrong here.
+    const missing = [...names].filter((name) => !name.endsWith("_failures_total") && !metrics.includes(name));
+    assert.deepEqual(missing, []);
+  });
+
   // ------------------------------------------------------------------ takeover
   log("step 8: the worker is killed while a replacement waits");
-  const standby = worker("worker-4-standby", native);
+  const standby = worker("worker-5-standby", native);
   await waitFor("the replacement to queue for the lease", () => /waiting in standby/.test(standby.log()),
     { alive: [active, standby] });
   const complaintsBefore = [active, ...webs].map((server) => [server.name, complaints(server.log())]);
@@ -365,7 +409,10 @@ async function runStack({ root, cleanup }) {
     await standby.stop();
   });
   await check("the store still matches PostgreSQL row for row", async () => {
-    for (const year of years) await importer("reconcile-snapshot", "snapshot-sql", year);
+    for (const year of years) {
+      const rows = await db.psql(await tool("snapshot-sql", ["--year", String(year)]));
+      await tool("reconcile-snapshot", ["--store-dir", store, "--year", String(year)], rows);
+    }
   });
   await check("the native workers never called ClickHouse", () => assert.deepEqual(workerWire.hits, []));
   await check("the web replicas never called ClickHouse", () => assert.deepEqual(webWire.hits, []));

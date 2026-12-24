@@ -1,7 +1,10 @@
 //! `ultros-store-import` — Cold Parquet archive builder, verifier, and rollup
 //! seeder for `ultros-store`.
 //!
-//! Subcommands:
+//! Loading a live server (see the native store rollout plan):
+//!   history-sql, import-history, install, copy-store, certify-history
+//!
+//! Other subcommands:
 //!   postgres-sql --year <YYYY>
 //!   import-postgres --store-dir <DIR> --year <YYYY> < psql-output
 //!   reconcile-postgres --store-dir <DIR> --year <YYYY> < psql-output
@@ -13,7 +16,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ultros_store::archive::{
     import_external_parquet_to_year_archive, postgres, read_manifest, verify_entry,
@@ -22,7 +25,14 @@ use ultros_store::{SUPPORTED_WINDOWS, StoreConfig, UltrosStore};
 
 fn usage() {
     eprintln!(
-        "Usage:
+        "Load a live server:
+  ultros-store-import history-sql --from <YYYY> --through <YYYY> | psql -Xq > history.tsv
+  ultros-store-import import-history --store-dir <NEW_DIR> [--zstd-level <1..19>] < history.tsv
+  ultros-store-import install --input <PREPARED_DIR> --store-dir <LIVE_DIR> [--wait <SECONDS>]
+  ultros-store-import copy-store --store-dir <LIVE_DIR> --output <NEW_DIR> [--wait <SECONDS>]
+  ultros-store-import certify-history --store-dir <COPY_DIR> < history.tsv
+
+Everything else:
   ultros-store-import postgres-sql --year <YYYY> | psql -Xq > sales.tsv
   ultros-store-import snapshot-sql --year <YYYY> | psql -Xq > frozen.tsv
   ultros-store-import postgres-live-sql --year <YYYY> | psql -Xq > bound.tsv
@@ -57,6 +67,8 @@ fn main() -> ExitCode {
         }
         "import-parquet" | "import-postgres" | "reconcile-postgres" | "merge-snapshot"
         | "reconcile-snapshot" => cmd_archive(cmd, rest),
+        "history-sql" | "import-history" | "certify-history" => cmd_history(cmd, rest),
+        "install" | "copy-store" => cmd_live(cmd, rest),
         "build-rollups" => cmd_build_rollups(rest),
         "import-events" | "verify-events" => cmd_events(cmd, rest),
         "export-delta" | "verify-delta" => cmd_delta(cmd, rest),
@@ -227,6 +239,125 @@ fn cmd_archive(cmd: &str, args: &[String]) -> Result<(), String> {
         entry.bytes as f64 / 1_048_576.0,
         bpr,
         entry.sha256
+    );
+    Ok(())
+}
+
+/// `--name value` pairs, each known and given at most once.
+struct Flags<'a>(HashMap<&'a str, &'a str>);
+
+impl<'a> Flags<'a> {
+    fn parse(args: &'a [String], known: &[&str]) -> Result<Self, String> {
+        let mut flags = HashMap::new();
+        for pair in args.chunks(2) {
+            let name = pair[0].as_str();
+            if !known.contains(&name) {
+                return Err(format!("unexpected arg '{name}'"));
+            }
+            let value = pair.get(1).ok_or(format!("{name} requires a value"))?;
+            if flags.insert(name, value.as_str()).is_some() {
+                return Err(format!("{name} given twice"));
+            }
+        }
+        Ok(Self(flags))
+    }
+
+    fn path(&self, name: &str) -> Result<PathBuf, String> {
+        self.0
+            .get(name)
+            .map(PathBuf::from)
+            .ok_or(format!("missing {name} <DIR>"))
+    }
+
+    fn number<T: std::str::FromStr>(&self, name: &str, default: Option<T>) -> Result<T, String> {
+        match self.0.get(name) {
+            Some(value) => value.parse().map_err(|_| format!("invalid {name}")),
+            None => default.ok_or(format!("missing {name}")),
+        }
+    }
+}
+
+/// All years of sales from a single psql export.
+fn cmd_history(cmd: &str, args: &[String]) -> Result<(), String> {
+    if cmd == "history-sql" {
+        let flags = Flags::parse(args, &["--from", "--through"])?;
+        let sql = postgres::history_sql(
+            flags.number("--from", None)?,
+            flags.number("--through", None)?,
+        )
+        .map_err(|e| e.to_string())?;
+        print!("{sql}");
+        return Ok(());
+    }
+    let input = std::io::stdin().lock();
+    if cmd == "import-history" {
+        let flags = Flags::parse(args, &["--store-dir", "--zstd-level"])?;
+        let dir = flags.path("--store-dir")?;
+        if dir.join("native-sale-store-id").exists() {
+            return Err("build in a new directory, then use install".into());
+        }
+        let level = flags.number("--zstd-level", Some(3))?;
+        let store = UltrosStore::open(StoreConfig::new(dir)).map_err(|e| e.to_string())?;
+        return postgres::import_history(&store.archive_dir(), input, level, |entry| {
+            println!(
+                "Archived {}: {} rows, {:.2} MiB, sha256={}",
+                entry.filename,
+                entry.row_count,
+                entry.bytes as f64 / 1_048_576.0,
+                entry.sha256
+            );
+        })
+        .map_err(|e| e.to_string());
+    }
+    let dir = Flags::parse(args, &["--store-dir"])?.path("--store-dir")?;
+    let mut failed = 0;
+    postgres::certify_history(&dir, input, |year, result| match result {
+        Ok(done) => println!(
+            "OK {year} | {} sales match, {} still queued",
+            done.matched, done.waiting
+        ),
+        Err(error) => {
+            failed += 1;
+            println!("FAILED {year} | {error}");
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    if failed > 0 {
+        return Err(format!("{failed} years were not certified"));
+    }
+    Ok(())
+}
+
+/// Commands that need the worker stopped for a moment. They do what they can
+/// before, then wait for it to let go of the store.
+fn cmd_live(cmd: &str, args: &[String]) -> Result<(), String> {
+    let other = if cmd == "install" {
+        "--input"
+    } else {
+        "--output"
+    };
+    let flags = Flags::parse(args, &["--store-dir", other, "--wait"])?;
+    let (live, other) = (flags.path("--store-dir")?, flags.path(other)?);
+    let wait = Duration::from_secs(flags.number("--wait", Some(600))?);
+    if cmd == "copy-store" {
+        eprintln!("Waiting for the worker to stop.");
+        let files =
+            ultros_store::backup::link_copy(&live, &other, wait).map_err(|e| e.to_string())?;
+        println!("OK copy-store | {files} files");
+        return Ok(());
+    }
+    let prepared = ultros_store::install::prepare(&other, &live).map_err(|e| e.to_string())?;
+    if prepared.is_empty() {
+        println!("OK install | nothing to do");
+        return Ok(());
+    }
+    eprintln!("All files are good. Stop the worker now, if it is still running.");
+    let done = prepared.install(wait).map_err(|e| e.to_string())?;
+    println!(
+        "OK install | archives {:?}, {} market rows, certified {:?}",
+        done.years,
+        done.history.unwrap_or(0),
+        done.certified
     );
     Ok(())
 }

@@ -7,6 +7,7 @@ pub use delta::verify_delta;
 mod floors;
 pub use floors::FloorBase;
 mod import;
+pub(crate) use import::{HISTORY_FILE, check_history};
 mod record;
 mod segment;
 

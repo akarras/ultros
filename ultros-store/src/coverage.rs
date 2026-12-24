@@ -3,22 +3,28 @@
 //! without advertising a complete pre-registration history.
 use super::{
     StoreError, UltrosStore,
-    archive::{ArchiveYearEntry, year_bounds},
+    archive::{ArchiveManifest, ArchiveYearEntry, year_bounds},
     live_sales::sync_dir,
 };
 use crate::records::{FixedRecord, SaleRecord};
 use chrono::{Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, io::Write, path::Path, sync::RwLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::RwLock,
+};
 
 #[derive(Default)]
 pub(super) struct SalesStatus {
     status: RwLock<(Option<i64>, Option<i64>)>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Evidence {
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(crate) struct Evidence {
     owner: String,
     year: i32,
     count: u64,
@@ -39,6 +45,76 @@ struct Checkpoint {
 
 fn invalid(message: &str) -> StoreError {
     StoreError::CorruptTable(message.into())
+}
+
+fn certificate(root: &Path, year: i32) -> PathBuf {
+    root.join(format!("parquet/sales/reconciled-{year}.json"))
+}
+
+fn daily_names(store: &UltrosStore) -> Result<BTreeSet<String>, StoreError> {
+    Ok(store
+        .list_daily_sales_parquet()?
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(ToOwned::to_owned))
+        .collect())
+}
+
+impl Evidence {
+    fn load(path: &Path) -> Result<Self, StoreError> {
+        serde_json::from_reader(fs::File::open(path)?)
+            .map_err(|_| invalid("invalid sale coverage certificate"))
+    }
+
+    /// Every file that was compared must still be part of the volume. Returns
+    /// the time from which the certificate covers it.
+    fn check(
+        &self,
+        year: i32,
+        store: &UltrosStore,
+        archive: &ArchiveManifest,
+        daily: &BTreeSet<String>,
+    ) -> Result<u32, StoreError> {
+        let root = store.root_dir();
+        let entry = archive.entries.iter().find(|e| e.year == year);
+        if self.year != year
+            || self.count == 0
+            || self.owner != fs::read_to_string(root.join("native-sale-store-id"))?.trim()
+            || self.archive.as_ref() != entry
+            || !self.daily.is_subset(daily)
+        {
+            return Err(invalid("sale coverage does not match the volume"));
+        }
+        if let Some(e) = entry
+            && fs::metadata(store.archive_dir().join(&e.filename))?.len() != e.bytes
+        {
+            return Err(invalid("invalid certified archive size"));
+        }
+        let (start, _) = year_bounds(year)?;
+        let covered = self.covers_from.unwrap_or(start);
+        if covered > start {
+            return Err(invalid("invalid sale coverage certificate"));
+        }
+        Ok(covered)
+    }
+}
+
+/// The certificates a volume holds, by year.
+pub(crate) fn certificates(root: &Path) -> Result<BTreeMap<i32, Evidence>, StoreError> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(root.join("parquet/sales"))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(year) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("reconciled-")?.strip_suffix(".json"))
+        {
+            let year = year
+                .parse()
+                .map_err(|_| invalid("invalid sale coverage certificate"))?;
+            found.insert(year, Evidence::load(&entry.path())?);
+        }
+    }
+    Ok(found)
 }
 
 fn save<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
@@ -161,12 +237,14 @@ impl UltrosStore {
             daily,
             covers_from,
         };
-        save(
-            &self
-                .root_dir()
-                .join(format!("parquet/sales/reconciled-{year}.json")),
-            &evidence,
-        )
+        save(&certificate(self.root_dir(), year), &evidence)
+    }
+
+    /// Accept a certificate issued for a copy of this volume. The worker has
+    /// only added sales since then, and those come with their own delivery.
+    pub(crate) fn adopt_certificate(&self, year: i32, proof: &Evidence) -> Result<(), StoreError> {
+        proof.check(year, self, &self.archive_manifest()?, &daily_names(self)?)?;
+        save(&certificate(self.root_dir(), year), proof)
     }
 
     /// Track only a contiguous interval ending with subscription activation.
@@ -180,38 +258,14 @@ impl UltrosStore {
         let root = self.root_dir();
         let mut from = started;
         let archive = self.archive_manifest()?;
-        let daily = self
-            .list_daily_sales_parquet()?
-            .iter()
-            .filter_map(|p| p.file_name()?.to_str().map(ToOwned::to_owned))
-            .collect::<BTreeSet<_>>();
+        let daily = daily_names(self)?;
         let mut year = first.year();
         loop {
-            let path = root.join(format!("parquet/sales/reconciled-{year}.json"));
+            let path = certificate(root, year);
             if !path.try_exists()? {
                 break;
             }
-            let proof: Evidence = serde_json::from_reader(fs::File::open(path)?)
-                .map_err(|_| invalid("invalid sale coverage certificate"))?;
-            let entry = archive.entries.iter().find(|e| e.year == year);
-            if proof.year != year
-                || proof.count == 0
-                || proof.owner != fs::read_to_string(root.join("native-sale-store-id"))?.trim()
-                || proof.archive.as_ref() != entry
-                || !proof.daily.is_subset(&daily)
-            {
-                return Err(invalid("sale coverage does not match the volume"));
-            }
-            if let Some(e) = entry
-                && fs::metadata(self.archive_dir().join(&e.filename))?.len() != e.bytes
-            {
-                return Err(invalid("invalid certified archive size"));
-            }
-            let (start, _) = year_bounds(year)?;
-            let covered = proof.covers_from.unwrap_or(start);
-            if covered > start {
-                return Err(invalid("invalid sale coverage certificate"));
-            }
+            let covered = Evidence::load(&path)?.check(year, self, &archive, &daily)?;
             from = i64::from(covered);
             // Continue with the year of the sale just before this interval.
             let Some(previous) = covered.checked_sub(1) else {

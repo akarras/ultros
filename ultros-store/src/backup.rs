@@ -10,7 +10,9 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
+use tempfile::TempDir;
 
 const MANIFEST: &str = "native-backup-v1.json";
 const ROOT: &str = "native-sale-store-id";
@@ -137,7 +139,8 @@ pub fn verify(root: &Path) -> Result<u64, StoreError> {
     Ok(total)
 }
 
-fn copy(source: &Path, output: &Path, restore: bool) -> Result<u64, StoreError> {
+/// A private directory next to `output`, renamed into place when complete.
+fn fresh_output(source: &Path, output: &Path) -> Result<(PathBuf, TempDir), StoreError> {
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -149,12 +152,30 @@ fn copy(source: &Path, output: &Path, restore: bool) -> Result<u64, StoreError> 
     let staging = tempfile::Builder::new()
         .prefix(".native-copy-")
         .tempdir_in(&parent)?;
-    let dest = staging.path();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dest, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))?;
     }
+    Ok((parent, staging))
+}
+
+fn publish(dest: &Path, output: &Path, parent: &Path) -> Result<(), StoreError> {
+    for dir in DIRS.iter().rev().copied().chain(["parquet", ""]) {
+        if dest.join(dir).is_dir() {
+            sync_dir(&dest.join(dir))?;
+        }
+    }
+    if output.try_exists()? {
+        return Err(invalid("destination was created concurrently"));
+    }
+    fs::rename(dest, output)?;
+    sync_dir(parent)
+}
+
+fn copy(source: &Path, output: &Path, restore: bool) -> Result<u64, StoreError> {
+    let (parent, staging) = fresh_output(source, output)?;
+    let dest = staging.path();
     let mut inventory = Inventory::new();
     let mut buf = vec![0u8; 1024 * 1024];
     for (name, path) in paths(source)? {
@@ -194,16 +215,7 @@ fn copy(source: &Path, output: &Path, restore: bool) -> Result<u64, StoreError> 
     if restore {
         fs::remove_file(&marker)?;
     }
-    for dir in DIRS.iter().rev().copied().chain(["parquet", ""]) {
-        if dest.join(dir).is_dir() {
-            sync_dir(&dest.join(dir))?;
-        }
-    }
-    if output.try_exists()? {
-        return Err(invalid("destination was created concurrently"));
-    }
-    fs::rename(dest, output)?;
-    sync_dir(&parent)?;
+    publish(dest, output, &parent)?;
     Ok(total)
 }
 
@@ -216,15 +228,41 @@ pub fn backup(root: &Path, output: &Path) -> Result<u64, StoreError> {
         return Err(invalid("expected an initialized, writable native store"));
     }
     let store = UltrosStore::open(StoreConfig::new(&root))?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(store.archive_dir().join(".import.lock"))?;
-    lock.try_lock().map_err(|err| StoreError::Io(err.into()))?;
+    let _lock = archive::lock_imports(&store.archive_dir())?;
     store.event_snapshot().verify()?;
     copy(&root, output, false)
+}
+
+/// A second volume in a moment, for work that is too long to stop the worker
+/// for. Published data files are replaced and never changed, so a hard link is
+/// a copy. Journals and metadata grow or change in place and are copied.
+///
+/// It shares disk blocks with the original, so it is not a backup. It carries
+/// the same identity, and goes stale as soon as the worker starts again.
+pub fn link_copy(root: &Path, output: &Path, wait: Duration) -> Result<usize, StoreError> {
+    let root = root.canonicalize()?;
+    if root.join(MANIFEST).try_exists()? || !root.join(ROOT).is_file() {
+        return Err(invalid("expected the volume of a worker with capture on"));
+    }
+    let (parent, staging) = fresh_output(&root, output)?;
+    let store = UltrosStore::open_within(StoreConfig::new(&root), wait)?;
+    let _lock = archive::lock_imports(&store.archive_dir())?;
+    let files = paths(&root)?;
+    for (name, path) in &files {
+        let target = staging.path().join(name);
+        fs::create_dir_all(target.parent().unwrap())?;
+        if name.ends_with(".parquet") || name.ends_with(".market") {
+            fs::hard_link(path, target).map_err(|err| {
+                StoreError::InvalidInput(format!(
+                    "cannot link {name}, put the copy on the store's filesystem and mount: {err}"
+                ))
+            })?;
+        } else {
+            fs::copy(path, target)?;
+        }
+    }
+    publish(staging.path(), output, &parent)?;
+    Ok(files.len())
 }
 
 pub fn restore(backup: &Path, output: &Path) -> Result<u64, StoreError> {

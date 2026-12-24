@@ -92,6 +92,15 @@ impl<'a> SaleFiles<'a> {
     }
 }
 
+/// Capture starts before history is loaded, so the first days it recorded are
+/// also in that year's archive. Price-only reads need full keys to tell.
+pub(super) fn archive_overlaps_days(paths: &[PathBuf]) -> bool {
+    let names = || paths.iter().filter_map(|p| p.file_name()?.to_str());
+    names()
+        .filter_map(|n| n.strip_prefix("sales-")?.strip_suffix(".parquet"))
+        .any(|year| names().any(|day| day.strip_prefix(year).is_some_and(|d| d.starts_with('-'))))
+}
+
 pub(crate) fn sync_dir(path: &Path) -> Result<(), StoreError> {
     #[cfg(unix)]
     fs::File::open(path)?.sync_all()?;

@@ -4,7 +4,7 @@
 //! Configured via environment variables:
 //! - `ULTROS_ANALYTICS_BACKEND`: `clickhouse` (default), `native`, or `shadow`.
 //! - `ULTROS_STORE_DIR`: root directory for `ultros-store` WAL, Parquet daily &
-//!   yearly archives, and `mmap` serving tables (default `data/ultros-store`).
+//!   yearly archives, and `mmap` serving tables. Required for native delivery.
 
 mod bridge;
 mod config;
@@ -155,10 +155,16 @@ impl AnalyticsBackend {
         let store = match settings.native_ingest {
             false => None,
             true => {
+                // PostgreSQL binds itself to the first store it sees. A default
+                // inside a container would be gone after the next deploy.
                 let dir = store_dir_var
                     .filter(|s| !s.trim().is_empty())
                     .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("data/ultros-store"));
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "native delivery needs ULTROS_STORE_DIR on a persistent volume"
+                        )
+                    })?;
                 let opened = UltrosStore::open(StoreConfig::new(&dir))?;
                 info!(
                     readers = ?settings.readers,
@@ -243,6 +249,11 @@ impl AnalyticsBackend {
             ));
         }
         Ok(store)
+    }
+
+    /// Where this process keeps the native store, if it has one.
+    pub(crate) fn store_dir(&self) -> Option<PathBuf> {
+        Some(self.store.as_ref()?.root_dir().to_owned())
     }
 
     fn require_store(&self) -> Result<Arc<UltrosStore>, ClickHouseError> {

@@ -2,7 +2,8 @@
 # Runs the whole site on the native store with ClickHouse absent.
 # See docs/native-store-e2e.md for what it proves.
 #
-# Needs Docker (for PostgreSQL) and Node 22.24 or newer.
+# Needs Node 22.24 or newer and Docker for PostgreSQL. Without Docker, point
+# POSTGRES_BIN at the directory of a local psql, initdb and postgres.
 #
 # Env:
 #   SKIP_BUILD      1 to test the binaries already in target/debug
@@ -10,6 +11,7 @@
 #                   the browser suite on. Build target/site first with
 #                   `cargo leptos build --frontend-only`, or pages stay static.
 #   POSTGRES_IMAGE  default postgres:17-alpine
+#   POSTGRES_BIN    use these programs instead of Docker
 #   ULTROS_BIN, IMPORT_BIN, SITE_DIR  test something other than target/
 
 set -euo pipefail

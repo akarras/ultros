@@ -9,6 +9,8 @@ use chrono::{Months, NaiveDate};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use ultros_api_types::market_event::{ListingAction, ListingSource};
 
+pub(crate) const HISTORY_FILE: &str = "events/history.market";
+
 #[derive(Deserialize, Debug, PartialEq, Eq)]
 struct RangePlan {
     table: String,
@@ -175,6 +177,23 @@ fn project(
         })?;
     }
     Ok(())
+}
+
+/// Read a prepared history file in full. `None` means the live volume already
+/// has this edition.
+pub(crate) fn check_history(prepared: &Path, root: &Path) -> Result<Option<u64>, StoreError> {
+    let segment = Segment::open(prepared)?;
+    if !matches!(segment.origin, Origin::History { .. }) {
+        return Err(invalid("expected an imported market history"));
+    }
+    let live = root.join(HISTORY_FILE);
+    if live.try_exists()? {
+        if Segment::open(&live)?.origin != segment.origin {
+            return Err(invalid("historical market edition already exists"));
+        }
+        return Ok(None);
+    }
+    segment.verify().map(Some)
 }
 
 impl UltrosStore {

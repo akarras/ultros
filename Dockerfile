@@ -106,6 +106,9 @@ ENV CARGO_BUILD_JOBS=${APP_BUILD_JOBS} \
 # it cannot launch a second server compilation, even if a fingerprint changes.
 RUN cargo leptos --manifest-path=./Cargo.toml build --release --server-only \
     --bin-cargo-args=--timings -vv
+# Loads, installs and certifies history on a server that runs this image.
+RUN cargo build --locked --profile server-release -p ultros-store --bin ultros-store-import \
+    && objcopy --strip-debug target/server-release/ultros-store-import
 # `--precompress` writes `.br` and `.gz` siblings (brotli -q 11 / gzip -9) for
 # every file in the pkg dir. The server's `/pkg/` ServeDir serves those directly
 # (see `pkg_service` in ultros/src/leptos.rs) instead of the CompressionLayer
@@ -208,6 +211,7 @@ RUN apt-get update \
 WORKDIR /app
 # cargo-leptos writes the bin to target/<bin-profile-release>/ when that's set.
 COPY --from=builder /app/target/server-release/ultros /app/ultros
+COPY --from=builder /app/target/server-release/ultros-store-import /app/ultros-store-import
 COPY --from=builder /app/target/site /app/site
 COPY --from=builder /app/Cargo.toml /app/Cargo.toml
 COPY plugins/dalamud/distribution/ /app/dalamud-releases/

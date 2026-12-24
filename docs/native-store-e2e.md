@@ -1,6 +1,6 @@
 # Testing the site without ClickHouse
 
-`./scripts/run_native_e2e.sh` runs the whole site on the native store with no ClickHouse anywhere. It takes about a minute once built, needs Docker for PostgreSQL, and runs in CI after the Rust checks.
+`./scripts/run_native_e2e.sh` runs the whole site on the native store with no ClickHouse anywhere. It takes about a minute once built, and runs in CI after the Rust checks. PostgreSQL comes from Docker, or from local programs with `POSTGRES_BIN`.
 
 It starts the production split: one market worker and two web replicas, on a scratch PostgreSQL and a stand-in for Universalis. Everything it creates is temporary, and it ignores your `.env`.
 
@@ -10,7 +10,7 @@ It starts the production split: one market worker and two web replicas, on a scr
 | --- | --- | --- |
 | 1 | The worker runs on ClickHouse settings and catches up on history. | The tripwire works: it sees the ClickHouse calls. |
 | 2 | Capture is switched on. A sale and two listing changes arrive over the websocket. | New rows reach the store through PostgreSQL. |
-| 3 | Every year is loaded and certified. | The store matches PostgreSQL row for row. |
+| 3 | Closed years are built and installed beside the running worker. A copy of the store is certified while new sales arrive. | The steps of the rollout plan work, and the store matches PostgreSQL row for row. |
 | 4 | ClickHouse is stopped with the production SQL script. | Native mode refuses to start too early or on the wrong volume. |
 | 5, 6 | The worker restarts on native. | Every analytics endpoint and the main pages are right, on both replicas. |
 | 7 | A live sale and a cheaper listing arrive. | Both replicas show them. |
@@ -30,6 +30,7 @@ Expected numbers are worked out in [`native-store-fixture.cjs`](../integration/n
 | `ULTROS_BIN`, `IMPORT_BIN` | Test other binaries, for example an older build. |
 | `SITE_DIR` | Browser assets to serve. Defaults to `target/site`. |
 | `POSTGRES_IMAGE` | Defaults to `postgres:17-alpine`. |
+| `POSTGRES_BIN` | Directory with `initdb`, `postgres` and `psql`, to run without Docker. |
 
 If a check fails, the run carries on and lists everything wrong at the end. The server logs and the store stay in the temporary folder it prints.
 
