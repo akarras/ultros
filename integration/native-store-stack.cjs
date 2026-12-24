@@ -193,6 +193,7 @@ const clickhouseConfig = ({ dir, http, tcp }) => `<clickhouse>
   <tcp_port>${tcp}</tcp_port>
   <path>${dir}/data/</path>
   <tmp_path>${dir}/tmp/</tmp_path>
+  <part_log><database>system</database><table>part_log</table></part_log>
   <user_directories><users_xml><path>${dir}/users.xml</path></users_xml></user_directories>
 </clickhouse>
 `;
