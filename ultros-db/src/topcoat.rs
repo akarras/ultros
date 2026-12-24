@@ -81,8 +81,9 @@ impl Store {
     }
 
     /// A single bounded batch per flush, regardless of request volume.
+    /// Repeating `deliveries` is harmless; repeating `counts` adds them twice.
     pub async fn flush(&self, counts: &[Counts], deliveries: &[Delivery]) -> Result<(), DbErr> {
-        if counts.is_empty() {
+        if counts.is_empty() && deliveries.is_empty() {
             return Ok(());
         }
         let batch = serde_json::to_value(counts).map_err(|e| DbErr::Custom(e.to_string()))?;
