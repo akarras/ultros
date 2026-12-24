@@ -113,7 +113,7 @@ From January 1, 2026 and every earlier year is closed. All of them load from one
 The commands below run on the server. Each program is in the image that the worker runs, and nothing is written outside the two new directories. Mount the **parent** of the store, because a hard link cannot cross two mounts.
 
 ```bash
-cd /home/chew/ultros
+cd <directory with the compose file>
 tool() { docker run --rm -i -v "$PWD:/host" ghcr.io/akarras/ultros:main /app/ultros-store-import "$@"; }
 sql()  { docker exec -i postgres psql -U <user> -d ultros -Xq; }
 ```
