@@ -3,7 +3,8 @@
 //! never reactivate the retired client or silently strand a durable queue.
 use super::*;
 use crate::roles::Roles;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use ultros_db::sale_retention::MIN_DAYS;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Readers {
@@ -75,6 +76,8 @@ pub(crate) struct Settings {
     pub ch_writers: bool,
     pub ch_rollups: bool,
     pub shadow_per_mille: u16,
+    /// Days of sales to keep in PostgreSQL, or all of them.
+    pub sale_history_days: Option<u32>,
 }
 
 fn flag(name: &str, input: Option<String>, default: bool) -> Result<bool> {
@@ -117,7 +120,22 @@ impl Settings {
             shadow_per_mille <= 1000,
             "shadow sample must be in 0..=1000"
         );
+        let sale_history_days = env("ULTROS_SALE_HISTORY_DAYS")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| v.trim().parse::<u32>())
+            .transpose()
+            .context("invalid ULTROS_SALE_HISTORY_DAYS")?;
+        if let Some(days) = sale_history_days {
+            ensure!(
+                (MIN_DAYS..=3650).contains(&days),
+                "ULTROS_SALE_HISTORY_DAYS must be between {MIN_DAYS} and 3650"
+            );
+        }
         if roles.ingest || roles.market {
+            ensure!(
+                sale_history_days.is_none() || (native_ingest && !ch_writers),
+                "old sales can only leave PostgreSQL once ClickHouse is retired"
+            );
             ensure!(
                 !native_ingest || (roles.ingest && roles.market),
                 "native delivery requires combined ingest and market roles"
@@ -145,6 +163,7 @@ impl Settings {
             ch_writers,
             ch_rollups,
             shadow_per_mille,
+            sale_history_days,
         })
     }
 
@@ -191,6 +210,16 @@ mod tests {
         let retired = settings(&[reads, off])?;
         assert!(retired.native_ingest && !retired.ch_rollups && !retired.ch_writers);
         assert!(settings(&[off]).is_err());
+        let days = |n| ("ULTROS_SALE_HISTORY_DAYS", n);
+        assert_eq!(retired.sale_history_days, None);
+        assert_eq!(
+            settings(&[reads, off, days("90")])?.sale_history_days,
+            Some(90)
+        );
+        assert_eq!(settings(&[reads, off, days(" ")])?.sale_history_days, None);
+        assert!(settings(&[reads, days("90")]).is_err());
+        assert!(settings(&[reads, off, days("29")]).is_err());
+        assert!(settings(&[reads, off, days("90d")]).is_err());
         assert!(settings(&[reads, off, ("ULTROS_ANALYTICS_READS", "floors=shadow")]).is_err());
         assert!(settings(&[reads, ("ULTROS_NATIVE_INGEST", "off")]).is_err());
         assert!(

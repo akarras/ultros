@@ -81,6 +81,7 @@ use ultros_charts::data::buckets::{
 };
 use ultros_clickhouse::queries::PriceSeriesRow;
 use ultros_db::common_type_conversions::GroupRoleReturn;
+use ultros_db::sale_retention::NEWEST_SALES;
 use ultros_db::world_data::world_cache::{AnyResult, AnySelector};
 use ultros_db::{UltrosDb, world_data::world_cache::WorldCache};
 use ultros_list_doc::{Quality, RowKey};
@@ -357,7 +358,7 @@ pub(crate) async fn read_item_market(
     let world_iter = worlds.iter().copied();
     let (listings, sales, last_updated) = try_join3(
         db.get_all_listings_in_worlds_with_retainers(&worlds, ItemId(item_id)),
-        db.get_sale_history_from_multiple_worlds(world_iter, item_id, 200),
+        db.get_sale_history_from_multiple_worlds(world_iter, item_id, NEWEST_SALES),
         db.get_listing_last_updated_for_worlds(ItemId(item_id), &worlds),
     )
     .await

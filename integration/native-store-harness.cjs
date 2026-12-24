@@ -139,7 +139,6 @@ async function startSite({ root, cleanup, name }) {
   cleanup.push(db.stop, feed.close, webWire.close);
 
   const common = {
-    DATABASE_URL: db.url,
     UNIVERSALIS_URL: feed.url,
     ULTROS_MARKET_TOKEN: "native-e2e-only",
     POSTGRES_MAX_CONNECTIONS: "15",
@@ -149,7 +148,7 @@ async function startSite({ root, cleanup, name }) {
     RUST_LOG: "warn,ultros=info",
   };
   const launch = (server, env) => {
-    const child = new Server({ name: server, bin: settings.server, cwd: app, env: { ...common, ...env }, logDir });
+    const child = new Server({ name: server, bin: settings.server, cwd: app, env: { ...common, DATABASE_URL: site.db.url, ...env }, logDir });
     cleanup.push(() => child.kill());
     return child;
   };
@@ -170,8 +169,8 @@ async function startSite({ root, cleanup, name }) {
         ...site.clickhouse,
         ...env,
       }),
-    webs: () =>
-      ["web-a", "web-b"].map((server, index) =>
+    webs: (...names) =>
+      (names.length ? names : ["web-a", "web-b"]).map((server, index) =>
         launch(server, {
           ULTROS_ROLES: "web",
           PORT: String(ports[2 + 2 * index]),
@@ -191,7 +190,7 @@ async function startSite({ root, cleanup, name }) {
   site.native = { ...site.capture, ULTROS_ANALYTICS_BACKEND: "native", ULTROS_CLICKHOUSE_WRITES: "off" };
 
   site.queues = async () => {
-    const [[sales, events, quarantined, clickhouse]] = await db.rows(
+    const [[sales, events, quarantined, clickhouse]] = await site.db.rows(
       `SELECT (SELECT count(*) FROM native_sale_outbox), (SELECT count(*) FROM native_market_outbox),
               (SELECT count(*) FROM native_sale_outbox WHERE quarantined_reason IS NOT NULL)
             + (SELECT count(*) FROM native_market_outbox WHERE quarantined_reason IS NOT NULL),
@@ -202,7 +201,7 @@ async function startSite({ root, cleanup, name }) {
   };
   site.landed = (alive, options) =>
     waitFor("PostgreSQL to match the feed", async () => {
-      const [[sales, listings]] = await db.rows(
+      const [[sales, listings]] = await site.db.rows(
         "SELECT (SELECT count(*) FROM sale_history), (SELECT count(*) FROM active_listing)");
       assert.deepEqual([Number(sales), Number(listings)], [feed.sales.length, feed.listings.length]);
       return true;
@@ -247,7 +246,7 @@ async function startSite({ root, cleanup, name }) {
   // History, with the tool from the production image.
   site.tool = (command, args, input) => run(settings.importer, [command, ...args], { input });
   site.years = async () =>
-    (await db.rows("SELECT DISTINCT extract(year FROM sold_date)::int FROM sale_history ORDER BY 1"))
+    (await site.db.rows("SELECT DISTINCT extract(year FROM sold_date)::int FROM sale_history ORDER BY 1"))
       .map(([year]) => Number(year));
   /** Start the installation, let it check its files, then stop the worker for it. */
   site.install = async (from, active) => {
@@ -257,19 +256,19 @@ async function startSite({ root, cleanup, name }) {
   };
   site.reconcile = async (years) => {
     for (const year of years) {
-      const rows = await db.psql(await site.tool("snapshot-sql", ["--year", String(year)]));
+      const rows = await site.db.psql(await site.tool("snapshot-sql", ["--year", String(year)]));
       await site.tool("reconcile-snapshot", ["--store-dir", store, "--year", String(year)], rows);
     }
   };
   site.merge = async (year) => {
-    const rows = await db.psql(await site.tool("postgres-live-sql", ["--year", String(year)]));
+    const rows = await site.db.psql(await site.tool("postgres-live-sql", ["--year", String(year)]));
     await site.tool("merge-snapshot", ["--store-dir", store, "--year", String(year)], rows);
   };
   site.script = (file) => fs.readFileSync(path.join(repo, "scripts", file), "utf8");
   /** Retire ClickHouse in PostgreSQL, with every writer stopped. */
   site.retire = () => {
     const id = fs.readFileSync(path.join(store, "native-sale-store-id"), "utf8").trim();
-    return db.psql(site.script("analytics-stop-clickhouse.sql"), "-v", `store_id=${id}`);
+    return site.db.psql(site.script("analytics-stop-clickhouse.sql"), "-v", `store_id=${id}`);
   };
   return site;
 }

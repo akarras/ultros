@@ -4,6 +4,9 @@
 //! Loading a live server (see the native store rollout plan):
 //!   history-sql, import-history, install, copy-store, certify-history
 //!
+//! Moving to a server without ClickHouse:
+//!   new-server-sql
+//!
 //! Other subcommands:
 //!   postgres-sql --year <YYYY>
 //!   import-postgres --store-dir <DIR> --year <YYYY> < psql-output
@@ -31,6 +34,9 @@ fn usage() {
   ultros-store-import install --input <PREPARED_DIR> --store-dir <LIVE_DIR> [--wait <SECONDS>]
   ultros-store-import copy-store --store-dir <LIVE_DIR> --output <NEW_DIR> [--wait <SECONDS>]
   ultros-store-import certify-history --store-dir <COPY_DIR> < history.tsv
+
+Prepare the database of a new server without ClickHouse:
+  ultros-store-import new-server-sql --store-dir <COPY_DIR> --days <N> | psql -Xq
 
 Everything else:
   ultros-store-import postgres-sql --year <YYYY> | psql -Xq > sales.tsv
@@ -69,6 +75,7 @@ fn main() -> ExitCode {
         | "reconcile-snapshot" => cmd_archive(cmd, rest),
         "history-sql" | "import-history" | "certify-history" => cmd_history(cmd, rest),
         "install" | "copy-store" => cmd_live(cmd, rest),
+        "new-server-sql" => cmd_new_server_sql(rest),
         "build-rollups" => cmd_build_rollups(rest),
         "import-events" | "verify-events" => cmd_events(cmd, rest),
         "export-delta" | "verify-delta" => cmd_delta(cmd, rest),
@@ -325,6 +332,24 @@ fn cmd_history(cmd: &str, args: &[String]) -> Result<(), String> {
     if failed > 0 {
         return Err(format!("{failed} years were not certified"));
     }
+    Ok(())
+}
+
+fn cmd_new_server_sql(args: &[String]) -> Result<(), String> {
+    let flags = Flags::parse(args, &["--store-dir", "--days"])?;
+    let dir = flags.path("--store-dir")?;
+    let days: u64 = flags.number("--days", None)?;
+    if !(30..=3650).contains(&days) {
+        return Err("--days must be between 30 and 3650".into());
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs();
+    let since = u32::try_from(now - days * 86_400).map_err(|e| e.to_string())?;
+    let out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let rows = postgres::new_server_sql(&dir, since, out).map_err(|e| e.to_string())?;
+    eprintln!("Wrote {rows} sales");
     Ok(())
 }
 

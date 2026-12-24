@@ -383,7 +383,9 @@ function pageChecks(page, feed) {
     const text = await page(path);
     for (const expected of texts) assert(text.includes(expected), `${path} does not show "${expected}"`);
   };
-  const newest = () => feed.sales.findLast((sale) => sale.world === world.id && sale.item === 5057);
+  // By time of sale, which is not always the order in which they arrived.
+  const newest = () => select(feed.sales, { worlds: [world.id], item: 5057 })
+    .reduce((a, b) => (a.soldAt > b.soldAt ? a : b));
   return [
     ["home page", () => shows("/", "Market movers")],
     ["item page", () => shows("/item/Gilgamesh/5057", "Iron Ingot", money(floor(5057, false)),

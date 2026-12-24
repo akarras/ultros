@@ -219,6 +219,8 @@ mod paths {
     ///
     /// Returns up to `limit` compact sale records (default 1,000, maximum 10,000)
     /// containing price, quantity, quality, timestamp, and world ID without buyer metadata.
+    /// Always covers at least the newest 200 sales and the last 30 days. Use the price series
+    /// for older history.
     #[utoipa::path(
         get,
         path = "/api/v1/extended_history/{world}/{itemid}",

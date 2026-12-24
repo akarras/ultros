@@ -13,6 +13,7 @@ mod pkg_archive;
 #[cfg(feature = "profiling")]
 pub mod profiling;
 mod roles;
+mod sale_trim;
 mod ssr_drain;
 mod topcoat;
 pub(crate) mod utils;
@@ -1014,7 +1015,11 @@ async fn main() -> Result<()> {
             token.clone(),
         ));
         analytics
-            .spawn_native_workers(db.clone(), token.clone())
+            .spawn_native_workers(
+                db.clone(),
+                analytics_settings.sale_history_days,
+                token.clone(),
+            )
             .await?
     } else {
         None

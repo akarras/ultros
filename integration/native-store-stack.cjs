@@ -99,20 +99,39 @@ async function startTripwire(name) {
 const user = "ultros";
 
 /**
- * What the tests need from PostgreSQL, however it was started. `psqlIn` runs a
- * script that reads files from a directory.
+ * What the tests need from PostgreSQL, however it was started. `client` runs one
+ * of its programs against the server. `psqlIn` runs a script that reads files
+ * from a directory.
  */
-const database = ({ port, psql, psqlIn, stop }) => ({
-  url: `postgres://${user}@127.0.0.1:${port}/${user}`,
-  psql,
-  psqlIn,
-  /** Rows of one query, as arrays of strings. */
-  async rows(sql) {
-    const out = await psql(sql, "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1");
-    return out.split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
-  },
-  stop,
-});
+const database = ({ port, client, psqlIn, stop }, name = user) => {
+  const psql = (input, ...args) => client("psql", ["-d", name, "-Xq", ...args], input);
+  return {
+    url: `postgres://${user}@127.0.0.1:${port}/${name}`,
+    psql,
+    psqlIn,
+    /** Rows of one query, as arrays of strings. */
+    async rows(sql) {
+      const out = await psql(sql, "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1");
+      return out.split(/\r?\n/).filter(Boolean).map((line) => line.split("\t"));
+    },
+    /**
+     * Restore a dump into a new database, with one table left empty. `fill` runs
+     * before indexes and triggers exist, as when a real server is moved.
+     */
+    async copyTo(other, empty, fill) {
+      const dump = (...sections) =>
+        client("pg_dump", ["-d", name, `--exclude-table-data=${empty}`, ...sections.map((it) => `--section=${it}`)]);
+      const [tables, indexes] = [await dump("pre-data", "data"), await dump("post-data")];
+      await psql(`CREATE DATABASE ${other};`, "-v", "ON_ERROR_STOP=1");
+      const copy = database({ port, client, psqlIn, stop }, other);
+      await copy.psql(tables, "-v", "ON_ERROR_STOP=1");
+      await fill(copy);
+      await copy.psql(indexes, "-v", "ON_ERROR_STOP=1");
+      return copy;
+    },
+    stop,
+  };
+};
 
 /** PostgreSQL from local binaries, for machines without Docker. */
 async function startLocalPostgres({ bin, dir }) {
@@ -132,19 +151,18 @@ async function startLocalPostgres({ bin, dir }) {
     server.kill("SIGINT");
     await exited;
   };
-  const connect = (name, input, args = [], options = {}) =>
-    run(tool("psql"), ["-h", "127.0.0.1", "-p", String(port), "-U", user, "-d", name, "-Xq", ...args], { input, ...options });
+  const client = (program, args, input, options) =>
+    run(tool(program), ["-h", "127.0.0.1", "-p", String(port), "-U", user, ...args], { input, ...options });
   try {
     await waitFor("PostgreSQL", () =>
-      connect("postgres", `CREATE DATABASE ${user};`, ["-v", "ON_ERROR_STOP=1"]).then(() => true));
+      client("psql", ["-d", "postgres", "-Xqc", `CREATE DATABASE ${user}`]).then(() => true));
   } catch (error) {
     await stop();
     throw error;
   }
   return database({
-    port, stop,
-    psql: (input, ...args) => connect(user, input, args),
-    psqlIn: (dir, input) => connect(user, input, [], { cwd: dir }),
+    port, stop, client,
+    psqlIn: (dir, input) => client("psql", ["-d", user, "-Xq"], input, { cwd: dir }),
   });
 }
 
@@ -162,15 +180,15 @@ async function startPostgres({ image, name, bin, dir }) {
     "--tmpfs", "/var/lib/postgresql/data",
     image, "-c", "fsync=off",
   );
-  const psql = (input, ...args) =>
-    run("docker", ["exec", "--interactive", name, "psql", "-U", user, "-d", user, "-Xq", ...args], { input });
+  const client = (program, args, input) =>
+    run("docker", ["exec", "--interactive", name, program, "-U", user, ...args], { input });
   try {
     // The image starts a socket-only server to initialize itself, so ask over TCP.
     await waitFor("PostgreSQL", () =>
       docker("exec", name, "psql", "-h", "127.0.0.1", "-U", user, "-d", user, "-Xqc", "SELECT 1"));
     const port = (await docker("port", name, "5432/tcp")).trim().split("\n")[0].split(":").pop();
     return database({
-      port, psql,
+      port, client,
       stop: () => docker("rm", "--force", name),
       async psqlIn(dir, input) {
         await docker("cp", dir, `${name}:/tmp/files`);
