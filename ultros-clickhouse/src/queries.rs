@@ -308,7 +308,7 @@ pub async fn top_movers(
             GROUP BY item_id, hq, bucket
         )
         {ranking}
-        ORDER BY {order_by}
+        ORDER BY {order_by}, item_id, hq
         LIMIT ?
         "#
     );

@@ -1632,7 +1632,11 @@ pub(crate) async fn refresh_listing_alive_from_pg(
     Ok(count)
 }
 
+/// The dashboard band and the vendor price of every item that has one, from the
+/// same rules as the ClickHouse tables `item_category_map` and
+/// `item_vendor_price`.
 fn build_xiv_lookup_maps() -> (HashMap<i32, u8>, HashMap<i32, u32>) {
+    use ultros_api_types::market_heat::market_heat_category;
     let data = xiv_gen_db::data();
     let mut categories = HashMap::new();
     let mut vendor_prices = HashMap::new();
@@ -1644,9 +1648,9 @@ fn build_xiv_lookup_maps() -> (HashMap<i32, u8>, HashMap<i32, u32>) {
             && let Some(cat) = data
                 .item_search_categorys
                 .get(&xiv_gen::ItemSearchCategoryId(item.item_search_category))
-            && cat.category != 0
+            && let Some(band) = market_heat_category(cat.category, cat.key_id.0)
         {
-            categories.insert(item_id.0, cat.category);
+            categories.insert(item_id.0, band);
         }
     }
     (categories, vendor_prices)
@@ -1732,6 +1736,15 @@ mod tests {
         assert_eq!(rounded_price(7, 2), 4);
         assert_eq!(rounded_price(8, 3), 3);
         assert_eq!(rounded_price(0, 0), 0);
+    }
+
+    #[test]
+    fn every_dashboard_band_has_items() {
+        let (categories, _) = build_xiv_lookup_maps();
+        let mut bands: Vec<u8> = categories.into_values().collect();
+        bands.sort_unstable();
+        bands.dedup();
+        assert_eq!(bands, [1, 2, 3, 4, 5]);
     }
 
     #[test]

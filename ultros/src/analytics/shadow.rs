@@ -304,6 +304,12 @@ impl Row for MoverRow {
     fn key(&self) -> Self::Key {
         (self.item_id, self.hq, self.world_id)
     }
+    // ClickHouse multiplies the average price of each hour, in whole gil, with
+    // the units sold. The store adds up what was paid.
+    fn estimates(&mut self, b: &Self, d: &mut Diff) {
+        d.estimate(self.gil_volume_24h as i64, b.gil_volume_24h as i64);
+        self.gil_volume_24h = b.gil_volume_24h;
+    }
 }
 impl Row for SparklineRow {
     type Key = (i32, u8, i32);
@@ -455,6 +461,30 @@ mod tests {
         assert!(d.approximate && !d.quantile);
         d.estimate(0, 1);
         assert!(d.quantile);
+    }
+
+    #[test]
+    fn movers_may_differ_in_rounded_gil_only() {
+        let row = MoverRow {
+            item_id: 1,
+            hq: 0,
+            world_id: 40,
+            price_now: 1500,
+            pct_change_24h: 50.0,
+            volume_24h: 60,
+            gil_volume_24h: 75_000,
+        };
+        let rounded = MoverRow {
+            gil_volume_24h: 74_998,
+            ..row.clone()
+        };
+        let d = vec![rounded].compare(vec![row.clone()]);
+        assert!(d.approximate && !d.quantile && !d.value);
+        let wrong = MoverRow {
+            volume_24h: 61,
+            ..row.clone()
+        };
+        assert!(vec![wrong].compare(vec![row]).value);
     }
 
     #[test]
