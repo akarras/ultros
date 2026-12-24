@@ -37,6 +37,9 @@ use ultros_db::topcoat::Store;
 const REFRESH: Duration = Duration::from_secs(2);
 const STALE: Duration = Duration::from_secs(6);
 const FIRST_WRITE_BUDGET: Duration = Duration::from_millis(100);
+/// Long enough to wait out a stalled disk instead of dropping the batch.
+const WRITE_BUDGET: Duration = Duration::from_secs(30);
+const EXIT_WRITE_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct PolicyCache {
@@ -145,38 +148,69 @@ impl Controller {
         cache.update(read, loaded);
     }
 
+    /// The last write before exit. Bounded tightly so a slow database cannot
+    /// hold up a deploy.
     pub(crate) async fn flush(&self) {
+        self.flush_until(tokio::time::sleep(EXIT_WRITE_BUDGET))
+            .await;
+    }
+
+    async fn flush_until(&self, deadline: impl Future<Output = ()>) {
         let (counts, deliveries) = self.0.buffer.drain();
-        if counts.is_empty() {
+        if counts.is_empty() && deliveries.is_empty() {
             return;
         }
-        if !matches!(
-            timeout(
-                Duration::from_secs(2),
-                self.0.db.flush(&counts, &deliveries)
-            )
-            .await,
-            Ok(Ok(()))
-        ) {
+        let saved = tokio::select! {
+            biased;
+            result = self.0.db.flush(&counts, &deliveries) => result.is_ok(),
+            () = deadline => false,
+        };
+        if !saved {
             // An ambiguous commit cannot safely be retried as an increment.
+            // A first delivery is only ever set once, so it can be, and a
+            // study cannot be concluded while one is missing.
             metrics::counter!("ultros_topcoat_observations_lost_total")
                 .increment(counts.iter().map(|c| c.events as u64).sum());
             tracing::warn!("Could not persist Topcoat observations");
+            self.0.buffer.restore(deliveries);
         }
     }
 
     pub(crate) async fn maintain(controller: Option<Self>, token: CancellationToken) {
         let Some(this) = controller else { return };
+        // Writes can wait out a stalled disk, so they run beside the policy
+        // poll: a plan older than STALE stops applying.
+        tokio::join!(this.poll(&token), this.write(&token));
+    }
+
+    async fn poll(&self, token: &CancellationToken) {
         let mut refresh = tokio::time::interval(REFRESH);
-        let mut flush = tokio::time::interval(Duration::from_secs(15));
-        let mut prune = tokio::time::interval(Duration::from_secs(3600));
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = token.cancelled() => break,
-                _ = refresh.tick(), if this.0.gate.can_start() => this.refresh().await,
-                _ = flush.tick() => this.flush().await,
-                _ = prune.tick() => if !matches!(timeout(Duration::from_secs(2),this.0.db.prune()).await,Ok(Ok(()))) {
+                _ = refresh.tick(), if self.0.gate.can_start() => self.refresh().await,
+            }
+        }
+    }
+
+    async fn write(&self, token: &CancellationToken) {
+        let mut flush = tokio::time::interval(Duration::from_secs(15));
+        let mut prune = tokio::time::interval(Duration::from_secs(3600));
+        flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => break,
+                _ = flush.tick() => self.flush_until(async {
+                    tokio::select! {
+                        () = tokio::time::sleep(WRITE_BUDGET) => {}
+                        () = async {
+                            token.cancelled().await;
+                            tokio::time::sleep(EXIT_WRITE_BUDGET).await;
+                        } => {}
+                    }
+                }).await,
+                _ = prune.tick() => if !matches!(timeout(Duration::from_secs(2),self.0.db.prune()).await,Ok(Ok(()))) {
                     tracing::warn!("Could not expire Topcoat measurements");
                 },
             }

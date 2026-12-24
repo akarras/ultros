@@ -14,23 +14,23 @@
 
 [sources.ffxiv-datamining]
 url = "https://github.com/xivapi/ffxiv-datamining.git"
-sha = "76d22160d687b0e0318071a098ab9eb9d531605f"
+sha = "5d45773d35a859bf2ea25c20616554cb508bc5ae"
 
 [sources.ffxiv-datamining-cn]
 url = "https://github.com/thewakingsands/ffxiv-datamining-cn.git"
-sha = "2c6741cffe3cfe70f093c54c463791364e515d8d"
+sha = "8e2848311c2b15a0c675752ab234851cd866a34c"
 checkout_subdir = "csv/cn"
 
 [sources.ffxiv-datamining-ko]
 url = "https://github.com/Ra-Workspace/ffxiv-datamining-ko.git"
-sha = "429228421cc8c9db25dfb8c98eee65d250419029"
+sha = "201a0ca26efb2822b1aaad1828fa969e7a958ad1"
 branch = "refactor"
 checkout_subdir = "csv/ko"
 
 [sources.ffxiv-datamining-tc]
 url = "https://github.com/thewakingsands/ffxiv-datamining-tc.git"
-sha = "1cf1f9fb735bad0748848dbd3f4de05721fe619a"
+sha = "8adc04cbe4eb469017025a80d9a439451805523d"
 checkout_subdir = "csv/tc"
 
 [icons]
-game_version = "2026.10.06.0000.0000"
+game_version = "2026.11.25.0000.0000"

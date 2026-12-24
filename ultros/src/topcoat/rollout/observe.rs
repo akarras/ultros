@@ -7,6 +7,8 @@ use std::{
 };
 use ultros_db::topcoat::{Counts, Delivery};
 
+const MAX_DELIVERIES: usize = 4096;
+
 type Labels = (&'static str, &'static str, &'static str);
 
 #[derive(Default)]
@@ -39,7 +41,7 @@ impl Buffer {
     ) {
         let mut batch = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(id) = exposure {
-            if batch.deliveries.len() < 4096 {
+            if batch.deliveries.len() < MAX_DELIVERIES {
                 batch.deliveries.push(Delivery {
                     id,
                     outcome,
@@ -66,6 +68,19 @@ impl Buffer {
     pub fn drain(&self) -> (Vec<Counts>, Vec<Delivery>) {
         let batch = std::mem::take(&mut *self.0.lock().unwrap_or_else(|p| p.into_inner()));
         (batch.counts.into_values().collect(), batch.deliveries)
+    }
+
+    /// Put back first deliveries whose write failed, ahead of any recorded
+    /// since, for the next flush to retry.
+    pub fn restore(&self, mut deliveries: Vec<Delivery>) {
+        let mut batch = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        deliveries.append(&mut batch.deliveries);
+        let excess = deliveries.len().saturating_sub(MAX_DELIVERIES);
+        if excess > 0 {
+            metrics::counter!("ultros_topcoat_observations_lost_total").increment(excess as u64);
+            deliveries.truncate(MAX_DELIVERIES);
+        }
+        batch.deliveries = deliveries;
     }
 }
 

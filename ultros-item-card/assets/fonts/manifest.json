@@ -28,66 +28,66 @@
     "NotoSansJP-Bold.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/Japanese/NotoSansCJKjp-Bold.otf",
       "source_sha256": "e53dcb0dcb2922e45d01aae1ebd2f382bb81d4229b18b6b883bd170678af1f76",
-      "unicode_codepoints": 20131,
-      "codepoint_sha256": "d9a4cfbe02666d65a2eccc321e9c9d940d6026c8867ca13e24e448bb7722cd29",
-      "bytes": 3018272,
-      "sha256": "e4ea4bed322d808bcedb627710d264140bcf180c1ccb0aecd5d858cc1558a98c"
+      "unicode_codepoints": 20112,
+      "codepoint_sha256": "4309eadda15d3c979f77ef93e592b0436d709e7e95d1110b4367d8a3f28155c0",
+      "bytes": 3012748,
+      "sha256": "bfd32057f49c3301f779e228d6f1085bb9a1af7e27f89f957638e0adc0d640de"
     },
     "NotoSansJP-Regular.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
       "source_sha256": "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5",
-      "unicode_codepoints": 20131,
-      "codepoint_sha256": "d9a4cfbe02666d65a2eccc321e9c9d940d6026c8867ca13e24e448bb7722cd29",
-      "bytes": 3001284,
-      "sha256": "906916627f5e985ee73ec08f8d0a888b81181e7c0f6abf57d5ec061188e70090"
+      "unicode_codepoints": 20112,
+      "codepoint_sha256": "4309eadda15d3c979f77ef93e592b0436d709e7e95d1110b4367d8a3f28155c0",
+      "bytes": 2994992,
+      "sha256": "c8848a2ed10ae59bc6d27153f6c455be1b69e0740371a8ad244e933f11973669"
     },
     "NotoSansKR-Bold.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/Korean/NotoSansCJKkr-Bold.otf",
       "source_sha256": "26d0c6748500a0444844280b308f5b62c7ae92ac6c6ac88148e502dd211eb52a",
-      "unicode_codepoints": 14476,
-      "codepoint_sha256": "dc642ccae2008884a2d5f58b6b2da66fed0297cc8ae244d2a0a260663e9c0acc",
-      "bytes": 1694160,
-      "sha256": "86a37ebbff9d6ddd2db9ecb7c163f2f520aff029fff0d4db60ec5eae06e5889f"
+      "unicode_codepoints": 14506,
+      "codepoint_sha256": "84fa559c0a82a9d7abbaa60d23426546c40d2813ca3c28b9f13e30359e2c3d13",
+      "bytes": 1700068,
+      "sha256": "6bdba6ca3b43b76a95ed338e53e5f113491c291539f376dcfe54917ca9db4e06"
     },
     "NotoSansKR-Regular.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf",
       "source_sha256": "6bcb2a0703aa137e874fc2dffa85f6c21ba9a67fa329e81b8c801663af7e992a",
-      "unicode_codepoints": 14476,
-      "codepoint_sha256": "dc642ccae2008884a2d5f58b6b2da66fed0297cc8ae244d2a0a260663e9c0acc",
-      "bytes": 1673700,
-      "sha256": "857d2b3e1aefa07b2130945740084024617c030ba650a5b60c2eec0b9fb85ac0"
+      "unicode_codepoints": 14506,
+      "codepoint_sha256": "84fa559c0a82a9d7abbaa60d23426546c40d2813ca3c28b9f13e30359e2c3d13",
+      "bytes": 1679568,
+      "sha256": "bc357ff8f362c24b141a698ed88b7544c7929142367c8a512a3d685d6c3ca5e8"
     },
     "NotoSansSC-Bold.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
       "source_sha256": "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a",
-      "unicode_codepoints": 6202,
-      "codepoint_sha256": "132f24d8639e9111487d21169c55869218e4aa08ced86f283d768a8edcaf8390",
-      "bytes": 1177824,
-      "sha256": "a927333d7e9912b4391a06b516a90ab5d91dcec1366cabd05c215c8df1ebf4d4"
+      "unicode_codepoints": 6232,
+      "codepoint_sha256": "db675b3989ab7954217460ccd82d92b43bbda6d9ef9ba9f1fa2efe55437dc451",
+      "bytes": 1181100,
+      "sha256": "ccab55b92b9354664b15f212ae4fb3d9ad8404a33c8be2f1e15981745c7b4573"
     },
     "NotoSansSC-Regular.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
       "source_sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
-      "unicode_codepoints": 6202,
-      "codepoint_sha256": "132f24d8639e9111487d21169c55869218e4aa08ced86f283d768a8edcaf8390",
-      "bytes": 1182932,
-      "sha256": "85e469076b82b0153f1fd87935507df5b631cd8aa8f09cd04937d872561a1163"
+      "unicode_codepoints": 6232,
+      "codepoint_sha256": "db675b3989ab7954217460ccd82d92b43bbda6d9ef9ba9f1fa2efe55437dc451",
+      "bytes": 1185528,
+      "sha256": "b326f3054e2cfe89b99d8b5b82f9f48bedb6ea9525922ed3ec29ed6c26819194"
     },
     "NotoSansTC-Bold.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf",
       "source_sha256": "3ee160e5015106e3ec1a394301df54fa9bbbf8a251519984aec5c0abc50840c0",
-      "unicode_codepoints": 6085,
-      "codepoint_sha256": "223863831b6a5b24b0ba792c184549b7df97a4f1d7e7af4699852e1255be5009",
-      "bytes": 1235944,
-      "sha256": "978e091a3a50b537a9f7891572d33e45cf7675d2f8c58023a9ade451e1e4aa15"
+      "unicode_codepoints": 6089,
+      "codepoint_sha256": "1bbbf7f8145ef30fb4a76c08f02f739e735eaaadf4ab0b4b22f2aa81f95ee2ab",
+      "bytes": 1235260,
+      "sha256": "c9d2864828d2125cdb739f56500f2970d22974f72ff81129dde0d35f4577b70b"
     },
     "NotoSansTC-Regular.otf": {
       "source": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Regular.otf",
       "source_sha256": "dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4",
-      "unicode_codepoints": 6085,
-      "codepoint_sha256": "223863831b6a5b24b0ba792c184549b7df97a4f1d7e7af4699852e1255be5009",
-      "bytes": 1240652,
-      "sha256": "cf46b1ae1557257ba62a912ab7527c2715bea5c2be2e380885a33bd512271dd4"
+      "unicode_codepoints": 6089,
+      "codepoint_sha256": "1bbbf7f8145ef30fb4a76c08f02f739e735eaaadf4ab0b4b22f2aa81f95ee2ab",
+      "bytes": 1239892,
+      "sha256": "9f1c2340400f1c6f73d1e0ad1d3e94c926f9d6face4d3be7df589c6e846eef7e"
     }
   }
 }
