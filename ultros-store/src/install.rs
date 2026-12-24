@@ -46,8 +46,8 @@ pub struct Installed {
     pub years: Vec<i32>,
     /// Rows of an imported market history.
     pub history: Option<u64>,
-    /// Years whose sales are now certified as complete.
-    pub certified: Vec<i32>,
+    /// Years whose sales are now known to be complete.
+    pub complete: Vec<i32>,
 }
 
 /// The staged file is what gets published, so check that one.
@@ -167,7 +167,7 @@ impl Prepared {
         // Last, because each one names the archive it was issued for.
         for (year, proof) in &self.certificates {
             store.adopt_certificate(*year, proof)?;
-            done.certified.push(*year);
+            done.complete.push(*year);
         }
         Ok(done)
     }
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(
             done,
             Installed {
-                certified: vec![2023, 2024],
+                complete: vec![2023, 2024],
                 ..Default::default()
             }
         );

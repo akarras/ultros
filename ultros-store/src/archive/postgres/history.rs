@@ -286,7 +286,7 @@ pub fn certify_history(
             }
             continue;
         };
-        let certify = || -> Result<_, StoreError> {
+        let check = || -> Result<_, StoreError> {
             let mut pg = KWaySaleMerge::open(&source.runs, Vec::new(), lo, hi)?.reject_conflicts();
             let mut actual = actual()?;
             let matched = compare(
@@ -303,7 +303,7 @@ pub fn certify_history(
                 waiting: source.rows - matched,
             })
         };
-        done(year, certify());
+        done(year, check());
         let _ = fs::remove_dir_all(scratch.path().join(year.to_string()));
     }
     Ok(())

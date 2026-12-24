@@ -357,7 +357,7 @@ fn cmd_live(cmd: &str, args: &[String]) -> Result<(), String> {
         "OK install | archives {:?}, {} market rows, certified {:?}",
         done.years,
         done.history.unwrap_or(0),
-        done.certified
+        done.complete
     );
     Ok(())
 }
