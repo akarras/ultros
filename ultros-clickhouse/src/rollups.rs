@@ -923,7 +923,15 @@ pub async fn refresh_window_with(client: &Client, window_days: u16) -> Result<()
 /// loop. The caller must ensure only one process runs this future at a time;
 /// the web binary holds a Postgres advisory lock for its lifetime so adding
 /// replicas cannot multiply the raw-sales scans.
+///
+/// Shutdown does not wait for a refresh. One can outlast the whole shutdown
+/// budget, and every refresh is made to be run again by the next process.
 pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::CancellationToken) {
+    token.run_until_cancelled(schedule(ch)).await;
+    tracing::info!("rollup scheduler exiting");
+}
+
+async fn schedule(ch: ClickHouseClient) {
     // Seed: do one pass of everything before entering the schedule. If this
     // fails (e.g. CH unreachable), log and continue — scheduled ticks retry.
     if let Err(e) = refresh_all(&ch).await {
@@ -979,10 +987,6 @@ pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::Cancel
     loop {
         tokio::select! {
                 biased;
-                _ = token.cancelled() => {
-                    tracing::info!("rollup scheduler exiting");
-                    break;
-                }
                 _ = tick_1d.tick() => {
                     if let Err(e) = retrying_corruption("item_stats_window", || refresh_window(&ch, 1)).await {
                         tracing::warn!(error = ?e, "1d rollup refresh failed");
@@ -1041,6 +1045,22 @@ pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::Cancel
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_does_not_wait_for_a_refresh() {
+        // Accepts a query and never answers it.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let ch = ClickHouseClient::from_client(Client::default().with_url(url));
+        let token = tokio_util::sync::CancellationToken::new();
+        let scheduler = tokio::spawn(run_scheduler(ch, token.clone()));
+        let _query = server.accept().await.unwrap();
+        token.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), scheduler)
+            .await
+            .expect("the scheduler waited for its query")
+            .unwrap();
+    }
 
     #[test]
     fn market_heat_groups_match_the_shipped_catalog() {
