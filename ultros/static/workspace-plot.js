@@ -552,8 +552,9 @@ export function exploreChart(one, all, root = document, signal) {
     let fields, settled = false;
     function sources() {
         const high = grade(), list = [];
-        const [place, price, hq] = facts.elsewhere || [];
-        if (place && (high === null || hq === high)) list.push(['world', 'Buy on ' + place, price]);
+        // One per quality. An item without HQ only has the first.
+        const [place, price] = facts.elsewhere?.find(row => row[2] === Number(high)) || [];
+        if (place) list.push(['world', 'Buy on ' + place, price]);
         if (facts.vendor && !high) list.push(['npc', 'Buy from an NPC', facts.vendor]);
         if (mine.paid) list.push(['paid', 'What you last paid', mine.paid]);
         if (facts.recipes?.length) list.push(['craft', 'Craft it', memory.craft]);

@@ -126,8 +126,9 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
     assert.equal(await scope(),'Aether');
     checkState();
     if (pricing) {
-        assert.equal(await tab.$eval('.tc-stack-min dd.tc-gil',n=>n.textContent),
-            await tab.$eval('#listings tbody tr td:nth-child(5)',n=>n.textContent));
+        const totals = await tab.$$eval('#listings tbody tr td:nth-child(5)',cells=>
+            cells.map(n=>Number(n.textContent.replace(/\D/g,''))));
+        assert.deepEqual(totals,totals.toSorted((a,b)=>a-b));
         assert.equal(await tab.$eval('#listings tbody tr td:nth-child(2)',n=>n.textContent),'HQ');
         const world = await tab.$eval('#listings tbody th a',n=>n.textContent);
         await follow('#listings tbody th a');
@@ -146,6 +147,16 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
     assert.equal(await scope(),'Gilgamesh');
 
     await visit(item+'?quality=nq');
+    if (pricing) {
+        const amount = selector => tab.$eval(selector,n=>Number(n.textContent.replace(/\D/g,'')));
+        const here = await amount('.tc-floor[data-quality=NQ] dd');
+        const nearby = await tab.$$eval('.tc-nearby-price dd.tc-gil',cells=>cells.map(n=>Number(n.textContent.replace(/\D/g,''))));
+        assert.ok(nearby.length>=1 && nearby.length<=2);
+        // Each wider area is there only because it is at least as cheap.
+        assert.deepEqual([here,...nearby],[here,...nearby].toSorted((a,b)=>b-a));
+        assert.ok(await amount('.tc-craft-price dd')>0);
+        assert.match(await tab.$eval('.tc-recent-sales dd',n=>n.textContent),/^\d+(\.\d)?$/);
+    }
     const vendor = await link('.tc-vendor-offer a');
     assert.equal(vendor.hash,'#tc-vendors');
     assert.equal(vendor.searchParams.get('view'),'sources');

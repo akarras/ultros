@@ -5,7 +5,7 @@ module.exports=async function checkHome(tab,visit,world){
     const home='/?world='+encodeURIComponent(world);
     await visit(home+'&direction=gil','market-overview');
     const active='.tc-dashboard [aria-current=true]';
-    assert.equal(await tab.$eval(active,node=>node.textContent),'Movers');
+    assert.equal(await tab.$eval(active,node=>node.textContent),'Movers','An older link that ranks movers still opens them');
     assert.equal(await tab.$eval('nav[aria-label="Rank movers"] [aria-current=true]',node=>node.textContent),'Gil');
     assert.equal(await tab.$('#tc-ticker, #tc-opportunities'),null);
     const explorer='#tc-home .tc-shortcuts a[href^="/items"]';
@@ -31,7 +31,21 @@ module.exports=async function checkHome(tab,visit,world){
     assert.ok(await tab.$('#tc-activity a[href^="/flip-finder/"]'));
     assert.equal(await tab.$eval('#tc-home input[name=panel]',n=>n.value),'flips');
     assert.equal(await tab.$('#tc-ticker, #tc-movers'),null);
-    assert.ok((await tab.$$('#tc-opportunities tbody tr')).length<=5);
+    const flips = await tab.$$eval('#tc-opportunities tbody tr',rows=>rows.map(row=>{
+        const amount = n => Number(row.cells[n].textContent.replace(/[^\d.]/g,''));
+        return {buy:amount(2),sell:amount(3),daily:amount(5)*Math.min(1,amount(4)),profit:amount(5)};
+    }));
+    assert.ok(flips.length<=10);
+    for (const {buy,sell,profit} of flips) assert.ok(profit>=10000 && Math.abs(sell*.95-buy-profit)<=1);
+    // The page rounds sales to a tenth, so allow for that in the order.
+    flips.slice(1).forEach((flip,i)=>assert.ok(flip.daily-flip.profit*.05<=flips[i].daily+flips[i].profit*.05));
+    // A bare address opens on trades when this world has any.
+    await visit(home);
+    assert.equal(await tab.$eval(active,node=>node.textContent),flips.length?'Opportunities':'Movers');
+    assert.equal(!!(await tab.$('#tc-opportunities')),flips.length>0);
+    await visit(home+'&panel=movers');
+    assert.equal(await tab.$eval(active,node=>node.textContent),'Movers');
+    assert.equal(await tab.$eval('nav[aria-label="Rank movers"] [aria-current=true]',node=>node.textContent),'Gil');
 
     const refresh=tab.waitForResponse(r=>shard.args(r.request(),'sales')?.[0]===world,{timeout:12000});
     await visit(home+'&panel=sales');

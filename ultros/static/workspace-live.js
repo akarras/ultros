@@ -354,6 +354,14 @@ export function watchItem({one,all,exploreChart,remember,signal:pageSignal}) {
                 updated.dataset.freshness=stamp.dataset.freshness;
                 const currentStats = one('.tc-stats',root);
                 if (currentStats.innerHTML!==stats.innerHTML) currentStats.replaceWith(stats);
+                // The advice quotes the same prices. Leave it alone while in use.
+                const advice = one('#tc-answer',root);
+                const nextAdvice = one('#tc-answer',summary);
+                if (advice && nextAdvice && advice.innerHTML!==nextAdvice.innerHTML && !advice.contains(document.activeElement)) {
+                    const why = one('details',nextAdvice);
+                    if (why) why.open = !!one('details[open]',advice);
+                    advice.replaceWith(nextAdvice);
+                }
                 const currentDepth = one('#tc-market-depth');
                 if (currentDepth && (currentDepth.innerHTML!==depth.innerHTML || currentDepth.dataset?.market!==depth.dataset?.market)) {
                     currentDepth.replaceWith(depth);

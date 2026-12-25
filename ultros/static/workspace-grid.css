@@ -689,7 +689,7 @@
         /* Give the name whatever the amounts leave over. */
         & tr > th:first-child { width: 99%; max-width: 0; min-width: 15rem; }
         /* A laptop with the sidebar open needs the room for names. */
-        @media (max-width: 1360px) {
+        @media (max-width: 1500px) {
             & tr > th:first-child { min-width: 13rem; }
             & tr > :not(:first-child) { padding-inline: .5rem; }
             & .tc-narrow > :not(:first-child) { padding-inline: .2rem; }
@@ -703,6 +703,24 @@
         & .tc-result-actions { gap: .2rem; }
         /* "Verify" is enough beside the name; readers still hear the rest. */
         & .tc-result-actions a span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    }
+    /* Beside a column with the world to buy on, a long name gets both lines.
+       The quality moves to the icon, where a cut-off name cannot take it. */
+    #tc-results[data-tool=flip-finder][data-board]:not(:has(#tc-dense:checked)) #tc-trades:has(> thead [data-width-key=source]) tbody th {
+        /* Every row is two lines tall: the board scrolls by a fixed height. */
+        & .tc-list-choice > a { position: relative; min-height: 2.5em; overflow: visible; }
+        & a > span {
+            display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+            white-space: normal; line-height: 1.25;
+        }
+        & .tc-meta-place { display: none; }
+        & small:not([id]) { display: inline; margin-inline-start: .4rem; }
+        & small:not([id], :has(.tc-caution)) {
+            position: absolute; inset: auto auto -.35rem -.3rem; margin: 0; padding: 0 .2rem;
+            border: 1px solid var(--tc-line); border-radius: .25rem; background: var(--tc-page);
+            font-size: .625rem; font-weight: 700; line-height: 1.35;
+        }
+        &[data-list-quality=hq] small:not([id], :has(.tc-caution)) { color: var(--tc-gold); }
     }
     /* A mouse shows a row's copy and list buttons over the end of its name;
        touch and keyboard users keep them within reach. */

@@ -532,7 +532,7 @@ pub(super) const RECIPES: &[Field<RecipeQuote>] = &[
     field("roi", "Return", Percent, |r, _, _| {
         optional(r.line.map(|l| l.roi))
     }),
-    field("profit_per_day", "Profit/day", Net, |r, _, _| {
+    shown("profit_per_day", "Profit/day", Net, |r, _, _| {
         optional(r.profit_per_day)
     }),
     field("tax", "Tax", Gil, |r, _, _| optional(r.line.map(|l| l.tax))),
@@ -1142,7 +1142,10 @@ mod tests {
             .iter()
             .map(|c| c.key)
             .collect();
-        assert_eq!(recipe_defaults, ["cost", "price", "daily_sales", "profit"]);
+        assert_eq!(
+            recipe_defaults,
+            ["cost", "price", "daily_sales", "profit", "profit_per_day"]
+        );
         assert_eq!(
             RECIPES
                 .iter()

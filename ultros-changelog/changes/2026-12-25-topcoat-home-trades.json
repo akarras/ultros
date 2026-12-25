@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Home opens on trades worth making",
+  "blurb": "On your home world, the beta now leads with flips that sell. Sale prices are held to the 30-day average, so one lucky sale no longer tops the list. Recently viewed items show their current prices.",
+  "link": "/",
+  "labs": true
+}

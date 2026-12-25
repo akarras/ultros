@@ -713,23 +713,18 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         ])
     );
     let region = worlds.get_region(selected);
-    let savings_scope = selected
-        .as_world()
-        .filter(|_| !partial)
-        .map(|world| overview::savings_zone(worlds, world, &site.zone));
-    // Fetch the listing book, cross-world zone prices, ClickHouse item stats,
-    // and independent source panel concurrently instead of serially.
-    let (market_result, zone_prices, stats_data, sources_html) = tokio::join!(
+    // A live refresh replaces the tiles too, so it needs the same prices.
+    let areas = overview::wider_areas(worlds, selected, &site.zone);
+    let craftable = crate::web::agent::recipes_by_output().contains_key(&ItemId(id));
+    let materials = craftable.then(|| verdicts::material_zone(site, selected));
+    // Fetch the listing book, the cheapest offers around it, ClickHouse item
+    // stats, and the source panel concurrently instead of serially.
+    let (market_result, prices, stats_data, sources_html) = tokio::join!(
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             crate::web::read_item_market(&site.state.db, &site.state.world_cache, name, id),
         ),
-        async {
-            let zone_name = savings_scope?;
-            crate::web::agent::prices_for_items(site.state, zone_name, vec![id])
-                .await
-                .ok()
-        },
+        area_prices(site.state, id, &areas, materials),
         async {
             // Bounded tightly so slow or unavailable ClickHouse never stalls the item page.
             tokio::time::timeout(
@@ -879,6 +874,66 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         view: if detailed { "charts" } else { view },
         counts,
     };
+    let solds = |high: bool| {
+        data.sales
+            .iter()
+            .filter(|s| s.hq == high)
+            .map(|s| answer::Sold {
+                at: s.sold_date.and_utc().timestamp(),
+                price: s.price_per_item,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Judge one quality at a time: the one people actually trade.
+    let sold = [solds(false), solds(true)];
+    let judged = quality_filter.unwrap_or_else(|| {
+        let recent =
+            |rows: &[answer::Sold]| rows.iter().filter(|s| s.at >= now - 30 * 86_400).count();
+        (recent(&sold[1]), sold[1].len()) > (recent(&sold[0]), sold[0].len())
+    });
+    // Each quality has its own best world. The one that saves most gil is
+    // often the one no one wants.
+    let around = [false, true].map(|high| overview::nearby(&prices.areas, id, high, &exclusions));
+    let elsewhere = [false, true].map(|high| {
+        let world = selected.as_world()?;
+        let floor = offers.floors[usize::from(high)]?;
+        let deal = overview::better_deal(&around[usize::from(high)], world.id, floor.price)?;
+        let dc = datacenter_name(worlds, deal.world);
+        Some(Elsewhere {
+            price: deal.price,
+            world: site.world(deal.world),
+            far: (dc != datacenter_name(worlds, world.id)).then(|| dc.to_owned()),
+        })
+    });
+    let own_world = site
+        .home
+        .filter(|_| selected.as_world().is_none())
+        .and_then(|home| worlds.lookup_world_by_name(home))
+        .and_then(|w| w.as_world())
+        .and_then(|world| {
+            let price = data
+                .listings
+                .iter()
+                .filter(|(l, _)| {
+                    l.world_id == world.id
+                        && l.hq == judged
+                        && l.quantity > 0
+                        && l.price_per_unit > 0
+                })
+                .map(|(l, _)| l.price_per_unit)
+                .min()?;
+            Some((world.name.as_str(), price))
+        });
+    let craft = prices.materials.as_ref().and_then(|prices| {
+        verdicts::craft_cost(prices, id, judged, verdicts::excludes_shards(site))
+    });
+    let pace = overview::pace(
+        data.sales
+            .iter()
+            .map(|s| (s.sold_date.and_utc().timestamp(), s.quantity)),
+        now,
+    );
+    let [around_nq, around_hq] = around;
     let snapshot = overview::Snapshot {
         offers,
         estimates,
@@ -889,6 +944,12 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         units,
         vendor,
         market: name,
+        item: id,
+        judged,
+        nearby: if judged { around_hq } else { around_nq },
+        home: own_world,
+        craft,
+        pace,
     };
     // Keep a short route out to the local data center and region, plus
     // a way home. The native market picker still exposes every world.
@@ -931,30 +992,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         }),
         Some((region.name.as_str(), td_string!(locale, region))),
     ];
-    // Cross-world savings check on single-world views against PRICE_ZONE
-    // (falling back to region), evaluating both NQ and HQ when unfiltered.
-    let cross_savings = selected
-        .as_world()
-        .zip(savings_scope)
-        .zip(zone_prices.as_ref())
-        .and_then(|((current_world, zone_name), prices)| {
-            overview::cross_world_savings(
-                zone_name,
-                current_world.id,
-                id,
-                snapshot.offers.floors,
-                quality_filter,
-                prices,
-                &exclusions,
-            )
-        })
-        .and_then(|saving| {
-            let other_world = site.world(saving.world_id);
-            if q.get("compare-buy-from").eq_ignore_ascii_case(&other_world) {
-                return None;
-            }
-            Some((saving, other_world))
-        });
     let confidence = overview::ConfidenceDisplay::resolve_in(
         locale,
         stats_data.as_ref(),
@@ -995,24 +1032,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         "recent"
     };
     let confidence_flagged = confidence.suspicious;
-    let solds = |high: bool| {
-        data.sales
-            .iter()
-            .filter(|s| s.hq == high)
-            .map(|s| answer::Sold {
-                at: s.sold_date.and_utc().timestamp(),
-                price: s.price_per_item,
-            })
-            .collect::<Vec<_>>()
-    };
-    // Judge one quality at a time: the one people actually trade.
     let worth = {
-        let sold = [solds(false), solds(true)];
-        let high = quality_filter.unwrap_or_else(|| {
-            let recent =
-                |rows: &[answer::Sold]| rows.iter().filter(|s| s.at >= now - 30 * 86_400).count();
-            (recent(&sold[1]), sold[1].len()) > (recent(&sold[0]), sold[0].len())
-        });
+        let high = judged;
         Worth {
             locale,
             high,
@@ -1022,10 +1043,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             flagged: confidence_flagged,
             floor: snapshot.offers.floors[usize::from(high)]
                 .map(|o| (o.price, site.world(o.world))),
-            elsewhere: cross_savings
-                .as_ref()
-                .filter(|(saving, _)| saving.hq == high)
-                .map(|(saving, world)| (saving.price, world.clone())),
+            elsewhere: elsewhere[usize::from(high)].clone(),
             vendor: vendor.filter(|_| !high),
             single: selected.as_world().is_some(),
             split: hq_available,
@@ -1040,7 +1058,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let facts = if detailed {
         String::new()
     } else {
-        market_facts(site, selected, id, &data, &cross_savings, hq_available, now)
+        market_facts(site, selected, id, &data, &elsewhere, hq_available, now)
     };
     let verification = selected
         .as_world()
@@ -1528,6 +1546,78 @@ impl Default for Markets {
     }
 }
 
+/// A better price on another world. `far` names its data center when the
+/// reader would have to change that too.
+#[derive(Clone, Debug, PartialEq)]
+struct Elsewhere {
+    price: i32,
+    world: String,
+    far: Option<String>,
+}
+
+impl Elsewhere {
+    fn place(&self) -> String {
+        match &self.far {
+            Some(dc) => format!("{} ({dc})", self.world),
+            None => self.world.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct AreaPrices<'a> {
+    /// Narrowest first.
+    areas: Vec<(&'a str, overview::Floors)>,
+    /// The item, its ingredients and theirs, where the reader buys materials.
+    materials: Option<overview::Floors>,
+}
+
+/// The cheapest offers around this market. These add to the page, so a slow
+/// market service leaves the tiles out instead of holding up the listings.
+async fn area_prices<'a>(
+    state: &WebState,
+    id: i32,
+    areas: &[&'a str],
+    materials: Option<&str>,
+) -> AreaPrices<'a> {
+    let read = |area: String, ids: Vec<i32>| async move {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(900),
+            crate::web::agent::prices_for_items(state, &area, ids),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(std::sync::Arc::new)
+    };
+    // Materials usually come from one of the same areas. Ask once.
+    let wanted = materials;
+    let (found, materials) = tokio::join!(
+        futures::future::join_all(areas.iter().map(|area| {
+            let shared = materials == Some(*area);
+            async move {
+                if shared {
+                    return None;
+                }
+                read((*area).to_owned(), vec![id]).await
+            }
+        })),
+        async { read(materials?.to_owned(), verdicts::craft_price_items(id)).await }
+    );
+    AreaPrices {
+        areas: areas
+            .iter()
+            .copied()
+            .zip(found)
+            .filter_map(|(area, prices)| {
+                let shared = wanted == Some(area);
+                Some((area, if shared { materials.clone()? } else { prices? }))
+            })
+            .collect(),
+        materials,
+    }
+}
+
 /// The figures behind the answer at the top of the page.
 struct Worth {
     locale: Locale,
@@ -1537,7 +1627,7 @@ struct Worth {
     sales: usize,
     flagged: bool,
     floor: Option<(i32, String)>,
-    elsewhere: Option<(i32, String)>,
+    elsewhere: Option<Elsewhere>,
     vendor: Option<i32>,
     single: bool,
     split: bool,
@@ -1555,37 +1645,43 @@ impl Worth {
 
     /// One sentence about today's cheapest offer.
     fn asking(&self) -> String {
+        let locale = self.locale;
         let Some((price, world)) = &self.floor else {
-            return format!("No {}listings here right now.", self.grade());
+            return td_string!(locale, topcoat_no_offers_here, grade = self.grade());
         };
-        let asked = answer::short_in(self.locale, *price);
-        let place = if self.single {
-            format!("here is {asked}")
+        let asked = answer::short_in(locale, *price);
+        let text = if self.single {
+            td_string!(locale, topcoat_cheapest_here, price = asked)
         } else {
-            format!("is {asked} on {world}")
+            td_string!(locale, topcoat_cheapest_on, price = asked, world = world)
         };
         match &self.fair {
-            Some(fair) => format!(
-                "The cheapest listing {place}, {}.",
-                answer::against_in(self.locale, *price, fair)
+            Some(fair) => td_string!(
+                locale,
+                topcoat_sentence_versus,
+                text = text,
+                versus = answer::against_in(locale, *price, fair)
             ),
-            None => format!("The cheapest listing {place}."),
+            None => td_string!(locale, topcoat_sentence, text = text),
         }
     }
 
     /// What to do about it. The cheapest source wins, unless all are dear.
-    fn advice(&self) -> Option<String> {
+    fn advice(&self) -> Option<Advice> {
+        let locale = self.locale;
         let floor = self.floor.as_ref().map(|(price, _)| *price);
-        let market = [self.elsewhere.as_ref().map(|(p, _)| *p), floor]
+        let market = [self.elsewhere.as_ref().map(|e| e.price), floor]
             .into_iter()
             .flatten()
             .min();
+        let plain = |text: String| Some(Advice { text, away: None });
         if let Some(npc) = self.vendor
             && market.is_none_or(|p| npc <= p)
         {
-            return Some(format!(
-                "Buy from an NPC for {}.",
-                answer::short_in(self.locale, npc)
+            return plain(td_string!(
+                locale,
+                topcoat_advice_npc,
+                price = answer::short_in(locale, npc)
             ));
         }
         let dear = |price: i32| {
@@ -1593,25 +1689,23 @@ impl Worth {
                 .as_ref()
                 .is_some_and(|f| i64::from(price) * 4 > i64::from(f.high) * 5)
         };
-        if let Some((price, world)) = &self.elsewhere {
-            return Some(if dear(*price) {
-                format!(
-                    "{world} is cheapest at {}, still more than people usually pay.",
-                    answer::short_in(self.locale, *price)
-                )
-            } else {
-                format!(
-                    "Buy on {world} for {}.",
-                    answer::short_in(self.locale, *price)
-                )
+        if let Some(there) = &self.elsewhere {
+            let (world, price) = (there.place(), answer::short_in(locale, there.price));
+            return Some(Advice {
+                text: if dear(there.price) {
+                    td_string!(locale, topcoat_advice_dear, world = world, price = price)
+                } else {
+                    td_string!(locale, topcoat_advice_buy_on, world = world, price = price)
+                },
+                away: Some(there.world.clone()),
             });
         }
         let price = floor?;
         let fair = self.fair.as_ref()?;
         if dear(price) {
-            Some("No cheaper world found. Waiting may pay off.".into())
+            plain(td_string!(locale, topcoat_advice_wait).to_owned())
         } else if price < fair.low {
-            Some("A good time to buy.".into())
+            plain(td_string!(locale, topcoat_advice_good).to_owned())
         } else {
             None
         }
@@ -1619,58 +1713,68 @@ impl Worth {
 
     fn reasons(&self) -> Vec<String> {
         let locale = self.locale;
-        let grade = self.grade();
         let mut why = Vec::new();
         if let Some(fair) = &self.fair {
-            why.push(format!(
-                "{} {grade}sales in the last {} days. The middle half paid {}–{}, with {} in the middle.",
-                fair.sales,
-                fair.days,
-                i18n::gil_in(locale, fair.low),
-                i18n::gil_in(locale, fair.high),
-                i18n::gil_in(locale, fair.mid)
+            why.push(td_string!(
+                locale,
+                topcoat_why_sample,
+                count = fair.sales,
+                grade = self.grade(),
+                days = fair.days,
+                low = i18n::gil_in(locale, fair.low),
+                high = i18n::gil_in(locale, fair.high),
+                mid = i18n::gil_in(locale, fair.mid)
             ));
             if let Some((n, price)) = fair.drift {
-                why.push(format!(
-                    "The latest {n} sales were around {}. That is too few to call it the new price.",
-                    answer::short_in(locale, price)
+                why.push(td_string!(
+                    locale,
+                    topcoat_why_drift,
+                    count = n,
+                    price = answer::short_in(locale, price)
                 ));
             }
             if fair.ignored > 0 {
-                why.push(format!(
-                    "{} unusually priced {} left out.",
-                    fair.ignored,
-                    if fair.ignored == 1 {
-                        "sale was"
-                    } else {
-                        "sales were"
-                    }
+                why.push(td_string!(
+                    locale,
+                    topcoat_why_ignored,
+                    count = fair.ignored
                 ));
             }
-            why.push(format!(
-                "Last sold {}.",
-                answer::ago_in(locale, self.now - fair.last)
+            why.push(td_string!(
+                locale,
+                topcoat_why_last,
+                ago = answer::ago_in(locale, self.now - fair.last)
             ));
         } else {
-            why.push(format!(
-                "A fair price needs at least 8 {grade}sales in 90 days. We know of {}.",
-                self.sales
+            why.push(td_string!(
+                locale,
+                topcoat_why_thin,
+                grade = self.grade(),
+                count = self.sales
             ));
         }
         if self.flagged {
-            why.push("Many recent sales look like gil transfers, not real trades.".into());
+            why.push(td_string!(locale, topcoat_why_flagged).to_owned());
         }
         if let Some(at) = self.checked {
-            why.push(format!(
-                "Listings here checked {}.",
-                answer::ago_in(locale, self.now - at)
+            why.push(td_string!(
+                locale,
+                topcoat_why_checked,
+                ago = answer::ago_in(locale, self.now - at)
             ));
         }
         if self.elsewhere.is_some() {
-            why.push("Prices on other worlds can change before you arrive.".into());
+            why.push(td_string!(locale, topcoat_why_travel).to_owned());
         }
         why
     }
+}
+
+/// `away` is the world the advice sends the reader to.
+#[derive(Debug, PartialEq)]
+struct Advice {
+    text: String,
+    away: Option<String>,
 }
 
 #[::topcoat::view::component]
@@ -1695,44 +1799,45 @@ async fn answer_card(
         |f| f.confidence_in(locale, worth.flagged),
     );
     let headline = match (&worth.fair, worth.last) {
-        (Some(fair), _) => format!("Fair {}price {}.", worth.grade(), fair.range_in(locale)),
-        (None, Some(last)) => format!(
-            "Not enough {}sales for a fair price. Last sold for {}, {}.",
-            worth.grade(),
-            answer::short_in(locale, last.price),
-            answer::ago_in(locale, worth.now - last.at)
+        (Some(fair), _) => td_string!(
+            locale,
+            topcoat_fair_price,
+            grade = worth.grade(),
+            range = fair.range_in(locale)
         ),
-        (None, None) => format!("No recent {}sales to price this by.", worth.grade()),
+        (None, Some(last)) => td_string!(
+            locale,
+            topcoat_fair_thin,
+            grade = worth.grade(),
+            price = answer::short_in(locale, last.price),
+            ago = answer::ago_in(locale, worth.now - last.at)
+        ),
+        (None, None) => td_string!(locale, topcoat_fair_none, grade = worth.grade()),
     };
     let worth_high = worth.high;
     let advice = worth.advice();
-    // The advice may be an NPC instead, or to wait.
-    let away = worth
-        .elsewhere
-        .as_ref()
-        .map(|(_, world)| world)
-        .filter(|world| advice.as_ref().is_some_and(|a| a.contains(world.as_str())));
     let flip_cta = if is_en {
         "Check flip →".to_owned()
     } else {
         format!("{} →", td_string!(locale, item_compare_flip_route))
     };
     Ok(view! {
-        <section id="tc-answer" aria-label="Price summary" data-level=(level)>
+        <section id="tc-answer" aria-label=(td_string!(locale, topcoat_price_summary)) data-level=(level)>
             <p><strong>(headline)</strong>" "(worth.asking())
                 if let Some(advice)=&advice {
                     " "
-                    if let Some(world)=away {<b><a (crate::topcoat::intent(cx, overview::world_href(q, world, id)))>(advice)</a></b>}
-                    else {<b>(advice)</b>}
+                    if let Some(world)=&advice.away {<b><a (crate::topcoat::intent(cx, overview::world_href(q, world, id)))>(&advice.text)</a></b>}
+                    else {<b>(&advice.text)</b>}
                 }
             </p>
             <details>
-                <summary><span class="tc-confidence" data-level=(level)>(label)</span>" · Why?"</summary>
+                <summary><span class="tc-confidence" data-level=(level)>(label)</span>" · "(td_string!(locale, topcoat_why))</summary>
                 <ul>for reason in worth.reasons(){<li>(reason)</li>}</ul>
             </details>
-            if let Some((_,world))=&worth.elsewhere {
+            // Without the button when that very trade is already open below.
+            if let Some(there)=worth.elsewhere.as_ref().filter(|e|!q.get("compare-buy-from").eq_ignore_ascii_case(&e.world)) {
                 <span class="tc-actions">
-                    <a class="tc-view-button" (crate::topcoat::intent(cx, overview::flip_check_href(q, world, worth_high)))>(flip_cta)</a>
+                    <a class="tc-view-button" (crate::topcoat::intent(cx, overview::flip_check_href(q, &there.world, worth_high)))>(flip_cta)</a>
                 </span>
             }
         </section>
@@ -1748,7 +1853,7 @@ fn market_facts(
     selected: ultros_api_types::world_helper::AnyResult<'_>,
     id: i32,
     data: &ultros_api_types::CurrentlyShownItem,
-    savings: &Option<(overview::CrossWorldSavings<'_>, String)>,
+    elsewhere: &[Option<Elsewhere>; 2],
     hq_available: bool,
     now: i64,
 ) -> String {
@@ -1792,7 +1897,7 @@ fn market_facts(
         "book": book.iter().map(|(price, units, hq, world)| json!([price, units, u8::from(*hq), world])).collect::<Vec<_>>(),
         "listings": listings,
         "vendor": vendors.get(&id),
-        "elsewhere": savings.as_ref().map(|(s, world)| json!([world, s.price, u8::from(s.hq)])),
+        "elsewhere": (0..2).filter_map(|hq: usize| elsewhere[hq].as_ref().map(|e| json!([e.world, e.price, hq]))).collect::<Vec<_>>(),
         "recipes": recipes,
         "worlds": region.datacenters.iter().flat_map(|dc| dc.worlds.iter().map(move |w| json!([w.id, w.name, dc.name]))).collect::<Vec<_>>(),
         "patches": patches_for_track(track_for_region(&region.name))
@@ -2188,6 +2293,13 @@ mod tests {
                 price: 72_000 + (n % 5) as i32 * 1_000,
             })
             .collect::<Vec<_>>();
+        let behemoth = |price| {
+            Some(Elsewhere {
+                price,
+                world: "Behemoth".into(),
+                far: None,
+            })
+        };
         let mut worth = Worth {
             locale: Locale::en,
             high: true,
@@ -2196,36 +2308,41 @@ mod tests {
             sales: sales.len(),
             flagged: false,
             floor: Some((289_702, "Gilgamesh".into())),
-            elsewhere: Some((68_825, "Behemoth".into())),
+            elsewhere: behemoth(68_825),
             vendor: None,
             single: true,
             split: true,
             checked: Some(NOW - 7_200),
             now: NOW,
         };
+        let text = |worth: &Worth| worth.advice().unwrap().text;
         assert_eq!(
             worth.asking(),
             "The cheapest listing here is 290K, 3.9× the usual 74K."
         );
-        assert_eq!(worth.advice().unwrap(), "Buy on Behemoth for 68.8K.");
+        assert_eq!(text(&worth), "Buy on Behemoth for 68.8K.");
+        assert_eq!(worth.advice().unwrap().away.as_deref(), Some("Behemoth"));
         let why = worth.reasons().join(" ");
         assert!(why.contains("30 HQ sales in the last 14 days"));
         assert!(why.contains("Listings here checked 2 hours ago."));
 
-        worth.elsewhere = Some((200_000, "Behemoth".into()));
-        assert!(
-            worth
-                .advice()
-                .unwrap()
-                .contains("still more than people usually pay")
-        );
+        // A world in another data center says which one.
+        worth.elsewhere = behemoth(68_825).map(|there| Elsewhere {
+            far: Some("Primal".into()),
+            ..there
+        });
+        assert_eq!(text(&worth), "Buy on Behemoth (Primal) for 68.8K.");
+        assert_eq!(worth.advice().unwrap().away.as_deref(), Some("Behemoth"));
+        worth.locale = Locale::de;
+        assert_eq!(text(&worth), "Auf Behemoth (Primal) für 68.8K kaufen.");
+        worth.locale = Locale::en;
+
+        worth.elsewhere = behemoth(200_000);
+        assert!(text(&worth).contains("still more than people usually pay"));
         worth.elsewhere = None;
-        assert_eq!(
-            worth.advice().unwrap(),
-            "No cheaper world found. Waiting may pay off."
-        );
+        assert_eq!(text(&worth), "No cheaper world found. Waiting may pay off.");
         worth.vendor = Some(60_000);
-        assert_eq!(worth.advice().unwrap(), "Buy from an NPC for 60K.");
+        assert_eq!(text(&worth), "Buy from an NPC for 60K.");
 
         // Without sales there is no verdict, only facts.
         worth.vendor = None;

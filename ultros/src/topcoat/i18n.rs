@@ -344,6 +344,7 @@ pub(crate) fn js_dictionary_json(locale: Locale) -> String {
     let entries: BTreeMap<&'static str, &'static str> = BTreeMap::from([
         ("add", td_string!(locale, lists_workspace_add)),
         ("add_to_list", td_string!(locale, add_to_list_tooltip)),
+        ("all_history", td_string!(locale, topcoat_all_history)),
         ("added", td_string!(locale, add_to_list_added_success)),
         ("added_toast", td_string!(locale, add_to_list_success_toast)),
         ("adding", td_string!(locale, add_to_list_adding)),
@@ -441,6 +442,10 @@ pub(crate) fn js_dictionary_json(locale: Locale) -> String {
         ("price", td_string!(locale, price)),
         ("qty", td_string!(locale, cart_qty)),
         ("read_only", td_string!(locale, add_to_list_read_only)),
+        (
+            "recently_viewed",
+            td_string!(locale, topcoat_recently_viewed),
+        ),
         ("recommended", td_string!(locale, grid_view_recommended)),
         (
             "recovery_export",

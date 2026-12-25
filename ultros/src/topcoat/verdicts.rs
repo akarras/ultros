@@ -9,7 +9,11 @@ use ::topcoat::{
     view::{View, ViewExt, component, view},
 };
 use inventory::Stock;
-use ultros_api_types::{CurrentlyShownItem, cheapest_listings::CheapestListingMapKey};
+use ultros_api_types::{
+    CurrentlyShownItem,
+    cheapest_listings::{CheapestListingMapKey, CheapestListingsMap},
+    world_helper::AnyResult,
+};
 use ultros_app::i18n::{Locale, td_string};
 use ultros_calc::verdict::{
     BuyPrice, BuySource, CraftVerdict, FloorWarning, ListingSample, SaleRate, SaleSample,
@@ -34,7 +38,7 @@ const SUBCRAFT_DEPTH: u8 = 2;
 /// Visit all alternative recipes breadth first. Repeated ingredients are
 /// expanded at their shallowest depth, even if another path reached them
 /// first via a subcraft. The output itself is needed for the buy price.
-fn craft_price_items(output: i32) -> Vec<i32> {
+pub(super) fn craft_price_items(output: i32) -> Vec<i32> {
     let recipes = recipes_by_output();
     let mut seen = std::collections::HashSet::from([output]);
     let mut items = vec![output];
@@ -83,60 +87,123 @@ async fn craft_quote(
         .ok()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let recipes = recipes_by_output();
-        let vendors = vendor_price_map();
-        let (recipe, unit, missing, saved) = recipes
-            .get(&ItemId(item_id))?
-            .iter()
-            .map(|recipe| {
-                let snapshot = StockSnapshot::new(stock.as_ref());
-                let opts = CraftingCostOptions {
-                    require_hq: hq,
-                    max_subcraft_depth: SUBCRAFT_DEPTH,
-                    shards: if exclude_shards {
-                        ShardsMode::ExcludeShards
-                    } else {
-                        ShardsMode::IncludeMarket
-                    },
-                    on_hand: &snapshot,
-                    vendor_prices: Some(vendors),
-                };
-
-                let cost = compute_cost(recipe, &prices, recipes, &opts, &is_shard_item);
-                (
-                    recipe.key_id.0,
-                    craft_unit_cost(cost.cost, recipe.amount_result),
-                    cost.unpriced_market_lines,
-                    craft_unit_cost(cost.on_hand_savings, recipe.amount_result),
-                )
-            })
-            .min_by_key(|&(recipe, unit, missing, _)| (missing > 0, unit, recipe))?;
-        let market = |hq| {
-            prices
-                .map
-                .get(&CheapestListingMapKey { item_id, hq })
-                .map(|offer| offer.price)
-                .filter(|p| *p > 0)
-        };
-        let buy = buy_price(
-            hq,
-            market(true),
-            market(false),
-            vendors.get(&item_id).copied(),
-        );
-        let result = craft_verdict(unit, buy.map(|price| price.price), missing);
-        Some(CraftQuote {
-            recipe,
-            hq,
-            unit,
-            saved,
-            buy,
-            result,
-        })
+        cheapest_craft(&prices, item_id, hq, exclude_shards, stock.as_ref())
     })
     .await
     .ok()
     .flatten()
+}
+
+/// The cheapest recipe for one item. `prices` must cover `craft_price_items`.
+fn cheapest_craft(
+    prices: &CheapestListingsMap,
+    item_id: i32,
+    hq: bool,
+    exclude_shards: bool,
+    stock: Option<&Stock>,
+) -> Option<CraftQuote> {
+    let recipes = recipes_by_output();
+    let vendors = vendor_price_map();
+    let (recipe, unit, missing, saved) = recipes
+        .get(&ItemId(item_id))?
+        .iter()
+        .map(|recipe| {
+            let snapshot = StockSnapshot::new(stock);
+            let opts = CraftingCostOptions {
+                require_hq: hq,
+                max_subcraft_depth: SUBCRAFT_DEPTH,
+                shards: if exclude_shards {
+                    ShardsMode::ExcludeShards
+                } else {
+                    ShardsMode::IncludeMarket
+                },
+                on_hand: &snapshot,
+                vendor_prices: Some(vendors),
+            };
+            let cost = compute_cost(recipe, prices, recipes, &opts, &is_shard_item);
+            (
+                recipe.key_id.0,
+                craft_unit_cost(cost.cost, recipe.amount_result),
+                cost.unpriced_market_lines,
+                craft_unit_cost(cost.on_hand_savings, recipe.amount_result),
+            )
+        })
+        .min_by_key(|&(recipe, unit, missing, _)| (missing > 0, unit, recipe))?;
+    let market = |hq| {
+        prices
+            .map
+            .get(&CheapestListingMapKey { item_id, hq })
+            .map(|offer| offer.price)
+            .filter(|p| *p > 0)
+    };
+    let buy = buy_price(
+        hq,
+        market(true),
+        market(false),
+        vendors.get(&item_id).copied(),
+    );
+    let result = craft_verdict(unit, buy.map(|price| price.price), missing);
+    Some(CraftQuote {
+        recipe,
+        hq,
+        unit,
+        saved,
+        buy,
+        result,
+    })
+}
+
+/// What one unit costs to make, and how that compares with buying it. Nothing
+/// when a material has no price: a lower bound is not a cost.
+pub(super) fn craft_cost(
+    prices: &CheapestListingsMap,
+    item_id: i32,
+    hq: bool,
+    exclude_shards: bool,
+) -> Option<(i32, CraftVerdict)> {
+    cheapest_craft(prices, item_id, hq, exclude_shards, None)
+        .filter(|quote| quote.unit > 0 && quote.result != CraftVerdict::UnpricedIngredients)
+        .map(|quote| (quote.unit, quote.result))
+}
+
+/// Where to price materials: the reader's saved zone, or else the data center
+/// around a single world. No one shops for ingredients on one world only.
+pub(super) fn material_zone<'a>(site: &'a Site<'_>, scope: AnyResult<'a>) -> &'a str {
+    let worlds = &site.state.world_helper;
+    if let Some(saved) =
+        cookie(site.headers, "PRICE_ZONE").and_then(|zone| worlds.lookup_world_by_name(&zone))
+    {
+        return zone_name(saved);
+    }
+    match scope {
+        AnyResult::World(_) => worlds
+            .get_datacenters(&scope)
+            .first()
+            .map_or(zone_name(scope), |dc| dc.name.as_str()),
+        _ => zone_name(scope),
+    }
+}
+
+// `AnyResult::get_name` ties the name to the enum, not to the world list.
+fn zone_name(scope: AnyResult<'_>) -> &str {
+    match scope {
+        AnyResult::Region(region) => &region.name,
+        AnyResult::Datacenter(dc) => &dc.name,
+        AnyResult::World(world) => &world.name,
+    }
+}
+
+pub(super) fn excludes_shards(site: &Site<'_>) -> bool {
+    match site.query.get("exclude-shards") {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => {
+            cookie(site.headers, ultros_app::craft_options::COOKIE_NAME)
+                .and_then(|v| v.parse::<ultros_app::craft_options::CraftOptions>().ok())
+                .unwrap_or_default()
+                .exclude_shards
+        }
+    }
 }
 
 fn buy_label(locale: Locale, source: BuySource) -> String {
@@ -223,21 +290,8 @@ pub(super) async fn render(
         )
     });
     let id = item.key_id.0;
-    let zone = cookie(site.headers, "PRICE_ZONE")
-        .and_then(|z| {
-            worlds
-                .lookup_world_by_name(&z)
-                .map(|w| w.get_name().to_string())
-        })
-        .unwrap_or_else(|| name.to_owned());
-    let options = cookie(site.headers, ultros_app::craft_options::COOKIE_NAME)
-        .and_then(|v| v.parse::<ultros_app::craft_options::CraftOptions>().ok())
-        .unwrap_or_default();
-    let exclude_shards = match site.query.get("exclude-shards") {
-        "1" | "true" => true,
-        "0" | "false" => false,
-        _ => options.exclude_shards,
-    };
+    let zone = material_zone(site, scope).to_owned();
+    let exclude_shards = excludes_shards(site);
     let toggle_shards_href = format!(
         "{}#item-verdicts",
         site.query.url(&[

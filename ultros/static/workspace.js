@@ -482,6 +482,17 @@ function item(signal) {
     }
     if (one('#tc-home')) renderRecents(signal);
 }
+// Same address as the hover card, so the browser keeps one copy for both.
+async function recentPrice(market, id, lang, signal) {
+    try {
+        const response = await fetch('/market-beta/item-card/' + encodeURIComponent(market) + '/' + id
+            + (lang !== 'en' ? '?lang=' + encodeURIComponent(lang) : ''), {credentials: 'omit', signal});
+        const card = response.ok ? await response.json() : null;
+        const amount = offer => Number(offer.price).toLocaleString(document.documentElement.lang || 'en');
+        const prices = [card?.nq && amount(card.nq), card?.hq && t('hq', 'HQ') + ' ' + amount(card.hq)].filter(Boolean);
+        return prices.length ? el('small', prices.join(' · '), 'tc-gil') : null;
+    } catch { return null; }
+}
 function renderRecents(signal) {
     const recents = one('#tc-recents');
     const recent = read('recently_viewed');
@@ -493,7 +504,7 @@ function renderRecents(signal) {
     const blockWidth = Number(recents.dataset.block) || 0;
     recents.className = 'tc-recents';
     const header = el('div', '', 'tc-title');
-    header.append(el('h2', 'Recently viewed'), link('/history', 'All history →'));
+    header.append(el('h2', t('recently_viewed', 'Recently viewed')), link('/history', t('all_history', 'All history') + ' →'));
     const list = el('div', '', 'tc-recents-grid');
     const blocks = new Map();
     for (const id of ids.slice(0, 8)) {
@@ -506,8 +517,11 @@ function renderRecents(signal) {
         img.width = img.height = 28;
         img.alt = '';
         const label = el('span', t('item', 'Item') + ' ' + id);
-        a.append(img, label);
+        const text = el('span', '', 'tc-recent-text');
+        text.append(label);
+        a.append(img, text);
         list.append(a);
+        if (market) recentPrice(market, id, lang, signal).then(price => { if (price && !signal?.aborted) text.append(price); });
         if (version && blockWidth > 0) {
             const block = Math.floor(id / blockWidth);
             if (!blocks.has(block)) blocks.set(block, []);

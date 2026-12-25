@@ -3511,8 +3511,11 @@ async fn results(
                 for (index,row) in t.rows.iter().enumerate() {
                     let row_item_label = row.item_label_in(data);
                     let inspect_row_aria = format!("{inspect_label} {row_item_label}");
+                    // Flip Finder hides the last part, the world to buy on, beside a column
+                    // that has it. workspace-board.js splits its rows the same way.
+                    let (meta, place) = row.meta.rfind(" · ").map_or((row.meta.as_str(), ""), |at| row.meta.split_at(at));
                     <tr role="row" data-note=(&row.detail)>
-                        <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, row.market_path(name)))><img alt="" width="28" height="28" loading="lazy" src=(icon(row.item))><span>(row_item_label.into_owned())<small>(&row.meta)
+                        <th role="rowheader" data-list-item=(row.item) data-list-quality=(list_quality(row.item,row.hq))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, row.market_path(name)))><img alt="" width="28" height="28" loading="lazy" src=(icon(row.item))><span>(row_item_label.into_owned())<small>(meta)if !place.is_empty() {<span class="tc-meta-place">(place)</span>}
                             if let Some(source)=&row.listing_world {" · "(source)}
                             if !row.warning.is_empty() {<strong class="tc-caution" title=(&row.detail)>(&row.warning)</strong>}
                         </small>
@@ -3652,7 +3655,7 @@ mod tests {
         check("flip-finder", columns::FLIPS, "profit", trade);
         check("flip-finder", columns::DEALS, "profit_per_day", trade);
         check("vendor-resale", columns::RESALE, "profit", trade);
-        check("recipe-analyzer", columns::RECIPES, "profit", trade);
+        check("recipe-analyzer", columns::RECIPES, "profit_per_day", trade);
         check("vendor-sell", columns::VENDOR, "profit", trade);
         check("fc-crafting-analyzer", columns::FC, "profit", trade);
         check(

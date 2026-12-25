@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Recipes ranks by profit per day",
+  "blurb": "The beta’s Recipes page now opens with crafts that make the most gil per day, instead of ones that sell once a week. Choose another ranking any time.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

@@ -125,7 +125,7 @@ export async function sources({place, facts, high, signal}) {
     const buy = M.crafting({yield:1, parts:[[0, '', 1, null]]}, new Map([[0, bought]]), days);
     const craft = best?.line || days.map(t => ({t, p:null}));
     const floor = Math.min(...facts.book.filter(l => high === null || l[2] === high).map(l => l[0]));
-    const away = facts.elsewhere && (high === null || Boolean(facts.elsewhere[2]) === Boolean(high)) ? facts.elsewhere : null;
+    const away = facts.elsewhere?.filter(row => high === null || row[2] === Number(high)).sort((a, b) => a[1] - b[1])[0];
     const today = [['Buy today', Number.isFinite(floor) ? floor : null, 'cheapest listing'], ['Buy on ' + away?.[0], away?.[1], 'cheapest world nearby'], ['Usual sale price', buy.at(-1).p, 'latest daily median'],
         ['Craft it', craft.at(-1).p, 'materials per unit'], ['NPC', high ? null : facts.vendor, 'fixed price']].filter(r => r[1]);
     const cheapest = today.filter(r => r[0] !== 'Usual sale price').sort((a, b) => a[1] - b[1])[0];

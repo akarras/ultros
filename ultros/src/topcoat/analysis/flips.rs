@@ -56,15 +56,26 @@ pub(super) fn full(q: &Query) -> bool {
 /// A bare address opens a scan worth acting on: something that sells, at a
 /// price that clears the fees. Ranking every verified trade by raw profit
 /// leads with housing walls that sell once a season. Same view as Classic.
-/// Any other parameter is a deliberate choice and stays as it is.
+/// Recipes open by profit per day for the same reason: raw profit leads with
+/// crafts that sell once a week. Any other parameter is a deliberate choice
+/// and stays as it is.
 pub(super) fn open_view(tool: &str, q: &mut Query) {
-    if tool == "flip-finder" && q.0.keys().all(|k| matches!(k.as_str(), "lang" | "world")) {
-        for (key, value) in [
+    let view: &[(&str, &str)] = match tool {
+        "flip-finder" => &[
             ("scan", "all"),
             ("roi", "30"),
             ("min-buy", "5000"),
             ("last-sold", "1d"),
-        ] {
+        ],
+        "recipe-analyzer" => &[("rank", "profit_per_day")],
+        _ => return,
+    };
+    // "Reset everything" sends a page number to get the whole Flip Finder. For
+    // recipes the view is only an order, which a reset should bring back.
+    let passive =
+        |key: &str| matches!(key, "lang" | "world") || key == "page" && tool == "recipe-analyzer";
+    if q.0.keys().all(|k| passive(k)) {
+        for &(key, value) in view {
             q.0.insert(key.into(), value.into());
         }
     }
@@ -415,12 +426,22 @@ pub(super) async fn calculate(
                 let item = r.item();
                 let hq = r.hq();
                 let source = &r.source.0;
-                let mut meta = format!("{} · {source}", quality_in(locale, hq));
+                let meta = format!("{} · {source}", quality_in(locale, hq));
+                let mut warning = String::new();
                 if r.data.price_fallback {
-                    meta.push_str(if is_en {
-                        " · Estimate fallback"
+                    warning.push_str(" · ");
+                    warning.push_str(if is_en {
+                        "Estimate fallback"
                     } else {
                         td_string!(locale, market_fallback_badge)
+                    });
+                }
+                if r.flagged {
+                    warning.push_str(" · ");
+                    warning.push_str(if is_en {
+                        "Flagged"
+                    } else {
+                        td_string!(locale, market_listing_suspicious)
                     });
                 }
                 let detail = if is_en {
@@ -471,15 +492,7 @@ pub(super) async fn calculate(
                 Row {
                     item,
                     hq: Some(hq),
-                    warning: if r.flagged {
-                        if is_en {
-                            " · Flagged".to_owned()
-                        } else {
-                            format!(" · {}", td_string!(locale, market_listing_suspicious))
-                        }
-                    } else {
-                        String::new()
-                    },
+                    warning,
                     meta,
                     values,
                     detail,
@@ -1038,6 +1051,23 @@ pub(super) async fn controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_recipe_page_ranks_by_profit_per_day() {
+        let rank = |uri: &str| {
+            let mut q = Query::parse(&uri.parse().unwrap());
+            open_view("recipe-analyzer", &mut q);
+            q.get("rank").to_owned()
+        };
+        assert_eq!(rank("/recipe-analyzer/Gilgamesh"), "profit_per_day");
+        assert_eq!(
+            rank("/recipe-analyzer?world=Gilgamesh&lang=de"),
+            "profit_per_day"
+        );
+        assert_eq!(rank("/recipe-analyzer/Gilgamesh?page=1"), "profit_per_day");
+        assert_eq!(rank("/recipe-analyzer/Gilgamesh?rank=cost"), "cost");
+        assert_eq!(rank("/recipe-analyzer/Gilgamesh?job=BSM"), "");
+    }
 
     #[test]
     fn unknown_volume_passes_the_minimum_like_classic() {

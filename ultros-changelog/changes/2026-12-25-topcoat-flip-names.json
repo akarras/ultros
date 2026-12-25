@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Full item names in Flip Finder",
+  "blurb": "Long names in the beta’s Flip Finder now use two lines instead of being cut off, with HQ or NQ on the icon.",
+  "link": "/flip-finder",
+  "labs": true
+}
