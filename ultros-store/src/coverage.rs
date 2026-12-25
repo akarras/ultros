@@ -117,7 +117,7 @@ pub(crate) fn certificates(root: &Path) -> Result<BTreeMap<i32, Evidence>, Store
     Ok(found)
 }
 
-fn save<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+pub(crate) fn save<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
     let dir = path
         .parent()
         .ok_or_else(|| invalid("missing proof directory"))?;
@@ -171,6 +171,17 @@ impl UltrosStore {
         sync_dir(&root.join("wal"))
     }
 
+    /// How many deliveries the volume holds, with those of the recovered WAL.
+    pub(crate) fn delivered_sales(&self, tail: &[SaleRecord]) -> Result<u64, StoreError> {
+        let mark = checkpoint(self.root_dir())?;
+        if tail.is_empty() || identity(tail) == mark.last_batch {
+            return Ok(mark.deliveries);
+        }
+        mark.deliveries
+            .checked_add(tail.len() as u64)
+            .ok_or_else(|| invalid("sale checkpoint overflow"))
+    }
+
     /// Called under the worker lease before any acknowledgement or WAL flush.
     pub fn check_sale_checkpoint(
         &self,
@@ -178,15 +189,10 @@ impl UltrosStore {
         expected: u64,
     ) -> Result<(), StoreError> {
         let mark = checkpoint(self.root_dir())?;
-        let mut count = mark.deliveries;
-        if !tail.is_empty() && identity(tail) != mark.last_batch {
-            count = count
-                .checked_add(tail.len() as u64)
-                .ok_or_else(|| invalid("sale checkpoint overflow"))?;
-        }
-        if count != expected {
+        if self.delivered_sales(tail)? != expected {
             return Err(invalid(
-                "sales volume disagrees with PostgreSQL acknowledgements",
+                "sales volume disagrees with PostgreSQL acknowledgements. \
+                 If it was restored from a backup, use ultros-store-import catch-up-sql",
             ));
         }
         let daily = self.root_dir().join("parquet/sales/daily");

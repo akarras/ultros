@@ -23,7 +23,8 @@ Expected numbers are worked out in [`native-store-fixture.cjs`](../integration/n
 | 7 | A live sale and a cheaper listing arrive. | Both replicas show them. |
 | 8 | 40 sales arrive and the worker is killed while a replacement waits. | The replacement takes over, and no sale is lost or counted twice. |
 | 9 | Everything stops and the store is compared again. | It still matches PostgreSQL. |
-| 10 | The store is backed up and restored, and a new database is filled from a dump and the store. The site starts there and keeps 30 days of sales. | The [move to a smaller server](superpowers/plans/2026-12-24-smaller-server.md) works: every endpoint and page is right, and a repeated old sale is not stored again. Nobody called ClickHouse, and the logs have no errors. |
+| 10 | The store is backed up and restored, and a new database is filled from a dump and the store. The site starts there and keeps 30 days of sales. | The [move to a smaller server](superpowers/plans/2026-12-24-smaller-server.md) works: every endpoint and page is right, and a repeated old sale is not stored again. |
+| 11 | That store is lost. Its backup is from before the site moved, so PostgreSQL is ahead of it. | The worker refuses the backup until it is brought up to date. Then the store has every sale again. Nobody called ClickHouse, and the logs have no errors. |
 
 The tripwire is there because a closed port would only prove that calls fail.
 
@@ -77,4 +78,4 @@ BASE_URL=http://127.0.0.1:<port> npm --prefix integration run test:desktop
 
 ## Tests that need a database
 
-`./scripts/check_databases.sh` starts PostgreSQL and ClickHouse in Docker and runs the Rust tests that are ignored without them: delivery, restarts, removing old sales, the SQL of the way back, and the ClickHouse queries that the store is compared with. CI runs it too. Tests for unrelated features that need PostgreSQL are not part of it.
+`./scripts/check_databases.sh` starts PostgreSQL and ClickHouse in Docker and runs the Rust tests that are ignored without them: delivery, restarts, removing old sales, bringing a restored store up to date, the SQL of the way back, and the ClickHouse queries that the store is compared with. CI runs it too. Tests for unrelated features that need PostgreSQL are not part of it.

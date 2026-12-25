@@ -218,9 +218,8 @@ main("native", async (site) => {
   log("step 10: the site moves to a server that keeps 30 days of sales");
   const total = feed.sales.length;
   const removed = feed.sales.filter(onBoard).sort((a, b) => b.soldAt - a.soldAt).slice(200);
-  const moved = path.join(root, "moved");
+  const [backup, moved, recovered] = ["backup", "moved", "recovered"].map((name) => path.join(root, name));
   await check("the new database takes its sales from the store", async () => {
-    const backup = path.join(root, "backup");
     await site.tool("backup", ["--store-dir", store, "--output", backup]);
     await site.tool("restore", ["--input", backup, "--store-dir", moved]);
     const sales = await site.tool("new-server-sql", ["--store-dir", moved, "--days", "30"]);
@@ -250,15 +249,45 @@ main("native", async (site) => {
     await waitFor("the new sale", async () => (await count("price_per_item = 77")) === 1, { alive: [there] });
     assert.equal(await count("true"), 201);
   });
+  for (let index = 0; index < 20; index++) feed.sell(site.liveSale(23_000 + index, `Moved ${index}`));
+  await waitFor("the last sales", async () =>
+    Number((await site.db.rows("SELECT count(*) FROM sale_history WHERE price_per_item BETWEEN 23000 AND 23019"))[0][0]) === 20,
+  { alive: [there] });
   await site.drained([there]);
   await check("the moved site stops cleanly", async () => {
     await web.stop();
     await there.stop();
   });
 
+  // ------------------------------------------------------------------ recovery
+  log("step 11: that store is lost, and its backup is older than PostgreSQL");
+  const restored = { ...native, ULTROS_STORE_DIR: recovered, ULTROS_SALE_HISTORY_DAYS: "30" };
+  await check("the worker refuses a store that is behind PostgreSQL", async () => {
+    await site.tool("restore", ["--input", backup, "--store-dir", recovered]);
+    const behind = worker("worker-7-behind", restored);
+    await assert.rejects(behind.healthy(), /exited early/);
+    assert.match(behind.log(), /catch-up-sql/);
+  });
+  await check("the sales that it lacks are queued again", async () => {
+    assert.equal((await site.queues()).sales, 0);
+    await site.db.psql(await site.tool("catch-up-sql", ["--store-dir", recovered]));
+    assert.equal((await site.queues()).sales, feed.sales.length - total);
+  });
+  const back = worker("worker-8-recovered", restored);
+  await back.healthy();
+  await site.drained([back]);
+  await check("it has the same sales as the store that was lost", async () => {
+    await back.stop();
+    const sales = async (from) =>
+      (await site.tool("new-server-sql", ["--store-dir", from, "--days", "30"])).split("\n").filter((line) => /^-?\d+\t/.test(line)).sort();
+    const lost = await sales(moved);
+    assert.equal(lost.filter((line) => /\t230[01]\d\t/.test(line)).length, 20);
+    assert.deepEqual(await sales(recovered), lost);
+  });
+
   await check("the native workers never called ClickHouse", () => assert.deepEqual(workerWire.hits, []));
   await check("the web replicas never called ClickHouse", () => assert.deepEqual(webWire.hits, []));
-  const last = [standby, there, web].map((server) => [server.name, complaints(server.log())]);
+  const last = [standby, there, web, back].map((server) => [server.name, complaints(server.log())]);
   for (const [name, lines] of [...complaintsBefore, ...last]) {
     await check(`${name} logged no errors`, () => assert.deepEqual(lines, []));
   }

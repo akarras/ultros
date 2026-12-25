@@ -7,6 +7,9 @@
 //! Moving to a server without ClickHouse:
 //!   new-server-sql
 //!
+//! After restoring a store from a backup older than PostgreSQL:
+//!   catch-up-sql
+//!
 //! Other subcommands:
 //!   postgres-sql --year <YYYY>
 //!   import-postgres --store-dir <DIR> --year <YYYY> < psql-output
@@ -37,6 +40,9 @@ fn usage() {
 
 Prepare the database of a new server without ClickHouse:
   ultros-store-import new-server-sql --store-dir <COPY_DIR> --days <N> | psql -Xq
+
+When the worker refuses a restored store because PostgreSQL is ahead of it:
+  ultros-store-import catch-up-sql --store-dir <DIR> | psql -Xq
 
 Everything else:
   ultros-store-import postgres-sql --year <YYYY> | psql -Xq > sales.tsv
@@ -76,6 +82,7 @@ fn main() -> ExitCode {
         "history-sql" | "import-history" | "certify-history" => cmd_history(cmd, rest),
         "install" | "copy-store" => cmd_live(cmd, rest),
         "new-server-sql" => cmd_new_server_sql(rest),
+        "catch-up-sql" => cmd_catch_up_sql(rest),
         "build-rollups" => cmd_build_rollups(rest),
         "import-events" | "verify-events" => cmd_events(cmd, rest),
         "export-delta" | "verify-delta" => cmd_delta(cmd, rest),
@@ -332,6 +339,21 @@ fn cmd_history(cmd: &str, args: &[String]) -> Result<(), String> {
     if failed > 0 {
         return Err(format!("{failed} years were not certified"));
     }
+    Ok(())
+}
+
+fn cmd_catch_up_sql(args: &[String]) -> Result<(), String> {
+    let dir = Flags::parse(args, &["--store-dir"])?.path("--store-dir")?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs() as i64;
+    let out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let gap = postgres::catch_up_sql(&dir, now, out).map_err(|e| e.to_string())?;
+    eprintln!(
+        "Recorded that market observations from {} to {} (Unix time) are lost",
+        gap.from, gap.to
+    );
     Ok(())
 }
 

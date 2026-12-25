@@ -108,13 +108,32 @@ The same steps with fresh copies, and the public site in between. How long that 
 
 ### 6. Afterwards
 
-- Back up both PostgreSQL and the store to another place every night. The store has the only copy of old sales. `copy-store` needs the worker stopped for a few seconds, and `backup` can then read the copy.
+- Back up both PostgreSQL and the store to another place every night, and keep the two of one night together. The store has the only copy of old sales. `copy-store` needs the worker stopped for a few seconds, and `backup` can then read the copy. The dump has to start before the worker does.
 - Restore one of those backups before the old server is erased.
 - Keep the old server switched off but intact for a month.
+
+### Restoring
+
+| Lost | Restore | What is gone |
+| --- | --- | --- |
+| The store | The latest store, then bring it up to date as below | Listing and floor changes since that backup |
+| PostgreSQL | Both, from the same night | Everything users changed since then. The worker fetches missed sales as far back as Universalis has them |
+| Both | The same | The same |
+
+Never put an older database beside a newer store. The worker refuses the pair, because PostgreSQL would number new sales like ones that the store already has.
+
+The worker also refuses a store that is behind PostgreSQL. If nothing else is wrong with it:
+
+```bash
+ultros-store-import catch-up-sql --store-dir <store> | psql -Xq -U <user> -d ultros
+```
+
+- **Sales:** PostgreSQL still has them. The script queues the ones that the store lacks, and the worker delivers them when it starts. It refuses if there are more than PostgreSQL ever delivered, and warns if there are fewer.
+- **Listing and floor changes** were only in the store. The command records the time since the backup as a gap. Statistics over a fixed period stay empty until the gap is no longer in it, and charts begin after the gap.
+- **It records a gap every time**, so use it only after a restore. It reads the whole store, as `new-server-sql` does.
 
 ## Still to do
 
 - Test the whole stack at full size inside the memory limit, in step 4.
-- A tested way to bring a restored store up to date. Its backup is up to a day old, and the worker refuses a store that is behind PostgreSQL. The missing sales are in `sale_history`, but nothing puts them back yet. This has to exist before step 5.
 - A nightly backup job for the new server, with an alert when it fails.
 - Decide where the error tracker and the reverse proxy run.
