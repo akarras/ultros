@@ -51,8 +51,10 @@ async function layouts(browser,base,world,artifacts) {
         });
         assert.equal(details.enabled,dense,kind);
         assert.ok(details.extra<2,kind+' must fit the viewport');
-        // An analyzer card is one compact block. The rest are grids.
-        assert.equal(details.row,dense?'table-row':kind==='cards'?'block':'grid',kind);
+        // An analyzer card is one compact block, an explorer row wraps one
+        // line of details below the name, and the rest are grids.
+        const card={cards:'block','native explorer':'flex'}[kind]||'grid';
+        assert.equal(details.row,dense?'table-row':card,kind);
         if(dense){
             assert.ok(details.dx>0,kind+' missing horizontal scroll');
             assert.ok(details.width<details.view*.60,kind+' pinned name leaves no space for a price');

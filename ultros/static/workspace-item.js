@@ -51,6 +51,20 @@ export function market({one,all,revision,read,storageSet,signal}) {
         chart.addEventListener('toggle',activate);
         activate();
     }
+    // "3 minutes ago" is only true for a minute. Keep it honest in a tab that
+    // stays open beside the game.
+    function age() {
+        const time = one('#tc-updated time');
+        const seconds = time ? (Date.now() - Date.parse(time.dateTime)) / 1000 : NaN;
+        if (!(seconds >= 60 && seconds < 60 * 86_400)) return;
+        const [size, unit] = seconds < 3600 ? [60, 'minute'] : seconds < 86_400 ? [3600, 'hour'] : [86_400, 'day'];
+        const text = new Intl.RelativeTimeFormat(i18n()?.bcp47?.() || document.documentElement.lang || 'en', {style:'short'})
+            .format(-Math.floor(seconds / size), unit);
+        if (time.textContent !== text) time.textContent = text;
+    }
+    const clock = setInterval(age, 30_000);
+    signal.addEventListener('abort', () => clearInterval(clock), {once:true});
+    document.addEventListener('visibilitychange', age, {signal});
     watch(one('#tc-watch'));
     controls();
 }

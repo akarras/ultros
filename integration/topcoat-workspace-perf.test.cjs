@@ -259,6 +259,8 @@ test('workspace-live watchItem caches innerHTML reads and aborts previous chart 
         const nextDepth = makeFakeElement('div', { id: 'tc-market-depth' });
         nextDepth.innerHTML = 'depth-1';
         const nextStamp = makeFakeElement('time', { id: 'tc-updated', textContent: 'now', dataset: { freshness: 'live' } });
+        // The stamp is a sentence with a time element inside.
+        nextStamp.childNodes = [makeFakeElement('time', { textContent: 'just now' })];
         return {
             _bySelector: {
                 '#overview': nextSummary,
@@ -317,6 +319,7 @@ test('workspace-live watchItem caches innerHTML reads and aborts previous chart 
 
         assert.equal(reads1.book, 1, 'next.innerHTML should be read once, not twice');
         assert.equal(reads1.chart, 1, 'chart.innerHTML should be read once, not twice');
+        assert.equal(updatedEl.children[0].textContent, 'just now', 'the age of the prices follows the new snapshot');
         assert.equal(exploreCalls.length, 1);
         const firstSignal = exploreCalls[0].signal;
         assert.ok(firstSignal instanceof AbortSignal, 'exploreChart must receive an AbortSignal');

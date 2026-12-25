@@ -22,7 +22,7 @@ module.exports = async function classicView(tab, visit, world) {
         await followPage(tab,pair+' a[data-topcoat-link=never]:last-child');
         assert.equal(await tab.$('#tc-views'),null);
         assert.equal(await tab.evaluate(key=>localStorage.getItem(key),savedKey),saved);
-        const form = '#tc-filter-fold form';
+        const form = '#tc-filters';
         assert.equal(await tab.$eval(form+' [name=metrics]', n=>n.value),'profit,roi,listing,price');
         assert.equal(await tab.$eval(form+' [name=dir]',n=>n.value),'asc');
         assert.deepEqual(await tab.$eval(form+' [name=gf]',n=>JSON.parse(n.value)),{quality:{op:'eq',value:'NQ'}});
@@ -41,11 +41,11 @@ module.exports = async function classicView(tab, visit, world) {
     const price = '/recipe-analyzer/'+world+'?v=1&buy-scope=world&sell-scope=region&cols=scope-vs-home,hop-worlds,rev-gil&cost-basis=sale-avg&window=30&sort=profit-per-day';
     await visit(price);
     assert.equal(await tab.$eval('#tc-model [name=sell-scope]',n=>n.value),'region');
-    assert.equal(await tab.$eval('#tc-filter-fold [name=buy]',n=>n.value),'world');
-    assert.equal(await tab.$eval('#tc-filter-fold [name=rank]',n=>n.value),'profit_per_day');
-    assert.equal(await tab.$eval('#tc-filter-fold [name=metrics]', n=>n.value),
+    assert.equal(await tab.$eval('#tc-filters [name=buy]',n=>n.value),'world');
+    assert.equal(await tab.$eval('#tc-filters [name=rank]',n=>n.value),'profit_per_day');
+    assert.equal(await tab.$eval('#tc-filters [name=metrics]', n=>n.value),
         'profit,roi,cost,price,daily_sales,average,trip_worlds,scope_delta,rev_gil');
-    const original = new URL(await tab.$eval('#tc-analysis .tc-title a',a=>a.href));
+    const original = new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
     assert.equal(original.searchParams.get('sell-scope'),'region');
     // A portable view should respect the active market even when the user
     // opened the view from an old saved URL or changed a form without applying.

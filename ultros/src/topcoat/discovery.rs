@@ -6,7 +6,7 @@ use ::topcoat::{
     view::{Unescaped, View, ViewExt, component, view},
 };
 use std::sync::{Arc, RwLock};
-use ultros_api_types::world_helper::WorldHelper;
+use ultros_api_types::{cheapest_listings::CheapestListingMapKey, world_helper::WorldHelper};
 use ultros_app::i18n::{Locale, td_string};
 
 struct CachedWorldHtml {
@@ -184,34 +184,6 @@ pub(super) async fn world_options(
     Ok(view! { (Unescaped::new_unchecked(html)) })
 }
 
-/// The overview and the explorer support the same regions, data centers and worlds.
-#[component]
-pub(super) async fn market_select(
-    cx: &Cx,
-    site: &Site<'_>,
-    market: &str,
-) -> ::topcoat::Result<impl View> {
-    let locale = site.locale;
-    let is_en = locale == Locale::en;
-    let market_label = if is_en {
-        "Market"
-    } else {
-        td_string!(locale, analyzer_picker_group_market)
-    };
-    let select_label = if is_en {
-        "Select a market"
-    } else {
-        td_string!(locale, region_menu_no_zone)
-    };
-    let options = market_options_html(&site.state.world_helper, market, false);
-    Ok(view! {
-        <label class="tc-market-select"><span>(market_label)</span><select name="world" data-place="true" autocomplete="off" required="required">
-            if market.is_empty() {<option value="">(select_label)</option>}
-            (Unescaped::new_unchecked(options))
-        </select></label>
-    })
-}
-
 pub(super) async fn guide(cx: &Cx, site: &Site<'_>, slug: Option<&str>) -> Option<Page> {
     let locale = site.locale;
     let is_en = locale == Locale::en;
@@ -300,7 +272,7 @@ pub(super) fn result_intent(kind: &str) -> Option<&'static str> {
     .then_some("intent")
 }
 
-pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
+pub(super) async fn search(site: &Site<'_>, zone: &str) -> Option<Page> {
     let locale = site.locale;
     let is_en = locale == Locale::en;
     let q = &site.query;
@@ -328,6 +300,42 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
     let compare = q.url(&[("search", ""), ("page", ""), ("q", term)]);
     let browse = q.url(&[("search", ""), ("page", "1")]);
     let page = q.page(count, 40);
+    let market = site
+        .state
+        .world_helper
+        .lookup_world_by_name(if q.get("world").is_empty() {
+            zone
+        } else {
+            q.get("world")
+        })
+        .map(|scope| scope.get_name().to_owned());
+    let listed = results
+        .iter()
+        .skip((page - 1) * 40)
+        .take(40)
+        .filter(|hit| hit.result_type == "item")
+        .filter_map(|hit| hit.icon_id.filter(|id| *id > 0))
+        .collect::<Vec<_>>();
+    // A price settles most searches without another page. The names must not
+    // wait for it, so a slow market leaves the plain label in its place.
+    let prices = match market.as_deref().filter(|_| !listed.is_empty()) {
+        Some(market) => tokio::time::timeout(
+            std::time::Duration::from_millis(400),
+            crate::web::agent::prices_for_items(site.state, market, listed),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok),
+        None => None,
+    };
+    let price = |id: i32| {
+        let map = &prices.as_ref()?.map;
+        [false, true]
+            .into_iter()
+            .filter_map(|hq| map.get(&CheapestListingMapKey { item_id: id, hq }))
+            .map(|listing| listing.price)
+            .min()
+    };
     let prev = q.url(&[("page", &(page - 1).to_string())]);
     let next = q.url(&[("page", &(page + 1).to_string())]);
     let search_summary = if is_en {
@@ -346,6 +354,14 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
                 n = site.gil(count as u64)
             )
         )
+    };
+    let search_summary = match market.filter(|_| prices.is_some()) {
+        Some(market) => format!(
+            "{search_summary} · {} {}",
+            td_string!(locale, topcoat_price_scope),
+            market.replace('-', " ")
+        ),
+        None => search_summary,
     };
     let nav_aria = if is_en {
         "Item explorer"
@@ -419,13 +435,17 @@ pub(super) async fn search(site: &Site<'_>) -> Option<Page> {
                                     .flatten()
                             })
                             .unwrap_or_default();
+                        let cheapest = (hit.result_type == "item")
+                            .then(|| price(hit.icon_id?))
+                            .flatten();
                         <li><a href=(&hit.url) data-topcoat-link=(result_intent(&hit.result_type))>
                             if let Some(id)=hit.icon_id.filter(|id|*id>0) {
                                 <img loading="lazy" alt="" width="28" height="28" src=(icon(id))>
                             }
                             <span>(title)</span>
                             <small>(category)</small>
-                            <small>(destination(locale, &hit.result_type))</small>
+                            if let Some(gil)=cheapest {<small class="tc-gil">(site.gil(gil as u64))</small>}
+                            else {<small>(destination(locale, &hit.result_type))</small>}
                         </a></li>
                     }
                 </ol>

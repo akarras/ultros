@@ -40,6 +40,16 @@ pub(super) fn bound_fields(locale: Locale) -> [(&'static str, &'static str); 4] 
 
 /// Removing a criterion must keep the current market, columns, and ordering.
 /// Page 1 also prevents the user's saved default from restoring a cleared filter.
+/// The search box and the type list show their own value.
+const IN_BAR: [&str; 2] = ["q", "category"];
+
+pub(super) fn in_bar(query: &Query) -> usize {
+    IN_BAR
+        .iter()
+        .filter(|key| !query.get(key).trim().is_empty())
+        .count()
+}
+
 pub(super) fn catalog_chips_in(
     locale: Locale,
     query: &Query,
@@ -53,19 +63,6 @@ pub(super) fn catalog_chips_in(
             query.url(&[(key, ""), ("world", market), ("page", "1")]),
         ));
     };
-    let name = query.get("q").trim();
-    if !name.is_empty() {
-        add("q", format!("“{name}”"));
-    }
-    let kind = query.get("category");
-    if !kind.is_empty() {
-        let label = if is_en {
-            format!("Type · {kind}")
-        } else {
-            format!("{} · {kind}", td_string!(locale, filter_category_label))
-        };
-        add("category", label);
-    }
     for &(key, _, en_label) in BOUNDS {
         if let Some(Some(value)) = number(query, key) {
             let formatted = i18n::gil_in(locale, value);
@@ -101,8 +98,9 @@ pub(super) fn catalog_chips(query: &Query, market: &str) -> Vec<(String, String)
 
 pub(super) fn clear(query: &Query, market: &str) -> String {
     let mut clean = query.clone();
-    for key in ["q", "category", "gf"]
+    for key in IN_BAR
         .into_iter()
+        .chain(["gf"])
         .chain(BOUNDS.iter().map(|field| field.0))
         .chain(FILTERS.iter().map(|field| field.0))
     {
@@ -173,17 +171,18 @@ mod tests {
                 .parse().unwrap(),
         );
         let chips = catalog_chips(&q, "Aether");
-        assert_eq!(chips.len(), 4);
-        assert_eq!(chips[0].0, "“iron&gold”");
-        assert_eq!(chips[2].0, "Gil ≤ 50,000");
+        assert_eq!(chips.len(), 2);
+        assert_eq!(in_bar(&q), 2);
+        assert_eq!(chips[0].0, "Gil ≤ 50,000");
         let read = |query: &str| Query::parse(&format!("/items{query}").parse().unwrap());
-        let no_price = read(&chips[2].1);
+        let no_price = read(&chips[0].1);
         assert_eq!(no_price.get("q"), "iron&gold");
         assert_eq!(no_price.get("max-price"), "");
         assert_eq!(no_price.get("listed"), "true");
         assert_eq!(no_price.get("page"), "1");
         let clear = read(&clear(&q, "Aether"));
         assert!(catalog_chips(&clear, "Aether").is_empty());
+        assert_eq!(in_bar(&clear), 0);
         assert_eq!(clear.get("page"), "1");
         for key in ["metrics", "col-widths", "sort", "dir", "lang", "world"] {
             assert_eq!(clear.get(key), q.get(key));

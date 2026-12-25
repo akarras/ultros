@@ -1,0 +1,7 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Losing your connection no longer loses your page",
+  "blurb": "If the beta can’t reach the site when you follow a link, the page you were on stays put and offers a retry. It tries again by itself when you’re back online.",
+  "labs": true
+}

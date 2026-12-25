@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict');
 const followPage = require('./topcoat-follow.cjs');
+const {openPanel, findItem, apply:show} = require('./topcoat-phone-controls.cjs');
 
 module.exports=async function explorer(tab,visit,world) {
     const path='/items?world='+encodeURIComponent(world);
@@ -19,10 +20,12 @@ module.exports=async function explorer(tab,visit,world) {
     // A name comparison should lead to the filterable market table.
     await visit('/items?search=Iron+Ingot');
     const hits='#tc-search-results li';
-    assert.equal(await tab.$eval(hits+' a[href="/item/5057"] small:last-child',n=>n.textContent),'Market');
+    // Its cheapest listing, or where the link goes while nothing is listed.
+    assert.match(await tab.$eval(hits+' a[href="/item/5057"] small:last-child',n=>n.textContent),
+        process.env.TEST_PRICING==='1' ? /^[1-9][\d,]*$/ : /^(?:[1-9][\d,]*|Market)$/);
     assert.equal(await tab.$eval(hits+' a[href^="/recipe/"] small:last-child',n=>n.textContent),'Recipe');
     await submit('#tc-search-results nav a[href*="q=Iron"]');
-    assert.equal(await tab.$eval('.tc-filters [name=q]',n=>n.value),'Iron Ingot');
+    assert.equal(await tab.$eval('#tc-filters [name=q]',n=>n.value),'Iron Ingot');
     assert.equal(new URL(tab.url()).searchParams.has('search'),false);
 
     const quotes='#tc-explorer tbody tr:has([data-list-item="5057"])';
@@ -53,7 +56,7 @@ module.exports=async function explorer(tab,visit,world) {
     await submit('#tc-explorer .tc-title small a');
     assert.equal(new URL(tab.url()).pathname,'/items');
     assert.deepEqual(await state(),['NQ','HQ','Vendor']);
-    assert.equal(await tab.$eval('.tc-filters [name=world]',n=>n.value),world);
+    assert.equal(await tab.$eval('#tc-filters [name=world]',n=>n.value),world);
     await visit(path+'&q=Iron+Ingot&min-ilvl=80&max-ilvl=1');
     await submit('#tc-explorer [role=alert] a');
     assert.ok(await tab.$(quotes));
@@ -80,9 +83,9 @@ module.exports=async function explorer(tab,visit,world) {
     params=new URL(tab.url()).searchParams;
     assert.equal(params.get('sort'),'hq');
     assert.equal(params.get('metrics'),'hq,price,world');
-    await tab.$eval('#tc-filter-fold',fold=>fold.open=true);
-    await tab.type('.tc-filters [name=min-ilvl]','1');
-    await submit('.tc-filters button[type=submit]');
+    await openPanel(tab);
+    await tab.type('#tc-filters [name=min-ilvl]','1');
+    await submit(show);
     assert.deepEqual(await state(),['HQ','NQ','Best world']);
     // Page, sort and go Back without remounting the sidebar. New rows
     // must receive exactly one add button and a current saved-view context.
@@ -120,10 +123,10 @@ module.exports=async function explorer(tab,visit,world) {
             assert.equal(geometry.length,3);
             assert.ok(geometry.every(([,y,right],i)=>Math.abs(y-geometry[0][1])<2 && right<=width && (!i||geometry[i-1][2]<=geometry[i][0])),
                 'Three selected fields should share one row at '+width+'px');
-            await tab.click('#tc-filter-fold summary');
-            await tab.type('.tc-filters [name=min-ilvl]','1');
-            await submit('.tc-filters button[type=submit]');
-            assert.ok(await tab.$('#tc-filter-fold:not([open]) > summary'));
+            await openPanel(tab);
+            await tab.type('#tc-filters [name=min-ilvl]','1');
+            await submit(show);
+            assert.ok(await tab.$('#tc-limits:not([open]) .tc-count'));
             assert.ok(await tab.$('.tc-rule-chips [aria-label="Remove iLvl ≥ 1"]'));
             await submit('#tc-explorer .tc-title a.tc-view-button');
             assert.ok(await tab.$('#tc-research[open] > summary'));
@@ -144,8 +147,7 @@ module.exports=async function explorer(tab,visit,world) {
     await submit('#tc-columns .tc-controls a');
     assert.deepEqual(await state(),['iLvl','Level','NQ','HQ','Vendor','Best world']);
     assert.equal(new URL(tab.url()).searchParams.get('min-ilvl'),'1');
-    await tab.type('.tc-filters [name=q]','-unlikely-xyzzy');
-    await submit('.tc-filters button[type=submit]');
+    await findItem(tab,'iron-unlikely-xyzzy');
     await tab.waitForSelector('.tc-deferred .tc-note[role=status]');
     await submit('.tc-deferred .tc-note a');
     await tab.waitForSelector('#tc-table-page');
@@ -161,7 +163,8 @@ module.exports=async function explorer(tab,visit,world) {
         await submit(metal);
         assert.equal(new URL(tab.url()).pathname,'/items/category/48');
         assert.deepEqual(await state(),['NQ','Vendor']);
-        await submit('.tc-filter-range a:not([href*="full="])');
+        await visit(path+'&metrics=price,vendor&listed=true&min-ilvl=1');
+        await submit('.tc-rule-chips > a:last-child');
         assert.equal(new URL(tab.url()).searchParams.get('world'),world);
         assert.equal(new URL(tab.url()).searchParams.get('page'),'1');
         const job='a[href^="/items/jobset/SAM?"]';
@@ -201,8 +204,8 @@ module.exports=async function explorer(tab,visit,world) {
         assert.match(await tab.$eval('#tc-explorer .tc-rule-chips',n=>n.innerText),/Median sale/);
         const page=new URL(tab.url()).searchParams;
         assert.equal(page.get('field'),'market-sale-median-7');
-        await tab.$eval('#tc-filter-fold',d=>d.open=true);
-        await submit('#tc-filter-fold button[type=submit]');
+        await openPanel(tab);
+        await submit(show);
         assert.equal(JSON.parse(await getRule())['market-sale-median-7'].value,'50000,');
         await submit('#tc-explorer .tc-rule-chips a');
         assert.deepEqual(await cells(),quoted);
@@ -224,7 +227,7 @@ module.exports=async function explorer(tab,visit,world) {
         await visit(scope+'&research=1');
         await submit('#tc-research a[href*="market-trend-7"]');
         assert.deepEqual((await state()).slice(-3),['Sales trend · 7d','Change · 7d','Listing floor · 30d']);
-        assert.equal(await tab.$('#tc-add-rule [value=market-trend-7],#tc-filter-fold option[value=market-drift-7]'),null);
+        assert.equal(await tab.$('#tc-add-rule [value=market-trend-7],#tc-filters option[value=market-drift-7]'),null);
         const row = '#tc-explorer tbody tr:has([data-list-item="5057"])';
         const trace = row+' [data-field=market-trend-7] a';
         if (process.env.TEST_PRICING === '1' || await tab.$(trace)) {

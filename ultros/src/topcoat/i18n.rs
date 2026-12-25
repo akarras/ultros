@@ -363,6 +363,7 @@ pub(crate) fn js_dictionary_json(locale: Locale) -> String {
         ("clear_filter", td_string!(locale, grid_filter_clear)),
         ("clear_search", td_string!(locale, search_box_clear_tooltip)),
         ("close", td_string!(locale, grid_close)),
+        ("column_filters", td_string!(locale, topcoat_column_filters)),
         ("columns_empty", td_string!(locale, analyzer_columns_empty)),
         (
             "columns_reset",
@@ -421,6 +422,8 @@ pub(crate) fn js_dictionary_json(locale: Locale) -> String {
             "next_page",
             td_string!(locale, item_explorer_load_next_page),
         ),
+        ("load_failed", td_string!(locale, topcoat_load_failed)),
+        ("no_matches", td_string!(locale, cart_no_matches)),
         ("no_worlds", td_string!(locale, a11y_no_worlds)),
         ("nq", td_string!(locale, lists_workspace_nq)),
         ("offline", td_string!(locale, list_view_live_status_offline)),

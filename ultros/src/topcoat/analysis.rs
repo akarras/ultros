@@ -8,6 +8,11 @@ use crate::web::agent::{
     table::{GridQuery, TableRequest},
 };
 
+use ::topcoat::{
+    context::Cx,
+    view::{ViewExt, view},
+};
+
 mod advanced;
 pub(super) mod board;
 mod choose;
@@ -15,7 +20,10 @@ mod columns;
 pub(crate) mod defaults;
 mod flips;
 use choose::tabs as analysis_tabs;
-use flips::controls as flip_controls;
+use flips::{
+    buy_limit as flip_buy, controls as flip_controls, limit_fields as flip_limits,
+    source_control as flip_source,
+};
 mod legacy;
 mod market;
 mod quotes;
@@ -26,7 +34,7 @@ use signals::{category_control, controls as price_controls};
 use traces::chart_cell;
 pub(super) mod recipes;
 use column_controls::{column_picker_in, table_pager_in, table_tools_in};
-use fields::rule_form_in;
+use fields::{panel_actions, rule_form_in};
 use inventory::Stock;
 use leptos_i18n::Locale as _;
 use std::{
@@ -510,6 +518,8 @@ struct Table {
     subjects: Vec<Option<report::Subject>>,
     notice: Option<String>,
     hidden_estimates: usize,
+    /// Rows that match everything but were left out for a flagged price.
+    hidden_flagged: usize,
     /// The amounts behind cells that print words. Only a board needs them.
     order: Vec<board::Order>,
     rows: Vec<Row>,
@@ -632,6 +642,7 @@ fn render_rows<T: market::Reference>(
         available,
         notice: None,
         hidden_estimates: 0,
+        hidden_flagged: 0,
         subjects,
         order,
         rows,
@@ -995,6 +1006,10 @@ fn supports(tool: &str, q: &Query) -> bool {
         .all(|key| matches!(q.get(key), "" | "0" | "1"))
 }
 
+/// The durations the filters read, checked before a form is sent. A value the
+/// server cannot read would open Classic instead.
+const DURATION: &str = r"\s*\d+(\s*[A-Za-z]+(\s*\d+\s*[A-Za-z]+)*)?\s*";
+
 fn active_rank<'a>(tool: &str, q: &'a Query) -> &'a str {
     if tool == "flip-finder" && flips::full(q) && q.get("rank").is_empty() {
         "profit_per_day"
@@ -1030,14 +1045,10 @@ fn ascending(rank: &str, q: &Query) -> bool {
     }
 }
 
-// The recipe grid warns by default. Tools with an "Include flagged prices"
-// control keep their opt-in default, including on direct beta URLs.
-fn show_suspicious(tool: &str, q: &Query) -> bool {
-    if tool == "recipe-analyzer" {
-        q.get("suspicious") != "0"
-    } else {
-        q.get("suspicious") == "1"
-    }
+/// Listings nobody would pay lead every ranking by profit. They are hidden
+/// and counted unless asked for, whichever tool is open.
+fn show_suspicious(q: &Query) -> bool {
+    q.get("suspicious") == "1"
 }
 
 fn table_filter(tool: &str, q: &Query) -> TableFilter {
@@ -1065,6 +1076,7 @@ fn table_filter(tool: &str, q: &Query) -> TableFilter {
             .split_whitespace()
             .map(str::to_owned)
             .collect(),
+        names: None,
         reverse: ascending(rank, q) != matches!(rank, "cost" | "efficiency" | "sale_time"),
         max_cost: q.get("max-cost").parse().ok(),
         min_velocity: q.get("vel").parse().ok(),
@@ -1074,7 +1086,7 @@ fn table_filter(tool: &str, q: &Query) -> TableFilter {
             _ => None,
         },
         flip_rank: rank.to_owned(),
-        show_suspicious: show_suspicious(tool, q),
+        show_suspicious: show_suspicious(q),
         skip_tax: q.get("tax") == "0",
         venture_job: q.get("retainer-job").to_owned(),
     }
@@ -1094,6 +1106,7 @@ async fn calculate(
     let is_en = locale == Locale::en;
     let loc_data = q.data;
     let mut filters = table_filter(tool, q);
+    filters.names = (!is_en).then_some(loc_data);
     signals::prepare(state, world, q, tool, &mut filters).await?;
     // Market links and CSV exports should open the actual listing, including
     // when the scan covers a whole data center or region. Home is the default.
@@ -1748,7 +1761,37 @@ fn applied_limits_in(locale: Locale, tool: &str, q: &Query) -> Vec<(&'static str
     if tool == "flip-finder" && flips::full(q) {
         limits.extend(flips::limits_in(locale, q));
     }
-    if tool != "recipe-analyzer" && q.get("suspicious") == "1" {
+    if tool == "recipe-analyzer" && !q.get("last-sold").is_empty() {
+        let duration = q.get("last-sold").trim();
+        let unit = if duration.parse::<u64>().is_ok() {
+            "d"
+        } else {
+            ""
+        };
+        limits.push((
+            "last-sold",
+            if is_en {
+                format!("Sold within {duration}{unit}")
+            } else {
+                format!(
+                    "{} {duration}{unit}",
+                    td_string!(locale, analyzer_last_sold_lte).trim_end()
+                )
+            },
+        ));
+    }
+    if q.get("sold-only") == "1" {
+        limits.push((
+            "sold-only",
+            if is_en {
+                "Sold in window"
+            } else {
+                td_string!(locale, recipe_analyzer_filter_sold_label)
+            }
+            .into(),
+        ));
+    }
+    if show_suspicious(q) {
         limits.push((
             "suspicious",
             if is_en {
@@ -1835,16 +1878,6 @@ fn filter_summary_in(locale: Locale, tool: &str, q: &Query) -> String {
                 "Before tax"
             } else {
                 td_string!(locale, analyzer_pre_tax)
-            }
-            .into(),
-        );
-    }
-    if tool == "recipe-analyzer" && !show_suspicious(tool, q) {
-        parts.push(
-            if is_en {
-                "Flagged prices hidden"
-            } else {
-                td_string!(locale, analyzer_listing_hide_suspicious)
             }
             .into(),
         );
@@ -1980,16 +2013,6 @@ fn recipe_summary_in(locale: Locale, q: &Query) -> String {
         ),
         _ => {}
     }
-    if q.get("sold-only") == "1" {
-        parts.push(
-            if is_en {
-                "Sold only"
-            } else {
-                td_string!(locale, recipe_analyzer_filter_sold_label)
-            }
-            .into(),
-        );
-    }
     if q.get("partial") == "1" {
         parts.push(
             if is_en {
@@ -1999,22 +2022,6 @@ fn recipe_summary_in(locale: Locale, q: &Query) -> String {
             }
             .into(),
         );
-    }
-    if !q.get("last-sold").is_empty() {
-        let duration = q.get("last-sold").trim();
-        let unit = if duration.parse::<u64>().is_ok() {
-            "d"
-        } else {
-            ""
-        };
-        parts.push(if is_en {
-            format!("Sold within {duration}{unit}")
-        } else {
-            format!(
-                "{} {duration}{unit}",
-                td_string!(locale, analyzer_last_sold_lte).trim_end()
-            )
-        });
     }
     if q.get("outliers") == "1" {
         parts.push(
@@ -2071,7 +2078,6 @@ pub(super) async fn render(
         String::new()
     };
     let chips = applied.chips_in(locale, &specs);
-    let applied_count = chips.len();
     let problem = applied.problem;
     let query = applied.query;
     let q = &query;
@@ -2095,50 +2101,25 @@ pub(super) async fn render(
     let buy_filter = matches!(tool, "recipe-analyzer" | "vendor-resale");
     let quote_filter = matches!(tool, "vendor-sell" | "fc-crafting-analyzer");
     let full = advanced::url(tool, name, q);
-    let advanced = full.as_str();
     let recipe = tool == "recipe-analyzer";
     let levels_filter = recipe || matches!(tool, "leve-analyzer" | "venture-analyzer");
-    let active_model = recipe
-        && (matches!(q.get("sell-scope"), "datacenter" | "region")
-            || !q.get("last-sold").is_empty()
-            || q.get("partial") == "1"
-            || !show_suspicious(tool, q)
-            || [
-                "outliers",
-                "sold-only",
-                "all-levels",
-                "crystals",
-                "hq",
-                "subcrafts",
-            ]
-            .into_iter()
-            .any(|key| q.get(key) == "1")
-            || ["cost-basis", "revenue"]
-                .into_iter()
-                .any(|key| q.get(key).starts_with("sale-")));
     let custom_levels = levels != CrafterLevels::default();
     let research = market::expanded(q);
     let window_days = market::days(q, tool);
     let all_trades = tool == "flip-finder" && flips::full(q);
-    let limits = applied_limits_in(locale, tool, q);
-    let narrowed = limits.len() + applied_count;
+    // A control in the bar shows its own value. Chips are for the ones a
+    // closed panel would hide.
+    let limits = applied_limits_in(locale, tool, q)
+        .into_iter()
+        .filter(|(key, _)| !matches!(*key, "q" | "job" | "scrip" | "quality" | "source"))
+        .collect::<Vec<_>>();
+    let narrowed = limits.len() + chips.len();
+    let clear = (narrowed > 0).then(|| {
+        let mut changes = vec![("gf", ""), ("page", "1"), ("item", "")];
+        changes.extend(limits.iter().map(|(key, _)| (*key, "")));
+        q.url(&changes)
+    });
     let sort_choices = sorts_in(locale, tool);
-    let limit_hint = if is_en {
-        match tool {
-            "flip-finder" if all_trades => "Cost, ROI, sales & category",
-            "flip-finder" => "Cost, ROI & sales",
-            "scrip-sources" => "Cost, NPCs & subcrafts",
-            "trends" => "Sales & category",
-            "venture-analyzer" => "Jobs, levels, sales & tax",
-            "leve-analyzer" => "Levels, cost & sales",
-            "vendor-resale" => "Cost, ROI, sales, category & tax",
-            "vendor-sell" => "Cost, ROI & category",
-            "fc-crafting-analyzer" => "Cost, ROI & sales",
-            _ => "Levels, cost, ROI & sales",
-        }
-    } else {
-        td_string!(locale, options)
-    };
     let explicit_lang =
         ultros_app::social_card::parse_locale(q.get("lang")).map(|_| locale.as_str());
     let reset = format!(
@@ -2160,20 +2141,17 @@ pub(super) async fn render(
     } else {
         td_string!(locale, analyzer_saved_views)
     };
-    let advanced_aria = if is_en {
-        "Advanced table · Classic"
+    let quick_title = if is_en {
+        "Best verified trades, with basic filters"
     } else {
-        td_string!(locale, labs_topcoat_return)
+        td_string!(locale, grid_view_recommended)
     };
-    let advanced_title = if is_en {
-        "Open this view in Classic"
+    let all_title = if is_en && drop_bucket {
+        "Every trade. Removes the Last sold column filter, which measures time here."
+    } else if is_en {
+        "Every trade, with a choice of buying world"
     } else {
-        td_string!(locale, labs_topcoat_return)
-    };
-    let filters_summary_label = if is_en {
-        "Filters & sort"
-    } else {
-        td_string!(locale, analyzer_add_filter)
+        td_string!(locale, grid_view_unrestricted)
     };
     let world_field_label = if matches!(
         tool,
@@ -2193,11 +2171,6 @@ pub(super) async fn render(
         "Item"
     } else {
         td_string!(locale, item)
-    };
-    let item_placeholder = if is_en {
-        "Item name"
-    } else {
-        td_string!(locale, analyzer_filter_name_label)
     };
     let scrip_field_label = if is_en {
         "Scrip"
@@ -2301,20 +2274,10 @@ pub(super) async fn render(
     } else {
         td_string!(locale, trends_window_label)
     };
-    let rank_label = if is_en {
-        "Rank by"
-    } else {
-        td_string!(locale, cart_sort_by)
-    };
     let more_columns_label = if is_en {
         "More columns"
     } else {
         td_string!(locale, analyzer_columns_button)
-    };
-    let order_label = if is_en {
-        "Order"
-    } else {
-        td_string!(locale, cart_sort_by)
     };
     let order_default = if is_en {
         "Default"
@@ -2336,31 +2299,10 @@ pub(super) async fn render(
     } else {
         td_string!(locale, grid_filter_apply)
     };
-    let reset_btn = if is_en {
-        "Reset"
-    } else {
-        td_string!(locale, api_docs_reset_filters)
-    };
-    let reset_title = if is_en {
-        "Reset all filters, pricing and columns for this market"
-    } else {
-        td_string!(locale, api_docs_reset_filters)
-    };
     let presets_btn = if is_en {
         "Presets"
     } else {
         td_string!(locale, grid_view_recommended)
-    };
-    let more_filters_label = if tool == "scrip-sources" {
-        if is_en {
-            "Craft filters"
-        } else {
-            td_string!(locale, options)
-        }
-    } else if is_en {
-        "More filters"
-    } else {
-        td_string!(locale, options)
     };
     let max_cost_label = if is_en {
         "Max cost"
@@ -2439,30 +2381,10 @@ pub(super) async fn render(
             td_string!(locale, grid_filter_max)
         )
     };
-    let sale_tax_label = if is_en {
-        "Sale tax"
-    } else {
-        td_string!(locale, vendor_resale_tax_calculation_title)
-    };
-    let tax_include_label = if is_en {
-        "Include 5%"
-    } else {
-        td_string!(locale, analyzer_tax_enabled)
-    };
     let show_flagged_label = if is_en {
         "Include flagged prices"
     } else {
         td_string!(locale, analyzer_show_suspicious)
-    };
-    let apply_filters_btn = if is_en {
-        "Apply filters"
-    } else {
-        td_string!(locale, grid_filter_apply)
-    };
-    let recipe_model_heading = if is_en {
-        "Pricing & crafting"
-    } else {
-        td_string!(locale, options)
     };
     let ing_cost_label = if is_en {
         "Ingredient cost"
@@ -2493,11 +2415,6 @@ pub(super) async fn render(
         "Last sold within"
     } else {
         td_string!(locale, analyzer_last_sold_within)
-    };
-    let last_sold_within_title = if is_en {
-        "Days or a duration up to 90 days"
-    } else {
-        td_string!(locale, analyzer_last_sold_within_desc)
     };
     let ingredients_label = if is_en {
         "Ingredients"
@@ -2534,38 +2451,13 @@ pub(super) async fn render(
     } else {
         td_string!(locale, lists_estimate_incomplete)
     };
-    let hide_flagged_label = if is_en {
-        "Hide flagged prices"
-    } else {
-        td_string!(locale, analyzer_listing_hide_suspicious)
-    };
-    let apply_pricing_btn = if is_en {
-        "Apply pricing"
-    } else {
-        td_string!(locale, grid_filter_apply)
-    };
     let recipe_model_note = if is_en {
         "Prices are per unit. Missing ingredient sales use listings. Sales/day uses the 7-day rate or recent sales with outliers filtered. Recipes without sales in the selected window show costs only. Set a profit or return minimum to hide them. Partial estimates skip materials with unknown prices."
     } else {
         td_string!(locale, recipe_analyzer_calc_details)
     };
-    let unapplied_status = if is_en {
-        "Results still use the previous filters."
-    } else {
-        td_string!(locale, grid_query_partial)
-    };
-    let apply_changes_btn = if is_en {
-        "Apply changes"
-    } else {
-        td_string!(locale, grid_filter_apply)
-    };
-    let undo_edits_btn = if is_en {
-        "Undo edits"
-    } else {
-        td_string!(locale, list_shop_undo)
-    };
     let presets_title = if is_en {
-        "Starting views"
+        "Presets"
     } else {
         td_string!(locale, grid_view_recommended)
     };
@@ -2619,11 +2511,6 @@ pub(super) async fn render(
     } else {
         td_string!(locale, grid_query_filter)
     };
-    let clear_col_filters_label = if is_en {
-        "Clear column filters"
-    } else {
-        td_string!(locale, cart_clear_filters)
-    };
     let on_hand_btn = if is_en {
         "On hand"
     } else {
@@ -2661,50 +2548,40 @@ pub(super) async fn render(
         td_string!(locale, settings)
     };
 
-    use ::topcoat::{
-        context::Cx,
-        view::{ViewExt, view},
-    };
     let cx = &Cx::new();
     let content = view! {
         <section id="tc-analysis">
-            <div class="tc-title"><div><h1>(title)<i>" · "</i><span>(name)</span></h1><p class="tc-deck">(choose::purpose_in(locale, tool))</p></div>
-                if is_en {
-                    <a href=(advanced) aria-label=(advanced_aria) title=(advanced_title)>"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗︎"</a>
-                } else {
-                    <a href=(advanced) aria-label=(advanced_aria) title=(advanced_title)>(advanced_aria)" ↗︎"</a>
+            <div class="tc-title">
+                <div><h1>(title)<i>" · "</i><span>(name)</span></h1><p class="tc-deck">(choose::purpose_in(locale, tool))</p></div>
+                if tool=="flip-finder" {
+                    <nav aria-label=(if is_en {"Trade scan"} else {title}) class="tc-tabs tc-flip-modes">
+                        <a (crate::topcoat::intent(cx, if all_trades {flips::quick_link(q)}else{q.url(&[])})) aria-current=((!all_trades).to_string()) title=(quick_title)>(if is_en {"Quick picks"} else {td_string!(locale, grid_view_recommended)})</a>
+                        <a (crate::topcoat::intent(cx, &all_link)) aria-current=(all_trades.to_string()) title=(all_title)>(if is_en {"All trades"} else {td_string!(locale, grid_view_unrestricted)})</a>
+                    </nav>
                 }
                 <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">(saved_views_label)</button>
             </div>
             <div class="tc-tool-bar">
-            analysis_tabs(locale:locale,tool:tool,world:Some(name),q:q)
-            if tool=="flip-finder" {
-                <div class="tc-flip-modes">
-                    <nav aria-label=(if is_en {"Trade scan"} else {title}) class="tc-tabs">
-                        <a (crate::topcoat::intent(cx, if all_trades {flips::quick_link(q)}else{q.url(&[])})) aria-current=((!all_trades).to_string())>(if is_en {"Quick picks"} else {td_string!(locale, grid_view_recommended)})</a>
-                        <a (crate::topcoat::intent(cx, &all_link)) aria-current=(all_trades.to_string())>(if is_en {"All trades"} else {td_string!(locale, grid_view_unrestricted)})</a>
-                    </nav>
-                    if is_en {
-                        <span>(if drop_bucket {"All trades measures time since sale and removes the Last sold column filter."}else if all_trades {"Switching to Quick picks keeps only basic filters."}else{"Choose a buying world in All trades."})</span>
-                    }
-                </div>
-            }
+                analysis_tabs(locale:locale,tool:tool,world:Some(name),q:q)
             </div>
-            <details id="tc-filter-fold">
-                <summary>(filters_summary_label) if narrowed>0{<b class="tc-count">(narrowed)<span class="tc-sr">" "(td_string!(locale, topcoat_filters_applied))</span></b>}<span class="tc-dim">(filter_summary_in(locale,tool,q))</span></summary>
-            <form action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-controls">
+            // What to look for and where stay in view. Everything else is behind
+            // two buttons, in the same form, so any of them submits all of it.
+            <form id="tc-filters" action=(format!("/{tool}")) method="get" data-tc-browse="true" class="tc-bar">
                 if !q.get("col-widths").is_empty(){<input type="hidden" name="col-widths" value=(q.get("col-widths"))>}
                 if research {<input type="hidden" name="research" value="1">}
                 if !recipe && !all_trades && !signals::supports(tool) && tool!="trends" && !q.get("window").is_empty() {<input type="hidden" name="window" value=(q.get("window"))>}
                 if use_stock{<input type="hidden" name="on-hand" value="1">}
                 if !q.get("gf").is_empty(){<input type="hidden" name="gf" value=(q.get("gf"))>}
                 if !q.get("metrics").is_empty() {<input type="hidden" name="metrics" value=(q.get("metrics"))>}
-                <label>(world_field_label)<select name="world" data-place="true" autocomplete="off" required="required">
+                if all_trades {<input type="hidden" name="scan" value="all">}
+                <label class="tc-item-filter"><span class="tc-sr">(item_label)</span><input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder=(td_string!(locale, topcoat_find_item)) autocomplete="off" enterkeyhint="search"></label>
+                <div class="tc-bar-fields">
+                if all_trades {flip_source(locale:locale,q:q,state:site.state,name:name)}
+                <label class="tc-pill"><span>(world_field_label)</span><select name="world" data-place="true" autocomplete="off" required="required">
                     world_options(site:site,selected:name)
                 </select></label>
-                <label class="tc-item-filter">(item_label)<input type="search" name="q" value=(q.get("q")) maxlength="80" placeholder=(item_placeholder) autocomplete="off"></label>
                 if tool=="scrip-sources" {
-                    <label>(scrip_field_label)<select name="scrip">
+                    <label class="tc-pill"><span>(scrip_field_label)</span><select name="scrip">
                         <option value="">(all_scrips_label)</option>
                         for &(key, _) in SCRIPS {
                             <option value=(key) selected=(q.get("scrip")==key)>(scrip_label_in(locale, key).unwrap_or(key))</option>
@@ -2712,13 +2589,13 @@ pub(super) async fn render(
                     </select></label>
                 }
                 if job_filter{
-                    <label>(job_field_label)<select name="job">
+                    <label class="tc-pill"><span>(job_field_label)</span><select name="job">
                         <option value="">(all_jobs_label)</option>
                         for job in ["CRP","BSM","ARM","GSM","LTW","WVR","ALC","CUL"]{<option value=(job) selected=(job_code==Some(job))>(crafter_job_abbr_in(site.data, job))</option>}
                     </select></label>
                 }
                 if job_filter || quote_filter {
-                    <label>(buy_field_label)<select name="buy">
+                    <label class="tc-pill"><span>(buy_field_label)</span><select name="buy">
                         for (key,label) in [("datacenter",scope_dc), ("world",scope_world), ("region",scope_region)] {
                             <option value=(key) selected=(q.get("buy")==key || (quote_filter && q.get("buy").is_empty() && key=="world"))>(label)</option>
                         }
@@ -2726,20 +2603,8 @@ pub(super) async fn render(
                             <option value="connected" selected=(q.get("buy")=="connected")>(&connected_label)</option>
                         }
                     </select></label>
-                    if q.get("buy")=="connected"{
-                        for region in &partners {
-                            if partners.len()>1 || q.get(region)=="false" {
-                                let skip_label = if is_en {
-                                    format!("Skip {region}")
-                                } else {
-                                    td_string!(locale, connected_regions_exclude, region = *region)
-                                };
-                                <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(skip_label)</label>
-                            }
-                        }
-                    }
                     if tool=="leve-analyzer" {
-                        <label>(quality_field_label)<select name="hq">
+                        <label class="tc-pill"><span>(quality_field_label)</span><select name="hq">
                             <option value="0">(nq_label)</option>
                             <option value="1" selected=(q.get("hq")=="1")>(&leve_hq_label)</option>
                             <option value="any" selected=(q.get("hq")=="any")>(leve_any_label)</option>
@@ -2747,17 +2612,14 @@ pub(super) async fn render(
                     }
                 }
                 if matches!(tool, "vendor-sell"|"flip-finder"|"trends"){
-                    <label>(quality_field_label)<select name="quality">
+                    <label class="tc-pill"><span>(quality_field_label)</span><select name="quality">
                         for (key,label) in [("",any_label), ("nq",nq_label), ("hq",hq_label)] {
                             <option value=(key) selected=(q.get("quality")==key)>(label)</option>
                         }
                     </select></label>
                 }
-                if !matches!(tool,"trends"|"scrip-sources") {
-                    <label>(min_profit_label)<input type="number" name="profit" value=(if (tool=="vendor-resale" || quote_filter) && !q.0.contains_key("profit"){"1"}else{q.get("profit")}) min="-2147483648" max="2147483647" placeholder=(if quote_filter || tool=="vendor-resale"{any_label}else{gil_placeholder})></label>
-                }
                 if tool=="trends" {
-                    <label>(period_label)<select name="window">
+                    <label class="tc-pill"><span>(period_label)</span><select name="window">
                         for days in ["7","30","90"] {
                             let day_opt = if is_en {
                                 format!("{days} days")
@@ -2768,43 +2630,29 @@ pub(super) async fn render(
                         }
                     </select></label>
                 }
-                if !sort_choices.is_empty(){
-                    <label>(rank_label)<select name="rank">
-                        for &(k,v) in &sort_choices {<option value=(k) selected=(q.get("rank")==k)>(v)</option>}
-                        <optgroup label=(more_columns_label)>
-                            for col in &schema {
-                                if !sort_choices.iter().any(|(id,_)|*id==col.key) {
-                                    <option value=(col.key) selected=(active_rank(tool,q)==col.key)>(col.label)</option>
-                                }
-                            }
-                        </optgroup>
-                    </select></label>
-                    <label>(order_label)<select name="dir">
-                        <option value="">(order_default)</option>
-                        <option value="desc" selected=(q.get("dir")=="desc")>(order_desc)</option>
-                        <option value="asc" selected=(q.get("dir")=="asc")>(order_asc)</option>
-                    </select></label>
-                }
-                <button type="submit">(apply_btn)</button><a (crate::topcoat::intent(cx, &reset)) title=(reset_title)>(reset_btn)</a>
-                <button type="button" class="tc-starting-views" popovertarget="tc-presets" aria-haspopup="dialog">(presets_btn)</button>
-                <div class="tc-analysis-options">
-                    <details id="tc-limits">
-                        <summary>(more_filters_label)<span>(limit_hint)</span></summary>
+                <details id="tc-limits" class="tc-panel" name="tc-panel">
+                    <summary>(td_string!(locale, topcoat_filters)) if narrowed>0{<b class="tc-count">(narrowed)<span class="tc-sr">" "(td_string!(locale, topcoat_filters_applied))</span></b>}</summary>
+                    <div class="tc-panel-body">
                         <div class="tc-controls">
+                            if !matches!(tool,"trends"|"scrip-sources") {
+                                <label>(min_profit_label)<input type="number" name="profit" value=(if (tool=="vendor-resale" || quote_filter) && !q.0.contains_key("profit"){"1"}else{q.get("profit")}) min="-2147483648" max="2147483647" placeholder=(if quote_filter || tool=="vendor-resale"{any_label}else{gil_placeholder})></label>
+                            }
+                            if buy_filter || quote_filter || all_trades {<label>(min_roi_label)<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder=(any_label)></label>}
+                            if tool=="flip-finder"{
+                                <label>(&max_roi_label)<input type="number" name="max-roi" min="0" step="any" value=(q.get("max-roi")) placeholder=(any_label)></label>
+                            }
+                            if all_trades {flip_buy(locale:locale,q:q)}
                             if !matches!(tool,"trends"|"venture-analyzer") {
                                 <label>(max_cost_label)<input type="number" name="max-cost" min="0" max="4294967295" value=(q.get("max-cost")) placeholder=(gil_placeholder)></label>
                             }
                             if buy_filter || tool=="flip-finder" {
                                 <label>(min_sales_label)<input type="number" name="sales" min="0" max=(if tool=="flip-finder" && !all_trades {"255"}else{"4294967295"}) value=(q.get("sales")) placeholder=(any_label)></label>
                             }
-                            if buy_filter || quote_filter || all_trades {<label>(min_roi_label)<input type="number" name="roi" min="0" max="2147483647" value=(q.get("roi")) placeholder=(any_label)></label>}
                             if velocity {
                                 <label>(min_vel_label)<input type="number" name="vel" min="0" step="any" value=(q.get("vel")) placeholder=(any_label)></label>
                             }
-                            if all_trades || matches!(tool,"vendor-sell"|"vendor-resale"|"trends"){category_control(locale:locale,q:q)}
-                            if tool=="flip-finder"{
-                                <label>(&max_roi_label)<input type="number" name="max-roi" min="0" step="any" value=(q.get("max-roi")) placeholder=(any_label)></label>
-                                if !all_trades {<label>(last_sold_label)<select name="sold">
+                            if tool=="flip-finder" && !all_trades {
+                                <label>(last_sold_label)<select name="sold">
                                     for (key, en_label) in [("", "Any time"), ("Day","Past day"), ("Week","Past week"), ("Month","Past month")] {
                                         let sold_opt = if is_en {
                                             en_label.to_owned()
@@ -2815,50 +2663,79 @@ pub(super) async fn render(
                                         };
                                         <option value=(key) selected=(q.get("sold")==key)>(sold_opt)</option>
                                     }
-                                </select></label>}
+                                </select></label>
                             }
+                            if recipe {
+                                <label>(last_sold_within_label)<input name="last-sold" maxlength="48" value=(q.get("last-sold")) placeholder="7d, 12h" pattern=(DURATION) title=(td_string!(locale, topcoat_duration_hint))></label>
+                            }
+                            if all_trades {flip_limits(locale:locale,q:q)}
+                            if all_trades || matches!(tool,"vendor-sell"|"vendor-resale"|"trends"){category_control(locale:locale,q:q)}
                             if tool=="scrip-sources" {
                                 <label>(prices_field_label)<select name="prices">
                                     <option value="mixed">(if is_en {"Listings + NPCs"} else {td_string!(locale, vendor_resale_filter_prices_label)})</option>
                                     <option value="listings" selected=(q.get("prices")=="listings")>(if is_en {"Listings only"} else {td_string!(locale, market_picker_group_listings)})</option>
                                 </select></label>
-                                <label>(crystals_label)<select name="crystals">
-                                    <option value="0">(exclude_label)</option>
-                                    <option value="1" selected=(q.get("crystals")=="1")>(include_label)</option>
-                                </select></label>
-                                <label>(subcrafts_label)<select name="subcrafts">
-                                    <option value="0">(exclude_label)</option><option value="1" selected=(q.get("subcrafts")=="1")>(include_label)</option>
-                                </select></label>
-                            }
-                            if tool=="venture-analyzer" {
-                                <fieldset class="tc-jobs">
-                                    <legend>(if is_en {"Retainer jobs · "} else {td_string!(locale, venture_analyzer_filter_by_job)})(if is_en { if q.get("retainer-job").is_empty() {"All"} else {"Any selected"} } else { "" })</legend>
-                                    for &(key, _) in VENTURE_JOBS {
-                                        <label><input type="checkbox" name="retainer-job" value=(key) checked=(q.get("retainer-job").split(',').any(|job|job==key))>(venture_job_label_in(locale, site.data, key))</label>
-                                    }
-                                </fieldset>
                             }
                             if levels_filter {
                                 for (key,label) in [("min-level",min_level_label.as_str()),("max-level",max_level_label.as_str())] {
                                     <label>(label)<input type="number" name=(key) min="1" max="127" value=(q.get(key)) placeholder=(any_label)></label>
                                 }
                             }
-                            if matches!(tool,"venture-analyzer"|"vendor-resale") {
-                                <label>(sale_tax_label)<select name="tax">
-                                    <option value="1">(tax_include_label)</option><option value="0" selected=(q.get("tax")=="0")>(exclude_label)</option>
-                                </select></label>
+                            if tool=="venture-analyzer" {
+                                <fieldset class="tc-jobs">
+                                    <legend>(if is_en {"Retainer jobs"} else {td_string!(locale, venture_analyzer_filter_by_job)})</legend>
+                                    for &(key, _) in VENTURE_JOBS {
+                                        <label><input type="checkbox" name="retainer-job" value=(key) checked=(q.get("retainer-job").split(',').any(|job|job==key))>(venture_job_label_in(locale, site.data, key))</label>
+                                    }
+                                </fieldset>
                             }
-                            if !recipe && velocity && !matches!(tool,"fc-crafting-analyzer"|"leve-analyzer") {<label class="tc-toggle"><input type="checkbox" name="suspicious" value="1" checked=(q.get("suspicious")=="1")>(show_flagged_label)</label>}
-                            <button type="submit">(apply_filters_btn)</button>
+                            if q.get("buy")=="connected"{
+                                for region in &partners {
+                                    if partners.len()>1 || q.get(region)=="false" {
+                                        let skip_label = if is_en {
+                                            format!("Skip {region}")
+                                        } else {
+                                            td_string!(locale, connected_regions_exclude, region = *region)
+                                        };
+                                        <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(skip_label)</label>
+                                    }
+                                }
+                            }
+                            if recipe {
+                                <label class="tc-toggle"><input type="checkbox" name="sold-only" value="1" checked=(q.get("sold-only")=="1")>(sold_in_window_label)</label>
+                            }
+                            if velocity && !matches!(tool,"fc-crafting-analyzer"|"leve-analyzer") {<label class="tc-toggle"><input type="checkbox" name="suspicious" value="1" checked=(q.get("suspicious")=="1")>(show_flagged_label)</label>}
+                            if !sort_choices.is_empty(){
+                                <div class="tc-panel-sort">
+                                    <label>(td_string!(locale, topcoat_sort_by))<select name="rank">
+                                        for &(k,v) in &sort_choices {<option value=(k) selected=(q.get("rank")==k)>(v)</option>}
+                                        <optgroup label=(more_columns_label)>
+                                            for col in &schema {
+                                                if !sort_choices.iter().any(|(id,_)|*id==col.key) {
+                                                    <option value=(col.key) selected=(active_rank(tool,q)==col.key)>(col.label)</option>
+                                                }
+                                            }
+                                        </optgroup>
+                                    </select></label>
+                                    <label>(td_string!(locale, topcoat_sort_order))<select name="dir">
+                                        <option value="">(order_default)</option>
+                                        <option value="desc" selected=(q.get("dir")=="desc")>(order_desc)</option>
+                                        <option value="asc" selected=(q.get("dir")=="asc")>(order_asc)</option>
+                                    </select></label>
+                                </div>
+                            }
                         </div>
-                    </details>
-                    if all_trades {flip_controls(locale:locale,q:q,state:site.state,name:name)}
-                    if signals::supports(tool) {
-                        price_controls(locale:locale,q:q,tool:tool)
-                    }
-                    if recipe {
-                        <details id="tc-model" open=(active_model)>
-                            <summary>(recipe_model_heading)<span>(recipe_summary_in(locale,q))</span></summary>
+                        panel_actions(locale:locale,clear:clear.as_deref(),columns:true)
+                    </div>
+                </details>
+                if all_trades {flip_controls(locale:locale,q:q,name:name,state:site.state)}
+                if signals::supports(tool) {
+                    price_controls(locale:locale,q:q,tool:tool)
+                }
+                if recipe {
+                    <details id="tc-model" class="tc-panel" name="tc-panel">
+                        <summary title=(recipe_summary_in(locale,q))>(td_string!(locale, topcoat_pricing))<span class="tc-panel-hint">(recipe_summary_in(locale,q))</span></summary>
+                        <div class="tc-panel-body">
                             <div class="tc-controls">
                                 for (key,label) in [("cost-basis",ing_cost_label), ("revenue",sell_price_label)] {
                                     <label>(label)<select name=(key)>
@@ -2882,7 +2759,6 @@ pub(super) async fn render(
                                         <option value=(days) selected=(q.get("window")==days || q.get("window").is_empty() && days=="7")>(day_opt)</option>
                                     }
                                 </select></label>
-                                <label>(last_sold_within_label)<input name="last-sold" maxlength="48" value=(q.get("last-sold")) placeholder="e.g. 7d or 12h" title=(last_sold_within_title)></label>
                                 <label>(ingredients_label)<select name="hq">
                                     <option value="0">(cheapest_opt)</option><option value="1" selected=(q.get("hq")=="1")>(require_hq_opt)</option>
                                 </select></label>
@@ -2891,23 +2767,19 @@ pub(super) async fn render(
                                         <option value="0">(exclude_label)</option><option value="1" selected=(q.get(key)=="1")>(include_label)</option>
                                     </select></label>
                                 }
-                                for (key,label) in [("sold-only",sold_in_window_label), ("outliers",outliers_label),("all-levels",ignore_levels_label),("partial",include_partial_label)] {
+                                for (key,label) in [("outliers",outliers_label),("all-levels",ignore_levels_label),("partial",include_partial_label)] {
                                     <label class="tc-toggle"><input type="checkbox" name=(key) value="1" checked=(q.get(key)=="1")>(label)</label>
                                 }
-                                <label class="tc-toggle"><input type="checkbox" name="suspicious" value="0" checked=(!show_suspicious(tool,q))>(hide_flagged_label)</label>
-                                <button>(apply_pricing_btn)</button>
                             </div>
                             <p>(recipe_model_note)</p>
-                        </details>
-                    }
+                            panel_actions(locale:locale,clear:None,columns:false)
+                        </div>
+                    </details>
+                }
+                <button type="button" class="tc-starting-views" popovertarget="tc-presets" aria-haspopup="dialog">(presets_btn)</button>
+                <button type="submit" class="tc-bar-go">(apply_btn)</button>
                 </div>
             </form>
-            </details>
-            <div class="tc-unapplied" hidden="hidden">
-                <span role="status">(unapplied_status)</span>
-                <button type="button">(apply_changes_btn)</button>
-                <button type="button">(undo_edits_btn)</button>
-            </div>
             <div id="tc-presets" popover="auto" role="dialog" aria-labelledby="tc-presets-title">
                 <div class="tc-title">
                     <h2 id="tc-presets-title">(presets_title)</h2>
@@ -2928,29 +2800,36 @@ pub(super) async fn render(
                         </a>
                     }
                 </nav>
+                <a class="tc-reset" (crate::topcoat::intent(cx, &reset))>(td_string!(locale, topcoat_reset_view))</a>
             </div>
-            if !limits.is_empty(){
-                <div class="tc-applied-limits" role="group" aria-label=(applied_filters_aria)>
-                    for (key,label) in limits {
-                        <a data-limit=(key) (crate::topcoat::intent(cx, q.url(&[(key,""),("page","1"),("item","")]))) aria-label=(format!("{remove_filter_prefix} {label}"))>(label)<span aria-hidden="true">"×"</span></a>
+            if narrowed>0 {
+                <div class="tc-applied">
+                    if !limits.is_empty(){
+                        <div class="tc-applied-limits" role="group" aria-label=(applied_filters_aria)>
+                            for (key,label) in &limits {
+                                <a data-limit=(*key) (crate::topcoat::intent(cx, q.url(&[(key,""),("page","1"),("item","")]))) aria-label=(format!("{remove_filter_prefix} {label}"))>(label)<span aria-hidden="true">"×"</span></a>
+                            }
+                        </div>
+                    }
+                    if !chips.is_empty(){
+                        <div class="tc-links tc-rule-chips" role="group" aria-label=(applied_col_filters_aria)>
+                            for (label,href) in chips{
+                                <a class="tc-view-button" (crate::topcoat::intent(cx, href)) aria-label=(format!("{remove_filter_prefix} {label}"))>(label)" ×"</a>
+                            }
+                        </div>
+                    }
+                    if narrowed>1 {
+                        <a class="tc-clear-all" (crate::topcoat::intent(cx, clear.as_deref().unwrap_or_default()))>(td_string!(locale, topcoat_clear_all))</a>
                     }
                 </div>
             }
-            <details id="tc-column-filters" open=(problem.is_some() || q.get("research")=="1" && q.get("metrics").is_empty() && !q.get("rank").starts_with("market-") && chips.is_empty())>
+            <details id="tc-column-filters" open=(problem.is_some())>
                 <summary>(&col_filter_summary)</summary>
                 rule_form_in(locale:locale,q:q,rules:&applied.raw,original:&original,specs:&specs,days:(research && tool!="trends").then_some(window_days),invalid:problem.is_some())
                 if let Some(why)=problem{<p class="tc-note" role="alert">(why)</p>}
                 if !research { <a (crate::topcoat::intent(cx, format!("{}#tc-column-filters",q.url(&[("research","1")]))))>(add_market_filters_link)</a> }
                 <p class="tc-dim">(col_filter_note)</p>
             </details>
-            if !chips.is_empty(){
-                <div class="tc-links tc-rule-chips" role="group" aria-label=(applied_col_filters_aria)>
-                    for (label,href) in chips{
-                        <a class="tc-view-button" (crate::topcoat::intent(cx, href)) aria-label=(format!("{remove_filter_prefix} {label}"))>(label)" ×"</a>
-                    }
-                    if applied_count>1{<a (crate::topcoat::intent(cx, q.url(&[("gf",""),("page","1")])))>(clear_col_filters_label)</a>}
-                </div>
-            }
             if stock_tool {
                 <div id="tc-stock-scan" data-enabled=(use_stock.to_string()) data-endpoint=(&stock_url) class="tc-stock-controls tc-controls">
                     <button type="button" data-stock-open="true" hidden="hidden">(on_hand_btn)</button>
@@ -2969,7 +2848,7 @@ pub(super) async fn render(
             }
             if recipe && custom_levels {
                 if is_en {
-                    <p class="tc-dim">"Using your saved crafter levels. Change them in "<a href="/settings">(settings_label)</a>" or override them in Pricing & crafting."</p>
+                    <p class="tc-dim">"Using your saved crafter levels. Change them in "<a href="/settings">(settings_label)</a>" or override them in Pricing."</p>
                 } else {
                     <p class="tc-dim">(td_string!(locale, recipe_analyzer_assumption_crafter_levels))" · "<a href="/settings">(settings_label)</a></p>
                 }
@@ -2989,6 +2868,7 @@ pub(super) async fn render(
     };
     let mut page = site.page(format!("{title} {name}"), page_desc, content);
     page.styles = &["grid", "fields"];
+    page.classic_href.clone_from(&full);
     if use_stock {
         // Do not rank a second, misleading table while waiting for browser stock.
         return Some(page);
@@ -3455,10 +3335,6 @@ async fn results(
         .map(|c| c.key)
         .or(headline);
     let own_columns = !q.get("metrics").is_empty();
-    use ::topcoat::{
-        context::Cx,
-        view::{ViewExt, view},
-    };
     let cx = &Cx::new();
     let html = view! {
         <section id="tc-results" data-tool=(tool) data-page=(number) data-board=(board)>
@@ -3546,6 +3422,12 @@ async fn results(
                         (td_string!(locale, analyzer_cost_unpriced, n = t.hidden_estimates))" · "
                         <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("partial","1"),("page","")]))))>(td_string!(locale, lists_estimate_incomplete))</a>
                     }
+                </p>
+            }
+            if t.hidden_flagged > 0 {
+                <p class="tc-estimates">
+                    (td_string!(locale, topcoat_flagged_hidden, n = i18n::gil_in(locale, t.hidden_flagged as u64)))" "
+                    <a (crate::topcoat::intent(cx, format!("{}#tc-results",q.url(&[("suspicious","1"),("page","")]))))>(td_string!(locale, topcoat_show))</a>
                 </p>
             }
             if t.total > 0 {

@@ -3232,5 +3232,20 @@
   "topcoat_unpin_result": "Désépingler",
   "topcoat_high_first": "Plus élevé d’abord",
   "topcoat_low_first": "Plus bas d’abord",
-  "topcoat_matches": "résultats"
+  "topcoat_matches": "résultats",
+  "topcoat_find_item": "Trouver un objet",
+  "topcoat_filters": "Filtres",
+  "topcoat_pricing": "Calcul des prix",
+  "topcoat_show_results": "Afficher les résultats",
+  "topcoat_clear_all": "Tout effacer",
+  "topcoat_sort_by": "Trier par",
+  "topcoat_sort_order": "Ordre",
+  "topcoat_other_column": "Filtrer une autre colonne",
+  "topcoat_column_filters": "Filtres de colonne",
+  "topcoat_reset_view": "Tout réinitialiser sur ce monde",
+  "topcoat_duration_hint": "Indiquez une durée, par exemple 7d, 12h ou 30m",
+  "topcoat_flagged_hidden": "{{ n }} masqués pour prix irréalistes.",
+  "topcoat_show": "Afficher",
+  "topcoat_load_failed": "Cette page n’a pas pu être chargée. Vérifiez votre connexion et réessayez.",
+  "topcoat_price_scope": "Prix de"
 }

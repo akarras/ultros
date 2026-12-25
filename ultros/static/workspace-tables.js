@@ -64,9 +64,11 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 const [{openViews}, control] = await views;
                 if (pageSignal.aborted || !button.isConnected) return;
                 button.textContent = viewsLabel();
+                delete button.dataset.failed;
                 openViews(context, {one,el,...control,pageSignal});
             } catch {
                 views = null;
+                button.dataset.failed = '';
                 button.textContent = loc() === 'en' ? 'Retry saved views' : t('retry', 'Retry') + ' · ' + viewsLabel();
             } finally { button.removeAttribute('aria-busy'); }
         }, {signal:pageSignal});

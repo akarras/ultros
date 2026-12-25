@@ -92,7 +92,7 @@ module.exports = async function board(browser, base, world, artifacts) {
         assert.deepEqual(JSON.parse(new URL(tab.url()).searchParams.get('gf')),
             {listing:{op:'range', value:'500,20000'}, quality:{op:'contains', value:'nq'}});
         await agrees('narrowed');
-        assert.equal(await tab.$eval('.tc-unapplied', n => n.hidden), true, 'A local filter is not an unfinished form');
+        assert.equal(await tab.$('#tc-filters[data-dirty]'), null, 'A local filter is not an unfinished form');
         const csv = await tab.$eval('.tc-export-all', a => a.href);
         const lines = (await (await fetch(csv, {headers:{cookie:'TOPCOAT=1'}})).text()).trimEnd().split('\r\n');
         assert.equal(lines.length, await count() + 1, 'The export follows the visible view');
@@ -161,7 +161,7 @@ module.exports = async function board(browser, base, world, artifacts) {
         assert.equal(new URL(tab.url()).searchParams.get('rank'), 'profit');
         await agrees('phone ranking');
         const word = await tab.$eval('#tc-trades tbody th a > span', n => n.firstChild.textContent.split(' ')[0]);
-        await tab.type('.tc-board-bar input', word);
+        await tab.type('#tc-filters [name=q]', word);
         await settle();
         assert.ok(await tab.$$eval('#tc-trades tbody th a > span', (names, word) => names.every(n => n.firstChild.textContent.toLowerCase().includes(word.toLowerCase())), word));
         assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

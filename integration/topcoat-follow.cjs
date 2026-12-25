@@ -22,6 +22,15 @@ module.exports = async function follow(tab, selector, scripting=true) {
         await document.dispose();
         return;
     }
+    // Right after a page arrives Chrome can deliver a press with the scroll
+    // position from before Puppeteer moved the page, which hits whatever was
+    // there. Scroll first and let that reach the compositor.
+    const target = await tab.waitForSelector(selector);
+    if (!await target.isIntersectingViewport({threshold:1})) {
+        await target.scrollIntoView();
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await target.dispose();
     const [response] = await Promise.all([
         tab.isJavaScriptEnabled()
             ? tab.waitForResponse(r=>r.request().isNavigationRequest() && r.frame()===tab.mainFrame() &&

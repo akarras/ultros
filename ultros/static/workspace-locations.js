@@ -68,9 +68,11 @@ function prepare(select,load,signal) {
     trigger.setAttribute('role','button');
     trigger.setAttribute('aria-haspopup','dialog');
     trigger.setAttribute('aria-expanded','false');
+    const focused = document.activeElement === select;
     select.inert = true;
     select.replaceWith(trigger);
     trigger.append(select);
+    if (focused) trigger.focus({preventScroll:true});
     const sync = ()=>{
         const text = select.selectedOptions[0]?.textContent || t('choose_world', 'Choose');
         trigger.setAttribute('aria-label',title+', '+text);

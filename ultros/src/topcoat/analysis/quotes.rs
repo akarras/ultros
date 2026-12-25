@@ -86,8 +86,7 @@ pub(super) async fn quotes(
                         .is_some_and(|c| c != item.item_search_category)
                     || item.price_low == 0
                     || listing.price <= 0
-                    || !(filters.matches_name(i18n::item_name_in(loc_data, key.item_id))
-                        || (!is_en && filters.matches_name(&item.name)))
+                    || !filters.matches_item(key.item_id)
                     || filters.quality.is_some_and(|hq| hq != key.hq)
                 {
                     continue;
@@ -121,10 +120,7 @@ pub(super) async fn quotes(
             };
             for sequence in data.company_craft_sequences.values() {
                 let item = sequence.result_item;
-                if item == 0
-                    || !(filters.matches_name(i18n::item_name_in(loc_data, item))
-                        || (!is_en && filters.matches_name(item_name(item))))
-                {
+                if item == 0 || !filters.matches_item(item) {
                     continue;
                 }
                 let Some(revenue) = ultros_app::market_report::resolve_price(

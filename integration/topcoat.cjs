@@ -7,6 +7,7 @@ const {join} = require('node:path');
 const puppeteer = require('puppeteer');
 const hasClassicStartup = require('./topcoat-startup.cjs');
 const followPage = require('./topcoat-follow.cjs');
+const {openPanel, apply:applyPanel} = require('./topcoat-phone-controls.cjs');
 const compareHistory = require('./topcoat-history.cjs');
 const exercisePicker = require('./topcoat-picker.cjs');
 const exerciseListEdit = require('./topcoat-list-edit.cjs');
@@ -268,8 +269,8 @@ async function test() {
         assert.doesNotMatch(symbols, /<script|onload=/i);
         await visit('/items?q=Iron+Ingot&world='+world+'&sort=grid:price&dir=asc', 'filtered-items');
         await tab.waitForFunction(()=>document.querySelector('.side-nav svg use')?.getBBox().width > 0);
-        assert.equal(await tab.$eval('.tc-filters input[name=q]',i=>i.value),'Iron Ingot');
-        assert.equal(await tab.$eval('.tc-filters select[name=world]',i=>i.value),world);
+        assert.equal(await tab.$eval('#tc-filters input[name=q]',i=>i.value),'Iron Ingot');
+        assert.equal(await tab.$eval('#tc-filters select[name=world]',i=>i.value),world);
         assert.ok(await tab.$('#tc-explorer a[href="/item/'+world+'/5057"]'));
         // Read existing advanced filters without ever rewriting their storage.
         const oldFilters = JSON.stringify([{name:'Old <view>',query:'?world=Faerie&lang=ja&cols=name%2Cnq&dir=desc'}]);
@@ -312,14 +313,18 @@ async function test() {
         assert.equal(params.get('dir'),'desc');
         assert.equal(params.get('q'),'Iron Ingot');
         assert.equal(params.get('world'),world);
-        await tab.focus('.tc-filters input[name=q]');
+        await tab.focus('#tc-filters input[name=q]');
+        // The world picker sits between the search box and the item type.
+        await tab.keyboard.press('Tab');
+        assert.ok(await tab.evaluate(()=>document.activeElement.matches('#tc-filters .tc-place')));
         await tab.keyboard.press('Tab');
         assert.equal(await tab.evaluate(()=>document.activeElement.name),'category');
-        await tab.click('.tc-filters input[name=listed]');
-        await tab.type('.tc-filters input[name=max-price]', '1');
-        await followPage(tab,'.tc-filters button');
-        assert.ok(await tab.$eval('.tc-filters input[name=listed]',node=>node.checked));
-        assert.equal(await tab.$eval('.tc-filters input[name=max-price]',node=>node.value),'1');
+        await openPanel(tab);
+        await tab.click('#tc-filters input[name=listed]');
+        await tab.type('#tc-filters input[name=max-price]', '1');
+        await followPage(tab,applyPanel);
+        assert.ok(await tab.$eval('#tc-filters input[name=listed]',node=>node.checked));
+        assert.equal(await tab.$eval('#tc-filters input[name=max-price]',node=>node.value),'1');
         assert.ok(await tab.evaluate(()=>{
             const rows = [...document.querySelectorAll('#tc-explorer tbody tr')];
             if (!rows.length) return document.querySelector('#tc-explorer .tc-note')?.textContent.includes('No matching items');
@@ -333,12 +338,12 @@ async function test() {
             'max-cost':'',quality:'',rank:'profit',dir:'',
         });
         await visit('/recipe-analyzer/'+world+'?buy=region&job=BSM&rank=price&hq=1&subcrafts=1');
-        assert.deepEqual(await tab.$$eval('#tc-filter-fold select',selects=>selects.map(s=>[
+        assert.deepEqual(await tab.$$eval('#tc-filters select',selects=>selects.map(s=>[
             s.name,s.value,new Set([...s.options].map(o=>o.value)).size===s.options.length
         ])),[['world',world,true],['job','BSM',true],['buy','region',true],['rank','price',true],['dir','',true],
             ['cost-basis','listing-min',true],['revenue','listing-min',true],['sell-scope','world',true],['window','7',true],
             ['hq','1',true],['subcrafts','1',true],['crystals','0',true]]);
-        const advancedRecipe = new URL(await tab.$eval('#tc-analysis .tc-title a',a=>a.href));
+        const advancedRecipe = new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
         assert.equal(await tab.$eval('#tc-add-rule select[name=field]',n=>n.value),'item');
         assert.equal(await tab.$eval('#tc-add-rule select[name=op]',n=>n.value),'contains');
         assert.equal(advancedRecipe.searchParams.get('buy-scope'),'region');
@@ -367,7 +372,7 @@ async function test() {
         }
         await visit('/scrip-sources/'+world+'?scrip=PurpleCrafters&job=BSM');
         assert.equal(await tab.$eval('#tc-analysis select[name=scrip]',s=>s.value),'PurpleCrafters');
-        const detailed = new URL(await tab.$eval('#tc-analysis .tc-title a',a=>a.href));
+        const detailed = new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
         assert.equal(detailed.searchParams.get('full'),'1');
         assert.equal(detailed.searchParams.get('job'),'Blacksmith');
         assert.equal(detailed.searchParams.get('scrip'),'PurpleCrafters');
@@ -382,12 +387,13 @@ async function test() {
         await tab.select('#tc-analysis select[name=rank]','cost');
         await tab.select('#tc-analysis select[name=prices]','listings');
         await tab.select('#tc-analysis select[name=crystals]','1');
-        await followPage(tab,'#tc-analysis .tc-controls button');
+        await openPanel(tab);
+        await followPage(tab,applyPanel);
         for (const [key,value] of Object.entries({rank:'cost',prices:'listings',crystals:'1',job:'BSM'})) {
             assert.equal(new URL(tab.url()).searchParams.get(key),value);
             assert.equal(await tab.$eval('#tc-analysis select[name='+key+']',s=>s.value),value);
         }
-        assert.equal(new URL(await tab.$eval('#tc-analysis .tc-title a',a=>a.href)).searchParams.get('sort'),'cost');
+        assert.equal(new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href)).searchParams.get('sort'),'cost');
         const costs = await tab.$$eval('#tc-trades tbody tr',rows=>rows.map(row=>({
             note:row.dataset.note,cost:Number(row.cells[2].textContent.replaceAll(',',''))
         })));
@@ -527,8 +533,7 @@ async function test() {
             if (width < 600) {
                 assert.ok(await tab.$eval('#tc-explorer tbody',el=>el.getBoundingClientRect().top < window.innerHeight * 0.55));
                 assert.ok(await tab.$eval('#tc-explorer .tc-scroll',el=>el.scrollWidth<=el.clientWidth+1));
-                await tab.click('#tc-filter-fold summary');
-                assert.ok(await tab.$eval('.tc-filters input[name=q]',el=>el.getBoundingClientRect().width>0));
+                assert.ok(await tab.$eval('#tc-filters input[name=q]',el=>el.getBoundingClientRect().width>0));
             }
             await visit('/item/' + world + '/5057','item-'+width);
             assert.equal(await tab.$('.tc-stats div:nth-last-child(2) .tc-gil'),null,'Stock is not money');
@@ -629,25 +634,22 @@ async function test() {
             }));
             await visit('/recipe-analyzer','analysis-'+width);
             await visit('/scrip-sources/' + world,'scrips-'+width);
-            const summary = '#tc-filter-fold summary';
             const rank = '#tc-analysis select[name=rank]';
             const visible = el=>el.checkVisibility();
-            if (width < 600) {
-                assert.match(await tab.$eval(summary,s=>s.textContent),/Lowest gil per scrip.*Listings \+ NPCs/);
-                assert.equal(await tab.$eval(rank,visible),false);
-                await tab.focus(summary);
-                await tab.keyboard.press('Enter');
-                assert.ok(await tab.$eval(rank,visible));
-                await tab.keyboard.press('Enter');
-                assert.equal(await tab.$eval(rank,visible),false);
-                if (await tab.$('#tc-trades')) {
-                    assert.ok(await tab.$eval('#tc-trades tbody',body=>body.getBoundingClientRect().top<window.innerHeight*.6));
-                }
-            } else {
-                assert.ok(await tab.$eval(rank,el=>{
-                    el.focus();
-                    return el===document.activeElement && el.getBoundingClientRect().width>0;
-                }));
+            await tab.waitForSelector('#tc-filters[data-live]');
+            assert.equal(await tab.$eval(rank,visible),false);
+            await tab.focus('#tc-limits > summary');
+            await tab.keyboard.press('Enter');
+            assert.ok(await tab.$eval(rank,visible));
+            assert.ok(await tab.$eval('#tc-limits .tc-panel-body',body=>{
+                const {left,right}=body.getBoundingClientRect();
+                return left>=0 && right<=innerWidth+1;
+            }),'The Filters panel should fit at '+width+'px');
+            await tab.keyboard.press('Escape');
+            assert.equal(await tab.$eval(rank,visible),false);
+            assert.ok(await tab.$eval('#tc-limits > summary',n=>n===document.activeElement));
+            if (await tab.$('#tc-trades')) {
+                assert.ok(await tab.$eval('#tc-trades tbody',body=>body.getBoundingClientRect().top<window.innerHeight*.6));
             }
             if (await tab.$('#tc-trades tbody tr')) {
                 const download = await tab.$eval('.tc-export-all',a=>a.href);
@@ -755,12 +757,12 @@ async function test() {
         const viewport = tab.viewport();
         await tab.setViewport({width:320,height:770});
         const applyVisible = () => {
-            const button = document.querySelector('#tc-analysis .tc-controls button');
+            const button = document.querySelector('#tc-limits[open] .tc-panel-actions button');
             const rect = button.getBoundingClientRect();
             return button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
         };
         await visit('/scrip-sources/'+world);
-        await tab.click('#tc-filter-fold summary');
+        await openPanel(tab);
         await tab.waitForFunction(applyVisible);
         await tab.setJavaScriptEnabled(false);
         await tab.goto(new URL('/scrip-sources/'+world,base).href);
@@ -769,13 +771,13 @@ async function test() {
         assert.ok(await tab.$eval('#tc-site-nav a[href^="/items"]',el=>el.checkVisibility()));
         await tab.click('.tc-menu-return');
         assert.ok(await tab.$eval('#tc-site-nav',el=>!el.checkVisibility()));
-        await tab.click('#tc-filter-fold summary');
-        await tab.select('#tc-filter-fold [name=scrip]','PurpleGatherers');
-        await tab.select('#tc-filter-fold [name=rank]','amount');
+        await openPanel(tab);
+        await tab.select('#tc-filters [name=scrip]','PurpleGatherers');
+        await tab.select('#tc-filters [name=rank]','amount');
         assert.ok(await tab.evaluate(applyVisible),'Apply must not be under the phone navigation');
         await Promise.all([
             tab.waitForNavigation({waitUntil:'load'}),
-            tab.click('#tc-analysis .tc-controls button'),
+            tab.click(applyPanel),
         ]);
         assert.equal(new URL(tab.url()).searchParams.get('scrip'),'PurpleGatherers');
         assert.equal(await tab.$eval('#tc-trades tbody td',cell=>cell.textContent),'Gathered');

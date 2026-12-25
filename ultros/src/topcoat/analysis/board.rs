@@ -163,6 +163,9 @@ struct Pack {
     source_param: Option<&'static str>,
     item: Vec<i32>,
     name: Coded,
+    /// English names, which a search finds in every language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alt: Option<Coded>,
     quality: Coded,
     meta: Coded,
     warning: Coded,
@@ -272,6 +275,7 @@ impl Pack {
             source_param: (tool == "flip-finder" && flips::full(q)).then_some("source"),
             item: rows.iter().map(|r| r.item).collect(),
             name: Coded::new(rows.iter().map(|r| r.item_label_in(data))),
+            alt: (locale != Locale::en).then(|| Coded::new(rows.iter().map(|r| item_name(r.item)))),
             quality: Coded::new(rows.iter().map(|r| list_quality(r.item, r.hq))),
             meta: Coded::new(rows.iter().map(|r| match &r.listing_world {
                 Some(source) => format!("{} · {source}", r.meta),
@@ -314,6 +318,7 @@ impl Pack {
 /// charts that load one page at a time stay with the paged table.
 pub(super) fn address(table: &Table, tool: &str, world: &str, q: &Query) -> Option<String> {
     let narrowed = !q.get("gf").is_empty()
+        || !q.get("q").is_empty()
         || (tool == "flip-finder" && flips::full(q) && !q.get("source").is_empty());
     ((table.total > 1 || (table.total == 1 && narrowed))
         && table.subjects.is_empty()
@@ -480,6 +485,7 @@ mod tests {
             subjects: vec![],
             notice: None,
             hidden_estimates: 0,
+            hidden_flagged: 0,
             order: vec![vec![Some(1000.), Some(7200.)], vec![Some(1000.), None]],
             rows: vec![row(5057, "Siren", "2h"), row(5058, "Siren", "—")],
             total: 2,
@@ -518,6 +524,7 @@ mod tests {
             subjects: vec![],
             notice: None,
             hidden_estimates: 0,
+            hidden_flagged: 0,
             order: vec![],
             rows: vec![],
             total: 200,
@@ -561,6 +568,7 @@ mod tests {
             subjects: vec![],
             notice: None,
             hidden_estimates: 0,
+            hidden_flagged: 0,
             order: vec![vec![Some(1000.), None, None]],
             rows: vec![Row {
                 item: 5057,

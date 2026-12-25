@@ -293,7 +293,6 @@ pub(super) async fn calculate(
         // Discard cheap constraints before building the more expensive summary,
         // pricing and quality data for each trade.
         let locale = q.locale;
-        let loc_data = q.data;
         let mut sales = sales;
         let db = xiv_gen_db::data();
         sales.sales.retain(|sale| {
@@ -305,9 +304,7 @@ pub(super) async fn calculate(
                         .get(&xiv_gen::ItemId(id))
                         .is_some_and(|item| item.item_search_category == cat)
                 })
-                && (filters.terms.is_empty()
-                    || filters.matches_name(i18n::item_name_in(loc_data, id))
-                    || (locale != Locale::en && filters.matches_name(item_name(id))))
+                && filters.matches_item(id)
         });
         let all = ProfitTable::new(
             sales,
@@ -319,6 +316,8 @@ pub(super) async fn calculate(
         );
         let mut rows = Vec::with_capacity(all.0.len());
         let mut lacking_data = 0usize;
+        let mut hidden_flagged = 0usize;
+        let grid = columns::grid(columns::DEALS, &q, "flip-finder", Deal::item)?;
         for line in all.0 {
             let summary = &line.sale_summary;
             let item = summary.item_id;
@@ -355,8 +354,7 @@ pub(super) async fn calculate(
             // As in the classic analyzer, only a known 30-day volume below
             // the minimum drops a row. Without one the row stays and is
             // counted, like a confidence floor judged on recent sales.
-            if (!filters.show_suspicious && flagged)
-                || rank < min_confidence
+            if rank < min_confidence
                 || below_volume(min_volume, score.map(|s| s.sample_size))
                 || min_drift.is_some_and(|n| drift.is_none_or(|v| v < n))
                 || filters
@@ -379,10 +377,7 @@ pub(super) async fn calculate(
                 continue;
             }
             let unscored = matches!(band, None | Some(ConfidenceBand::Unknown));
-            if unscored && (min_volume.is_some() || min_confidence > 0) {
-                lacking_data += 1;
-            }
-            rows.push(Deal {
+            let deal = Deal {
                 data,
                 source: source.clone(),
                 daily_sales: rate,
@@ -396,10 +391,17 @@ pub(super) async fn calculate(
                     1 => "Low",
                     _ => "Unusable",
                 },
-                estimated: matches!(band, None | Some(ConfidenceBand::Unknown)),
-            });
+                estimated: unscored,
+            };
+            if flagged && !filters.show_suspicious {
+                hidden_flagged += usize::from(grid.matches(&deal));
+                continue;
+            }
+            if unscored && (min_volume.is_some() || min_confidence > 0) {
+                lacking_data += 1;
+            }
+            rows.push(deal);
         }
-        let grid = columns::grid(columns::DEALS, &q, "flip-finder", Deal::item)?;
         let (offset, limit) = window.bounds(Some(SIZE));
         let (page, total) = grid.page(rows, offset, limit, |a, b| a.order().cmp(&b.order()));
         let mut table = render_rows(
@@ -498,6 +500,7 @@ pub(super) async fn calculate(
             },
         )?;
         table.notice = notes.message_in(locale, lacking_data);
+        table.hidden_flagged = hidden_flagged;
         Some(table)
     };
     tokio::task::spawn_blocking(rank_trades).await.ok()?
@@ -711,6 +714,7 @@ pub(super) fn limits_in(locale: Locale, q: &Query) -> Vec<(&'static str, String)
         .collect()
 }
 
+/// How this scan prices a trade, for the closed Pricing panel.
 pub(super) fn summary_in(locale: Locale, q: &Query) -> String {
     let is_en = locale == Locale::en;
     let mut parts = Vec::new();
@@ -728,9 +732,6 @@ pub(super) fn summary_in(locale: Locale, q: &Query) -> String {
         }
         .to_owned(),
     );
-    if !q.get("source").is_empty() {
-        parts.push(q.get("source").to_owned());
-    }
     let label = recipes::SIGNALS
         .iter()
         .skip(1)
@@ -763,38 +764,12 @@ pub(super) fn summary_in(locale: Locale, q: &Query) -> String {
             .into(),
         );
     }
-    if is_en {
-        for (key, unit) in [
-            ("ppd", "gil/day"),
-            ("min-buy", "gil buy"),
-            ("min-volume", "sales in 30d"),
-            ("drift", "% drift"),
-        ] {
-            if !q.get(key).is_empty() {
-                parts.push(format!("{}+ {unit}", q.get(key)));
-            }
-        }
-        if !q.get("confidence").is_empty() {
-            parts.push(format!("{} confidence or better", q.get("confidence")));
-        }
-        if !q.get("last-sold").is_empty() {
-            parts.push(format!("Last sale within {}", q.get("last-sold")));
-        }
-        if !q.get("next").is_empty() {
-            parts.push(format!("Sale interval under {}", q.get("next")));
-        }
-    } else {
-        for (key, text) in limits_in(locale, q) {
-            if key != "source" {
-                parts.push(text);
-            }
-        }
-    }
     parts.join(" · ")
 }
 
+/// Where to buy. It mirrors the selling world beside it.
 #[component]
-pub(super) async fn controls(
+pub(super) async fn source_control(
     cx: &Cx,
     locale: Locale,
     q: &Query,
@@ -802,31 +777,14 @@ pub(super) async fn controls(
     name: &str,
 ) -> ::topcoat::Result<impl View> {
     let is_en = locale == Locale::en;
-    let home = state
-        .world_helper
-        .lookup_world_by_name(name)
-        .map(|s| state.world_helper.get_region(s).name.as_str())
-        .unwrap_or_default();
-    let partners = ultros_app::partner_regions(home);
-    let days = market::days(q, "flip-finder");
-    let last = match q.get("sold") {
-        "Day" => "1d",
-        "Week" => "7d",
-        "Month" => "30d",
-        _ => q.get("last-sold"),
-    };
-    let strategy_heading = if is_en {
-        "Trade strategy"
-    } else {
-        td_string!(locale, options)
-    };
+    let (home, partners) = travel(state, name);
     let buy_on_label = if is_en {
         "Buy on"
     } else {
         td_string!(locale, item_compare_buy_on)
     };
     let any_source = if is_en {
-        "Any source"
+        "Any world"
     } else {
         td_string!(locale, grid_filter_any)
     };
@@ -840,6 +798,140 @@ pub(super) async fn controls(
     } else {
         td_string!(locale, analyzer_scope_datacenter)
     };
+    Ok(view! {
+        <label class="tc-pill"><span>(buy_on_label)</span><select name="source" data-place="true" autocomplete="off">
+            <option value="">(any_source)</option>
+            for area in &state.world_helper.world_data().regions {
+                if area.name==home || partners.contains(&area.name.as_str()) || home.is_empty() {
+                    <optgroup label=(&area.name)>
+                    <option value=(&area.name) selected=(q.get("source")==area.name)>(format!("{} · {any_world_suffix}",area.name))</option>
+                    for dc in &area.datacenters {
+                        <option value=(&dc.name) selected=(q.get("source")==dc.name)>(format!("{} · {dc_suffix}",dc.name))</option>
+                        for w in &dc.worlds {
+                            if w.name!=name {<option value=(&w.name) selected=(q.get("source")==w.name)>(&w.name)</option>}
+                        }
+                    }
+                    </optgroup>
+                }
+            }
+        </select></label>
+    })
+}
+
+fn travel<'a>(state: &'a WebState, name: &str) -> (&'a str, Vec<&'static str>) {
+    let home = state
+        .world_helper
+        .lookup_world_by_name(name)
+        .map(|s| state.world_helper.get_region(s).name.as_str())
+        .unwrap_or_default();
+    (home, ultros_app::partner_regions(home))
+}
+
+/// Sits with the maximum, as one price range.
+#[component]
+pub(super) async fn buy_limit(cx: &Cx, locale: Locale, q: &Query) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let label = if is_en {
+        "Min cost"
+    } else {
+        td_string!(locale, analyzer_filter_min_buy_label)
+    };
+    let gil = if is_en {
+        "Gil"
+    } else {
+        td_string!(locale, grid_unit_gil)
+    };
+    Ok(view! {
+        <label>(label)<input name="min-buy" type="number" min="0" max="4294967295" value=(q.get("min-buy")) placeholder=(gil)></label>
+    })
+}
+
+/// The limits only a scan of every trade can apply.
+#[component]
+pub(super) async fn limit_fields(
+    cx: &Cx,
+    locale: Locale,
+    q: &Query,
+) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let last = match q.get("sold") {
+        "Day" => "1d",
+        "Week" => "7d",
+        "Month" => "30d",
+        _ => q.get("last-sold"),
+    };
+    let min_ppd_label = if is_en {
+        "Min profit/day"
+    } else {
+        td_string!(locale, analyzer_filter_profit_per_day_min_label)
+    };
+    let min_drift_label = if is_en {
+        "Min drift %"
+    } else {
+        td_string!(locale, analyzer_filter_drift_min_label)
+    };
+    let min_conf_label = if is_en {
+        "Min confidence"
+    } else {
+        td_string!(locale, analyzer_filter_confidence_min_label)
+    };
+    let min_vol_label = if is_en {
+        "Min 30d sales"
+    } else {
+        td_string!(locale, analyzer_filter_volume_min_label)
+    };
+    let last_sold_label = if is_en {
+        "Last sold within"
+    } else {
+        td_string!(locale, analyzer_last_sold_within)
+    };
+    let avg_time_label = if is_en {
+        "Avg sale time under"
+    } else {
+        td_string!(locale, analyzer_filter_max_sale_time_label)
+    };
+    let gil_ph = if is_en {
+        "Gil"
+    } else {
+        td_string!(locale, grid_unit_gil)
+    };
+    let any_ph = if is_en {
+        "Any"
+    } else {
+        td_string!(locale, grid_filter_any)
+    };
+    let duration_hint = td_string!(locale, topcoat_duration_hint);
+    Ok(view! {
+        <label>(last_sold_label)<input name="last-sold" maxlength="48" value=(last) pattern=(DURATION) title=(duration_hint) placeholder="7d, 12h"></label>
+        <label>(avg_time_label)<input name="next" maxlength="48" value=(q.get("next")) pattern=(DURATION) title=(duration_hint) placeholder="1d, 2h"></label>
+        <label>(min_ppd_label)<input name="ppd" type="number" min="-2147483648" max="2147483647" value=(q.get("ppd")) placeholder=(gil_ph)></label>
+        <label>(min_vol_label)<input name="min-volume" type="number" min="0" max="4294967295" value=(q.get("min-volume")) placeholder=(any_ph)></label>
+        <label>(min_drift_label)<input name="drift" type="number" step="any" value=(q.get("drift")) placeholder=(any_ph)></label>
+        <label>(min_conf_label)<select name="confidence">
+            <option value="">(any_ph)</option>
+            for (value,label) in [
+                ("low", confidence_str_in(locale, "Low")),
+                ("medium", confidence_str_in(locale, "Medium")),
+                ("high", confidence_str_in(locale, "High")),
+            ] {
+                <option value=(value) selected=(q.get("confidence")==value)>(label)</option>
+            }
+        </select></label>
+    })
+}
+
+/// How to price a trade. What to leave out is with the other filters.
+#[component]
+pub(super) async fn controls(
+    cx: &Cx,
+    locale: Locale,
+    q: &Query,
+    state: &WebState,
+    name: &str,
+) -> ::topcoat::Result<impl View> {
+    let is_en = locale == Locale::en;
+    let (_, partners) = travel(state, name);
+    let days = market::days(q, "flip-finder");
     let cross_label = if is_en {
         if partners.len() == 1 {
             "Include Oceania".to_owned()
@@ -881,60 +973,10 @@ pub(super) async fn controls(
     } else {
         td_string!(locale, calculation_tax_off)
     };
-    let min_buy_label = if is_en {
-        "Min buy"
-    } else {
-        td_string!(locale, analyzer_filter_min_buy_label)
-    };
-    let min_ppd_label = if is_en {
-        "Min profit/day"
-    } else {
-        td_string!(locale, analyzer_filter_profit_per_day_min_label)
-    };
-    let min_drift_label = if is_en {
-        "Min drift %"
-    } else {
-        td_string!(locale, analyzer_filter_drift_min_label)
-    };
-    let min_conf_label = if is_en {
-        "Min confidence"
-    } else {
-        td_string!(locale, analyzer_filter_confidence_min_label)
-    };
-    let min_vol_label = if is_en {
-        "Min 30d sales"
-    } else {
-        td_string!(locale, analyzer_filter_volume_min_label)
-    };
-    let last_sold_label = if is_en {
-        "Last sold within"
-    } else {
-        td_string!(locale, analyzer_last_sold_within)
-    };
-    let avg_time_label = if is_en {
-        "Avg sale time under"
-    } else {
-        td_string!(locale, analyzer_filter_max_sale_time_label)
-    };
     let outliers_label = if is_en {
         "Filter recent mean outliers"
     } else {
         td_string!(locale, filter_outliers)
-    };
-    let apply_strategy = if is_en {
-        "Apply strategy"
-    } else {
-        td_string!(locale, grid_filter_apply)
-    };
-    let gil_ph = if is_en {
-        "Gil"
-    } else {
-        td_string!(locale, grid_unit_gil)
-    };
-    let any_ph = if is_en {
-        "Any"
-    } else {
-        td_string!(locale, grid_filter_any)
     };
     let note_1 = if is_en {
         "Conservative uses the lower of the recent median and a credible local listing. Missing sale prices use this estimate. Sales/day uses 7 days of sales or recent trades when history is thin."
@@ -942,84 +984,53 @@ pub(super) async fn controls(
         td_string!(locale, market_conservative_note)
     };
     let note_2 = if is_en {
-        "Buy on filters where the cheapest offer was found. Only purchases can use connected regions. Sale estimates stay on your selected world."
+        "Only purchases can use connected regions. Sale estimates stay on your selected world."
     } else {
         td_string!(locale, flip_finder_tool_context)
     };
+    let summary = summary_in(locale, q);
     Ok(view! {
-        <details id="tc-model">
-            <summary>(strategy_heading)<span>(summary_in(locale, q))</span></summary>
-            <input type="hidden" name="scan" value="all">
-            <div class="tc-controls">
-                <label>(buy_on_label)<select name="source" data-place="true">
-                    <option value="">(any_source)</option>
-                    for area in &state.world_helper.world_data().regions {
-                        if area.name==home || partners.contains(&area.name.as_str()) || home.is_empty() {
-                            <optgroup label=(&area.name)>
-                            <option value=(&area.name) selected=(q.get("source")==area.name)>(format!("{} · {any_world_suffix}",area.name))</option>
-                            for dc in &area.datacenters {
-                                <option value=(&dc.name) selected=(q.get("source")==dc.name)>(format!("{} · {dc_suffix}",dc.name))</option>
-                                for w in &dc.worlds {
-                                    if w.name!=name {<option value=(&w.name) selected=(q.get("source")==w.name)>(format!("{} · {}",w.name,dc.name))</option>}
-                                }
-                            }
-                            </optgroup>
+        <details id="tc-model" class="tc-panel" name="tc-panel">
+            <summary title=(&summary)>(td_string!(locale, topcoat_pricing))<span class="tc-panel-hint">(&summary)</span></summary>
+            <div class="tc-panel-body">
+                <div class="tc-controls">
+                    <label>(sell_price_label)<select name="revenue">
+                        <option value="listing-min">(conservative_label)</option>
+                        for &(key, _) in recipes::SIGNALS.iter().skip(1) {
+                            <option value=(key) selected=(q.get("revenue")==key)>(recipes::signal_label_in(locale, key))</option>
                         }
-                    }
-                </select></label>
-                if !partners.is_empty(){
-                    <label class="tc-toggle"><input type="checkbox" name="cross" value="1" checked=(q.get("cross")=="1")>(cross_label)</label>
-                    for region in &partners {
-                        if partners.len()>1 || q.get(region)=="false" {
-                            let skip_label = if is_en {
-                                format!("Skip {region}")
+                    </select></label>
+                    <label>(window_label)<select name="window">
+                        for n in [1u16,7,30,90] {
+                            let day_opt = if is_en {
+                                format!("{n}{}", if n == 1 { " day" } else { " days" })
                             } else {
-                                td_string!(locale, connected_regions_exclude, region = *region)
+                                td_string!(locale, market_history_interval_days, value = n)
                             };
-                            <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(skip_label)</label>
+                            <option value=(n) selected=(days==n)>(day_opt)</option>
+                        }
+                    </select></label>
+                    <label>(tax_label)<select name="tax">
+                        <option value="1">(include_tax)</option><option value="0" selected=(q.get("tax")=="0")>(exclude_tax)</option>
+                    </select></label>
+                    if !partners.is_empty(){
+                        <label class="tc-toggle"><input type="checkbox" name="cross" value="1" checked=(q.get("cross")=="1")>(cross_label)</label>
+                        for region in &partners {
+                            if partners.len()>1 || q.get(region)=="false" {
+                                let skip_label = if is_en {
+                                    format!("Skip {region}")
+                                } else {
+                                    td_string!(locale, connected_regions_exclude, region = *region)
+                                };
+                                <label class="tc-toggle"><input type="checkbox" name=(*region) value="false" checked=(q.get(region)=="false")>(skip_label)</label>
+                            }
                         }
                     }
-                }
-                <label>(sell_price_label)<select name="revenue">
-                    <option value="listing-min">(conservative_label)</option>
-                    for &(key, _) in recipes::SIGNALS.iter().skip(1) {
-                        <option value=(key) selected=(q.get("revenue")==key)>(recipes::signal_label_in(locale, key))</option>
-                    }
-                </select></label>
-                <label>(window_label)<select name="window">
-                    for n in [1u16,7,30,90] {
-                        let day_opt = if is_en {
-                            format!("{n}{}", if n == 1 { " day" } else { " days" })
-                        } else {
-                            td_string!(locale, market_history_interval_days, value = n)
-                        };
-                        <option value=(n) selected=(days==n)>(day_opt)</option>
-                    }
-                </select></label>
-                <label>(tax_label)<select name="tax">
-                    <option value="1">(include_tax)</option><option value="0" selected=(q.get("tax")=="0")>(exclude_tax)</option>
-                </select></label>
-                <label>(min_buy_label)<input name="min-buy" type="number" min="0" max="4294967295" value=(q.get("min-buy")) placeholder=(gil_ph)></label>
-                <label>(min_ppd_label)<input name="ppd" type="number" min="-2147483648" max="2147483647" value=(q.get("ppd")) placeholder=(gil_ph)></label>
-                <label>(min_drift_label)<input name="drift" type="number" step="any" value=(q.get("drift")) placeholder=(any_ph)></label>
-                <label>(min_conf_label)<select name="confidence">
-                    <option value="">(any_ph)</option>
-                    for (value,label) in [
-                        ("low", confidence_str_in(locale, "Low")),
-                        ("medium", confidence_str_in(locale, "Medium")),
-                        ("high", confidence_str_in(locale, "High")),
-                    ] {
-                        <option value=(value) selected=(q.get("confidence")==value)>(label)</option>
-                    }
-                </select></label>
-                <label>(min_vol_label)<input name="min-volume" type="number" min="0" max="4294967295" value=(q.get("min-volume")) placeholder=(any_ph)></label>
-                <label>(last_sold_label)<input name="last-sold" maxlength="48" value=(last) title=(if is_en { "Up to 90 days" } else { td_string!(locale, analyzer_last_sold_within_desc) }) placeholder=(if is_en { "7d or 12h" } else { "7d, 12h" })></label>
-                <label>(avg_time_label)<input name="next" maxlength="48" value=(q.get("next")) title=(if is_en { "Up to 90 days" } else { td_string!(locale, analyzer_sale_time_prediction_desc) }) placeholder=(if is_en { "1d or 2h" } else { "1d, 2h" })></label>
-                <label class="tc-toggle"><input type="checkbox" name="outliers" value="1" checked=(q.get("outliers")=="1")>(outliers_label)</label>
-                <button>(apply_strategy)</button>
+                    <label class="tc-toggle"><input type="checkbox" name="outliers" value="1" checked=(q.get("outliers")=="1")>(outliers_label)</label>
+                </div>
+                <p>(note_1)" "(note_2)</p>
+                panel_actions(locale:locale,clear:None,columns:false)
             </div>
-            <p>(note_1)</p>
-            <p>(note_2)</p>
         </details>
     })
 }

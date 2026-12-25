@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Joke prices no longer top the rankings",
+  "blurb": "Items listed at 999,999,999 gil and other unrealistic prices are now left out of every beta analyzer, including Recipes. A note says how many are hidden and can bring them back.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Prices in search results, shorter rows on phones",
+  "blurb": "Searching the beta now shows the cheapest listing beside each item, so a quick price check no longer needs a second page. On phones, Home and Item Explorer put the price next to the name and fit more items on screen.",
+  "link": "/items",
+  "labs": true
+}

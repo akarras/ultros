@@ -100,7 +100,6 @@
         text-align: end; line-height: 1.35; text-wrap: balance;
     }
     #tc-page #tc-results .tc-exports { align-items: center; flex: 1 0 100%; }
-    #tc-analysis #tc-filter-fold > summary { min-height: 44px; }
     #tc-page #tc-results .tc-exports > :is(a,button), #tc-page #tc-results .tc-csv summary {
         padding-inline: .45rem; font-size: var(--tc-label);
     }
@@ -243,16 +242,13 @@
     .tc-inspect-body { max-height: none; }
 }
 
-/* The nine tools and the kind of scan are one choice, so they share a row. */
-.tc-tool-bar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1rem;
-    margin-bottom: .9rem;
-    #tc-page & > .tc-section-tabs { flex: 1 1 30rem; margin: 0; border: 0; padding: 0; }
+/* The sidebar already lists the nine tools. Offer them again where it is
+   folded away. */
+@media (min-width: 1024px) {
+    .app-shell:not(.app-shell-collapsed) .tc-tool-bar { display: none; }
 }
-.tc-flip-modes {
-    display: flex; align-items: center; color: var(--tc-dim); font-size: var(--tc-label);
-    & > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-}
+.tc-tool-bar { margin-bottom: .7rem; }
+#tc-page .tc-tool-bar > .tc-section-tabs { margin: 0; border: 0; padding: 0; }
 #tc-analysis .tc-section-tabs small { display: none; }
 @container tc-sections (width < 58rem) {
     #tc-analysis .tc-section-tabs details > div {
@@ -274,17 +270,26 @@
     #tc-analysis .tc-section-tabs { justify-content: space-between; }
     #tc-analysis .tc-section-tabs summary { align-content: center; }
 }
-#tc-page .tc-flip-modes .tc-tabs {
+#tc-page .tc-flip-modes {
     display: flex; gap: .15rem; border: 1px solid var(--tc-line);
     padding: .15rem; border-radius: .6rem;
+    & a { min-height: 1.95rem; line-height: 1.2; font-size: var(--tc-label); }
 }
-#tc-page .tc-flip-modes .tc-tabs a { min-height: 1.95rem; line-height: 1.2; }
-#tc-model select[name="source"] { max-inline-size: min(16rem, 100%); }
 @media(max-width:720px) {
-    .tc-tool-bar { gap: .3rem; margin-bottom: .6rem; }
-    .tc-flip-modes, #tc-page .tc-flip-modes .tc-tabs { width: 100%; }
-    #tc-page .tc-flip-modes .tc-tabs a { flex: 1; min-height: 2.75rem; justify-content: center; }
-    #tc-model select[name="source"] { max-inline-size: 100%; }
+    /* The title, the saved views and the two scans share a line. Longer
+       words put the scans on a line of their own. */
+    #tc-analysis > .tc-title:first-child:has(> .tc-flip-modes) {
+        display: flex; flex-wrap: wrap; gap: .4rem;
+        & > div:first-child { flex: 100 1 auto; }
+    }
+    #tc-page .tc-flip-modes { flex: 1 0 auto; order: 1; & a { flex: 1; min-height: 2.4rem; padding-inline: .5rem; justify-content: center; } }
+    .tc-flip-modes ~ .tc-saved-views:not([data-failed]) {
+        display: inline-flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; padding: 0 !important; font-size: 0 !important;
+        &::before {
+            content: ""; width: 1rem; height: 1.2rem; background: currentColor;
+            mask: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 24" fill="none" stroke="%23000" stroke-width="2.2" stroke-linejoin="round"%3E%3Cpath d="M3 2h14v20l-7-5.5L3 22z"/%3E%3C/svg%3E') center / contain no-repeat;
+        }
+    }
 }
 
 /* The nine tools share one first visit. Radio groups and regular GET
@@ -370,11 +375,6 @@
 
 /* Real links inside a native popover keep the starting views available
    while the server is still producing the first page of results. */
-#tc-analysis .tc-starting-views {
-    color:var(--tc-link); background:var(--tc-panel);
-    border:1px solid var(--tc-line);
-}
-#tc-analysis .tc-starting-views:hover { background:var(--tc-tint); }
 #tc-presets {
     margin:auto; width:min(25rem,94vw); max-height:85dvh; overflow:auto;
     color:var(--tc-ink); background:var(--tc-page);
@@ -396,10 +396,8 @@
 #tc-presets nav a:is(:first-child,:hover,:focus-visible) {
     background:var(--tc-tint); border-color:color-mix(in srgb,var(--tc-link) 42%,var(--tc-line));
 }
+#tc-presets .tc-reset { display:inline-flex; align-items:center; min-height:44px; margin-top:.35rem; }
 #tc-presets small { color:var(--tc-dim); font-size:var(--tc-label); font-weight:400; }
-@media(max-width:720px) {
-    #tc-analysis .tc-controls > label:last-of-type:nth-of-type(even) ~ .tc-starting-views { grid-column:1/-1; }
-}
 .tc-default-view { border-top:1px solid var(--tc-line); margin-top:.8rem; padding-top:.75rem; }
 .tc-default-view p { margin:0 0 .5rem; }
 #tc-views .tc-default-view .tc-controls { display:flex; align-items:center; gap:.5rem; }

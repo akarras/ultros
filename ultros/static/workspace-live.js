@@ -350,7 +350,7 @@ export function watchItem({one,all,exploreChart,remember,signal:pageSignal}) {
                     if (moved) moved.scrollLeft=left;
                 }
                 const updated = one('#tc-updated');
-                updated.textContent=stamp.textContent;
+                updated.replaceChildren(...stamp.childNodes);
                 updated.dataset.freshness=stamp.dataset.freshness;
                 const currentStats = one('.tc-stats',root);
                 if (currentStats.innerHTML!==stats.innerHTML) currentStats.replaceWith(stats);

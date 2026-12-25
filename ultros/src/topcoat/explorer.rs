@@ -1,7 +1,6 @@
 //! URL-compatible, paged item explorer. The catalog is static for the life
 //! of one server process. Price maps, account data and queries are never put
 //! in that index.
-use super::discovery::market_select;
 use super::*;
 use crate::web::agent::{prices_for_items, vendor_price_map};
 use std::sync::{LazyLock, OnceLock};
@@ -626,9 +625,9 @@ pub(super) async fn browse(
     let sort_options = sort_choices_in(locale, &columns, sort);
     let &(sort, sort_label) = sort_options.iter().find(|(key, _)| *key == sort)?;
     let catalog_chips = filters::catalog_chips_in(locale, q, market);
-    let filter_count = catalog_chips.len() + chips.len();
+    let chip_count = catalog_chips.len() + chips.len();
+    let filter_count = chip_count + filters::in_bar(q);
     let clear = filters::clear(q, market);
-    let reset = Query::default().url(&[("world", market), ("lang", q.get("lang")), ("page", "1")]);
     let all_items = format!(
         "/items{}",
         q.url(&[("page", "1"), ("world", market), ("category", "")])
@@ -643,7 +642,7 @@ pub(super) async fn browse(
         view::{ViewExt, view},
     };
     use column_controls::{column_picker_in, table_tools_in};
-    use fields::rule_form_in;
+    use fields::{panel_actions, rule_form_in};
     let deck = if is_en {
         if category.is_some() {
             "Filter this category by name, level, quality, or vendor price on the selected market."
@@ -705,20 +704,10 @@ pub(super) async fn browse(
     } else {
         td_string!(locale, analyzer_saved_views)
     };
-    let filters_fold_label = if is_en {
-        "Filters & sort"
-    } else {
-        td_string!(locale, vendor_resale_filters)
-    };
     let item_name_label = if is_en {
         "Item name"
     } else {
         td_string!(locale, analyzer_filter_name_label)
-    };
-    let item_name_placeholder = if is_en {
-        "Filter by name…"
-    } else {
-        td_string!(locale, item_explorer_filter_name)
     };
     let item_type_label = if is_en {
         "Item type"
@@ -730,27 +719,17 @@ pub(super) async fn browse(
     } else {
         td_string!(locale, all_categories)
     };
-    let sort_by_label = if is_en {
-        "Sort by"
-    } else {
-        td_string!(locale, item_explorer_sort_by)
-    };
-    let order_label = if is_en {
-        "Order"
-    } else {
-        td_string!(locale, list_view_sort_label)
-    };
-    let asc_label = if is_en {
-        "Ascending"
-    } else {
-        td_string!(locale, grid_query_ascending)
-    };
-    let desc_label = if is_en {
-        "Descending"
-    } else {
-        td_string!(locale, grid_query_descending)
-    };
     let any_placeholder = td_string!(locale, grid_filter_any);
+    let reverse_label = format!(
+        "{} · {}",
+        td_string!(locale, topcoat_sort_order),
+        if dir == "asc" {
+            td_string!(locale, topcoat_low_first)
+        } else {
+            td_string!(locale, topcoat_high_first)
+        }
+    );
+    let market_options = discovery::market_options_html(&site.state.world_helper, market, false);
     let apply_label = if is_en {
         "Apply"
     } else {
@@ -788,6 +767,14 @@ pub(super) async fn browse(
     };
     let bound_inputs = filters::bound_fields(locale);
     let toggle_filters = filters_for(locale);
+    let limit_count = bound_inputs
+        .iter()
+        .filter(|(key, _)| !q.get(key).is_empty())
+        .count()
+        + toggle_filters
+            .iter()
+            .filter(|(key, _)| q.get(key).trim() == "true")
+            .count();
     let cx = &Cx::new();
     let content = view! {
             <div class="tc-title">
@@ -803,19 +790,21 @@ pub(super) async fn browse(
                 </div>
             </div>
             column_picker_in(locale: locale, query: q, world: market, options: options, widths: &form_widths)
-            <details id="tc-filter-fold">
-                <summary>(filters_fold_label)<span class="tc-dim">(sort_label)(if dir=="asc"{" ↑"}else{" ↓"})</span></summary>
-            <form method="get" data-tc-browse="true" class="tc-controls tc-filters">
+            <form id="tc-filters" method="get" data-tc-browse="true" class="tc-bar">
                 if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                 if customized { <input type="hidden" name="metrics" value=(&metrics)> }
                 if !form_widths.is_empty(){<input type="hidden" name="col-widths" value=(&form_widths)>}
                 for key in ["window","research","gf","v"]{
                     if !q.get(key).is_empty(){<input type="hidden" name=(key) value=(q.get(key))>}
                 }
-                <label class="tc-filter-text">(item_name_label)
-                    <input name="q" type="search" placeholder=(item_name_placeholder) maxlength="160" value=(q.get("q"))>
+                <label class="tc-item-filter"><span class="tc-sr">(item_name_label)</span>
+                    <input name="q" type="search" placeholder=(td_string!(locale, topcoat_find_item)) maxlength="160" value=(q.get("q")) autocomplete="off" enterkeyhint="search">
                 </label>
-                <label>(item_type_label)<select name="category">
+                <div class="tc-bar-fields">
+                <label class="tc-pill"><span>(td_string!(locale, topcoat_price_scope))</span><select name="world" data-place="true" autocomplete="off" required="required">
+                    (::topcoat::view::Unescaped::new_unchecked(market_options))
+                </select></label>
+                <label class="tc-pill"><span>(item_type_label)</span><select name="category">
                     if !kind.is_empty(){<option value=(kind)>(kind)</option>}
                     <option value="">(all_types_label)</option>
                     if kind.is_empty() {
@@ -826,40 +815,34 @@ pub(super) async fn browse(
                         }
                     }
                 </select></label>
-                market_select(site:site,market:market)
-                <label>(sort_by_label)<select name="sort">
-                    <option value=(sort)>(sort_label)</option>
-                    for (id,label) in sort_options {
-                        if id!=sort { <option value=(id)>(label)</option> }
-                    }
-                </select></label>
-                <label>(order_label)<select name="dir">
-                    if dir=="asc" {
-                        <option value="asc">(asc_label)</option><option value="desc">(desc_label)</option>
-                    } else {
-                        <option value="desc">(desc_label)</option><option value="asc">(asc_label)</option>
-                    }
-                </select></label>
-                <div class="tc-controls tc-filter-range">
-                    for (key,label) in bound_inputs {
-                        <label>(label)<input type="number" min="0" max="2147483647" name=(key) value=(q.get(key)) placeholder=(any_placeholder)></label>
-                    }
-                    for (key,label) in toggle_filters {
-                        <label class="tc-toggle">
-                            if q.get(key).trim()=="true" {
-                                <input type="checkbox" name=(key) value="true" checked="checked">
-                            } else {
-                                <input type="checkbox" name=(key) value="true">
+                <span class="tc-pill tc-sort-pill">
+                    <label><span>(td_string!(locale, topcoat_sort_by))</span><select name="sort">
+                        <option value=(sort)>(sort_label)</option>
+                        for (id,label) in sort_options {
+                            if id!=sort { <option value=(id)>(label)</option> }
+                        }
+                    </select></label>
+                    <a (crate::topcoat::intent(cx, q.url(&[("sort",sort),("dir",if dir=="asc"{"desc"}else{"asc"}),("page","1")]))) aria-label=(&reverse_label) title=(&reverse_label)>(if dir=="asc"{"↑"}else{"↓"})</a>
+                </span>
+                if !q.get("dir").is_empty(){<input type="hidden" name="dir" value=(dir)>}
+                <details id="tc-limits" class="tc-panel" name="tc-panel">
+                    <summary>(td_string!(locale, topcoat_filters)) if limit_count>0{<b class="tc-count">(limit_count)<span class="tc-sr">" "(td_string!(locale, topcoat_filters_applied))</span></b>}</summary>
+                    <div class="tc-panel-body">
+                        <div class="tc-controls">
+                            for (key,label) in bound_inputs {
+                                <label>(label)<input type="number" min="0" max="2147483647" name=(key) value=(q.get(key)) placeholder=(any_placeholder)></label>
                             }
-                            (label)
-                        </label>
-                    }
-                    <button type="submit">(apply_label)</button>
-                    <a (crate::topcoat::intent(cx, reset))>(reset_label)</a>
+                            for (key,label) in toggle_filters {
+                                <label class="tc-toggle"><input type="checkbox" name=(key) value="true" checked=(q.get(key).trim()=="true")>(label)</label>
+                            }
+                        </div>
+                        panel_actions(locale:locale,clear:(filter_count>0).then_some(clear.as_str()),columns:false)
+                    </div>
+                </details>
+                <button type="submit" class="tc-bar-go">(apply_label)</button>
                 </div>
             </form>
-            </details>
-            if filter_count>0 {
+            if chip_count>0 {
                 <nav class="tc-links tc-rule-chips" aria-label=(applied_filters_aria)>
                     for (caption,target) in chips.iter().chain(&catalog_chips) {
                         let remove_aria = if is_en {
