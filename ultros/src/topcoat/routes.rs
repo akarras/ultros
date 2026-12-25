@@ -282,7 +282,7 @@ async fn items(cx: &Cx) -> Result<Content> {
         if !s.query.get("search").trim().is_empty()
             && s.query.supports(&["search", "page", "world", "v"])
         {
-            discovery::search(&s).await
+            discovery::search(&s, &s.zone).await
         } else {
             explorer::browse(&s, None, &s.zone).await
         },

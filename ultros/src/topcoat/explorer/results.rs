@@ -54,6 +54,10 @@ impl Report {
         let is_en = locale == Locale::en;
         let q = &query;
         let market = market.as_str();
+        let one_world = state
+            .world_helper
+            .lookup_world_by_name(market)
+            .is_some_and(|scope| scope.as_world().is_some());
         let default_cols = default_columns(locale);
         let customized = columns != default_cols;
         let in_order = matches!((sort, dir), ("ilvl", "desc") | ("key", "asc"));
@@ -277,7 +281,7 @@ impl Report {
                         }
                     </p>
                 } else {
-                    <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label=(region_aria)><table class=(if customized {"tc-compact tc-custom"}else{"tc-compact"}) aria-label=(table_aria)>
+                    <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label=(region_aria)><table class=(if customized {"tc-compact tc-custom"}else{"tc-compact"}) data-one-world=(one_world.to_string()) aria-label=(table_aria)>
                         <thead><tr>
                             for (key,title) in std::iter::once(("name", item_col)).chain(columns.iter().copied()) {
                                 <th scope="col" data-width-key=(if key=="name"{"item"}else{key}) style=(widths.get(if key=="name"{"item"}else{key}).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if dir=="desc"{"descending"}else{"ascending"})>
@@ -309,7 +313,8 @@ impl Report {
                                         } else if key=="ilvl" {
                                             <td data-column=(label)>(row.item.level_item)</td>
                                         } else if key=="lv" {
-                                            <td data-column=(label)>(if has_equip_level(row.item){row.item.level_equip.to_string()}else{"—".into()})</td>
+                                            if has_equip_level(row.item) {<td data-column=(label)>(row.item.level_equip)</td>}
+                                            else {<td data-column=(label) class="tc-dim">"—"</td>}
                                         } else if key=="world" {
                                             <td data-column=(label)>
                                                 if let Some(best)=row.cheapest {

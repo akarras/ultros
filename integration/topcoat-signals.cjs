@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const followPage = require('./topcoat-follow.cjs');
+const {openColumnFilters} = require('./topcoat-phone-controls.cjs');
 
 // A Topcoat signal is local to the rendered form. Sorting replaces its
 // scope, while same-document Back can bring the exact same signal IDs back.
@@ -18,14 +19,12 @@ module.exports = async function signals(tab, visit, world) {
             bound.parentElement.hidden, upper.parentElement.hidden];
     });
     const open = async () => {
-        if (!await tab.$eval('#tc-column-filters', d => d.open)) {
-            await tab.click('#tc-column-filters summary');
-        }
+        await openColumnFilters(tab);
         await ready();
     };
     const early = await tab.evaluateOnNewDocument(() => {
         const observer = new MutationObserver(() => {
-            const field = document.querySelector('#tc-filter-fold input[name=q]');
+            const field = document.querySelector('#tc-filters input[name=q]');
             if (!field) return;
             observer.disconnect();
             field.value = 'before import';
@@ -36,10 +35,12 @@ module.exports = async function signals(tab, visit, world) {
     finally { await tab.removeScriptToEvaluateOnNewDocument(early.identifier); }
     await tab.waitForSelector('#tc-runtime');
     assert.equal(await resources(), 1, 'One runtime owns navigation and the page signals');
-    await tab.waitForSelector('.tc-unapplied', {visible:true});
-    await tab.click('.tc-unapplied button:last-child');
-    await tab.waitForSelector('.tc-unapplied', {hidden:true});
-    assert.equal(await tab.$eval('#tc-filter-fold input[name=q]', f=>f.value), '');
+    // Text typed before the scripts arrived is still there, with a way to send it.
+    await tab.waitForSelector('#tc-filters[data-dirty] .tc-bar-go', {visible:true});
+    await tab.click('#tc-filters [name=q]', {count:3});
+    await tab.keyboard.press('Backspace');
+    await tab.waitForSelector('#tc-filters:not([data-dirty])');
+    assert.equal(await tab.$eval('#tc-filters input[name=q]', f=>f.value), '');
     // Control changes can beat the import, particularly with a mobile connection.
     await tab.$eval(form, f => {
         f.closest('details').open = true;
@@ -85,7 +86,7 @@ module.exports = async function signals(tab, visit, world) {
     await checkReplacement();
     assert.equal(await tab.goBack(), null);
     await tab.waitForFunction(path=>location.pathname+location.search===path &&
-        !new URL(document.querySelector('.tc-tools .tc-mode').href).searchParams.has('dir'),{},path);
+        new URL(document.querySelector('.tc-tools .tc-mode').href).searchParams.get('dir')==='desc',{},path);
     await open();
     await checkReplacement();
 

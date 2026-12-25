@@ -1,7 +1,7 @@
 // Real server, real browser. Gathered scrip rows come from the game pack,
 // so the column, ranking and paging checks run even on a new market.
 const assert = require('node:assert/strict');
-const {showTable} = require('./topcoat-phone-controls.cjs');
+const {showTable, choose, findItem} = require('./topcoat-phone-controls.cjs');
 const followPage = require('./topcoat-follow.cjs');
 
 // Exercise the inspector against the deterministic game-pack table. It
@@ -99,20 +99,20 @@ async function exerciseLayout(tab, visit, world) {
     await sorted(-1);
     await tab.waitForSelector('.tc-export');
     await compareRows(tab);
-    const item='#tc-filter-fold input[name=q]';
+    const item='#tc-filters input[name=q]';
     await tab.type(item,'draft');
-    await tab.waitForSelector('.tc-unapplied',{visible:true});
+    // Text waits for Enter, or for the button that appears beside it.
+    await tab.waitForSelector('.tc-bar-go',{visible:true});
     assert.equal(new URL(await tab.$eval('.tc-export-all',a=>a.href)).searchParams.has('q'),false);
-    await tab.click('.tc-unapplied button:last-child');
+    for (let i=0; i<5; i++) await tab.keyboard.press('Backspace');
     assert.equal(await tab.$eval(item,e=>e.value),'');
-    await tab.waitForSelector('.tc-unapplied',{hidden:true});
+    await tab.waitForSelector('.tc-bar-go',{hidden:true});
     await go('#tc-trades th[aria-sort] a');
     await tab.waitForSelector('#tc-trades .tc-inspect-open');
     await tab.waitForSelector('#tc-trades .tc-list-pick');
     assert.equal(await tab.$eval('th[aria-sort]',e=>e.getAttribute('aria-sort')),'ascending');
     assert.ok(await tab.$('th[aria-sort] a[data-topcoat-link]'));
     assert.equal(new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href)).searchParams.get('dir'),'asc');
-    assert.equal(new URL(await tab.$eval('#tc-analysis .tc-title > a',a=>a.href)).searchParams.get('dir'),'asc');
     const first = await sorted(1);
     await go('#tc-results .tc-pager a:last-child');
     assert.deepEqual(await headings(),layout);
@@ -147,8 +147,11 @@ async function exerciseLayout(tab, visit, world) {
     assert.deepEqual(await headings(),layout);
     assert.equal(new URL(tab.url()).searchParams.get('dir'),'asc');
     assert.equal(new URL(tab.url()).searchParams.has('page'),false);
-    await go('#tc-analysis .tc-controls > button');
-    assert.deepEqual(await headings(),layout);
+    for (const scrip of ['','PurpleGatherers']) {
+        await choose(tab,'scrip',scrip);
+        await ready();
+        assert.deepEqual(await headings(),layout);
+    }
     await tab.waitForSelector('.tc-export');
     await tab.click('.tc-pick');
     for (const key of ['source','currency','amount']) await tab.click(box(key));
@@ -184,20 +187,14 @@ async function refreshResults(tab,go) {
     await hold('#tc-trades th[aria-sort] a');
     assert.ok(await oldTable.evaluate(el=>el.isConnected && el.getClientRects().length));
     await oldTable.dispose();
-    await go('.tc-applied-limits [data-limit=scrip]');
+    await choose(tab,'scrip','');
     await release();
-    assert.equal(new URL(tab.url()).searchParams.has('scrip'),false);
-    assert.equal(await tab.$eval('#tc-filter-fold [name=scrip]',el=>el.value),'');
-    assert.equal(await tab.$('.tc-applied-limits [data-limit=scrip]'),null);
-    const item='#tc-filter-fold [name=q]';
-    const apply='#tc-filter-fold form > button[type=submit]';
-    await tab.type(item,'undo this');
-    await tab.click('.tc-unapplied button:last-child');
-    assert.equal(await tab.$eval(item,el=>el.value),'');
-    await tab.type(item,'no-match-for-this-analyzer-check');
-    await go(apply);
+    assert.equal(new URL(tab.url()).searchParams.get('scrip'),'');
+    assert.equal(await tab.$eval('#tc-filters [name=scrip]',el=>el.value),'');
+    await tab.type('#tc-filters [name=q]','no-match-for-this-analyzer-check');
+    await go('.tc-bar-go');
     assert.equal(await tab.$('#tc-trades'),null);
-    await go('[data-limit=q]');
+    await findItem(tab,'');
     await tab.waitForSelector('#tc-trades .tc-inspect-open');
     // A bad response must hand the original GET to the browser.
     await tab.evaluate(()=>{
@@ -220,17 +217,24 @@ async function noScriptLayout(tab) {
         ['Item','Source','Scrips','Gil/scrip','Details']);
     assert.equal(new URL(tab.url()).searchParams.get('scrip'),'PurpleGatherers');
     assert.equal(new URL(tab.url()).searchParams.get('rank'),'amount');
-    const clear=new URL(await tab.$eval('#tc-analysis [data-limit=scrip]',a=>a.href));
-    assert.equal(clear.searchParams.has('scrip'),false);
-    assert.equal(clear.searchParams.get('rank'),'amount');
-    assert.equal(clear.searchParams.get('metrics'),new URL(tab.url()).searchParams.getAll('metrics').join(','));
-    assert.equal(clear.searchParams.get('page'),'1');
+    // The bar submits every choice, so changing one keeps the rest.
+    await tab.select('#tc-filters [name=scrip]','');
+    const metrics=new URL(tab.url()).searchParams.getAll('metrics').join(',');
+    await Promise.all([
+        tab.waitForNavigation({waitUntil:'load'}),
+        tab.click('.tc-bar-go'),
+    ]);
+    const next=new URL(tab.url()).searchParams;
+    assert.equal(next.get('scrip')||'','');
+    assert.equal(next.get('rank'),'amount');
+    assert.equal(next.get('metrics'),metrics);
 }
 
 // History can be insufficient even when an item has an attractive asking
 // price. Compare the actual warning on the same first results in both grids.
 async function compareRecipeEvidence(tab, base, world) {
-    const path='/recipe-analyzer/'+world+'?job=BSM';
+    // The beta hides unrealistic prices until asked. Classic shows them.
+    const path='/recipe-analyzer/'+world+'?job=BSM&hide-suspicious=false';
     await tab.goto(new URL(path+'&full=1',base).href,{waitUntil:'domcontentloaded',timeout:90000});
     await tab.waitForFunction(()=>window.finishedHydration,{timeout:120000});
     await tab.waitForSelector('[role=grid] [role=row][aria-rowindex="2"]');
@@ -275,7 +279,8 @@ async function compareRecipePrices(tab, base, world) {
         sales+'&sort=cost&dir=asc',
     ];
     for (const pricing of cases) {
-        const path = '/recipe-analyzer/'+world+'?job=BSM&'+pricing;
+        const path = '/recipe-analyzer/'+world+'?job=BSM&'+pricing+
+            (pricing.includes('hide-suspicious') ? '' : '&hide-suspicious=false');
         if (process.env.TEST_RANKINGS==='1') {
             checked+=await require('./topcoat-rankings.cjs')(tab,new URL(path,base));
             continue;
@@ -303,7 +308,7 @@ async function compareRecipePrices(tab, base, world) {
     }
     if (process.env.TEST_RANKINGS==='1' && process.env.TEST_SPARSE_WORLD) {
         const world=encodeURIComponent(process.env.TEST_SPARSE_WORLD);
-        const path='/recipe-analyzer/'+world+'?v=1&job=BSM&buy-scope=world&sell-scope=datacenter&profit=1&'+listings;
+        const path='/recipe-analyzer/'+world+'?v=1&job=BSM&buy-scope=world&sell-scope=datacenter&profit=1&hide-suspicious=false&'+listings;
         const url=new URL(path,base);
         // Classic always keeps partial costs. Explicitly opt into them in the beta.
         url.searchParams.set('partial','1');

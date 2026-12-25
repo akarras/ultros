@@ -82,10 +82,11 @@ module.exports = async function navigation(tab, visit, world) {
         await tab.waitForSelector('#main-content:not([aria-busy]) #tc-search-results');
         assert.equal(new URL(tab.url()).search,'?search=Iron+Ingot');
         await follow(tab,'#tc-search-results nav a[href*="q=Iron"]');
-        const field = '.tc-filters [name=q]';
+        const field = '#tc-filters [name=q]';
         await tab.$eval(field,n=>n.value='Steel');
-        await follow(tab,'.tc-filters button[type=submit]');
-        assert.equal(new URL(tab.url()).searchParams.get('q'),'Steel');
+        await tab.focus(field);
+        await tab.keyboard.press('Enter');
+        await tab.waitForFunction(()=>new URL(location.href).searchParams.get('q')==='Steel');
         assert.equal(await tab.goBack(),null);
         await tab.waitForFunction(s=>document.querySelector(s)?.value==='Iron Ingot',{},field);
         assert.equal(await tab.goForward(),null);
@@ -120,6 +121,43 @@ module.exports = async function navigation(tab, visit, world) {
         assert.equal(reload.request().method(),'GET');
         assert.equal(reload.status(),200);
         assert.equal(new URL(tab.url()).search,'?search=Iron+%26+Steel');
+
+        // Without a connection the page stays, says so, and offers a retry.
+        await visit('/help');
+        await tab.waitForSelector('#tc-appearance:not([hidden])');
+        const kept = await tab.$('#ultros-workspace');
+        const retry = '.tc-toast-item button';
+        await tab.evaluate(()=>{
+            const fetchPage = window.fetch;
+            window.fetch = () => Promise.reject(new TypeError('Offline'));
+            window.reconnect = () => { window.fetch = fetchPage; };
+        });
+        await tab.click(guide);
+        await tab.waitForSelector(retry,{visible:true});
+        assert.equal(new URL(tab.url()).pathname,'/help');
+        assert.equal(await tab.$('#main-content[aria-busy]'),null);
+        await tab.click(retry);
+        // The press removed the first message. This is the second failure.
+        await tab.waitForSelector(retry,{visible:true});
+        await tab.evaluate(()=>window.reconnect());
+        await tab.click(retry);
+        await tab.waitForSelector('.tc-guide');
+        assert.equal(new URL(tab.url()).pathname,destination);
+        assert.equal(await tab.$('.tc-toast-item'),null);
+        assert.ok(await kept.evaluate(n=>n.isConnected),'A retry keeps the document');
+        // The browser says when the connection is back, so Back needs no press.
+        await tab.setOfflineMode(true);
+        try {
+            await tab.evaluate(()=>history.back());
+            await tab.waitForSelector(retry,{visible:true});
+            assert.ok(await tab.$('.tc-guide'),'The page on screen survives');
+        } finally {
+            await tab.setOfflineMode(false);
+        }
+        await tab.waitForSelector(guide);
+        assert.equal(new URL(tab.url()).pathname,'/help');
+        assert.ok(await kept.evaluate(n=>n.isConnected));
+        await kept.dispose();
 
         const item = '/item/'+world+'/5057';
         await visit(item);

@@ -42,6 +42,13 @@ module.exports = async function worlds(tab,visit,world) {
         });
         assert.deepEqual(await labels(),[],'The trigger must announce the displayed choice');
         const from = tab.url();
+        await tab.waitForSelector('#tc-filters[data-live]');
+        const shell = await tab.$('#ultros-workspace');
+        // The picker's own select and the page's heading both name the world.
+        const arrived = (name,message) => tab.waitForFunction((field,name)=>
+            document.querySelector('#tc-analysis h1 span')?.textContent===name &&
+            document.querySelector(field+' select')?.value===name,{timeout:20000},analyzer,name)
+            .catch(()=>assert.fail(message+': '+tab.url()));
         await open(analyzer,true);
         assert.ok(await tab.$eval(picker,d=>{
             const r=d.getBoundingClientRect();
@@ -73,10 +80,11 @@ module.exports = async function worlds(tab,visit,world) {
         assert.equal(await tab.$eval(picker+' .wp-tab:last-child strong',n=>n.textContent),center);
         const next = await tapEntry(2);
         await closed();
-        assert.equal(await value(analyzer),next);
-        assert.equal(tab.url(),from,'Analyzer changes wait for Apply');
-        assert.ok(await tab.$eval(analyzer,n=>document.activeElement===n &&
-            new FormData(n.firstElementChild.form).get('world')===n.firstElementChild.value));
+        await arrived(next,'Choosing a world applies it');
+        assert.notEqual(tab.url(),from);
+        assert.ok(await shell.evaluate(n=>n.isConnected),'The document stays while the world changes');
+        await shell.dispose();
+        await tab.waitForFunction(selector=>document.activeElement===document.querySelector(selector),{},analyzer);
         await open(analyzer,true);
         assert.deepEqual(await tab.$$eval(picker+' .wp-current > :not(:first-child)',nodes=>nodes.map(n=>n.textContent)),
             [area,center,next]);
@@ -106,21 +114,15 @@ module.exports = async function worlds(tab,visit,world) {
         });
         await tab.tap(picker+' .wp-list button');
         await closed();
-        assert.equal(await value(analyzer),world);
+        await arrived(world,'A searched world applies too');
         assert.equal(await tab.$eval('#tc-analysis input[name=q]',n=>n.value),'Iron');
         await tab.waitForSelector('#tc-runtime');
         await open(analyzer,true);
         await tab.type(input,next);
         await tab.tap(picker+' .wp-list button');
         await closed();
-        const [doc]=await Promise.all([
-            tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-            tab.tap('#tc-filter-fold > form button[type=submit]')
-        ]);
-        assert.equal(doc,null,'Applying market filters should keep the document');
+        await arrived(next,'Another world applies');
         await visible(analyzer);
-        assert.equal(await value(analyzer),next);
-        assert.equal(await tab.$eval('#tc-analysis h1 span',n=>n.textContent),next);
         assert.ok(await tab.$$eval('#tc-analysis .tc-section-tabs a:not([aria-current=true])',
             (links,expected)=>links.length>0 && links.every(a=>decodeURIComponent(a.pathname).endsWith('/'+expected)),next));
         assert.equal(await tab.$eval('#tc-stock-scan',n=>new URL(n.dataset.endpoint,location.href).searchParams.get('world')),next);
@@ -271,7 +273,6 @@ module.exports = async function worlds(tab,visit,world) {
         await tab.setViewport({width:390,height:844,hasTouch:true,isMobile:true});
         await tab.setJavaScriptEnabled(false);
         await visit('/fc-crafting-analyzer/'+world+'?q=Iron');
-        await tab.tap('#tc-filter-fold summary');
         const native='#tc-analysis select[name=world]';
         await visible(native);
         assert.equal(await tab.$(analyzer),null);
@@ -283,7 +284,7 @@ module.exports = async function worlds(tab,visit,world) {
         assert.ok(next,'Fallback groups should show region and data center');
         await tab.select(native,next);
         const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-            tab.tap('#tc-filter-fold > form button[type=submit]')]);
+            tab.tap('#tc-filters .tc-bar-go')]);
         assert.equal(response.status(),200);
         assert.equal(await tab.$eval('#tc-analysis h1 span',n=>n.textContent),next);
         assert.equal(await tab.$eval('#tc-analysis input[name=q]',n=>n.value),'Iron');

@@ -67,7 +67,11 @@ module.exports=async function checkHome(tab,visit,world){
         assert.equal(await tab.$eval(active,node=>node.textContent),'Opportunities');
         assert.ok(await tab.$('#tc-activity a[href="#tc-home-market"]'));
         assert.equal(await shortcutWorld(),dc);
+        // Wide screens leave these out beside the same links in the sidebar.
+        const viewport=tab.viewport();
+        await tab.setViewport({...viewport,width:900});
         await follow(explorer);
+        await tab.setViewport(viewport);
         assert.equal(await tab.$eval('#tc-explorer [name=world]:is(select)',select=>select.value),dc);
     } finally {
         await tab.setJavaScriptEnabled(true);

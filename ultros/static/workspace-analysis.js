@@ -98,66 +98,9 @@ function closeExports(event) {
     if (!event.target.closest?.('.tc-csv')) document.querySelector('.tc-csv[open]')?.removeAttribute('open');
 }
 
-// Changing the form is local until Apply. A sort link, export or saved view
-// still describes the server snapshot, including after a stock refresh.
-function watchFilters({one, attach}, {signal, effect}) {
-    const fold = one('#tc-filter-fold');
-    const form = fold?.querySelector('form');
-    const note = one('.tc-unapplied');
-    const lifetime = note && attach(form)?.signal;
-    if (!lifetime) return;
-    const snapshot = source => new URLSearchParams(new FormData(source)).toString();
-    // Read server defaults from DOM default* properties without cloning 150+ world options.
-    const defaultSnapshot = source => {
-        const params = new URLSearchParams();
-        for (const field of source.elements) {
-            if (field.disabled || !field.name) continue;
-            const tag = field.tagName;
-            if (tag === 'SELECT') {
-                if (field.multiple) {
-                    for (const opt of field.options) {
-                        if (!opt.disabled && opt.defaultSelected) params.append(field.name, opt.value);
-                    }
-                } else {
-                    const chosen = Array.from(field.options).find(o => o.defaultSelected)
-                        || Array.from(field.options).find(o => !o.disabled);
-                    if (chosen) params.append(field.name, chosen.value);
-                }
-            } else if (tag === 'INPUT') {
-                const type = field.type;
-                if (type === 'checkbox' || type === 'radio') {
-                    if (field.defaultChecked) params.append(field.name, field.value || 'on');
-                } else if (!['submit','button','reset','image','file'].includes(type)) {
-                    params.append(field.name, field.defaultValue);
-                }
-            } else if (tag === 'TEXTAREA') {
-                params.append(field.name, field.defaultValue);
-            }
-        }
-        return params.toString();
-    };
-    let applied = defaultSnapshot(form);
-    const dirty = signal(snapshot(form) !== applied);
-    const refresh = () => dirty.set(snapshot(form) !== applied);
-    effect(() => { note.hidden = !dirty(); }, lifetime);
-    const [apply, undo] = note.querySelectorAll('button');
-    apply.addEventListener('click', () => form.requestSubmit(), {signal:lifetime});
-    undo.addEventListener('click', () => {
-        form.reset();
-        refresh();
-        const toggle = one('summary', fold);
-        (toggle.getClientRects().length ? toggle : one('button[type=submit]', form)).focus();
-    }, {signal:lifetime});
-    form.addEventListener('input', refresh, {signal:lifetime});
-    form.addEventListener('change', refresh, {signal:lifetime});
-    // Sorting or narrowing the table moves the applied view, not a draft.
-    document.addEventListener('ultros:view', () => { applied = defaultSnapshot(form); refresh(); }, {signal:lifetime});
-}
-
 export function inspector(helpers, runtime) {
     const {one, all, el, attach} = helpers;
     const {signal, effect, flush} = runtime;
-    watchFilters(helpers, runtime);
     const panel = one('#tc-inspect');
     const lifetime = attach(panel)?.signal;
     if (!lifetime) return;

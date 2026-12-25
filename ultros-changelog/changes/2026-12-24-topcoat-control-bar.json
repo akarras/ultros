@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "One row of controls above every table",
+  "blurb": "In the beta, the analyzers and Item Explorer now share one row: search for an item, pick a world, open Filters or Pricing. Choices apply right away, and results start much higher on the page. Active filters show below the row with an × to remove them, and on a phone the Filters button counts them. Item search in the analyzers also works in your own language.",
+  "link": "/flip-finder",
+  "labs": true
+}

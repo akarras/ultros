@@ -3232,5 +3232,20 @@
   "topcoat_unpin_result": "取消釘選",
   "topcoat_high_first": "由高到低",
   "topcoat_low_first": "由低到高",
-  "topcoat_matches": "筆結果"
+  "topcoat_matches": "筆結果",
+  "topcoat_find_item": "尋找物品",
+  "topcoat_filters": "篩選",
+  "topcoat_pricing": "計價方式",
+  "topcoat_show_results": "顯示結果",
+  "topcoat_clear_all": "全部清除",
+  "topcoat_sort_by": "排序依據",
+  "topcoat_sort_order": "順序",
+  "topcoat_other_column": "篩選其他欄位",
+  "topcoat_column_filters": "欄位篩選",
+  "topcoat_reset_view": "重設此伺服器的所有設定",
+  "topcoat_duration_hint": "請輸入時長，例如 7d、12h 或 30m",
+  "topcoat_flagged_hidden": "因價格不合理已隱藏 {{ n }} 項。",
+  "topcoat_show": "顯示",
+  "topcoat_load_failed": "頁面載入失敗。請檢查網路連線後再試一次。",
+  "topcoat_price_scope": "價格範圍"
 }

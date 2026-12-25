@@ -3232,5 +3232,20 @@
   "topcoat_unpin_result": "固定を解除",
   "topcoat_high_first": "高い順",
   "topcoat_low_first": "低い順",
-  "topcoat_matches": "件"
+  "topcoat_matches": "件",
+  "topcoat_find_item": "アイテムを探す",
+  "topcoat_filters": "フィルター",
+  "topcoat_pricing": "価格の計算",
+  "topcoat_show_results": "結果を表示",
+  "topcoat_clear_all": "すべて解除",
+  "topcoat_sort_by": "並べ替え",
+  "topcoat_sort_order": "順序",
+  "topcoat_other_column": "他の列で絞り込む",
+  "topcoat_column_filters": "列フィルター",
+  "topcoat_reset_view": "このワールドの設定をすべてリセット",
+  "topcoat_duration_hint": "7d、12h、30m のように入力してください",
+  "topcoat_flagged_hidden": "非現実的な価格のため {{ n }} 件を非表示にしました。",
+  "topcoat_show": "表示",
+  "topcoat_load_failed": "ページを読み込めませんでした。接続を確認して、もう一度お試しください。",
+  "topcoat_price_scope": "価格の範囲"
 }

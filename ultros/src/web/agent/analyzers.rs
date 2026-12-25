@@ -94,6 +94,8 @@ pub(crate) struct TableFilter {
     /// A scrip row only needs its ingredient reference for market columns.
     pub market_columns: bool,
     pub terms: Vec<String>,
+    /// The reader's language. A search also matches the name they see.
+    pub names: Option<&'static xiv_gen::Data>,
     pub reverse: bool,
     pub max_cost: Option<i64>,
     pub min_velocity: Option<f32>,
@@ -153,6 +155,15 @@ impl TableFilter {
         }
         let name = name.to_lowercase();
         self.terms.iter().all(|word| name.contains(word))
+    }
+
+    pub(crate) fn matches_item(&self, id: i32) -> bool {
+        self.terms.is_empty()
+            || self.matches_name(item_name(id))
+            || self
+                .names
+                .and_then(|data| data.items.get(&ItemId(id)))
+                .is_some_and(|item| self.matches_name(&item.name))
     }
 
     pub(crate) fn matches_velocity(&self, daily: f32) -> bool {
@@ -890,7 +901,7 @@ pub(crate) async fn query_flips_page(
             return Err(WebError::TemporarilyUnavailable);
         }
         all_rows.retain(|r| {
-            filters.matches_name(item_name(r.item_id))
+            filters.matches_item(r.item_id)
                 && filters.matches_cost(i64::from(r.buy_price))
                 && filters.quality.is_none_or(|hq| r.hq == hq)
         });
@@ -1487,7 +1498,7 @@ pub(crate) async fn query_vendor_resale_page(
             {
                 continue;
             }
-            if !filters.matches_name(&item.name) {
+            if !filters.matches_item(item_id) {
                 continue;
             }
             // NPC gil shops sell NQ only — never price against an HQ-only listing.
@@ -1845,7 +1856,7 @@ pub(crate) async fn query_leves_page(
             let Some(item) = data.items.get(&ItemId(item_id)) else {
                 continue;
             };
-            if !filters.matches_name(&item.name) {
+            if !filters.matches_item(item_id) {
                 continue;
             }
             let total_qty = craft_leve.item_count_0 as u32;
@@ -2159,7 +2170,7 @@ pub(crate) async fn query_ventures_page(
             }
             // The API uses NQ. A saved venture view may use the classic
             // comparison across both qualities and the combined sales sample.
-            if !filters.matches_name(item_name(reward.item.0)) {
+            if !filters.matches_item(reward.item.0) {
                 continue;
             }
             let id = reward.item.0;
@@ -2522,7 +2533,7 @@ pub(crate) async fn query_scrips_page(
 
         let mut rows = Vec::new();
         for turn_in in scrip_turn_ins(data) {
-            if turn_in.scrip_amount == 0 || !filters.matches_name(item_name(turn_in.item_id)) {
+            if turn_in.scrip_amount == 0 || !filters.matches_item(turn_in.item_id) {
                 continue;
             }
             if let Some(wanted) = scrip_filter
@@ -2791,7 +2802,7 @@ pub(crate) async fn query_trends_page(
                             .is_some_and(|item| item.item_search_category == category)
                     })
                     && filters.quality.is_none_or(|hq| t.hq == hq)
-                    && filters.matches_name(item_name(t.item_id))
+                    && filters.matches_item(t.item_id)
             });
             items
         }

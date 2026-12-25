@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const followPage = require('./topcoat-follow.cjs');
+const {openPanel, apply} = require('./topcoat-phone-controls.cjs');
 
 // Selecting a price statistic must not replace the raw listing in the
 // same row. Confirm both the chosen value and dependent amounts.
@@ -13,44 +14,44 @@ module.exports = async function priceSignals(tab, visit, world) {
     const model = '#tc-model';
     const field = name=>model+' [name="'+name+'"]';
     const value = name=>tab.$eval(field(name), n=>n.value);
-    const submit = () => followPage(tab,model+' button');
+    const submit = () => followPage(tab,apply);
     await visit('/vendor-resale/'+world+'?v=1&next-sale=7d&roi=100&profit=1000&sort=profit&show-suspicious=false');
-    const applied = await tab.$eval('#tc-filter-fold [name=gf]',input=>JSON.parse(input.value));
+    const applied = await tab.$eval('#tc-filters [name=gf]',input=>JSON.parse(input.value));
     assert.deepEqual(applied.sale_time,{op:'lt',value:'604800'});
-    assert.equal(await tab.$eval('#tc-filter-fold [name=suspicious]',n=>n.checked),false);
+    assert.equal(await tab.$eval('#tc-filters [name=suspicious]',n=>n.checked),false);
     await visit('/venture-analyzer/'+world+'?v=1&jobs=BTN,MIN&revenue=sale-avg&sort=avg-price&filter-outliers=true');
     assert.equal(await value('revenue'),'sale-avg');
     assert.equal(await value('reward'),'any');
     assert.ok(await tab.$eval(field('outliers'), n=>n.checked));
-    assert.equal(await tab.$eval('#tc-filter-fold [name=tax]',n=>n.value),'0');
-    const jobs = () => tab.$$eval('#tc-filter-fold [name=retainer-job]:checked',inputs=>inputs.map(n=>n.value));
+    assert.equal(await tab.$eval('#tc-filters [name=tax]',n=>n.value),'0');
+    const jobs = () => tab.$$eval('#tc-filters [name=retainer-job]:checked',inputs=>inputs.map(n=>n.value));
     assert.deepEqual(await jobs(),['BTN','MIN']);
-    assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table · Classic"]',a=>new URL(a.href).searchParams.get('sort')),'avg-price');
-    await tab.$eval('#tc-filter-fold [name=retainer-job][value=FSH]',n=>n.click());
-    await tab.$eval('#tc-filter-fold [name=retainer-job][value=BTN]',n=>n.click());
+    assert.equal(await tab.$eval('.tc-tools .tc-mode',a=>new URL(a.href).searchParams.get('sort')),'avg-price');
+    await tab.$eval('#tc-filters [name=retainer-job][value=FSH]',n=>n.click());
+    await tab.$eval('#tc-filters [name=retainer-job][value=BTN]',n=>n.click());
     await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-        tab.$eval('#tc-filter-fold form',form=>form.requestSubmit())]);
+        tab.$eval('#tc-filters',form=>form.requestSubmit())]);
     assert.deepEqual(await jobs(),['MIN','FSH']);
-    assert.equal(await tab.$eval('#tc-analysis a[aria-label="Advanced table · Classic"]',a=>new URL(a.href).searchParams.get('jobs')),'MIN,FSH');
+    assert.equal(await tab.$eval('.tc-tools .tc-mode',a=>new URL(a.href).searchParams.get('jobs')),'MIN,FSH');
     await visit('/fc-crafting-analyzer/'+world+'?v=1&complete-prices=true&cost-basis=sale-min&shards-exclude=false&sort=velocity');
     assert.equal(await value('cost-basis'),'sale-min');
     assert.equal(await value('crystals'),'1');
     assert.equal(await tab.$eval(field('partial'),n=>n.checked),false);
     // Start from a bare beta URL so neither the test nor a saved classic
     // flag masks a different default. Exercise both native form states.
+    const flagged = '#tc-limits [name=suspicious]';
     const checkWarnings = async hide=>{
-        assert.equal(await tab.$eval(field('suspicious'),n=>n.checked),hide);
-        const full = new URL(await tab.$eval('#tc-analysis a[aria-label="Advanced table · Classic"]',a=>a.href));
+        assert.equal(await tab.$eval(flagged,n=>n.checked),!hide);
+        const full = new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
         assert.equal(full.searchParams.get('hide-suspicious'),String(hide));
     };
     await visit('/recipe-analyzer/'+world+'?job=BSM');
-    await checkWarnings(false);
-    for(const hide of [true,false]){
-        if(!await tab.$eval(model+' summary',n=>n.getClientRects().length)) await tab.click('#tc-filter-fold summary');
-        if(!await tab.$eval(model,n=>n.open)) await tab.click(model+' summary');
-        await tab.click(field('suspicious'));
-        await submit();
-        assert.equal(new URL(tab.url()).searchParams.get('suspicious'),hide ? '0' : null);
+    await checkWarnings(true);
+    for(const hide of [false,true]){
+        await openPanel(tab);
+        await tab.click(flagged);
+        await followPage(tab,apply);
+        assert.equal(new URL(tab.url()).searchParams.get('suspicious'),hide ? null : '1');
         await checkWarnings(hide);
     }
     // A select named "method" shadows the form's method property.
@@ -157,6 +158,7 @@ module.exports = async function priceSignals(tab, visit, world) {
         assert.equal(Number(r.reward),Number(r.items)+Number(r.gil));
         assert.equal(Number(r.profit),Number(r.reward)-Number(r.cost));
     }
+    await openPanel(tab,'tc-model');
     await tab.select(field('method'),'craft');
     await submit();
     const crafted=await rows();
@@ -182,6 +184,7 @@ module.exports = async function priceSignals(tab, visit, world) {
         assert.equal(r.missing,'0');
         assert.ok(Math.abs(Number(r.efficiency) - Number(r.cost)/Number(r.amount)) < .051);
     }
+    await openPanel(tab,'tc-model');
     await tab.click(field('partial'));
     await submit();
     assert.ok(await tab.$eval(field('partial'),input=>input.checked));

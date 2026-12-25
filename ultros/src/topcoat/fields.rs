@@ -377,6 +377,27 @@ fn editor_values(spec: &Spec, rule: &MetricFilter) -> Option<(&'static str, Stri
     }
 }
 
+/// The foot of a filter or pricing panel.
+#[component]
+pub(super) async fn panel_actions(
+    cx: &Cx,
+    locale: Locale,
+    clear: Option<&str>,
+    columns: bool,
+) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <div class="tc-panel-actions">
+            <button type="submit">(td_string!(locale, topcoat_show_results))</button>
+            if let Some(clear)=clear {
+                <a class="tc-clear-all" (crate::topcoat::intent(cx, clear))>(td_string!(locale, topcoat_clear_all))</a>
+            }
+            if columns {
+                <a class="tc-other-column" href="#tc-column-filters">(td_string!(locale, topcoat_other_column))</a>
+            }
+        </div>
+    })
+}
+
 #[component]
 pub(super) async fn rule_form(
     cx: &Cx,

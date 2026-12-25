@@ -131,16 +131,6 @@ pub(super) async fn market(
     } else {
         td_string!(locale, a11y_choose_world)
     };
-    let advanced_aria = if is_en {
-        "Advanced table · Classic"
-    } else {
-        td_string!(locale, labs_topcoat_return)
-    };
-    let advanced_title = if is_en {
-        "Open this view in Classic"
-    } else {
-        td_string!(locale, labs_topcoat_return)
-    };
     let choose_market_aria = if is_en {
         "Choose a market"
     } else {
@@ -193,17 +183,11 @@ pub(super) async fn market(
         q.0.iter()
             .filter(|(key, _)| !matches!(key.as_str(), "page" | "world" | "full"))
             .collect::<Vec<_>>();
-    let advanced = advanced::url(tool, "", q);
     let cx = &Cx::new();
     let content = view! {
         <section id="tc-analysis">
             <div class="tc-title">
                 <div><h1>(title)<i>" · "</i><span>(choose_world)</span></h1><p class="tc-deck">(purpose_in(locale, tool))</p></div>
-                if is_en {
-                    <a href=(&advanced) aria-label=(advanced_aria) title=(advanced_title)>"Advanced"<span class="tc-classic-label">" table · Classic"</span>" ↗︎"</a>
-                } else {
-                    <a href=(&advanced) aria-label=(advanced_aria) title=(advanced_title)>(td_string!(locale, labs_topcoat_return))" ↗︎"</a>
-                }
             </div>
             tabs(locale:locale,tool:tool,world:None,q:q)
             <section id="tc-market-choice" aria-label=(choose_market_aria)>
@@ -257,5 +241,6 @@ pub(super) async fn market(
         content,
     );
     page.styles = &["fields"];
+    page.classic_href = advanced::url(tool, "", q);
     Some(page)
 }

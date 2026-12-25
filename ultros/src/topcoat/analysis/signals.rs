@@ -265,14 +265,7 @@ pub(super) async fn controls(
     tool: &str,
 ) -> ::topcoat::Result<impl View> {
     let is_en = locale == Locale::en;
-    let has_sale =
-        q.get("revenue").starts_with("sale-") || q.get("cost-basis").starts_with("sale-");
     let days = market::days(q, tool);
-    let pricing_heading = if is_en {
-        "Pricing"
-    } else {
-        td_string!(locale, options)
-    };
     let cost_label = if tool == "leve-analyzer" {
         if is_en {
             "Turn-in cost"
@@ -299,6 +292,22 @@ pub(super) async fn controls(
     } else {
         td_string!(locale, toolbar_pill_on)
     };
+    let subcrafts_label = if is_en {
+        "Subcrafts"
+    } else {
+        td_string!(locale, recipe_analyzer_filter_subcrafts_label)
+    };
+    let sale_tax_label = if is_en {
+        "Sale tax"
+    } else {
+        td_string!(locale, vendor_resale_tax_calculation_title)
+    };
+    let tax_include_label = if is_en {
+        "Include 5%"
+    } else {
+        td_string!(locale, analyzer_tax_enabled)
+    };
+    let summary = label_in(locale, q, tool);
     let partial_label = if is_en {
         "Include partial estimates"
     } else {
@@ -384,11 +393,6 @@ pub(super) async fn controls(
     } else {
         td_string!(locale, filter_outliers)
     };
-    let apply_pricing = if is_en {
-        "Apply pricing"
-    } else {
-        td_string!(locale, grid_filter_apply)
-    };
     let connected_note = if is_en {
         "Travel adds current listings from the selected regions. Historical prices stay in your home region."
     } else {
@@ -410,8 +414,9 @@ pub(super) async fn controls(
         td_string!(locale, market_fallback_note)
     };
     Ok(view! {
-        <details id="tc-model" open=(has_sale || q.get("outliers")=="1" || q.get("reward")=="any")>
-            <summary>(pricing_heading)<span>(label_in(locale, q, tool))</span></summary>
+        <details id="tc-model" class="tc-panel" name="tc-panel">
+            <summary title=(&summary)>(td_string!(locale, topcoat_pricing))<span class="tc-panel-hint">(&summary)</span></summary>
+            <div class="tc-panel-body">
             <div class="tc-controls">
                 if matches!(tool,"fc-crafting-analyzer"|"leve-analyzer"|"scrip-sources") {
                     <label>(cost_label)<select name="cost-basis">
@@ -420,10 +425,16 @@ pub(super) async fn controls(
                         }
                     </select></label>
                 }
-                if tool=="fc-crafting-analyzer" {
+                if matches!(tool,"fc-crafting-analyzer"|"scrip-sources") {
                     <label>(crystals_label)<select name="crystals">
                         <option value="0">(exclude_label)</option>
                         <option value="1" selected=(q.get("crystals")=="1")>(include_label)</option>
+                    </select></label>
+                }
+                if tool=="scrip-sources" {
+                    <label>(subcrafts_label)<select name="subcrafts">
+                        <option value="0">(exclude_label)</option>
+                        <option value="1" selected=(q.get("subcrafts")=="1")>(include_label)</option>
                     </select></label>
                 }
                 if matches!(tool,"fc-crafting-analyzer"|"scrip-sources") {
@@ -466,10 +477,14 @@ pub(super) async fn controls(
                         <option value="any" selected=(q.get("reward")=="any")>(cheaper_quality)</option>
                     </select></label>
                 }
+                if matches!(tool,"venture-analyzer"|"vendor-resale") {
+                    <label>(sale_tax_label)<select name="tax">
+                        <option value="1">(tax_include_label)</option><option value="0" selected=(q.get("tax")=="0")>(exclude_label)</option>
+                    </select></label>
+                }
                 if matches!(tool,"venture-analyzer"|"leve-analyzer"){
                     <label class="tc-toggle"><input type="checkbox" name="outliers" value="1" checked=(q.get("outliers")=="1")>(outliers_label)</label>
                 }
-                <button>(apply_pricing)</button>
             </div>
             if q.get("buy")=="connected" {
                 <p>(connected_note)</p>
@@ -477,6 +492,8 @@ pub(super) async fn controls(
             if tool=="leve-analyzer" {<p>(leve_note)</p>}
             if matches!(tool,"venture-analyzer"|"leve-analyzer"){<p>(reward_note)</p>}
             <p>(fallback_note)</p>
+            panel_actions(locale:locale,clear:None,columns:false)
+            </div>
         </details>
     })
 }

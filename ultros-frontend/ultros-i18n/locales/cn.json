@@ -3232,5 +3232,20 @@
   "topcoat_unpin_result": "取消固定",
   "topcoat_high_first": "从高到低",
   "topcoat_low_first": "从低到高",
-  "topcoat_matches": "条结果"
+  "topcoat_matches": "条结果",
+  "topcoat_find_item": "查找物品",
+  "topcoat_filters": "筛选",
+  "topcoat_pricing": "计价方式",
+  "topcoat_show_results": "显示结果",
+  "topcoat_clear_all": "全部清除",
+  "topcoat_sort_by": "排序依据",
+  "topcoat_sort_order": "顺序",
+  "topcoat_other_column": "筛选其他列",
+  "topcoat_column_filters": "列筛选",
+  "topcoat_reset_view": "重置此服务器的所有设置",
+  "topcoat_duration_hint": "请输入时长，例如 7d、12h 或 30m",
+  "topcoat_flagged_hidden": "因价格不合理已隐藏 {{ n }} 项。",
+  "topcoat_show": "显示",
+  "topcoat_load_failed": "页面加载失败。请检查网络连接后重试。",
+  "topcoat_price_scope": "价格范围"
 }

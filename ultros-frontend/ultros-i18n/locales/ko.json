@@ -3232,5 +3232,20 @@
   "topcoat_unpin_result": "고정 해제",
   "topcoat_high_first": "높은 순",
   "topcoat_low_first": "낮은 순",
-  "topcoat_matches": "개 결과"
+  "topcoat_matches": "개 결과",
+  "topcoat_find_item": "아이템 찾기",
+  "topcoat_filters": "필터",
+  "topcoat_pricing": "가격 계산",
+  "topcoat_show_results": "결과 보기",
+  "topcoat_clear_all": "모두 해제",
+  "topcoat_sort_by": "정렬 기준",
+  "topcoat_sort_order": "순서",
+  "topcoat_other_column": "다른 열 필터링",
+  "topcoat_column_filters": "열 필터",
+  "topcoat_reset_view": "이 월드의 설정 모두 초기화",
+  "topcoat_duration_hint": "7d, 12h, 30m 형식으로 입력하세요",
+  "topcoat_flagged_hidden": "비현실적인 가격으로 {{ n }}개를 숨겼습니다.",
+  "topcoat_show": "표시",
+  "topcoat_load_failed": "페이지를 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+  "topcoat_price_scope": "가격 범위"
 }

@@ -186,7 +186,7 @@
         @container tc-stream (width < 36rem) { --plot: 65.5rem; }
         @container tc-stream (width < 28rem) { --plot: 74.2rem; }
         @container tc-stream (width < 24rem) { --plot: 72rem; }
-        @container tc-stream (width < 20rem) { --plot: 85.5rem; }
+        @container tc-stream (width < 20rem) { --plot: 82rem; }
     }
     #tc-page > .tc-primary:has(> #overview:is([data-chart="window"]:is([data-tiers="0"], [data-tiers="1"], [data-tiers="2"], [data-tiers="3"]), [data-chart="sparse"])) + .tc-chart-loading {
         --detail: -2.8rem;
@@ -194,7 +194,7 @@
         @container tc-stream (width < 36rem) { --detail: -10.3rem; }
         @container tc-stream (width < 28rem) { --detail: -8.5rem; }
         @container tc-stream (width < 24rem) { --detail: -6.2rem; }
-        @container tc-stream (width < 20rem) { --detail: -11.9rem; }
+        @container tc-stream (width < 20rem) { --detail: -7rem; }
     }
 }
 /* Allow for the study toolbar wrapping below 32rem of usable space. */
@@ -351,15 +351,9 @@
 #overview .tc-market-bar form:has(> label > .tc-place) > button { display: none; }
 .tc-nearby { display: contents; }
 #overview .tc-omit:has(> details[open]) { flex: 1 0 100%; order: 2; grid-column: 1/-1; }
-.tc-scopes {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: .2rem;
-    min-width: 0;
-}
-.tc-scopes:empty { display: none; }
-.tc-scopes a, .tc-book-heading a {
+/* World, data center, region: one choice of how far to look. */
+.tc-scopes { min-width: 0; }
+.tc-book-heading a {
     display: inline-flex;
     align-items: center;
     padding: .36rem .52rem;
@@ -367,7 +361,6 @@
     border-radius: .4rem;
     font-weight: 500;
 }
-.tc-scopes a:hover { background: var(--tc-tint); }
 #overview #tc-updated { font-size: var(--tc-label); }
 #overview .tc-omit { justify-content: space-between; align-items: center; gap: .2rem .5rem; }
 #tc-updated[data-freshness=caution] { color: var(--tc-gold); }
@@ -559,20 +552,15 @@
     /* Keep the picker beside the fixed-size quality control. Three
        variable-width shortcuts would clip long world names. */
     #overview .tc-quality { grid-area: 1 / 2 / 2 / -1; min-width: max-content; justify-self: end; padding: .1rem; }
-    #overview .tc-nearby:not(:has(> .tc-omit > details[open])) {
-        grid-area: 2 / 1 / 3 / 3;
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        gap: .12rem .28rem;
+    #overview .tc-scopes {
+        grid-area: 2 / 1 / 3 / -1; padding: .1rem;
+        & a { flex: 1 1 auto; justify-content: center; min-height: 2.5rem; padding-inline: .4rem; font-size: var(--tc-label); }
     }
-    #overview .tc-scopes { grid-area: 2 / 1 / 3 / 3; font-size: var(--tc-label); gap: .15rem .22rem; }
-    #overview .tc-live { grid-area: 2 / 3; justify-self: end; }
+    #overview .tc-omit { grid-column: 1 / 3; }
+    #overview .tc-live { grid-column: 3; justify-self: end; }
     #overview .tc-live:has(> #tc-live-status:not(:empty)) { grid-column: 1/-1; grid-row: auto; }
-    #overview .tc-market-bar #tc-updated { grid-column: 1/-1; }
+    #overview .tc-market-bar #tc-updated { grid-column: 1 / 3; order: 0; margin: 0; align-self: center; }
     #tc-page .tc-omit summary { padding: 0; }
-    #overview .tc-scopes a { min-height: 2.75rem; padding-inline: .32rem; }
     #overview .tc-stats, #overview .tc-stats:not(:has(> .tc-vendor-offer, > [data-quality=HQ])) {
         grid-template-columns: repeat(2,minmax(0,1fr));
     }
@@ -609,7 +597,6 @@
 }
 @container tc-book (max-width: 21.5rem) {
     #history .tc-tab-count { display: none; }
-    #overview .tc-scopes a { padding-inline: .16rem; }
     #overview .tc-stats dd { font-size: .9375rem; }
     #overview .tc-stats > div { padding-inline: .32rem; }
 }
@@ -620,7 +607,6 @@
     #overview .tc-market-bar > form:not(:has(> label > .tc-place)) + .tc-quality a { padding-inline: .45rem; }
     #overview .tc-actions { gap: .25rem; }
     #overview .tc-actions > * { font-size: var(--tc-label); padding-inline: .5rem; }
-    #overview .tc-scopes { font-size: var(--tc-caption); }
 }
 
 /* Give the item name, market and amounts their own lines when enlarged

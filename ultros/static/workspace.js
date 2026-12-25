@@ -105,15 +105,6 @@ function shortcuts(find, signal) {
     mobileMenu(shell, aside, focus, signal);
 }
 function mobileMenu(shell, aside, focus, signal) {
-    // Keep Apply and Reset above the fixed bar when the form fits. On a
-    // short screen keep the summary in view so the user can still close it.
-    const filters = one('#tc-filter-fold');
-    filters?.addEventListener('toggle', () => {
-        if (filters.open && matchMedia('(max-width: 720px)').matches &&
-            filters.getBoundingClientRect().height < innerHeight - 80) {
-            filters.scrollIntoView({block:'nearest'});
-        }
-    }, {signal});
     all('.mobile-bar-slot')[1]?.addEventListener('click', focus, {signal});
     const menu = one('.mobile-bar button');
     if (!menu) return;
@@ -584,6 +575,11 @@ function enhance(signal = new AbortController().signal) {
             if (!signal.aborted) locations(page,undefined,signal);
         }).catch(()=>{ /* Native selects still work. */ });
     }
+    if (one('form.tc-bar',page)) {
+        import('./workspace-bar.js' + revision).then(({enableBar})=>{
+            if (!signal.aborted) enableBar({one,all,signal});
+        }).catch(()=>{ /* The form keeps its own submit button. */ });
+    }
     item(signal);
     tables(signal);
     enhanceResults(signal);
@@ -637,7 +633,18 @@ function tabStrip(strip) {
         strip.removeEventListener('scroll', edges);
     };
 }
-function showToast(message) {
+// The visit failed but this page is intact. A new visit clears the message.
+let unreachable;
+document.addEventListener('ultros:unreachable', ({detail:retry}) => {
+    unreachable?.remove();
+    if (!retry) return;
+    const button = el('button', t('retry', 'Retry'));
+    button.type = 'button';
+    button.addEventListener('click', retry);
+    unreachable = showToast(t('load_failed', 'That page did not load. Check your connection and try again.'), button);
+});
+window.addEventListener('online', () => { if (unreachable?.isConnected) one('button', unreachable).click(); });
+function showToast(message, action) {
     let stack = document.getElementById('tc-toast-stack');
     if (!stack) {
         stack = el('div', '', 'tc-toast-stack');
@@ -648,8 +655,10 @@ function showToast(message) {
     while (stack.childElementCount >= 3) stack.firstElementChild.remove();
     const toast = el('div', message, 'tc-toast-item');
     toast.setAttribute('role', 'status');
+    if (action) toast.append(action);
     stack.append(toast);
-    setTimeout(() => toast.remove(), 2400);
+    if (!action) setTimeout(() => toast.remove(), 2400);
+    return toast;
 }
 function enhanceCopy(root = document, signal) {
     if (!navigator.clipboard) return;

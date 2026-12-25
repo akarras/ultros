@@ -240,7 +240,7 @@ pub(super) fn url(tool: &str, world: &str, q: &Query) -> String {
                 ("shards-exclude", q.get("crystals") != "1"),
                 ("require-hq", q.get("hq") == "1"),
                 ("filter-outliers", q.get("outliers") == "1"),
-                ("hide-suspicious", !show_suspicious(tool, q)),
+                ("hide-suspicious", !show_suspicious(q)),
                 ("sold", q.get("sold-only") == "1"),
             ] {
                 params.append_pair(key, if enabled { "true" } else { "false" });
@@ -340,6 +340,9 @@ pub(super) fn url(tool: &str, world: &str, q: &Query) -> String {
             );
         }
         _ => {}
+    }
+    if !q.get("lang").is_empty() {
+        params.append_pair("lang", q.get("lang"));
     }
     path.push_str(&params.finish());
     path

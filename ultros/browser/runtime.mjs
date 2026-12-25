@@ -1,6 +1,7 @@
 // Use the same Runtime and entry sequence as Topcoat's browser/src/index.ts.
 // The page scope also owns our DOM listeners, observers and subscriptions.
 import { Runtime } from 'topcoat-runtime/browser/src/runtime';
+import { PageRequest } from 'topcoat-runtime/browser/src/render/prefetch';
 export { invalidatePrefetches } from 'topcoat-runtime/browser/src/render/prefetch';
 export { signal, effect, flush } from './state.mjs';
 export { mount, send, template, snapshot, instantiate } from './signals.mjs';
@@ -77,6 +78,47 @@ function browse(navigation) {
     }
     document.addEventListener('click', progress);
     window.addEventListener('popstate', progress);
+    recover(navigation, progress);
+}
+
+// Topcoat hands a page it could not fetch to the browser, whose offline page
+// replaces everything on screen. When the site cannot be reached at all, keep
+// this page and let it offer a retry. If the site does answer, the browser
+// loads the page as before, which also follows redirects fetch may not.
+function recover(navigation, progress) {
+    const {prefetches} = navigation;
+    const navigate = navigation.navigate.bind(navigation);
+    const take = prefetches.take.bind(prefetches);
+    const announce = retry => document.dispatchEvent(new CustomEvent('ultros:unreachable', {detail:retry}));
+    let latest = 0;
+    const clear = () => { announce(); return ++latest; };
+    navigation.navigate = (url, mode, scroll) => {
+        const visit = clear();
+        const lost = () => {
+            navigation.generation += 1; // Topcoat checks this before its own page load.
+            navigation.uncommitted = null;
+            fetch(import.meta.url, {method:'HEAD', cache:'no-store', signal:AbortSignal.timeout(5000)}).then(() => {
+                if (visit === latest) location[mode === 'push' ? 'assign' : 'replace'](url.href);
+            }, () => {
+                if (visit === latest) announce(() => {
+                    navigation.navigate(url, mode, scroll);
+                    progress();
+                });
+            });
+        };
+        prefetches.take = (target, body) => {
+            const request = take(target, body) ?? new PageRequest(target, body);
+            const fail = request.fail.bind(request);
+            request.fail = error => {
+                if (error instanceof TypeError && navigation.uncommitted === request) lost();
+                fail(error);
+            };
+            return request;
+        };
+        return navigate(url, mode, scroll);
+    };
+    // Going back to the page on screen needs no request, so nothing is lost.
+    window.addEventListener('popstate', () => { if (!navigation.uncommitted) clear(); });
 }
 
 // The socket subscription belongs to the browser. Use the same procedure

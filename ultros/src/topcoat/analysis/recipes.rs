@@ -370,10 +370,7 @@ pub(super) async fn calculate(
             .recipes
             .values()
             .filter(|r| {
-                if r.item_result <= 0
-                    || !(filters.matches_name(i18n::item_name_in(loc_data, r.item_result))
-                        || (!is_en && filters.matches_name(item_name(r.item_result))))
-                {
+                if r.item_result <= 0 || !filters.matches_item(r.item_result) {
                     return false;
                 }
                 let level = data
@@ -415,17 +412,21 @@ pub(super) async fn calculate(
         let min_roi = q.get("roi").parse::<i32>().ok();
         let min_sales: usize = q.get("sales").parse().unwrap_or(0);
         let mut hidden_estimates = 0;
+        let mut hidden_flagged = 0;
         rows.retain(|r| {
             // No threshold means "Any". Even an explicit zero needs an output price.
             let matches = min_profit.is_none_or(|v| r.line.is_some_and(|line| line.profit >= v))
                 && min_roi.is_none_or(|v| r.line.is_some_and(|line| line.roi >= v))
                 && r.recent_sales_count >= min_sales
-                && (filters.show_suspicious || !r.suspicious)
                 && filters.matches_cost(i64::from(r.crafting_cost))
                 && filters.matches_velocity(r.daily_sales);
             if matches && !filters.model.partial && r.missing > 0 {
                 // Check column filters too. page() will only see the retained rows.
                 hidden_estimates += usize::from(grid.matches(r));
+                return false;
+            }
+            if matches && r.suspicious && !filters.show_suspicious {
+                hidden_flagged += usize::from(grid.matches(r));
                 return false;
             }
             matches
@@ -639,6 +640,7 @@ pub(super) async fn calculate(
             },
         )?;
         table.hidden_estimates = hidden_estimates;
+        table.hidden_flagged = hidden_flagged;
         let mut notes = Vec::<String>::new();
         if let Some(note) = &history_note {
             notes.push(note.clone());

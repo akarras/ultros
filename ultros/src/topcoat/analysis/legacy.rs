@@ -687,8 +687,8 @@ mod tests {
     fn recipe_warnings_match_classic_defaults_and_round_trip() {
         let tool = "recipe-analyzer";
         for (input, show) in [
-            ("", true),
-            ("v=1", true),
+            ("", false),
+            ("v=1", false),
             ("v=1&hide-suspicious=false", true),
             ("v=1&hide-suspicious=true", false),
             ("suspicious=1", true),

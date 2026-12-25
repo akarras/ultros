@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {showTable,hideTable} = require('./topcoat-phone-controls.cjs');
+const {showTable,hideTable,openPanel,choose,apply} = require('./topcoat-phone-controls.cjs');
 
 // The test market has a sell world and two cheaper buy worlds. Verify the
 // complete count and rank, including ties, before testing the controls.
@@ -63,20 +63,21 @@ async function exerciseStrategy(tab, visit, world) {
     await go(nav+':last-child');
     assert.equal(new URL(tab.url()).searchParams.get('scan'),'all');
     assert.equal(await tab.$eval('#tc-analysis [name=rank]',el=>el.value),'profit_per_day');
-    assert.equal(await tab.$eval('#tc-model [name=last-sold]',el=>el.value),'7d');
-    if (!await tab.$eval('#tc-model summary',el=>el.getClientRects().length)) await tab.click('#tc-filter-fold summary');
-    if (!await tab.$eval('#tc-model',el=>el.open)) await tab.click('#tc-model summary');
+    assert.equal(await tab.$eval('#tc-limits [name=last-sold]',el=>el.value),'7d');
+    if (process.env.TEST_PRICING==='1') await choose(tab,'source','Cactuar');
+    // Moving to the other panel keeps what the first one holds.
+    await openPanel(tab);
+    await tab.type('#tc-limits [name=next]','7d');
+    await openPanel(tab,'tc-model');
     await tab.select('#tc-model [name=tax]','0');
     await tab.select('#tc-model [name=revenue]','sale-median');
     await tab.select('#tc-model [name=window]','30');
-    await tab.type('#tc-model [name=next]','7d');
-    if (process.env.TEST_PRICING==='1') await tab.select('#tc-model [name=source]','Cactuar');
-    await go('#tc-model button');
+    await go(apply);
     const params=new URL(tab.url()).searchParams;
     for(const [k,v] of Object.entries({sales:'2',vel:'0.25','last-sold':'7d',next:'7d',tax:'0',revenue:'sale-median',window:'30'})) {
         assert.equal(params.get(k),v,k);
     }
-    const advanced = new URL(await tab.$eval('#tc-analysis .tc-title a',a=>a.href));
+    const advanced = new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
     assert.equal(advanced.pathname,'/flip-finder/'+world);
     assert.equal(advanced.searchParams.get('tax'),'false');
     assert.equal(advanced.searchParams.get('last-sold'),'7d');
@@ -128,10 +129,10 @@ async function exerciseStrategy(tab, visit, world) {
             await tab.setViewport(viewport);
         }
     }
-    const reset=new URL(await tab.$eval('#tc-filter-fold form > a',a=>a.href));
+    const reset=new URL(await tab.$eval('#tc-presets .tc-reset',a=>a.href));
     assert.equal(reset.searchParams.get('scan'),'all','Reset must keep the chosen scan');
     await go(nav+':first-child');
-    assert.equal(await tab.$('#tc-model [name=next]'),null);
+    assert.equal(await tab.$('#tc-limits [name=next]'),null);
     const quick=new URL(tab.url()).searchParams;
     for(const [key,value] of Object.entries({sales:'2',vel:'0.25',sold:'Week',page:'1'})){
         assert.equal(quick.get(key),value,key);

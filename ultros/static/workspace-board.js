@@ -164,8 +164,18 @@ export function toggleRule(pack, rules, id, value) {
     return true;
 }
 /** Row numbers that pass every rule, in order. Missing values go last both ways. */
-export function arrange(pack, {rank, asc, rules}) {
+export function arrange(pack, {rank, asc, rules, find = ''}) {
     const tests = [];
+    const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length) {
+        // Every word, in the name on screen or the English one, as on the server.
+        const found = names => {
+            const pass = names.d.map(name => { const text = name.toLowerCase(); return words.every(word => text.includes(word)); });
+            return row => pass[names.i ? names.i[row] : 0];
+        };
+        const shown = found(pack.name), english = pack.alt && found(pack.alt);
+        tests.push(row => shown(row) || english?.(row));
+    }
     for (const [id, rule] of rules) {
         const col = pack.byKey.get(id);
         if (!col) continue;
@@ -213,7 +223,7 @@ function load(url) {
 const places = new Map();
 const entry = () => window.navigation?.currentEntry?.key;
 
-const PAGE = 40, OVERSCAN = 8, STATE = ['gf', 'rank', 'dir'];
+const PAGE = 40, OVERSCAN = 8, STATE = ['q', 'gf', 'rank', 'dir'];
 const phone = matchMedia('(max-width: 720px)');
 
 /** `source` is the inspector's view of the rows. See workspace-analysis.js. */
@@ -231,9 +241,10 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const heads = new Map(all('#tc-trades thead th[data-width-key]').map(th => [th.dataset.widthKey, th]));
     const kept = {};
     for (const [id, filter] of Object.entries(filters)) {
-        const simple = heads.has(id) && ['contains','eq','range','between','gte','lte'].includes(filter.op);
+        const simple = id !== 'item' && heads.has(id) && ['contains','eq','range','between','gte','lte'].includes(filter.op);
         if (!simple) kept[id] = filter;
     }
+    url.searchParams.delete('q');
     url.searchParams.delete('gf');
     if (Object.keys(kept).length) url.searchParams.set('gf', JSON.stringify(kept));
     const initialSource = query.get('source') || '';
@@ -254,6 +265,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             if (badGf) Object.assign(kept, filters);
             if (badSource) { keptSource = initialSource; adoptedSource = null; }
             const retry = new URL(results.dataset.board, location.href);
+            retry.searchParams.delete('q');
             retry.searchParams.delete('gf');
             if (Object.keys(kept).length) retry.searchParams.set('gf', JSON.stringify(kept));
             if (!keptSource) retry.searchParams.delete('source');
@@ -274,7 +286,9 @@ export async function openBoard({one, all, el}, source, lifetime) {
         if (!(id in kept)) rules.set(id, adopt(filter, pack.byKey.get(id)));
     }
     if (!keptSource && adoptedSource) rules.set(adoptedSource.col, adoptedSource.rule);
-    const view = {rank:pack.rank, asc:pack.asc, rules};
+    // The search box in the bar above. Text typed while this loaded counts.
+    const search = one('form.tc-bar input[name=q]');
+    const view = {rank:pack.rank, asc:pack.asc, rules, find:(search ? search.value : query.get('q') || '').trim()};
     const sourceParam = !keptSource && pack.source_param ? pack.source_param : '';
     const stateKeys = sourceParam ? [...STATE, sourceParam] : STATE;
     const applied = Object.fromEntries(stateKeys.map(k => [k, query.get(k) || '']));
@@ -384,13 +398,17 @@ export async function openBoard({one, all, el}, source, lifetime) {
         line.hidden = true;
     }
     const inputs = new Map();
+    const wipe = el('button', t('clear_all', 'Clear'));
+    wipe.type = 'button';
+    wipe.addEventListener('click', () => { reset(); update(true); });
     for (const [id, th] of heads) {
         const box = el('td'), col = pack.byKey.get(id);
-        if (col && col.unit !== 'none') {
+        if (id === 'item') box.append(el('span', t('column_filters', 'Column filters')), wipe);
+        else if (col && col.unit !== 'none') {
             const input = el('input');
             Object.assign(input, {type:'text', autocomplete:'off', spellcheck:false, value:rules.get(id)?.raw || ''});
             input.enterKeyHint = 'done';
-            input.placeholder = id === 'item' ? (loc() === 'en' ? 'Find item' : t('search', 'Search')) : col.pair ? 'any' : col.unit === 'text' ? 'contains' : col.asc ? 'max' : 'min';
+            input.placeholder = col.pair ? 'any' : col.unit === 'text' ? 'contains' : col.asc ? 'max' : 'min';
             input.setAttribute('aria-label', 'Filter ' + col.label);
             input.title = col.pair ? 'Click a cell or type/choose a ' + col.label.toLowerCase()
                 : col.unit === 'text' ? 'Show rows containing this text (prefix = for exact)'
@@ -429,34 +447,33 @@ export async function openBoard({one, all, el}, source, lifetime) {
     table.tHead.append(narrow, sizer, above);
     foot.append(below);
     table.append(foot);
-    const empty = el('p', 'No rows match these column filters. ', 'tc-note tc-board-empty');
-    const clear = el('button', loc() === 'en' ? 'Clear column filters' : t('clear_filter', 'Clear filter'), 'tc-view-button');
+    const empty = el('p', t('no_matches', 'No items match.') + ' ', 'tc-note tc-board-empty');
+    const clear = el('button', loc() === 'en' ? 'Clear search and column filters' : t('clear_filter', 'Clear filter'), 'tc-view-button');
     clear.type = 'button';
     clear.addEventListener('click', () => {
-        for (const id of [...rules.keys()]) { rules.delete(id); const box = inputs.get(id); if (box) box.value = ''; }
-        find.value = '';
+        reset();
+        view.find = '';
+        if (search) search.value = '';
         update(true);
+        search?.focus({preventScroll:true});
     });
     empty.append(clear);
     empty.hidden = true;
     scroller.append(empty);
 
     // Cards have no header row to click or type into.
-    const bar = el('div', '', 'tc-board-bar'), find = el('input'), sort = el('select'), flip = el('button', '', 'tc-view-button');
-    Object.assign(find, {type:'search', placeholder:loc() === 'en' ? 'Find item' : t('search', 'Search'), autocomplete:'off', value:rules.get('item')?.raw || ''});
-    find.setAttribute('aria-label', 'Find an item in these results');
-    find.disabled = 'item' in kept;
+    const bar = el('div', '', 'tc-board-bar'), sort = el('select'), flip = el('button', '', 'tc-view-button');
     sort.setAttribute('aria-label', 'Sort by');
     for (const [id, th] of heads) if (one('a', th)) sort.append(new Option(th.dataset.rankLabel, id));
     if (!heads.has(view.rank)) sort.prepend(new Option('Current ranking', view.rank));
     flip.type = 'button';
-    bar.append(find, sort, flip);
-    scroller.before(bar);
+    bar.append(sort, flip);
+    // On a phone it shares one line with the count and the table button.
+    (one(':scope > .tc-title', results) || results).append(bar);
     const more = el('button', '', 'tc-view-button tc-board-more'), earlier = el('button', 'Show from the top', 'tc-view-button tc-board-more');
     more.type = earlier.type = 'button';
     scroller.after(more);
-    bar.after(earlier);
-    find.addEventListener('input', () => { inputs.get('item').value = find.value; narrowBy('item', find.value); });
+    scroller.before(earlier);
     sort.addEventListener('change', () => rankBy(sort.value, defaultAscending(sort.value)));
     flip.addEventListener('click', () => rankBy(view.rank, !view.asc));
     more.addEventListener('click', () => {
@@ -562,10 +579,17 @@ export async function openBoard({one, all, el}, source, lifetime) {
         input.setAttribute('aria-invalid', String(rule === undefined));
         if (rule === undefined) return;
         if (rule) rules.set(id, rule); else rules.delete(id);
-        if (id === 'item' && document.activeElement !== find) find.value = text;
+        settle();
+    }
+    function settle() {
         clearTimeout(typing);
         // Large boards take a few milliseconds. Do not queue one per key.
         typing = setTimeout(() => { if (!lifetime.aborted) update(true); }, count > 4000 ? 90 : 0);
+    }
+    function reset() {
+        clearTimeout(typing);
+        for (const id of [...rules.keys()]) rules.delete(id);
+        for (const box of inputs.values()) { box.value = ''; box.setAttribute('aria-invalid', 'false'); }
     }
     function rankBy(rank, asc) {
         view.rank = rank;
@@ -590,16 +614,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
         }
         update(true);
     }
-    function clearSource() {
-        clearTimeout(typing);
-        for (const id of ['source', 'dc']) {
-            if (id in kept) continue;
-            rules.delete(id);
-            const box = inputs.get(id);
-            if (box) { box.value = ''; box.setAttribute('aria-invalid', 'false'); }
-        }
-        update(true);
-    }
     function reorder() {
         order = arrange(pack, view);
         positions.fill(-1);
@@ -608,6 +622,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         heading.textContent = order.length === count ? fmtNum(count) + (count === 1 && loc() === 'en' ? ' match' : ' ' + t('matches', 'matches'))
             : fmtNum(order.length) + (loc() === 'en' ? ' of ' : ' / ') + fmtNum(count) + ' ' + t('matches', 'matches');
         empty.hidden = Boolean(order.length);
+        wipe.hidden = !rules.size;
     }
     function update(top) {
         toggleStamp++;
@@ -642,8 +657,10 @@ export async function openBoard({one, all, el}, source, lifetime) {
         sort.value = view.rank;
         // A ranking by a hidden column arrives in order, without its amounts.
         flip.disabled = !pack.byKey.has(view.rank);
-        flip.textContent = view.asc ? '↑ ' + t('low_first', 'Low first') : '↓ ' + t('high_first', 'High first');
-        flip.setAttribute('aria-label', loc() === 'en' ? (view.asc ? 'Low' : 'High') + ' first. Reverse order' : flip.textContent);
+        const order = view.asc ? t('low_first', 'Low first') : t('high_first', 'High first');
+        flip.textContent = view.asc ? '↑' : '↓';
+        flip.title = order;
+        flip.setAttribute('aria-label', loc() === 'en' ? order + '. Reverse order' : order);
     }
     // The applied view, as the server would read it back.
     function state(ruleMap = rules) {
@@ -660,6 +677,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         }
         const same = view.rank === pack.rank && view.asc === pack.asc;
         const next = {
+            q:view.find,
             gf:Object.keys(gf).length ? JSON.stringify(gf) : '',
             rank:same ? (query.get('rank') || '') : view.rank,
             dir:same ? (query.get('dir') || '') : view.asc ? 'asc' : 'desc',
@@ -678,69 +696,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
         if (![...next.keys()].some(k => k !== 'lang' && k !== 'world')) next.set('page', '1');
         return next.toString();
     }
-    // Keep Flip Finder's "Buy on <place> ×" chip live when toggling worlds locally.
-    const serverChip = sourceParam ? one('.tc-applied-limits a[data-limit="source"]', root) : null;
-    let liveChip = serverChip, createdChip = false, createdBar = null;
-    function ensureChip() {
-        if (liveChip) return liveChip;
-        let bar = one('.tc-applied-limits', root);
-        if (!bar) {
-            const anchor = one('#tc-column-filters', root);
-            if (!anchor) return null;
-            bar = el('div', '', 'tc-applied-limits');
-            bar.setAttribute('role', 'group');
-            bar.setAttribute('aria-label', 'Applied filters');
-            anchor.before(bar);
-            createdBar = bar;
-        }
-        liveChip = el('a');
-        liveChip.dataset.limit = 'source';
-        liveChip.dataset.topcoatLink = 'never';
-        bar.append(liveChip);
-        createdChip = true;
-        return liveChip;
-    }
-    function bindChip(chip) {
-        if (!chip || chip._boundSource) return;
-        chip._boundSource = true;
-        chip.dataset.topcoatLink = 'never';
-        chip.addEventListener('click', event => {
-            if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            event.stopPropagation();
-            clearSource();
-        }, {signal:lifetime});
-    }
-    if (serverChip) bindChip(serverChip);
-    function syncSourceChip(value) {
-        if (!sourceParam) return;
-        if (!value) {
-            if (liveChip) {
-                liveChip.hidden = true;
-                const bar = liveChip.parentElement;
-                if (bar?.classList.contains('tc-applied-limits')) {
-                    bar.hidden = ![...bar.children].some(child => !child.hidden);
-                }
-            }
-            if (createdBar) createdBar.hidden = true;
-            return;
-        }
-        const chip = ensureChip();
-        if (!chip) return;
-        bindChip(chip);
-        const label = 'Buy on ' + value;
-        const close = el('span', '×');
-        close.setAttribute('aria-hidden', 'true');
-        chip.replaceChildren(label, close);
-        chip.setAttribute('aria-label', 'Remove filter ' + label);
-        const cleared = new Map(rules);
-        cleared.delete('source');
-        cleared.delete('dc');
-        chip.setAttribute('href', '?' + address(cleared));
-        chip.hidden = false;
-        const bar = chip.parentElement;
-        if (bar?.classList.contains('tc-applied-limits')) bar.hidden = false;
-    }
     // Links and forms elsewhere on the page still describe the server's
     // view. Move the parts they share with it along, and leave links whose
     // purpose is to change one of them alone.
@@ -752,12 +707,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
         history.replaceState(history.state, '', location.pathname + '?' + address());
         const chips = one('.tc-rule-chips', root);
         if (chips) chips.hidden = next.gf !== (query.get('gf') || '');
-        if (sourceParam) syncSourceChip(next[sourceParam]);
         for (const link of all('a[href^="?"], a.tc-export-all', root)) {
             const [path, rest] = link.getAttribute('href').split('?');
             const [search, hash] = rest.split('#');
             const params = new URLSearchParams(search);
-            if (link.closest('.tc-rule-chips, .tc-applied-limits') || link.classList.contains('tc-filter-toggle')) continue;
+            if (link.matches('.tc-rule-chips a, .tc-applied-limits a, .tc-filter-toggle, .tc-clear-all, .tc-reset')) continue;
             for (const key of stateKeys) {
                 if (key === sourceParam && link.closest('.tc-flip-modes')) continue;
                 if ((params.get(key) || '') !== applied[key]) continue;
@@ -781,7 +735,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
                         field.value = wanted.value;
                         if (field.dataset.place) field.dispatchEvent(new Event('ultros:place-reset'));
                     }
-                } else field.defaultValue = field.value = next[key];
+                } else {
+                    field.defaultValue = next[key];
+                    // Leave the box someone is typing in as they typed it.
+                    if (field !== document.activeElement) field.value = next[key];
+                }
             }
         }
         Object.assign(applied, next);
@@ -830,11 +788,22 @@ export async function openBoard({one, all, el}, source, lifetime) {
     }
     layout();
     headings();
+    // The search box may have changed while this was on its way.
+    if (view.find !== applied.q) publish();
     if (place?.item !== undefined && document.activeElement === document.body) {
         [...body.rows].find(tr => pack.item[numbers.get(tr)] === place.item)?.querySelector('th a')?.focus({preventScroll:true});
     }
 
     const options = {signal:lifetime};
+    search?.addEventListener('input', () => {
+        view.find = search.value.trim();
+        // This box is applied as you type, so nothing waits to be sent.
+        search.defaultValue = search.value;
+        settle();
+    }, options);
+    search?.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+    }, options);
     scroller.addEventListener('scroll', soon, {...options, passive:true});
     table.tHead.addEventListener('click', event => {
         const link = event.target.closest('th[data-width-key] a');
@@ -874,12 +843,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
         clearTimeout(typing);
         resized.disconnect();
         for (const part of [narrow, sizer, above, foot, empty, bar, more, earlier]) part.remove();
-        if (createdBar) createdBar.remove();
-        else if (createdChip) liveChip?.remove();
-        else if (serverChip) {
-            serverChip.hidden = false;
-            if (serverChip.parentElement?.classList.contains('tc-applied-limits')) serverChip.parentElement.hidden = false;
-        }
         delete results.dataset.live;
         if (pager) pager.hidden = false;
         scroller.style.removeProperty('--tc-head');

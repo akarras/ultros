@@ -1,6 +1,6 @@
 //! A home visit prices one panel only. Each secondary read has its own
 //! deadline so the search form and navigation remain usable during warmup.
-use super::discovery::market_select;
+use super::discovery::market_options_html;
 use super::*;
 use crate::web::{
     agent::decode_market_json,
@@ -419,17 +419,21 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
     } else {
         format!("{} →", td_string!(locale, welcome_page_title))
     };
+    let market_options = market_options_html(&site.state.world_helper, name, false);
     let cx = &Cx::new();
     let content = view! {
-        <section id="tc-home">
+        <section id="tc-home" data-settled=(site.home.is_some().to_string())>
             <div class="tc-title">
-                <div><h1>(heading) if !name.is_empty() {<i>" · "</i><span>(name)</span>}</h1></div>
-                <form method="get" data-tc-browse="true" class="tc-controls" id="tc-home-market">
+                <div><h1>(heading)</h1></div>
+                <form method="get" data-tc-browse="true" class="tc-bar" id="tc-home-market">
                     if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
                     if matches!(q.get("panel"), "sales"|"flips"){<input type="hidden" name="panel" value=(q.get("panel"))>}
                     if !q.get("direction").is_empty(){<input type="hidden" name="direction" value=(direction)>}
-                    market_select(site:site,market:name)
-                    <button aria-label=(update_aria)>(update_label)</button>
+                    <label class="tc-pill"><span>(td_string!(locale, topcoat_price_scope))</span><select name="world" data-place="true" autocomplete="off" required="required">
+                        if name.is_empty() {<option value="">(td_string!(locale, region_menu_no_zone))</option>}
+                        (::topcoat::view::Unescaped::new_unchecked(market_options))
+                    </select></label>
+                    <button type="submit" class="tc-bar-go" aria-label=(update_aria)>(update_label)</button>
                     if site.home.is_none(){ <a href="/welcome">(setup_label)</a> }
                 </form>
             </div>
@@ -649,6 +653,33 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
         td_string!(locale, connected_regions_retry)
     };
     let cx = &Cx::new();
+    // The headings again, as captions on a phone.
+    let titles = [
+        td_string!(locale, item),
+        td_string!(locale, item_compare_buy_on),
+        td_string!(locale, top_opportunities_buy),
+        if is_en {
+            "List at"
+        } else {
+            td_string!(locale, top_opportunities_sell)
+        },
+        if is_en {
+            "Sales / day"
+        } else {
+            td_string!(locale, analyzer_col_sales_per_day)
+        },
+        if is_en {
+            "30d average"
+        } else {
+            td_string!(locale, market_vwap_30)
+        },
+        td_string!(locale, roi),
+        if is_en {
+            "Net profit"
+        } else {
+            td_string!(locale, profit)
+        },
+    ];
     let secondary=view! {
         <section id="tc-activity">
             if let Some(p)=pulse {
@@ -664,7 +695,10 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                             }
                         </div>
                     }
-                    <div><dt>(if is_en{"Active listings"}else{td_string!(locale, market_pulse_active_listings)})</dt><dd>(if p.listings_unavailable{unavailable.to_owned()}else{i18n::gil_in(locale, p.active_listings)})</dd></div>
+                    // A count that did not arrive says nothing. Leave its place to the rest.
+                    if !p.listings_unavailable {
+                        <div><dt>(if is_en{"Active listings"}else{td_string!(locale, market_pulse_active_listings)})</dt><dd>(i18n::gil_in(locale, p.active_listings))</dd></div>
+                    }
                 </dl>
             } else if world.is_some() {
                 if is_en {
@@ -765,16 +799,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                         <div class="tc-scroll">
                             <table id="tc-opportunities" class="tc-compact">
                                 <thead><tr>
-                                    for title in [
-                                        td_string!(locale, item),
-                                        td_string!(locale, item_compare_buy_on),
-                                        td_string!(locale, top_opportunities_buy),
-                                        if is_en{"List at"}else{td_string!(locale, top_opportunities_sell)},
-                                        if is_en{"Sales / day"}else{td_string!(locale, analyzer_col_sales_per_day)},
-                                        if is_en{"30d average"}else{td_string!(locale, market_vwap_30)},
-                                        td_string!(locale, roi),
-                                        if is_en{"Net profit"}else{td_string!(locale, profit)},
-                                    ]{
+                                    for title in titles {
                                         <th scope="col">(title)</th>
                                     }
                                 </tr></thead>
@@ -785,17 +810,17 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                     <tr>
                                         <th scope="row"><a (browse_link(cx, signed_in, url))><img src=(icon(deal.item_id)) width="28" height="28" alt="">
                                             (i18n::item_name_in(game_data, deal.item_id))" "<span class="tc-grade" data-hq=(if deal.hq{"true"}else{"false"})>(quality_in(locale, deal.hq))</span></a></th>
-                                        <td data-column="Buy on"><a (browse_link(cx, signed_in, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a></td>
-                                        <td class="tc-gil" data-column="Buy">(i18n::gil_in(locale, deal.buy_price))</td>
-                                        <td class="tc-gil" data-column="List at">(i18n::gil_in(locale, deal.est_sale_price))</td>
-                                        <td data-column="Sales / day">(deal.velocity_per_day.map(|v|format!("{v:.1}")).unwrap_or_else(||"—".into()))</td>
+                                        <td data-column=(titles[1])><a (browse_link(cx, signed_in, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a></td>
+                                        <td class="tc-gil" data-column=(titles[2])>(i18n::gil_in(locale, deal.buy_price))</td>
+                                        <td class="tc-gil" data-column=(titles[3])>(i18n::gil_in(locale, deal.est_sale_price))</td>
+                                        <td data-column=(titles[4])>(deal.velocity_per_day.map(|v|format!("{v:.1}")).unwrap_or_else(||"—".into()))</td>
                                         if deal.vwap_30d>0{
-                                            <td data-column="30d average" class="tc-gil">(i18n::gil_in(locale, deal.vwap_30d))</td>
+                                            <td data-column=(titles[5]) class="tc-gil">(i18n::gil_in(locale, deal.vwap_30d))</td>
                                         }else{
-                                            <td data-column="30d average">"—"</td>
+                                            <td data-column=(titles[5])>"—"</td>
                                         }
-                                        <td data-column="ROI">(format!("{:.1}%",deal.return_on_investment))</td>
-                                        <td data-column="Net profit" class="tc-gain tc-gil">(i18n::gil_in(locale, deal.profit))</td>
+                                        <td data-column=(titles[6])>(format!("{:.1}%",deal.return_on_investment))</td>
+                                        <td data-column=(titles[7]) class="tc-gain tc-gil">(i18n::gil_in(locale, deal.profit))</td>
                                     </tr>
                                 }
                                 </tbody>
@@ -864,8 +889,8 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                         <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true"><polyline points=(points) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
                                     </a>
                                 }else{"—"}</td>
-                                <td data-column="24h change" class=(color)>(percentage(row.pct_change_24h))</td>
-                                <td data-column="Units">(i18n::gil_in(locale, row.volume_24h))</td><td data-column="Gil traded" class="tc-gil">(i18n::gil_in(locale, row.gil_volume_24h))</td></tr>
+                                <td data-column=(col_change) class=(color)>(percentage(row.pct_change_24h))</td>
+                                <td data-column=(col_units)>(i18n::gil_in(locale, row.volume_24h))</td><td data-column=(td_string!(locale, market_movers_gil)) class="tc-gil">(i18n::gil_in(locale, row.gil_volume_24h))</td></tr>
                             }
                         </tbody>
                     </table></div>

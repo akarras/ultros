@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const followPage = require('./topcoat-follow.cjs');
-const {showFilters} = require('./topcoat-phone-controls.cjs');
+const {openColumnFilters} = require('./topcoat-phone-controls.cjs');
 
 // Exercise projection and hidden predicates against complete local rankings.
 // Native forms and links should produce identical URLs with scripting off.
@@ -29,7 +29,7 @@ module.exports = async function grid(tab, visit, world) {
         }
         const prices = first.map(row => Number(row.fields[0]));
         assert.deepEqual(prices,[...prices].sort((a,b)=>a-b));
-        await tab.click('#tc-column-filters summary');
+        await openColumnFilters(tab);
         if (scripted) await tab.waitForFunction(()=>document.querySelector('#tc-add-rule button').textContent === 'Apply filter');
         await tab.select('#tc-add-rule [name=field]', 'listing');
         await tab.select('#tc-add-rule [name=op]', 'range');
@@ -42,7 +42,7 @@ module.exports = async function grid(tab, visit, world) {
             assert.equal(over.length, 40);
             assert.ok(prices.every(price => price < 2000), 'test the case where filtering one page would find nothing');
         }
-        await tab.click('#tc-column-filters summary');
+        await openColumnFilters(tab);
         if (scripted) await tab.waitForFunction(()=>document.querySelector('#tc-add-rule button').textContent === 'Apply filter');
         await tab.select('#tc-add-rule [name=field]', 'quality');
         await tab.select('#tc-add-rule [name=op]', 'eq');
@@ -72,7 +72,7 @@ module.exports = async function grid(tab, visit, world) {
                 assert.ok((await rows()).every(r=>!before.some(row=>row.id===r.id)));
             }
         }
-        await submit('#tc-analysis .tc-rule-chips a:last-child');
+        await submit('#tc-analysis .tc-applied .tc-clear-all');
         assert.equal(await tab.$('#tc-analysis [name=gf]'), null);
         await visit(base+'&field=tax&op=range&bound=5&upper=1');
         assert.match(await tab.$eval('#tc-column-filters [role=alert]',n=>n.innerText),/lower bound/);
@@ -89,7 +89,7 @@ module.exports = async function grid(tab, visit, world) {
     try { await check(false); } finally { await tab.setJavaScriptEnabled(true); }
     if(process.env.TEST_PRICING==='1'){
         await visit(base);
-        await tab.click('#tc-column-filters summary');
+        await openColumnFilters(tab);
         await tab.waitForFunction(()=>document.querySelector('#tc-add-rule button').textContent==='Apply filter');
         await tab.select('#tc-add-rule [name=field]','listing');
         await tab.select('#tc-add-rule [name=op]','lt');
@@ -99,7 +99,7 @@ module.exports = async function grid(tab, visit, world) {
         const cheaper=await rows();
         assert.ok(cheaper.length && cheaper.every(r=>Number(r.fields[0])<2000));
         assert.match(await tab.$eval('.tc-rule-chips',n=>n.textContent),/<\s*2,?000/);
-        await tab.click('#tc-column-filters summary');
+        await openColumnFilters(tab);
         const ready=()=>tab.waitForFunction(()=>document.querySelector('#tc-add-rule button').textContent==='Apply filter');
         await ready();
         await tab.select('#tc-add-rule [name=field]','listing');
@@ -142,13 +142,12 @@ module.exports = async function grid(tab, visit, world) {
         '?metrics=profit,travel,last_sale&buy=region&sell-scope=datacenter';
     await visit('/recipe-analyzer/'+world+'?v=1&cols=hop-gain'+query({'hop-gain':{op:'eq',value:'needed'}}));
     assert.deepEqual((await rules()).travel,{op:'eq',value:'needed'});
-    const advanced=new URL(await tab.$eval('#tc-analysis .tc-title a[aria-label="Advanced table · Classic"]',a=>a.href));
+    const advanced=new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
     assert.deepEqual(JSON.parse(advanced.searchParams.get('gf'))['hop-gain'],{op:'eq',value:'needed'});
     await visit(recipe);
     const selectField=async field=>{
         if(!await tab.$eval('#tc-column-filters',d=>d.open)){
-            if(tab.viewport().width<=720)await showFilters(tab);
-            await tab.click('#tc-column-filters summary');
+            await openColumnFilters(tab);
         }
         await tab.waitForFunction(()=>document.querySelector('#tc-add-rule option[value=dates]')?.textContent==='Date range (local)');
         await tab.select('#tc-add-rule [name=field]',field);
@@ -220,7 +219,7 @@ module.exports = async function grid(tab, visit, world) {
         await tab.setJavaScriptEnabled(false);
         await visit(recipe);
         assert.deepEqual(await values(),['contains','',''],'Item names use Contains before the editor loads');
-        if(!await tab.$eval('#tc-column-filters',d=>d.open))await tab.click('#tc-column-filters summary');
+        await openColumnFilters(tab);
         await tab.select('#tc-add-rule [name=field]','last_sale');
         await tab.select('#tc-add-rule [name=op]','dates');
         await tab.type('#tc-add-rule [name=bound]','2025-03-09T08:30');
@@ -253,7 +252,7 @@ module.exports = async function grid(tab, visit, world) {
         assert.deepEqual(headings,['Item','24h price','VWAP','Details']);
         assert.equal(await tab.$('#tc-trades thead th:nth-child(2) a'),null);
         assert.equal(await tab.$('#tc-add-rule [name=field] option[value=trend]'),null);
-        const advanced=new URL(await tab.$eval('#tc-analysis .tc-title a[aria-label="Advanced table · Classic"]',a=>a.href));
+        const advanced=new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
         assert.equal(advanced.searchParams.get('cols'),'trend,vwap');
         const first=await tab.$('#tc-trades td[data-field=trend] .tc-trace');
         if(first){

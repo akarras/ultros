@@ -23,7 +23,7 @@ module.exports=async function analyzerDefaults(browser,base,world,artifacts){
     const tool='/vendor-sell',key='ultros_tc_view_vendor-sell';
     const path=tool+'/'+world;
     const legacy={name:'ultros_default_vendor-sell',value:encodeURIComponent('?v=1&profit=200'),url:base.href,path:tool};
-    const value=()=>tab.$eval('#tc-filter-fold input[name=profit]',n=>n.value);
+    const value=()=>tab.$eval('#tc-filters input[name=profit]',n=>n.value);
     const bare=()=>visit(path);
     try{
         await tab.setCookie(...Object.entries({TOPCOAT:'1',theme_mode:'dark',theme_palette:'ishgard',HIDE_ADS:'true',HOME_WORLD:world})
@@ -53,9 +53,9 @@ module.exports=async function analyzerDefaults(browser,base,world,artifacts){
         assert.equal(result.request().redirectChain().length,1);
         assert.equal(await value(),'4200');
         assert.equal(new URL(tab.url()).searchParams.get('page'),'1');
-        assert.equal(await tab.$eval('#tc-filter-fold [name=q]',n=>n.value),'Iron Ingot');
-        assert.equal(await tab.$eval('#tc-filter-fold [name=world]',n=>n.value),other);
-        assert.equal(await tab.$eval('#tc-filter-fold [name=rank]',n=>n.value),'roi');
+        assert.equal(await tab.$eval('#tc-filters [name=q]',n=>n.value),'Iron Ingot');
+        assert.equal(await tab.$eval('#tc-filters [name=world]',n=>n.value),other);
+        assert.equal(await tab.$eval('#tc-filters [name=rank]',n=>n.value),'roi');
         assert.equal((await visit(path+'?profit=100')).request().redirectChain().length,0);
         assert.equal(await value(),'100');
         const policy=await tab.evaluate(async path=>{

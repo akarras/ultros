@@ -6,12 +6,8 @@ module.exports=async function presets(tab,visit,world,artifacts){
     const viewport=tab.viewport();
     const path='/recipe-analyzer/'+world;
     const open=async()=>{
-        const fold='#tc-filter-fold';
-        if(await tab.$eval(fold+' summary',s=>!!s.getClientRects().length && !s.parentElement.open)){
-            await tab.click(fold+' summary');
-        }
-        const menu=fold+' [popovertarget=tc-presets]';
-        await tab.$eval(menu,n=>n.scrollIntoView({block:'center',behavior:'instant'}));
+        const menu='#tc-filters [popovertarget=tc-presets]';
+        await tab.$eval(menu,n=>n.scrollIntoView({block:'center',inline:'center',behavior:'instant'}));
         await tab.click(menu);
         await tab.waitForSelector('#tc-presets:popover-open',{visible:true});
     };
@@ -36,17 +32,17 @@ module.exports=async function presets(tab,visit,world,artifacts){
             tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('#tc-presets nav a:nth-child(2)')
         ]);
         assert.equal(response.headers()['x-ultros-renderer'],'server');
-        assert.equal(await tab.$eval('#tc-filter-fold [name=roi]',n=>n.value),'30');
-        assert.equal(await tab.$eval('#tc-filter-fold [name=vel]',n=>n.value),'1');
-        assert.equal(await tab.$eval('#tc-filter-fold [name=q]',n=>n.value),'');
+        assert.equal(await tab.$eval('#tc-filters [name=roi]',n=>n.value),'30');
+        assert.equal(await tab.$eval('#tc-filters [name=vel]',n=>n.value),'1');
+        assert.equal(await tab.$eval('#tc-filters [name=q]',n=>n.value),'');
         await tab.setViewport(viewport);
         await visit('/trends/'+world+'?min_sales=3&min_price=145&category=48&sort=spd&show_suspicious=false');
-        assert.equal(await tab.$eval('#tc-filter-fold select[name=category]',n=>n.value),'48');
-        assert.equal(await tab.$eval('#tc-filter-fold select[name=rank]',n=>n.value),'sales_per_day');
-        const gf=await tab.$eval('#tc-filter-fold [name=gf]',n=>JSON.parse(n.value));
+        assert.equal(await tab.$eval('#tc-filters select[name=category]',n=>n.value),'48');
+        assert.equal(await tab.$eval('#tc-filters select[name=rank]',n=>n.value),'sales_per_day');
+        const gf=await tab.$eval('#tc-filters [name=gf]',n=>JSON.parse(n.value));
         assert.equal(gf.sales_count.value,'3');
         assert.equal(gf.price.value,'145');
-        const classic=new URL(await tab.$eval('#tc-analysis .tc-title > a',a=>a.href));
+        const classic=new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
         assert.equal(classic.searchParams.get('category'),'48');
         assert.equal(classic.searchParams.get('show_suspicious'),'false');
         const original=JSON.parse(classic.searchParams.get('gf'));

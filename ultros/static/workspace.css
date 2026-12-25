@@ -1493,23 +1493,17 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
     .tc-trace { display: block; width: 4rem; height: 1rem; margin: 0 0 .15rem auto; }
     table.tc-compact tbody tr { grid-template-columns: repeat(4,minmax(0,1fr)); }
     table.tc-compact tbody tr > th { grid-column: 1 / -1; }
-    #tc-explorer .tc-filter-range { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
-    #tc-explorer .tc-filter-range input[type=number] { width: 100%; padding-inline: .3rem; }
-    #tc-explorer .tc-filter-range .tc-toggle, #tc-explorer .tc-filter-range button { grid-column: span 2; margin: 0; }
-    #tc-explorer .tc-filter-range a { grid-column: span 2; text-align: center; }
-    #tc-explorer .tc-filter-range button { grid-column: 1 / 3; }
     #tc-analysis > .tc-title:first-child {
         display: grid;
-        grid-template-columns: minmax(0,1fr) auto auto;
+        grid-template-columns: minmax(0,1fr) auto;
+        align-items: center;
         gap: .55rem;
         margin-top: 0;
     }
-    #tc-analysis .tc-classic-label { display: none; }
     #tc-analysis > .tc-title h1 { font-size: 1.45rem; overflow-wrap: anywhere; }
     #tc-page .tc-title h1 i { display: none; }
     #tc-page .tc-title h1 i + span { display: block; font: 500 var(--tc-body)/1.4 system-ui, sans-serif; }
     #tc-analysis:not(:has(> #tc-market-choice)) .tc-deck { display: none; }
-    #tc-analysis > .tc-title > a { margin-inline-start: 0; display: inline-flex; align-items: center; min-height: 44px; font-size: var(--tc-label); }
     #tc-analysis .tc-view-button { font-size: var(--tc-label); padding-inline: .46rem; }
     #tc-analysis > .tc-tabs { margin-block: .35rem; }
     #tc-analysis > details > summary { padding: .55rem; }
@@ -1525,14 +1519,27 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
     #tc-explorer .tc-title .tc-links strong { margin-right: auto; }
     .tc-catalog-links { column-gap: .7rem; font-size: var(--tc-label); }
     #tc-explorer .tc-compact tbody tr { grid-template-columns: repeat(3,minmax(0,1fr)); }
-    #tc-explorer .tc-compact:not(.tc-custom) td:nth-child(7) { grid-area: 2 / 3; }
-    #tc-explorer .tc-compact :is([data-column="iLvl"],[data-column="Level"])::before { display: inline; margin-right: .3rem; }
-    #tc-explorer .tc-compact [data-column="Best world"] { grid-column: span 1; }
-    #tc-explorer .tc-compact [data-column="Best world"] a { font-size: var(--tc-label); }
-    #tc-explorer .tc-compact:not(.tc-custom) tr { grid-template-columns: 1fr 1fr 1.15fr; }
-    #tc-explorer .tc-compact:not(.tc-custom) [data-column="Best world"]::before { display: none; }
-    #tc-explorer .tc-compact:not(.tc-custom) [data-column="Best world"] { font-weight: 600; }
-    #tc-explorer .tc-compact:not(.tc-custom) td:nth-child(7) a { display: block; }
+    /* Like the analyzers: the price sits beside the name, the rest below it
+       on one line. An HQ price steps in for an item with no NQ listing. */
+    #tc-explorer > .tc-primary:not(:has(> .tc-title > .tc-links > .tc-density > #tc-dense:checked)) ~ .tc-deferred .tc-compact:not(.tc-custom) tbody tr {
+        --headline: 6.6rem;
+        display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .85rem; padding-block: .5rem;
+        & > th { flex: 1 1 100%; min-width: 0 !important; align-self: start; }
+        &:has(> :is(:nth-child(4),:nth-child(5)):not(.tc-dim)) > th { flex-basis: calc(100% - var(--headline) - .85rem); }
+        & > td { order: 2; font-size: var(--tc-label); }
+        & > td::before { display: inline; margin-inline-end: .3rem; }
+        & > td.tc-dim { display: none; }
+        & > td:nth-child(2) { padding-inline-start: calc(28px + .55rem); }
+        & > td:nth-child(7) { margin-inline-start: auto; font-weight: 600; }
+        & > td:nth-child(7)::before { display: none; }
+        /* Every price is from the world already named above the table. */
+        [data-one-world=true] > * > & > td:nth-child(7) { display: none; }
+        & > :nth-child(4):not(.tc-dim), &:has(> .tc-dim:nth-child(4)) > :nth-child(5):not(.tc-dim) {
+            order: 1; flex: 0 0 var(--headline); align-self: start; display: flex; flex-direction: column-reverse; align-items: end;
+            font-size: 1rem; font-weight: 650;
+            &::before { margin: 0; }
+        }
+    }
     #tc-explorer .tc-custom tr:has(> :nth-child(5):last-child),
     #tc-explorer .tc-custom tr:has(> :nth-child(3):last-child) { grid-template-columns: repeat(2,minmax(0,1fr)); }
     #tc-explorer .tc-custom tr:has(> :nth-child(2):last-child) { grid-template-columns: minmax(0,1fr); }
@@ -1745,12 +1752,34 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
     .tc-heat-grid meter { grid-column: 1 / 3; }
     .tc-heat-grid .tc-gil { grid-column: 3; grid-row: span 1; }
     .tc-heat-grid { grid-auto-flow: dense; }
-    #tc-opportunities tbody tr { grid-template-columns: repeat(3,minmax(0,1fr)); }
-    #tc-opportunities tbody tr > :last-child { grid-column: 1/-1; }
-    #tc-opportunities tbody tr > :last-child::before { display: inline; margin-right: .6rem; }
-    #tc-movers tbody tr { grid-template-columns: repeat(3,minmax(0,1fr)); }
-    #tc-movers tbody tr > :last-child { grid-column: span 2; }
-    #tc-movers .tc-spark { width: 100%; height: 1.2rem; margin: 0; }
+    :is(#tc-movers,#tc-opportunities) .tc-grade { flex: none; }
+    /* The profit answers the question, so it sits beside the name. */
+    #tc-opportunities tbody tr {
+        grid-template-columns: repeat(3,minmax(0,1fr));
+        & > th { grid-column: 1 / 3; }
+        & > :last-child { grid-area: 1 / 3; text-align: end; font-size: 1rem; font-weight: 650; }
+    }
+    /* Name, line, price: the way a phone shows a watched stock. */
+    #tc-page #tc-movers tbody tr {
+        grid-template-columns: auto minmax(0,1fr) 3.5rem minmax(3.6rem,auto);
+        gap: .1rem .6rem; padding-block: .5rem;
+        & > th { grid-area: 1 / 1 / 2 / 3; align-self: end; }
+        & > td::before { display: inline; margin-inline-end: .3rem; }
+        & > :is(:nth-child(2),:nth-child(3),:nth-child(4))::before { display: none; }
+        & > :nth-child(2) { grid-area: 1 / 4; align-self: end; text-align: end; font-size: 1rem; font-weight: 650; }
+        & > :nth-child(3) { grid-area: 1 / 3 / 3 / 4; }
+        & > :nth-child(4) { grid-area: 2 / 4; text-align: end; font-size: var(--tc-label); font-weight: 600; }
+        & > :nth-child(5) { grid-area: 2 / 1; padding-inline-start: calc(28px + .5rem); font-size: var(--tc-label); }
+        & > :nth-child(6) { grid-area: 2 / 2; font-size: var(--tc-label); }
+        & > :nth-child(n+5) { white-space: nowrap; }
+    }
+    #tc-movers .tc-spark { width: 100%; height: 1.4rem; margin: 0; }
+    #tc-home[data-settled=true] > .tc-title {
+        display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: .5rem;
+        & .tc-pill { padding: 0; }
+        & .tc-pill > span:first-child:not(.tc-place) { position: absolute; clip-path: inset(50%); }
+        & .tc-pill .tc-place { max-width: min(11rem, 40vw); }
+    }
     #tc-activity .tc-dashboard { font-size: var(--tc-label); gap: .1rem; }
     #tc-page .tc-dashboard a { padding-inline: .51rem; }
     #tc-ticker li { padding-inline: .58rem; column-gap: .45rem; }
@@ -1789,6 +1818,11 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
     font-weight: 600;
     box-shadow: 0 .6rem 2rem rgb(0 0 0 / 38%);
 }
+.tc-toast-item button {
+    min-height: 0; margin: -.2rem -.3rem -.2rem .75rem; padding: .2rem .5rem; border: 0; border-radius: 6px;
+    background: transparent; color: var(--tc-link); font: inherit; cursor: pointer; pointer-events: auto;
+}
+.tc-toast-item button:hover { background: color-mix(in srgb, var(--tc-link) 14%, transparent); }
 @media (max-width: 1023px) { #tc-toast-stack { bottom: calc(4.75rem + env(safe-area-inset-bottom)); } }
 :is(#tc-answer,.tc-verdict) {
     display: flex; flex-wrap: wrap; align-items: center; gap: .2rem 1rem; margin-block: .6rem; padding: .8rem 1rem .7rem;
@@ -1857,9 +1891,59 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
 .tc-confidence[data-level=high] { color: var(--tc-green); }
 .tc-confidence[data-level=medium] { color: var(--tc-gold); }
 .tc-confidence[data-level=low] { color: var(--tc-dim); }
+/* One row of choices above every table: what to find, where, and two panels
+   that open over the results. See workspace-bar.js. */
+.tc-bar {
+    position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .45rem;
+    margin: 0 0 .6rem;
+}
+.tc-pill, .tc-panel > summary, .tc-bar > .tc-bar-fields > button {
+    display: inline-flex; align-items: center; min-height: 2.35rem; min-width: 0; max-width: 100%;
+    border: 1px solid var(--tc-line); border-radius: 7px; background: var(--tc-panel);
+    font-size: var(--tc-label); line-height: 1.25; white-space: nowrap; cursor: pointer;
+}
+.tc-pill {
+    padding-inline-start: .7rem; color: var(--tc-dim);
+    &:hover { border-color: color-mix(in srgb, var(--tc-accent) 55%, var(--tc-line)); }
+    &:focus-within { border-color: var(--tc-accent); }
+    & select {
+        min-height: 2.2rem; min-width: 0; max-width: 11rem; padding: .2rem .55rem .2rem .4rem;
+        font: inherit; font-weight: 600; color: var(--tc-ink); text-overflow: ellipsis;
+        background: transparent; border: 0; border-radius: 6px; cursor: pointer;
+        /* The closed list still opens in the theme's colours. */
+        & :is(option, optgroup) { background: var(--tc-elevated); color: var(--tc-ink); }
+    }
+    & .tc-place { max-width: 11rem; }
+    /* The same arrow as a world picker, before and after scripts load. */
+    &:has(> select), & label:has(> select) {
+        position: relative;
+        & > select { appearance: none; padding-inline-end: 1.55rem; }
+        &::after {
+            content: ""; position: absolute; right: .65rem; width: .45rem; height: .45rem; pointer-events: none;
+            border: solid var(--tc-dim); border-width: 0 1.5px 1.5px 0; transform: translateY(-.12rem) rotate(45deg);
+        }
+    }
+}
+@supports (field-sizing: content) { .tc-pill select { field-sizing: content; } }
+:is(.tc-panel-actions button, #tc-page .tc-bar-go) {
+    min-height: 2.25rem; padding: .35rem .95rem; border: 1px solid transparent; border-radius: 7px; cursor: pointer;
+    background: var(--tc-link); color: var(--tc-page); font-size: var(--tc-body); font-weight: 650;
+}
+/* Choices apply on their own. The button is for changes that did not. */
+@media (scripting: enabled) {
+    .tc-bar:not([data-dirty]) .tc-bar-go, .tc-bar:has(.tc-panel[open]) .tc-bar-go { display: none; }
+}
+@media (max-width: 720px), (pointer: coarse) {
+    .tc-pill, .tc-pill select, .tc-panel > summary, .tc-bar > .tc-bar-fields > button,
+    :is(.tc-panel-actions button, #tc-page .tc-bar-go) { min-height: 44px; }
+}
 .tc-home-tools { margin-block: .55rem .3rem; gap: .4rem; }
-/* The open sidebar already lists these beside the page. */
-@media (min-width: 1024px) { .app-shell:not(.app-shell-collapsed) .tc-home-tools { display: none; } }
+/* The open sidebar has the same links. Someone still choosing a world gets the
+   introduction. */
+@media (min-width: 1024px) {
+    .app-shell:not(.app-shell-collapsed) :is(.tc-home-tools, #tc-home[data-settled=true] .tc-shortcuts) { display: none; }
+}
+#tc-page #tc-home-market { margin: 0; }
 .tc-home-tools a { font-size: var(--tc-label); padding: .34rem .62rem; background: var(--tc-panel); }
 .tc-home-tools a:hover { background: var(--tc-tint); text-decoration: none; }
 .tc-recents { margin-top: 1.1rem; contain: layout style; }
@@ -1932,9 +2016,6 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
 #tc-movers .tc-loss .tc-spark { color: var(--tc-red); }
 #tc-movers .tc-dim .tc-spark { color: var(--tc-dim); }
 @media (max-width: 720px) {
-    #tc-home-market { flex: 1 1 18rem; gap: .45rem; }
-    #tc-home-market label { display: flex; align-items: center; flex: 1; min-width: 0; gap: .5rem; }
-    #tc-home-market :is(select,.tc-place) { min-width: 0; max-width: none; flex: 1; }
     #tc-home .tc-shortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); margin-block: .6rem; }
     #tc-page #tc-home .tc-shortcuts a {
         display: flex;
@@ -1948,7 +2029,7 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
     #tc-home .tc-shortcuts img { width: 1.6rem; height: 1.6rem; }
     #tc-home .tc-shortcuts strong { font-size: 1rem; }
     /* One line to swipe, rather than a wall of buttons above the market. */
-    :is(.tc-home-tools, #tc-page #tc-analysis .tc-applied-limits) {
+    .tc-home-tools {
         display: flex;
         flex-wrap: nowrap;
         overflow-x: auto;
@@ -1979,8 +2060,6 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
 @container tc-home-header (width < 18.5rem) {
     #tc-home .tc-shortcuts { grid-template-columns: minmax(0,1fr); }
     #tc-home .tc-shortcuts strong { overflow-wrap: anywhere; }
-    #tc-home-market label { flex: 1 0 100%; flex-wrap: wrap; }
-    #tc-home-market :is(select,.tc-place) { flex: 1 0 100%; }
 }
 
 /* Keep the market visible on small screens. The search field is still the

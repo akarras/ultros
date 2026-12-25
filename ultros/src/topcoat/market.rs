@@ -5,6 +5,7 @@ mod history;
 mod overview;
 mod plot;
 pub(crate) mod stream;
+use super::moment::moment_in;
 use stream::Refresh;
 mod trade;
 use crate::web::agent::vendor_price_map;
@@ -760,7 +761,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         .iter()
         .map(|s| s.sold_date.and_utc().timestamp())
         .max();
-    let (freshness, updated) = overview::freshness(locale, &data, options.len());
+    let (freshness, updated, checked) = overview::freshness(locale, &data, options.len());
     let offers =
         overview::Offers::from_listings(data.listings.iter().map(|(l, _)| l), quality_filter);
     // The catalog describes what can be produced today. A legacy HQ offer
@@ -906,15 +907,16 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         None
     };
     let scopes = [
-        home.map(|world| {
+        home.or(selected.as_world()).map(|world| {
             (
                 world.name.as_str(),
-                if is_en {
+                if home.is_none() {
+                    td_string!(locale, world)
+                } else if is_en {
                     "Home world"
                 } else {
                     td_string!(locale, home_world)
                 },
-                true,
             )
         }),
         dc.map(|dc| {
@@ -925,10 +927,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                 } else {
                     td_string!(locale, datacenter)
                 },
-                false,
             )
         }),
-        Some((region.name.as_str(), td_string!(locale, region), false)),
+        Some((region.name.as_str(), td_string!(locale, region))),
     ];
     // Cross-world savings check on single-world views against PRICE_ZONE
     // (falling back to region), evaluating both NQ and HQ when unfiltered.
@@ -1081,7 +1082,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     } else {
         td_string!(locale, item_view_quality_filter_aria)
     };
-    let home_short = td_string!(locale, home);
     let cx = &Cx::new();
     let content = view! {
         <section id="overview" data-item=(id) data-name=(&entry.name) data-scope=(name)
@@ -1133,19 +1133,18 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     if !dir.is_empty() {<input type="hidden" name="dir" value=(dir)>}
                     <button aria-label="Go to selected market">"Go"</button>
                 </form>
+                <nav class="tc-tabs tc-scopes" aria-label=(td_string!(locale, topcoat_price_scope))>
+                    for (place,kind) in scopes.into_iter().flatten() {
+                        <a (crate::topcoat::intent(cx, q.url(&[("market",place),("page",""),("pick","")])))
+                            aria-label=(format!("{kind} · {}", place.replace('-', " "))) title=(place.replace('-', " ")) aria-current=((place==name).to_string())>(kind)</a>
+                    }
+                </nav>
                 <nav class="tc-tabs tc-quality" aria-label=(quality_filter_aria)>
                     for (key,label) in controls {
                         <a data-filter-quality=(key) (crate::topcoat::intent(cx, q.url(&[("quality",key),("page",""),("hq","")]))) aria-current=((key==q.get("quality")).to_string())>(label)</a>
                     }
                 </nav>
                 <div class="tc-nearby">
-                    <nav class="tc-scopes" aria-label="Nearby markets">
-                        for (place,kind,is_home) in scopes.into_iter().flatten().filter(|(place,_,_)|*place!=name) {
-                            <a (crate::topcoat::intent(cx, q.url(&[("market",place),("page",""),("pick","")])))
-                                title=(format!("{kind} · {place}"))
-                                aria-label=(format!("Switch to {kind} {}",place.replace('-', " ")))>(if is_home{home_short.to_owned()}else{place.replace('-', " ")})</a>
-                        }
-                    </nav>
                     if options.len()>1 || hidden>0 {
                         <div class="tc-omit">
                             <details>
@@ -1171,7 +1170,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         </div>
                     }
                 </div>
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · " if confidence.suspicious {<span class="tc-confidence tc-loss" data-level=(confidence.level) data-suspicious="true" title=(&confidence.detail)>(&confidence.label)</span>" · "}(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · " if confidence.suspicious {<span class="tc-confidence tc-loss" data-level=(confidence.level) data-suspicious="true" title=(&confidence.detail)>(&confidence.label)</span>" · "}(updated) if let Some(at)=checked {(if is_en && freshness=="fresh" {" "} else {" · "})(moment_in(locale, at))}</span>
                 if !watch.is_empty() {
                     <div class="tc-live" id="tc-watch" hidden="hidden" data-filter=(&watch) data-recent=(days.is_none().to_string())>
                         <span id="tc-live-status" role="status"></span>
@@ -1181,7 +1180,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             </div>
             <a class="tc-skip-source" href="#listings">(if is_en{"Skip to listings"}else{td_string!(locale, item_view_nav_listings)})</a>
             } else {
-                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · " if confidence.suspicious {<span class="tc-confidence tc-loss" data-level=(confidence.level) data-suspicious="true" title=(&confidence.detail)>(&confidence.label)</span>" · "}(&updated)</span>
+                <span class="tc-dim" id="tc-updated" data-freshness=(freshness)>(cadence)" · " if confidence.suspicious {<span class="tc-confidence tc-loss" data-level=(confidence.level) data-suspicious="true" title=(&confidence.detail)>(&confidence.label)</span>" · "}(updated) if let Some(at)=checked {(if is_en && freshness=="fresh" {" "} else {" · "})(moment_in(locale, at))}</span>
             }
             answer_card(worth:&worth,q:q,id:id)
             item_prices(snapshot:&snapshot,site:site,q:q)

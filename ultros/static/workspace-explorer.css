@@ -21,22 +21,11 @@
 #tc-search-results li span { grid-area: 1 / 2; }
 #tc-search-results li small { grid-area: 1 / 3; color: var(--tc-dim); font-size: var(--tc-label); font-weight: 400; }
 #tc-search-results li small:last-child { grid-column: 4; text-align: end; }
+#tc-page #tc-search-results li small.tc-gil { color: var(--tc-gold); font-size: var(--tc-body); font-weight: 600; font-variant-numeric: tabular-nums; }
 #tc-search-results img { grid-area: 1 / 1; border-radius: 4px; }
 #tc-explorer > .tc-title:first-child, #tc-jobset > .tc-title:first-child { margin-top: 0; }
 #tc-explorer .tc-title small a, #tc-jobset .tc-title small a { display: inline-flex; align-items: center; min-height: 24px; }
 #tc-explorer td a.tc-gil { display: inline-block; min-height: 24px; align-content: center; }
-#tc-explorer .tc-filters {
-    display: grid;
-    grid-template-columns: minmax(0,1.2fr) repeat(3,minmax(0,1fr)) minmax(0,.92fr);
-    container-type: inline-size;
-}
-#tc-explorer .tc-filter-range { grid-column: 1 / -1; }
-#tc-explorer .tc-filters select[name=world] { min-width: 0; }
-/* Give the four bounds one row when the sidebar narrows the form. */
-@container (max-width: 64rem) {
-    #tc-explorer .tc-filter-range label:not(.tc-toggle) { flex: 1 1 calc(25% - .65rem); min-width: 0; }
-    #tc-explorer .tc-filter-range input[type=number] { width: 100%; max-width: none; }
-}
 #tc-page #tc-explorer .tc-rule-chips { gap: .35rem; margin-block: .45rem; }
 #tc-page #tc-explorer .tc-rule-chips a {
     display: inline-flex;
@@ -115,32 +104,20 @@
     #tc-search-results li small { grid-area: 2 / 2; }
     #tc-search-results li small:last-child { grid-area: 1 / 3 / 3 / 4; }
     #tc-explorer .tc-deck { display: none; }
-    #tc-explorer .tc-filters { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .55rem; padding-block: .3rem; }
-    #tc-explorer .tc-filter-text { grid-column: 1 / -1; }
-    #tc-explorer #tc-filter-fold:not([open]):has(+ .tc-rule-chips) {
-        display: inline-block;
-        vertical-align: top;
-        max-width: calc(100% - .35rem);
-        margin: 0 .35rem .35rem 0;
-    }
-    #tc-page #tc-explorer #tc-filter-fold:not([open]) + .tc-rule-chips {
-        display: inline-flex;
-        vertical-align: top;
-        max-width: 100%;
-        margin-block: 0;
-    }
     #tc-explorer #tc-table-page { margin-top: .3rem; }
     /* A linked quote has a larger tap target than an empty cell. Keep
        all field captions on the same baseline in the compact layout. */
     #tc-explorer .tc-compact tbody tr { align-items: start; row-gap: .24rem; }
     #tc-explorer .tc-catalog-links {
-        display: grid;
-        grid-template-columns: repeat(3,minmax(0,1fr));
+        justify-content: space-between;
         gap: .12rem;
         margin-top: .35rem;
     }
-    #tc-explorer .tc-catalog-links details[open] { grid-column: 1 / -1; }
-    #tc-explorer .tc-catalog-links summary { text-align: center; padding-inline: .2rem; }
+    /* Six short words fit one line without their arrows. */
+    #tc-explorer .tc-catalog-links summary {
+        flex: 1 0 auto; text-align: center; padding-inline: .3rem; list-style: none;
+        &::-webkit-details-marker { display: none; }
+    }
     #tc-explorer .tc-catalog-links .tc-links :is(a,button) { flex: 1 1 auto; text-align: center; }
 }
 

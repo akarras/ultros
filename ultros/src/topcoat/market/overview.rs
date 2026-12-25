@@ -76,7 +76,11 @@ pub(super) fn freshness(
     locale: Locale,
     data: &CurrentlyShownItem,
     world_count: usize,
-) -> (&'static str, String) {
+) -> (
+    &'static str,
+    &'static str,
+    Option<chrono::DateTime<chrono::Utc>>,
+) {
     let is_en = locale == Locale::en;
     let inputs = derive_freshness_inputs(
         &data.last_updated,
@@ -88,10 +92,11 @@ pub(super) fn freshness(
         return (
             "unknown",
             if is_en {
-                "Last check unknown".into()
+                "Last check unknown"
             } else {
-                td_string!(locale, list_shop_age_unknown).to_owned()
+                td_string!(locale, list_shop_age_unknown)
             },
+            None,
         );
     };
     let (state, label) =
@@ -129,13 +134,7 @@ pub(super) fn freshness(
                 },
             ),
         };
-    (
-        state,
-        format!(
-            "{label} · {} UTC",
-            i18n::format_date_short_naive(locale, latest)
-        ),
-    )
+    (state, label, Some(latest.and_utc()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
