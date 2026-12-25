@@ -38,8 +38,6 @@ pub(super) fn bound_fields(locale: Locale) -> [(&'static str, &'static str); 4] 
     }
 }
 
-/// Removing a criterion must keep the current market, columns, and ordering.
-/// Page 1 also prevents the user's saved default from restoring a cleared filter.
 /// The search box and the type list show their own value.
 const IN_BAR: [&str; 2] = ["q", "category"];
 
@@ -50,6 +48,8 @@ pub(super) fn in_bar(query: &Query) -> usize {
         .count()
 }
 
+/// Removing a criterion must keep the current market, columns, and ordering.
+/// Page 1 also prevents the user's saved default from restoring a cleared filter.
 pub(super) fn catalog_chips_in(
     locale: Locale,
     query: &Query,
