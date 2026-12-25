@@ -7,12 +7,13 @@ use crate::{
     UltrosDb,
     common_type_conversions::SaleHistoryReturn,
     entity::{sale_history, unknown_final_fantasy_character},
+    sale_retention,
 };
 use anyhow::Result;
 use chrono::{Duration, NaiveDateTime, Utc};
 
 use futures::Stream;
-use metrics::histogram;
+use metrics::{counter, histogram};
 use migration::{
     DbErr,
     sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set},
@@ -269,6 +270,8 @@ impl UltrosDb {
                 true
             }
         });
+        self.ignore_removed(&mut sales, item_id, world_id, transaction)
+            .await?;
         if sales.is_empty() {
             return Ok(vec![]);
         }
@@ -307,6 +310,29 @@ impl UltrosDb {
         let recorded = attach_buyers(inserted, &buyers_by_id);
         crate::clickhouse_outbox::enqueue_sales(transaction, &recorded).await?;
         Ok(recorded)
+    }
+
+    /// Drops sales so old that this board may have had them once. Nothing here
+    /// can tell whether they are new.
+    async fn ignore_removed(
+        &self,
+        sales: &mut Vec<SaleView>,
+        item_id: ItemId,
+        world_id: WorldId,
+        transaction: &DatabaseTransaction,
+    ) -> Result<()> {
+        let kept = Utc::now() - Duration::days(sale_retention::MIN_DAYS.into());
+        if sales.iter().all(|sale| sale.timestamp >= kept) {
+            return Ok(());
+        }
+        let Some(edge) = sale_retention::unknown_before(transaction, item_id.0, world_id.0).await?
+        else {
+            return Ok(());
+        };
+        let before = sales.len();
+        sales.retain(|sale| sale.timestamp.naive_utc() >= edge);
+        counter!("ultros_db_old_sales_ignored_total").increment((before - sales.len()) as u64);
+        Ok(())
     }
 
     pub async fn get_sale_history_from_multiple_worlds(
@@ -356,7 +382,7 @@ impl UltrosDb {
             }
             _ => {
                 let start = Instant::now();
-                let sales = if self.db.get_database_backend() == DbBackend::Postgres {
+                let mut sales = if self.db.get_database_backend() == DbBackend::Postgres {
                     sale_history::Entity::find()
                         .from_raw_sql(newest_sales_statement(
                             SALE_HISTORY_COLUMNS,
@@ -376,6 +402,8 @@ impl UltrosDb {
                         .all(&self.db)
                         .await?
                 };
+                self.cut_incomplete(&mut sales, |sale| sale.sold_date)
+                    .await?;
                 histogram!("ultros_db_query_sale_history_duration_seconds").record(start.elapsed());
                 Ok(sales)
             }
@@ -467,7 +495,7 @@ impl UltrosDb {
             }
             _ => {
                 let start = Instant::now();
-                let sales = if self.db.get_database_backend() == DbBackend::Postgres {
+                let mut sales = if self.db.get_database_backend() == DbBackend::Postgres {
                     CompactSaleRow::find_by_statement(newest_sales_statement(
                         COMPACT_SALE_HISTORY_COLUMNS,
                         worlds,
@@ -493,6 +521,8 @@ impl UltrosDb {
                         .all(&self.db)
                         .await?
                 };
+                self.cut_incomplete(&mut sales, |sale| sale.sold_date)
+                    .await?;
                 histogram!("ultros_db_query_sale_history_duration_seconds").record(start.elapsed());
                 Ok(sales)
             }

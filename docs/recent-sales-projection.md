@@ -105,6 +105,11 @@ is running. A change to the retained limit also needs an explicit projection
 migration/rebuild; a mismatched retention value keeps the reader on its legacy
 fallback and prevents the maintenance tool from claiming completion.
 
+On a server that keeps [recent sales only](superpowers/plans/2026-12-24-smaller-server.md#recent-sales-only),
+`sale_history` has the newest 200 sales of a board across both qualities. A
+rebuild there can miss high-quality sales that were older than that. Restore the
+projection from a backup instead.
+
 For a binary rollback, deploy writers that no longer reference the projection
 before dropping its tables. Keep the projection when a rollback is temporary;
 re-seed before trusting it again if any old writer has run.

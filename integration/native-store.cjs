@@ -189,6 +189,16 @@ main("native", async (site) => {
     if (!refreshed.test(title)) await check(`after the takeover: ${title}`, test);
   }
 
+  // Enough old sales that a server with a short history leaves some of them out.
+  const crowded = { world: market.WORLDS.at(-1).id, item: 5106 };
+  const onBoard = (sale) => sale.world === crowded.world && sale.item === crowded.item;
+  const oldest = feed.sales.filter(onBoard).reduce((a, b) => (a.soldAt < b.soldAt ? a : b));
+  for (let index = 1; index <= 260; index++) {
+    feed.sell({ ...oldest, soldAt: market.freeSecond(feed.sales, crowded.item, oldest.soldAt + index) });
+  }
+  await site.landed([standby]);
+  await site.drained([standby]);
+
   if (settings.keep) {
     log(`web: ${webs.map((server) => server.url).join(" ")} worker: ${standby.url} db: ${db.url}`);
     return;
@@ -201,9 +211,84 @@ main("native", async (site) => {
     await standby.stop();
   });
   await check("the store still matches PostgreSQL row for row", () => site.reconcile(years));
+
+  // ---------------------------------------------------------------------- move
+  // Another server gets the store and a dump without the sales. Its PostgreSQL
+  // then takes the recent ones from the store.
+  log("step 10: the site moves to a server that keeps 30 days of sales");
+  const total = feed.sales.length;
+  const removed = feed.sales.filter(onBoard).sort((a, b) => b.soldAt - a.soldAt).slice(200);
+  const [backup, moved, recovered] = ["backup", "moved", "recovered"].map((name) => path.join(root, name));
+  await check("the new database takes its sales from the store", async () => {
+    await site.tool("backup", ["--store-dir", store, "--output", backup]);
+    await site.tool("restore", ["--input", backup, "--store-dir", moved]);
+    const sales = await site.tool("new-server-sql", ["--store-dir", moved, "--days", "30"]);
+    site.db = await db.copyTo("moved", "sale_history", (copy) => copy.psql(sales));
+    const [[count]] = await site.db.rows("SELECT count(*) FROM sale_history");
+    assert(removed.length > 50, "the fixture leaves nothing out");
+    assert.equal(Number(count), total - removed.length);
+    assert.equal((await site.queues()).sales, 0, "the filled table was queued again");
+  });
+  const there = worker("worker-6-moved", { ...native, ULTROS_STORE_DIR: moved, ULTROS_SALE_HISTORY_DAYS: "30" });
+  await there.healthy();
+  const [web] = site.webs("web-moved");
+  await web.healthy();
+  await site.boarded(there);
+  await site.refreshed([there, web], web);
+  const api = through(web);
+  for (const [title, test] of [...everything(api), ...pageChecks(api.page, feed)]) {
+    await check(`after the move: ${title}`, test);
+  }
+  await check("a repeated old sale is not stored again, and a new one is", async () => {
+    await site.subscribed([there]);
+    feed.repeat(removed.at(-1));
+    feed.repeat(removed[0]);
+    feed.sell({ ...oldest, price: 77, soldAt: market.freeSecond(feed.sales, crowded.item, Math.floor(Date.now() / 1000) - 2) });
+    const count = async (where) => Number((await site.db.rows(
+      `SELECT count(*) FROM sale_history WHERE world_id = ${crowded.world} AND sold_item_id = ${crowded.item} AND ${where}`))[0][0]);
+    await waitFor("the new sale", async () => (await count("price_per_item = 77")) === 1, { alive: [there] });
+    assert.equal(await count("true"), 201);
+  });
+  for (let index = 0; index < 20; index++) feed.sell(site.liveSale(23_000 + index, `Moved ${index}`));
+  await waitFor("the last sales", async () =>
+    Number((await site.db.rows("SELECT count(*) FROM sale_history WHERE price_per_item BETWEEN 23000 AND 23019"))[0][0]) === 20,
+  { alive: [there] });
+  await site.drained([there]);
+  await check("the moved site stops cleanly", async () => {
+    await web.stop();
+    await there.stop();
+  });
+
+  // ------------------------------------------------------------------ recovery
+  log("step 11: that store is lost, and its backup is older than PostgreSQL");
+  const restored = { ...native, ULTROS_STORE_DIR: recovered, ULTROS_SALE_HISTORY_DAYS: "30" };
+  await check("the worker refuses a store that is behind PostgreSQL", async () => {
+    await site.tool("restore", ["--input", backup, "--store-dir", recovered]);
+    const behind = worker("worker-7-behind", restored);
+    await assert.rejects(behind.healthy(), /exited early/);
+    assert.match(behind.log(), /catch-up-sql/);
+  });
+  await check("the sales that it lacks are queued again", async () => {
+    assert.equal((await site.queues()).sales, 0);
+    await site.db.psql(await site.tool("catch-up-sql", ["--store-dir", recovered]));
+    assert.equal((await site.queues()).sales, feed.sales.length - total);
+  });
+  const back = worker("worker-8-recovered", restored);
+  await back.healthy();
+  await site.drained([back]);
+  await check("it has the same sales as the store that was lost", async () => {
+    await back.stop();
+    const sales = async (from) =>
+      (await site.tool("new-server-sql", ["--store-dir", from, "--days", "30"])).split("\n").filter((line) => /^-?\d+\t/.test(line)).sort();
+    const lost = await sales(moved);
+    assert.equal(lost.filter((line) => /\t230[01]\d\t/.test(line)).length, 20);
+    assert.deepEqual(await sales(recovered), lost);
+  });
+
   await check("the native workers never called ClickHouse", () => assert.deepEqual(workerWire.hits, []));
   await check("the web replicas never called ClickHouse", () => assert.deepEqual(webWire.hits, []));
-  for (const [name, lines] of [...complaintsBefore, [standby.name, complaints(standby.log())]]) {
+  const last = [standby, there, web, back].map((server) => [server.name, complaints(server.log())]);
+  for (const [name, lines] of [...complaintsBefore, ...last]) {
     await check(`${name} logged no errors`, () => assert.deepEqual(lines, []));
   }
 });

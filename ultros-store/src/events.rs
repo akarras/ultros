@@ -407,6 +407,25 @@ impl UltrosStore {
             .clone()
     }
 
+    /// A time that nothing here speaks for. Recording it again with the same
+    /// start only moves its end.
+    pub fn record_market_gap(&self, gap: MarketGap) -> Result<(), StoreError> {
+        if gap.from >= gap.to {
+            return Err(invalid("invalid market gap interval"));
+        }
+        let mut state = self
+            .events
+            .snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut gaps = state.gaps.to_vec();
+        gaps.retain(|g| (g.world, g.stream, g.from) != (gap.world, gap.stream, gap.from));
+        gaps.push(gap);
+        crate::coverage::save(&self.events.dir.join("gaps.json"), &gaps)?;
+        state.gaps = gaps.into();
+        Ok(())
+    }
+
     pub fn event_progress(&self, start: i64, drained: Option<i64>) {
         let mut state = self
             .events

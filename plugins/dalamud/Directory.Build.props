@@ -1,8 +1,8 @@
 <Project>
   <PropertyGroup>
     <!-- One checked-in version for every managed assembly and release package. -->
-    <UltrosPluginVersion>1.8.0.8</UltrosPluginVersion>
-    <UltrosPluginReleaseNotes>Maintenance release: the shared list library was rebuilt against updated dependencies and a newer Rust toolchain. Nothing changes in how the plugin behaves, and your existing lists and plugin connection keep working.</UltrosPluginReleaseNotes>
+    <UltrosPluginVersion>1.8.0.9</UltrosPluginVersion>
+    <UltrosPluginReleaseNotes>Maintenance release: rebuilt against Dalamud 15.0.5.0. Nothing changes in how the plugin behaves, and your existing lists and plugin connection keep working.</UltrosPluginReleaseNotes>
     <Version>$(UltrosPluginVersion)</Version>
     <AssemblyVersion>$(UltrosPluginVersion)</AssemblyVersion>
     <FileVersion>$(UltrosPluginVersion)</FileVersion>

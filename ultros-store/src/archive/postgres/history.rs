@@ -24,6 +24,7 @@ pub fn history_sql(from: i32, through: i32) -> Result<String, StoreError> {
         r"\set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
+{REFUSE_TRIMMED}
 SELECT store_id AS owner FROM native_sale_subscription \gset
 \warn Snapshot taken. A stopped worker can start again now.
 SELECT count(*) FILTER (WHERE sold_date >= {start}) AS source_rows, greatest(floor(extract(epoch FROM max(sold_date) FILTER (WHERE sold_date < {start})))::bigint + 1, 0) AS covers_from FROM sale_history WHERE sold_date < {end} \gset

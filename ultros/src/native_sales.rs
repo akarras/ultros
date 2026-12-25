@@ -25,7 +25,7 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MAX_TAIL_ROWS: usize = 65_536;
 const IDLE: Duration = Duration::from_secs(1);
 
-fn record(row: &NativeSaleRow) -> Result<SaleRecord> {
+pub(crate) fn record(row: &NativeSaleRow) -> Result<SaleRecord> {
     ensure!(row.item_id >= 0, "negative item ID");
     let sold_date =
         u32::try_from(row.sold_date.and_utc().timestamp()).context("invalid sale timestamp")?;

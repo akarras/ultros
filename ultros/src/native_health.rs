@@ -198,6 +198,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let disk = Disk::of(dir.path())?;
         assert!(disk.free <= disk.total && disk.total > 0);
+        // Windows answers for the volume, whether or not the directory exists.
+        #[cfg(unix)]
         assert!(Disk::of(&dir.path().join("missing")).is_err());
         Ok(())
     }

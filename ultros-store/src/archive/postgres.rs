@@ -9,10 +9,14 @@ use std::str::FromStr;
 use chrono::Datelike;
 
 mod backfill;
+mod catch_up;
 mod history;
+mod new_server;
 pub(crate) use backfill::finish_install;
 pub use backfill::{merge_snapshot, reconcile_snapshot};
+pub use catch_up::catch_up_sql;
 pub use history::{Certified, certify_history, history_sql, import_history};
+pub use new_server::{NEWEST_SALES, new_server_sql};
 
 use super::{
     ArchiveYearEntry, begin_import, compact_year_archive, external_sales, invalid_sale,
@@ -49,6 +53,16 @@ pub fn export_sql(year: i32) -> Result<String, StoreError> {
     snapshot_sql(year, false)
 }
 
+/// Stops a full export from a database whose old sales were removed. The table
+/// is missing in databases from before that was possible.
+const REFUSE_TRIMMED: &str = r"DO $$ BEGIN
+    IF to_regclass('sale_retention') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM sale_retention) THEN
+            RAISE EXCEPTION 'PostgreSQL no longer has every sale. The native store does.';
+        END IF;
+    END IF;
+END $$;";
+
 /// A live snapshot omits the exact sales still queued in the same MVCC
 /// snapshot. A later delivery (even if it races the export) supplies these.
 /// Every other post-activation sale was already synced by the bound store.
@@ -67,6 +81,7 @@ pub fn snapshot_sql(year: i32, live: bool) -> Result<String, StoreError> {
         ""
     };
     let predicate = format!("sold_date >= {start} AND sold_date < {end}{exclude}");
+    let whole = if live { "" } else { REFUSE_TRIMMED };
     let (totals, marker, covers) = if live {
         (
             format!(
@@ -93,6 +108,7 @@ pub fn snapshot_sql(year: i32, live: bool) -> Result<String, StoreError> {
         r"\set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
+{whole}
 {totals}
 COPY (
     SELECT sold_item_id AS item_id, hq::integer AS hq, world_id,
