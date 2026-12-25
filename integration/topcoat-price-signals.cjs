@@ -210,10 +210,7 @@ async function partialCosts(tab, visit, world, rows) {
     await visit(path);
     const count=()=>tab.$eval('#tc-results h2',n=>parseInt(n.textContent.replaceAll(',',''),10));
     const message=()=>tab.$eval('.tc-estimates',n=>n.textContent);
-    const toggle=async()=>Promise.all([
-        tab.waitForNavigation({waitUntil:'load'}),
-        tab.click('.tc-estimates a'),
-    ]);
+    const toggle=()=>followPage(tab,'.tc-estimates a',tab.isJavaScriptEnabled());
     const complete=await count();
     const hidden=parseInt((await message()).replaceAll(',',''),10);
     assert.ok(complete>0 && hidden>0, 'TEST_SPARSE_WORLD needs complete and partially priced Blacksmith recipes');

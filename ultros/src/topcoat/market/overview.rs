@@ -11,13 +11,13 @@ use ultros_api_types::{
     freshness::{FreshnessVerdict, calculate_freshness_verdict},
     item_stats::ItemStatsResponse,
     trends::ConfidenceBand,
-    world::World,
     world_helper::{AnyResult, WorldHelper},
 };
 use ultros_app::{
     freshness::derive_freshness_inputs,
     i18n::{Locale, td_string},
 };
+use ultros_calc::verdict::CraftVerdict;
 
 #[derive(Clone, Copy)]
 pub(super) struct Offer {
@@ -137,86 +137,154 @@ pub(super) fn freshness(
     (state, label, Some(latest.and_utc()))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct CrossWorldSavings<'a> {
-    pub zone: &'a str,
-    pub world_id: i32,
+pub(super) type Floors = std::sync::Arc<CheapestListingsMap>;
+
+/// The cheapest offer of one quality in an area wider than the page's book.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Nearby<'a> {
+    pub area: &'a str,
+    pub world: i32,
     pub price: i32,
-    pub saved: i32,
-    pub pct: i32,
-    pub hq: bool,
 }
 
-/// Resolve the comparison zone for cross-world savings on a single-world view.
-/// Honors the visitor's `PRICE_ZONE` when it is a multi-world scope (datacenter
-/// or region) containing `current_world`; falls back to `current_world`'s region
-/// when `site_zone` is a single world, unset, or outside `current_world`'s scope.
-pub(super) fn savings_zone<'a>(
+/// Areas around the page's market, narrowest first. Changing worlds inside a
+/// data center is easy and changing data centers is not, so a reader needs
+/// both answers. A saved `PRICE_ZONE` is as far as the reader wants to look.
+pub(super) fn wider_areas<'a>(
     worlds: &'a WorldHelper,
-    current_world: &'a World,
-    site_zone: &'a str,
-) -> &'a str {
-    let current = AnyResult::World(current_world);
-    let region = worlds.get_region(current);
-    if let Some(zone) = worlds.lookup_world_by_name(site_zone)
-        && current.is_in(&zone)
+    selected: AnyResult<'a>,
+    price_zone: &str,
+) -> Vec<&'a str> {
+    let region = worlds.get_region(selected);
+    let limit = worlds
+        .lookup_world_by_name(price_zone)
+        .and_then(|zone| zone.as_datacenter())
+        .map(|dc| dc.id);
+    let dc = match selected {
+        AnyResult::World(world) => region
+            .datacenters
+            .iter()
+            .find(|dc| dc.id == world.datacenter_id),
+        AnyResult::Datacenter(dc) => Some(dc),
+        AnyResult::Region(_) => return Vec::new(),
+    };
+    let mut areas = Vec::with_capacity(2);
+    let limited = dc.is_some_and(|dc| limit == Some(dc.id));
+    let several = region.datacenters.len() > 1;
+    if let (AnyResult::World(_), Some(dc)) = (selected, dc)
+        && (several || limited)
     {
-        match zone {
-            AnyResult::Region(r) => r.name.as_str(),
-            AnyResult::Datacenter(d) => d.name.as_str(),
-            AnyResult::World(_) => region.name.as_str(),
+        areas.push(dc.name.as_str());
+    }
+    let whole = match selected {
+        AnyResult::World(_) => !limited,
+        _ => several && !limited,
+    };
+    if whole {
+        areas.push(region.name.as_str());
+    }
+    areas
+}
+
+/// The best offer of one quality in each area. When the whole region's best is
+/// also the data center's, one entry says so.
+pub(super) fn nearby<'a>(
+    areas: &[(&'a str, Floors)],
+    item_id: i32,
+    hq: bool,
+    exclusions: &std::collections::BTreeSet<i32>,
+) -> Vec<Nearby<'a>> {
+    let mut found = Vec::<Nearby>::with_capacity(areas.len());
+    for (area, prices) in areas {
+        let Some(offer) = prices
+            .map
+            .get(&CheapestListingMapKey { item_id, hq })
+            .filter(|o| o.price > 0 && !exclusions.contains(&o.world_id))
+        else {
+            continue;
+        };
+        found.retain(|n| (n.world, n.price) != (offer.world_id, offer.price));
+        found.push(Nearby {
+            area,
+            world: offer.world_id,
+            price: offer.price,
+        });
+    }
+    found
+}
+
+/// Which of them to send a buyer to, if any beats `price` on their own world.
+/// Another data center has to save a good deal more than a neighbour does.
+pub(super) fn better_deal<'a>(places: &[Nearby<'a>], world: i32, price: i32) -> Option<Nearby<'a>> {
+    let price = i64::from(price);
+    places
+        .iter()
+        .copied()
+        .filter(|place| {
+            let saved = price - i64::from(place.price);
+            place.world != world && saved > 0 && (saved * 20 >= price || saved >= 1_000)
+        })
+        .reduce(|near, far| {
+            let more = i64::from(near.price) - i64::from(far.price);
+            if more >= 10_000 && more * 10 >= price {
+                far
+            } else {
+                near
+            }
+        })
+}
+
+/// What sells here in a day, over the last 30 days.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Pace {
+    pub sales: f64,
+    pub units: f64,
+}
+
+/// `sales` is `(sold at, units)`. The page holds at most the latest 200 sales,
+/// so a busy item covers fewer days than the window.
+pub(super) fn pace(sales: impl Iterator<Item = (i64, i32)>, now: i64) -> Option<Pace> {
+    const DAY: i64 = 86_400;
+    let (mut count, mut units, mut oldest, mut older) = (0_u32, 0_i64, now, false);
+    for (at, quantity) in sales {
+        if at < now - 30 * DAY {
+            older = true;
+            continue;
         }
+        count += 1;
+        units += i64::from(quantity.max(1));
+        oldest = oldest.min(at);
+    }
+    // Two sales an hour apart are not 48 a day.
+    if !older && count < 3 {
+        return None;
+    }
+    let days = if older {
+        30.
     } else {
-        region.name.as_str()
+        ((now - oldest) as f64 / DAY as f64).max(1.)
+    };
+    Some(Pace {
+        sales: f64::from(count) / days,
+        units: units as f64 / days,
+    })
+}
+
+impl Pace {
+    /// How long the units listed now would last at this rate.
+    fn supply(self, listed: i64) -> Option<i64> {
+        (self.units > 0. && listed > 0).then(|| (listed as f64 / self.units).ceil() as i64)
     }
 }
 
-/// Evaluate cross-world savings across NQ and HQ (or the active quality filter),
-/// returning whichever quality yields the largest positive saving meeting
-/// `pct >= 5 || saved >= 1000`.
-pub(super) fn cross_world_savings<'a>(
-    zone: &'a str,
-    current_world_id: i32,
-    item_id: i32,
-    floors: [Option<Offer>; 2],
-    quality_filter: Option<bool>,
-    zone_prices: &CheapestListingsMap,
-    exclusions: &std::collections::BTreeSet<i32>,
-) -> Option<CrossWorldSavings<'a>> {
-    let qualities: &[bool] = match quality_filter {
-        Some(true) => &[true],
-        Some(false) => &[false],
-        None => &[false, true],
-    };
-    qualities
-        .iter()
-        .copied()
-        .filter_map(|hq| {
-            let local_price = floors[usize::from(hq)]?.price;
-            if local_price <= 0 {
-                return None;
-            }
-            let cheapest = zone_prices
-                .map
-                .get(&CheapestListingMapKey { item_id, hq })
-                .filter(|c| {
-                    c.price > 0
-                        && c.price < local_price
-                        && c.world_id != current_world_id
-                        && !exclusions.contains(&c.world_id)
-                })?;
-            let saved = local_price - cheapest.price;
-            let pct = (f64::from(saved) / f64::from(local_price) * 100.0).round() as i32;
-            (pct >= 5 || saved >= 1000).then_some(CrossWorldSavings {
-                zone,
-                world_id: cheapest.world_id,
-                price: cheapest.price,
-                saved,
-                pct,
-                hq,
-            })
-        })
-        .max_by_key(|saving| (saving.saved, saving.pct))
+/// Small rates matter most here. "0.0" would read as no sales at all.
+fn rate(value: f64) -> String {
+    match value {
+        v if v <= 0. => "0".into(),
+        v if v < 0.05 => "<0.1".into(),
+        v if v < 9.95 => format!("{v:.1}"),
+        v => format!("{v:.0}"),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,6 +462,14 @@ pub(super) struct Snapshot<'a> {
     pub units: i64,
     pub vendor: Option<i32>,
     pub market: &'a str,
+    pub item: i32,
+    /// The quality the answer above judges. The tiles below compare the same.
+    pub judged: bool,
+    pub nearby: Vec<Nearby<'a>>,
+    /// The reader's own world, when the page covers more than that.
+    pub home: Option<(&'a str, i32)>,
+    pub craft: Option<(i32, CraftVerdict)>,
+    pub pace: Option<Pace>,
 }
 
 #[derive(Clone, Copy)]
@@ -415,7 +491,6 @@ pub(super) async fn item_prices(
     let offers = &snapshot.offers;
     let filter = snapshot.filter;
     let vendor = snapshot.vendor;
-    let sales = snapshot.counts.sales;
     let real = snapshot.estimates;
     let units = snapshot.units;
     let listings = snapshot.counts.listings;
@@ -431,16 +506,6 @@ pub(super) async fn item_prices(
             .and_then(|(offer, npc)| (offer.price > npc).then_some(offer.price - npc))
     };
     let no_listings_label = td_string!(locale, no_listings);
-    let lowest_stack_label = if is_en {
-        "Lowest stack"
-    } else {
-        td_string!(locale, list_shop_lowest_label)
-    };
-    let median_label_text = if is_en {
-        "Median / unit"
-    } else {
-        td_string!(locale, median_label)
-    };
     let real_price_word = if is_en {
         "Real price"
     } else {
@@ -458,6 +523,31 @@ pub(super) async fn item_prices(
     } else {
         td_string!(locale, market_alive_units)
     };
+    let judged = snapshot.judged;
+    let here = offers.floors[usize::from(judged)];
+    let grade = move |place: &str| {
+        if snapshot.hq_available {
+            format!("{} · {place}", site.quality(judged))
+        } else {
+            place.to_owned()
+        }
+    };
+    let craft_note = move |verdict: CraftVerdict| match verdict {
+        CraftVerdict::CraftSaves { gil, .. } => Some(td_string!(
+            locale,
+            craft_summary_save_gil,
+            gil = site.gil(gil)
+        )),
+        CraftVerdict::BuyCheaper { gil, .. } => Some(td_string!(
+            locale,
+            craft_summary_more_gil,
+            gil = site.gil(gil)
+        )),
+        CraftVerdict::AboutEven => Some(td_string!(locale, topcoat_craft_even).to_owned()),
+        CraftVerdict::UnpricedIngredients | CraftVerdict::NoBuyPrice => None,
+    };
+    let craft_href = q.url(&[("view", "verdicts"), ("page", "")]);
+    let supply = snapshot.pace.and_then(|pace| pace.supply(units));
     let stacks_detail = if is_en {
         format!(
             "{}{}",
@@ -507,30 +597,44 @@ pub(super) async fn item_prices(
                     </div>
                 }
             }
-            <div class="tc-stack-min">
-                <dt>(lowest_stack_label)</dt>
-                if let Some(offer)=offers.stack {
-                    <dd class="tc-gil"><a data-topcoat-link="intent" href=(format!("{}#listings",q.url(&[("view","listings"),("order","total"),("dir",""),("page","")])))
-                        aria-label=(format!("See lowest stack totals, from {} gil before tax",site.gil(offer.total())))>(site.gil(offer.total()))</a></dd>
-                    <dd class="tc-price-detail">(site.world(offer.world))" · "(site.gil(offer.quantity))" "(site.quality(offer.high))</dd>
-                } else {
-                    <dd>"—"</dd>
-                    <dd class="tc-price-detail">(no_listings_label)</dd>
-                }
-            </div>
+            if let Some((world,price))=snapshot.home {
+                <div class="tc-nearby-price">
+                    <dt>(td_string!(locale, home_world))</dt>
+                    <dd class="tc-gil"><a (crate::topcoat::intent(cx, world_href(q, world, snapshot.item)))>(site.gil(price))</a></dd>
+                    <dd class="tc-price-detail">(grade(world))</dd>
+                </div>
+            }
+            for place in &snapshot.nearby {
+                let world=site.world(place.world);
+                // The market tabs above say "Region" too, and it fits the tile.
+                let whole=site.state.world_helper.lookup_world_by_name(place.area).is_some_and(|a|a.as_region().is_some());
+                let saved=here.filter(|offer|offer.world!=place.world && offer.price>place.price)
+                    .map(|offer|(1.-f64::from(place.price)/f64::from(offer.price))*100.)
+                    .filter(|percent|*percent>=1.);
+                <div class="tc-nearby-price" data-saves=(saved.is_some().to_string())>
+                    <dt title=(place.area.replace('-', " "))>(td_string!(locale, topcoat_best_in, area = if whole {td_string!(locale, region)} else {place.area}))</dt>
+                    <dd class="tc-gil"><a (crate::topcoat::intent(cx, world_href(q, &world, snapshot.item)))>(site.gil(place.price))</a></dd>
+                    <dd class="tc-price-detail">(grade(&world)) if let Some(percent)=saved {" "<b>(format!("−{percent:.0}%"))</b>}</dd>
+                </div>
+            }
+            if let Some((unit,verdict))=snapshot.craft {
+                <div class="tc-craft-price" data-saves=(matches!(verdict,CraftVerdict::CraftSaves{..}).to_string())>
+                    <dt>(td_string!(locale, craft_for))</dt>
+                    <dd class="tc-gil"><a (crate::topcoat::intent(cx, format!("{craft_href}#item-verdicts")))>(site.gil(unit))</a></dd>
+                    if let Some(note)=craft_note(verdict) {<dd class="tc-price-detail">(note)</dd>}
+                </div>
+            }
             <div class="tc-recent-sales">
-                <dt>(median_label_text)</dt>
-                <dd class=(if snapshot.median.is_some(){"tc-gil"}else{""})>(amount_in(locale, snapshot.median))</dd>
+                <dt>(td_string!(locale, analyzer_col_sales_per_day))</dt>
+                <dd>(snapshot.pace.map_or_else(||"—".to_owned(),|pace|rate(pace.sales)))</dd>
                 <dd class="tc-price-detail">
                     if real.primary().is_some() {
                         <button type="button" class="tc-check-price" popovertarget="tc-real-prices"
                             title="Compare recent sales with the lowest listings">
-                            if sales==0 {
-                                if is_en {"Real price by quality"} else {(real_price_word)}
-                            } else if is_en {
-                                "Real price · "(sales)(if sales==1{" sale"}else{" sales"})
+                            if let Some(median)=snapshot.median {
+                                (td_string!(locale, median_label))" "(site.gil(median))
                             } else {
-                                (real_price_word)" · "(td_string!(locale, vendor_resale_n_sales, count = sales))
+                                (real_price_word)
                             }
                         </button>
                         <section popover="auto" id="tc-real-prices" role="dialog" aria-labelledby="tc-real-heading">
@@ -575,7 +679,7 @@ pub(super) async fn item_prices(
             <div class="tc-available">
                 <dt>(units_listed_label)</dt>
                 <dd data-ultros-result=(if listings==0{"empty"}else{""})>(site.gil(units))</dd>
-                <dd class="tc-price-detail">(stacks_detail)</dd>
+                <dd class="tc-price-detail">(stacks_detail) if let Some(days)=supply {" · "(td_string!(locale, topcoat_days_supply, days = site.gil(days)))}</dd>
             </div>
             if let Some(npc)=vendor {
                 <div class="tc-vendor-offer" data-saves=(savings.is_some().to_string())>
@@ -898,186 +1002,135 @@ mod tests {
         })
     }
 
-    #[test]
-    fn cross_world_savings_evaluates_both_nq_and_hq_and_honors_region_scope() {
-        use std::collections::{BTreeSet, HashMap};
+    fn floors(rows: &[(bool, i32, i32)]) -> Floors {
         use ultros_api_types::cheapest_listings::CheapestListingData;
+        Floors::new(CheapestListingsMap {
+            map: rows
+                .iter()
+                .map(|&(hq, price, world_id)| {
+                    (
+                        CheapestListingMapKey { item_id: 5057, hq },
+                        CheapestListingData { price, world_id },
+                    )
+                })
+                .collect(),
+        })
+    }
 
+    #[test]
+    fn a_saved_price_zone_limits_how_far_to_look() {
         let worlds = sample_world_helper();
-        let gilgamesh = worlds
-            .lookup_world_by_name("Gilgamesh")
-            .unwrap()
-            .as_world()
-            .unwrap();
-
-        // PRICE_ZONE honored when it's a multi-world scope containing current world;
-        // falls back to current world's region for single worlds or unrelated zones.
+        let place = |name| worlds.lookup_world_by_name(name).unwrap();
+        let areas = |name, zone| wider_areas(&worlds, place(name), zone);
         assert_eq!(
-            savings_zone(&worlds, gilgamesh, "North-America"),
-            "North-America"
+            areas("Gilgamesh", "North-America"),
+            ["Aether", "North-America"]
         );
-        assert_eq!(savings_zone(&worlds, gilgamesh, "Aether"), "Aether");
-        assert_eq!(
-            savings_zone(&worlds, gilgamesh, "Gilgamesh"),
-            "North-America"
-        );
-        assert_eq!(savings_zone(&worlds, gilgamesh, "Cactuar"), "North-America");
-        assert_eq!(savings_zone(&worlds, gilgamesh, "Primal"), "North-America");
-        assert_eq!(savings_zone(&worlds, gilgamesh, "Japan"), "North-America");
+        assert_eq!(areas("Gilgamesh", "Aether"), ["Aether"]);
+        // A single world, another data center or another region is no limit.
+        for zone in ["Gilgamesh", "Cactuar", "Primal", "Japan", ""] {
+            assert_eq!(
+                areas("Gilgamesh", zone),
+                ["Aether", "North-America"],
+                "{zone}"
+            );
+        }
+        assert_eq!(areas("Aether", "North-America"), ["North-America"]);
+        assert!(areas("Aether", "Aether").is_empty());
+        assert!(areas("North-America", "North-America").is_empty());
+    }
 
-        let floors = [
-            Some(Offer {
-                world: 63,
-                price: 2_000,
-                quantity: 10,
-                high: false,
-            }),
-            Some(Offer {
-                world: 63,
-                price: 20_000,
-                quantity: 5,
-                high: true,
-            }),
-        ];
-        let prices = CheapestListingsMap {
-            map: HashMap::from([
-                (
-                    CheapestListingMapKey {
-                        item_id: 5057,
-                        hq: false,
-                    },
-                    CheapestListingData {
-                        price: 1_800, // saves 200 (10%) on Cactuar
-                        world_id: 79,
-                    },
-                ),
-                (
-                    CheapestListingMapKey {
-                        item_id: 5057,
-                        hq: true,
-                    },
-                    CheapestListingData {
-                        price: 15_000, // saves 5,000 (25%) on Behemoth (other DC in region)
-                        world_id: 78,
-                    },
-                ),
-            ]),
-        };
-        let empty = BTreeSet::new();
-
-        // Unfiltered view evaluates BOTH NQ and HQ and picks HQ's larger 5,000 gil saving.
-        let best = cross_world_savings("North-America", 63, 5057, floors, None, &prices, &empty)
-            .expect("should pick larger HQ saving");
-        assert_eq!(
-            best,
-            CrossWorldSavings {
-                zone: "North-America",
-                world_id: 78,
-                price: 15_000,
-                saved: 5_000,
-                pct: 25,
-                hq: true,
-            }
-        );
-
-        // NQ filter restricts evaluation to NQ only.
-        let nq_only = cross_world_savings(
-            "North-America",
-            63,
-            5057,
-            floors,
-            Some(false),
-            &prices,
-            &empty,
-        )
-        .expect("should pick NQ saving");
-        assert!(!nq_only.hq);
-        assert_eq!(nq_only.world_id, 79);
-        assert_eq!(nq_only.saved, 200);
-        assert_eq!(nq_only.pct, 10);
-
-        // Excluded worlds are not recommended.
-        let excluded_behemoth = BTreeSet::from([78]);
-        let fallback = cross_world_savings(
-            "North-America",
-            63,
-            5057,
-            floors,
-            None,
-            &prices,
-            &excluded_behemoth,
-        )
-        .expect("should fall back to non-excluded NQ saving");
-        assert!(!fallback.hq);
-        assert_eq!(fallback.world_id, 79);
-
-        // Threshold requires pct >= 5 || saved >= 1000.
-        let tiny_prices = CheapestListingsMap {
-            map: HashMap::from([(
-                CheapestListingMapKey {
-                    item_id: 5057,
-                    hq: false,
-                },
-                CheapestListingData {
-                    price: 1_950, // saves 50 (2.5%) — below both thresholds
-                    world_id: 79,
-                },
-            )]),
-        };
-        assert_eq!(
-            cross_world_savings(
+    // Grade 2 Gemdraught of Strength on Gilgamesh: HQ sold for 681 one world
+    // over while the page called 1,444 a good time to buy, because the unwanted
+    // NQ saved more gil and only one saving was kept.
+    #[test]
+    fn each_quality_finds_its_own_cheapest_world() {
+        let none = Default::default();
+        let areas = [
+            ("Aether", floors(&[(false, 695, 65), (true, 681, 65)])),
+            (
                 "North-America",
-                63,
-                5057,
-                floors,
-                None,
-                &tiny_prices,
-                &empty
+                floors(&[(false, 695, 65), (true, 499, 91)]),
             ),
-            None
-        );
-
-        // Large absolute saving (>= 1000) qualifies even when pct < 5%.
-        let big_abs_floors = [
-            Some(Offer {
-                world: 63,
-                price: 50_000,
-                quantity: 1,
-                high: false,
-            }),
-            None,
         ];
-        let big_abs_prices = CheapestListingsMap {
-            map: HashMap::from([(
-                CheapestListingMapKey {
-                    item_id: 5057,
-                    hq: false,
-                },
-                CheapestListingData {
-                    price: 49_000, // saves 1,000 (2%)
-                    world_id: 79,
-                },
-            )]),
-        };
-        let big_abs = cross_world_savings(
-            "North-America",
-            63,
-            5057,
-            big_abs_floors,
-            None,
-            &big_abs_prices,
-            &empty,
-        )
-        .expect("1000 gil saving meets absolute threshold");
-        assert_eq!(big_abs.saved, 1_000);
-        assert_eq!(big_abs.pct, 2);
+        let hq = nearby(&areas, 5057, true, &none);
+        assert_eq!(
+            hq.iter()
+                .map(|n| (n.area, n.world, n.price))
+                .collect::<Vec<_>>(),
+            [("Aether", 65, 681), ("North-America", 91, 499)]
+        );
+        // The neighbour wins: 182 gil is not worth another data center.
+        assert_eq!(better_deal(&hq, 63, 1_444).unwrap().price, 681);
+        // One entry when the region has nothing better than the data center.
+        let nq = nearby(&areas, 5057, false, &none);
+        assert_eq!(nq.len(), 1);
+        assert_eq!((nq[0].area, nq[0].price), ("North-America", 695));
+        assert_eq!(better_deal(&nq, 63, 4_599).unwrap().world, 65);
+        // Never a world the reader has hidden.
+        let hidden = std::collections::BTreeSet::from([65]);
+        assert_eq!(nearby(&areas, 5057, true, &hidden).len(), 1);
+    }
 
-        // Inline Flip Check link includes compare-buy-from, quality, and #tc-trade anchor.
+    #[test]
+    fn a_trip_has_to_be_worth_it() {
+        let at = |world, price| Nearby {
+            area: "",
+            world,
+            price,
+        };
+        // Under 5% and under 1,000 gil.
+        assert_eq!(better_deal(&[at(79, 1_950)], 63, 2_000), None);
+        assert_eq!(
+            better_deal(&[at(79, 49_000)], 63, 50_000).unwrap().world,
+            79
+        );
+        // Already the cheapest, or dearer.
+        assert_eq!(better_deal(&[at(63, 1_000)], 63, 2_000), None);
+        assert_eq!(better_deal(&[at(79, 3_000)], 63, 2_000), None);
+        // A distant world needs to save much more than the one next door.
+        let near = at(79, 900_000);
+        assert_eq!(
+            better_deal(&[near, at(91, 860_000)], 63, 1_000_000)
+                .unwrap()
+                .world,
+            79
+        );
+        assert_eq!(
+            better_deal(&[near, at(91, 500_000)], 63, 1_000_000)
+                .unwrap()
+                .world,
+            91
+        );
+        assert_eq!(better_deal(&[], 63, 2_000), None);
+    }
+
+    #[test]
+    fn the_daily_pace_covers_days_without_sales() {
+        const NOW: i64 = 1_800_000_000;
+        let day = 86_400;
+        let of = |days: &[i64]| pace(days.iter().map(|d| (NOW - d * day, 2)), NOW);
+        assert_eq!(of(&[]), None);
+        // Two sales today say nothing about a normal day.
+        assert_eq!(of(&[0, 0]), None);
+        // Quiet for a month, after a busy autumn.
+        let quiet = of(&[40, 41, 42]).unwrap();
+        assert_eq!((quiet.sales, quiet.supply(50)), (0., None));
+        // Three this month and older ones: the whole month counts.
+        let slow = of(&[1, 2, 3, 40]).unwrap();
+        assert!((slow.sales - 0.1).abs() < 1e-9);
+        assert_eq!(slow.supply(2), Some(10));
+        // The page only holds the latest sales of a busy item.
+        assert_eq!(of(&[0, 1, 1, 2, 2]).unwrap().sales, 2.5);
+        assert_eq!(
+            [0., 0.01, 0.14, 7.06, 38.1].map(rate),
+            ["0", "<0.1", "0.1", "7.1", "38"]
+        );
         let q = Query::parse(&"/item/Gilgamesh/5057?page=2".parse().unwrap());
-        let flip = flip_check_href(&q, "Behemoth", true);
-        assert_eq!(flip, "?compare-buy-from=Behemoth&quality=hq#tc-trade");
-        let flip_nq = flip_check_href(&q, "Cactuar", false);
-        assert_eq!(flip_nq, "?compare-buy-from=Cactuar&quality=nq#tc-trade");
+        assert_eq!(
+            flip_check_href(&q, "Behemoth", true),
+            "?compare-buy-from=Behemoth&quality=hq#tc-trade"
+        );
     }
 
     #[test]

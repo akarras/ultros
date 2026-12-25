@@ -163,16 +163,31 @@ pub(super) fn against(price: i32, fair: &Fair) -> String {
 
 pub(super) fn against_in(locale: Locale, price: i32, fair: &Fair) -> String {
     let ratio = f64::from(price) / f64::from(fair.mid.max(1));
-    let usual = format!("the usual {}", short_in(locale, fair.mid));
+    let usual = short_in(locale, fair.mid);
     if price >= fair.low && price <= fair.high {
-        "inside that range".into()
+        td_string!(locale, topcoat_versus_inside).to_owned()
     } else if ratio >= 1.95 {
         let digits = usize::from(ratio < 10.);
-        format!("{ratio:.digits$}× {usual}")
+        td_string!(
+            locale,
+            topcoat_versus_times,
+            ratio = format!("{ratio:.digits$}"),
+            price = usual
+        )
     } else if price > fair.high {
-        format!("{:.0}% above {usual}", (ratio - 1.) * 100.)
+        td_string!(
+            locale,
+            topcoat_versus_above,
+            percent = format!("{:.0}", (ratio - 1.) * 100.),
+            price = usual
+        )
     } else {
-        format!("{:.0}% below {usual}", ((1. - ratio) * 100.).max(1.))
+        td_string!(
+            locale,
+            topcoat_versus_below,
+            percent = format!("{:.0}", ((1. - ratio) * 100.).max(1.)),
+            price = usual
+        )
     }
 }
 

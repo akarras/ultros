@@ -173,7 +173,10 @@ main("native", async (site) => {
   await standby.healthy();
   await site.drained([standby]);
   await waitFor("both replicas to reach the new worker", async () => {
-    for (const [, api] of replicas) assert.equal(await api.status("/api/v1/market_pulse/Aether"), 200);
+    // The price map warms up after the pulse does, and answers 503 until then.
+    for (const [, api] of replicas) {
+      for (const path of ["market_pulse", "cheapest"]) assert.equal(await api.status(`/api/v1/${path}/Aether`), 200);
+    }
     return true;
   }, { alive: [standby, ...webs] });
   await check("no sale is lost or counted twice", async () => {

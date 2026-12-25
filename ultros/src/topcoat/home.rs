@@ -1,6 +1,7 @@
 //! A home visit prices one panel only. Each secondary read has its own
 //! deadline so the search form and navigation remain usable during warmup.
 use super::discovery::market_options_html;
+use super::shelf::Shelf;
 use super::*;
 use crate::web::{
     agent::decode_market_json,
@@ -10,16 +11,19 @@ use ::topcoat::{
     context::Cx,
     view::{View, ViewExt, component, view},
 };
+use std::sync::{Arc, LazyLock};
 use tokio::time::{Duration, timeout};
 use ultros_api_types::{
     market_heat::{HeatBand, MarketHeatResponse},
     market_pulse::MarketPulseDto,
     recent_sales::{RecentSales, Sales},
     sparklines::MoversResponse,
+    trends::ConfidenceBand,
     websocket::FilterPredicate,
-    world_helper::WorldHelper,
+    world_helper::{AnySelector, WorldHelper},
 };
 use ultros_app::i18n::{Locale, td_string};
+use ultros_calc::pricing::StatsIndex;
 const BUDGET: Duration = Duration::from_millis(1100);
 
 fn quality_in(locale: Locale, hq: bool) -> &'static str {
@@ -113,30 +117,127 @@ fn heat_description(locale: Locale, band: HeatBand) -> (&'static str, &'static s
     }
 }
 
-async fn rankings(state: &WebState, name: &str) -> Option<Vec<ResaleStatsDto>> {
-    // Keep the same eligibility gates as the original Top Opportunities card.
-    let parameters = BestDealsQuery {
-        min_profit: Some(10_000),
-        filter_sale: Some("Week".to_owned()),
-        limit: Some(20),
-        show_suspicious: Some(false),
-        min_velocity: Some(0.2),
-        min_buffer_sales: Some(2),
-        max_roi: Some(5000.0),
-    };
-    let response = state
-        .market_client
-        .best_deals(name, &parameters)
-        .await
-        .ok()?;
-    let mut rows = decode_market_json::<Vec<ResaleStatsDto>>(response)
-        .await
-        .ok()?;
-    rows.retain(|row| {
-        row.profit > 0 && row.return_on_investment > 0.0 && row.launder_suspicion <= 0.7
+const MIN_PROFIT: i32 = 10_000;
+const FLIP_ROWS: usize = 10;
+
+/// A trade priced at what the item usually sells for.
+#[derive(Clone)]
+struct Flip {
+    deal: ResaleStatsDto,
+    sell: i32,
+    profit: i32,
+    daily_sales: f32,
+}
+
+impl Flip {
+    /// The feed estimates a sale from the last few, so one lucky sale can put
+    /// millions of gil on an item that usually goes for far less. The 30-day
+    /// average is a ceiling on that estimate. Its sales rate has the same
+    /// flaw, so `week` supplies the rate Flip Finder shows.
+    fn new(deal: ResaleStatsDto, week: Option<&StatsIndex>) -> Option<Self> {
+        if deal.launder_suspicion > 0.7 || deal.confidence_band == ConfidenceBand::Unusable {
+            return None;
+        }
+        let sell = if deal.vwap_30d > 0 {
+            deal.est_sale_price.min(deal.vwap_30d)
+        } else {
+            deal.est_sale_price
+        };
+        let profit = ultros_calc::analysis::flip_profit(sell, deal.buy_price, true);
+        let daily_sales = week
+            .and_then(|stats| stats.get(&(deal.item_id, deal.hq)))
+            .map(|row| row.sales_per_day)
+            .or(deal.velocity_per_day)
+            .unwrap_or_default();
+        (profit >= MIN_PROFIT).then_some(Self {
+            deal,
+            sell,
+            profit,
+            daily_sales,
+        })
+    }
+
+    /// Gil per day from one listing. An item that sells every few days ties
+    /// the money up for as long.
+    fn daily(&self) -> f64 {
+        f64::from(self.profit) * f64::from(self.daily_sales.min(1.0))
+    }
+}
+
+fn best_flips(rows: Vec<ResaleStatsDto>, week: Option<&StatsIndex>) -> Vec<Flip> {
+    let mut flips = rows
+        .into_iter()
+        .filter_map(|deal| Flip::new(deal, week))
+        .collect::<Vec<_>>();
+    flips.sort_by(|a, b| {
+        b.daily()
+            .total_cmp(&a.daily())
+            .then_with(|| (a.deal.item_id, a.deal.hq).cmp(&(b.deal.item_id, b.deal.hq)))
     });
-    rows.truncate(5);
-    Some(rows)
+    flips.truncate(FLIP_ROWS);
+    flips
+}
+
+/// One world's trades are the same for everyone who sells there. A week of
+/// sales covers its whole market, so read that once for all of them.
+static FLIPS: LazyLock<Shelf<Vec<Flip>>> = LazyLock::new(|| {
+    Shelf::new(
+        Duration::from_secs(45),
+        Duration::from_secs(300),
+        4 * 1024 * 1024,
+    )
+});
+
+async fn rankings(state: &WebState, name: &str) -> Option<Arc<Vec<Flip>>> {
+    let (state, name) = (state.clone(), name.to_owned());
+    FLIPS
+        .get(name.clone(), move || async move {
+            // The feed ranks by its own estimate, so take all of it before
+            // ranking again.
+            let parameters = BestDealsQuery {
+                min_profit: Some(MIN_PROFIT),
+                filter_sale: Some("Week".to_owned()),
+                limit: Some(200),
+                show_suspicious: Some(false),
+                min_velocity: Some(0.2),
+                min_buffer_sales: Some(2),
+                max_roi: Some(5000.0),
+            };
+            let (deals, week) = tokio::join!(
+                state.market_client.best_deals(&name, &parameters),
+                analysis::recipes::stats(&state, &name, 7),
+            );
+            let deals = decode_market_json(deals.ok()?).await.ok()?;
+            let flips = best_flips(deals, week.as_ref());
+            let size = std::mem::size_of::<Flip>() * flips.len() + 64;
+            Some((flips, size))
+        })
+        .await
+}
+
+/// The panel a reader asked for. An older link that only ranks movers still
+/// opens them. `None` leaves the choice to what this market has to show.
+fn chosen_panel(q: &Query) -> Option<&'static str> {
+    match q.get("panel") {
+        "sales" => Some("sales"),
+        "flips" => Some("flips"),
+        "" if q.get("direction").is_empty() => None,
+        _ => Some("movers"),
+    }
+}
+
+/// Where to buy, naming the data center when it takes a longer trip.
+fn buy_place(worlds: &WorldHelper, selling: &str, world_id: i32) -> (String, Option<String>) {
+    let home = worlds
+        .lookup_world_by_name(selling)
+        .and_then(|w| w.as_world().map(|w| w.datacenter_id));
+    let datacenter = worlds
+        .lookup_selector(AnySelector::World(world_id))
+        .and_then(|w| w.as_world().map(|w| w.datacenter_id))
+        .filter(|dc| Some(*dc) != home)
+        .and_then(|dc| worlds.lookup_selector(AnySelector::Datacenter(dc)))
+        .map(|dc| dc.get_name().to_owned());
+    (world_name_by_id(worlds, world_id), datacenter)
 }
 
 type Ticker = Vec<(i32, bool, Sales)>;
@@ -392,8 +493,9 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
     let direction = match q.get("direction") {
         "rising" => "rising",
         "falling" => "falling",
-        "gil" => "gil",
-        _ => "volume",
+        "volume" => "volume",
+        // Units would lead with crystals that sell for 50 gil.
+        _ => "gil",
     };
     let name = world.unwrap_or_default();
     let signed_in = site.user.is_some();
@@ -427,7 +529,7 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
                 <div><h1>(heading)</h1></div>
                 <form method="get" data-tc-browse="true" class="tc-bar" id="tc-home-market">
                     if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
-                    if matches!(q.get("panel"), "sales"|"flips"){<input type="hidden" name="panel" value=(q.get("panel"))>}
+                    if !q.get("panel").is_empty(){<input type="hidden" name="panel" value=(q.get("panel"))>}
                     if !q.get("direction").is_empty(){<input type="hidden" name="direction" value=(direction)>}
                     <label class="tc-pill"><span>(td_string!(locale, topcoat_price_scope))</span><select name="world" data-place="true" autocomplete="off" required="required">
                         if name.is_empty() {<option value="">(td_string!(locale, region_menu_no_zone))</option>}
@@ -495,11 +597,9 @@ async fn activity(
     let name = world.unwrap_or_default();
     let scope = world.and_then(|w| state.world_helper.lookup_world_by_name(w));
     let single = scope.as_ref().is_some_and(|s| s.as_world().is_some());
-    let panel = match q.get("panel") {
-        "sales" => "sales",
-        "flips" => "flips",
-        _ => "movers",
-    };
+    // Trades worth making come first where there are any. Profit needs one
+    // world to sell on, so wider markets open on what is moving.
+    let chosen = chosen_panel(q).or((!single).then_some("movers"));
     let filter = scope.as_ref().map(|s| FilterPredicate::World(s.into()));
     let subscription = serde_json::to_string(&filter).ok()?;
     let (pulse, heat, movers, opportunities, sales) = tokio::join!(
@@ -513,7 +613,7 @@ async fn activity(
             public_get::<MarketHeatResponse>(api, &format!("/api/v1/market_heat/{name}")).await
         }),
         timeout(BUDGET, async {
-            if panel != "movers" {
+            if !matches!(chosen, None | Some("movers")) {
                 return None;
             }
             let response = state
@@ -524,18 +624,24 @@ async fn activity(
             decode_market_json::<MoversResponse>(response).await.ok()
         }),
         timeout(BUDGET, async {
-            if panel != "flips" || !single {
+            if !single || !matches!(chosen, None | Some("flips")) {
                 return None;
             }
             rankings(state, world?).await
         }),
         timeout(BUDGET, async {
-            if panel != "sales" {
+            if chosen != Some("sales") {
                 return None;
             }
             ticker(state, world?).await
         }),
     );
+    let opportunities = opportunities.ok().flatten();
+    let panel = chosen.unwrap_or(if opportunities.as_ref().is_some_and(|f| !f.is_empty()) {
+        "flips"
+    } else {
+        "movers"
+    });
     render_activity(
         &state.world_helper,
         ActivityRender {
@@ -551,7 +657,7 @@ async fn activity(
             pulse: pulse.ok().flatten(),
             heat: heat.ok().flatten(),
             movers: movers.ok().flatten(),
-            opportunities: opportunities.ok().flatten(),
+            opportunities,
             sales: sales.ok().flatten(),
         },
     )
@@ -571,7 +677,7 @@ struct ActivityRender<'a> {
     pulse: Option<MarketPulseDto>,
     heat: Option<MarketHeatResponse>,
     movers: Option<MoversResponse>,
-    opportunities: Option<Vec<ResaleStatsDto>>,
+    opportunities: Option<Arc<Vec<Flip>>>,
     sales: Option<Ticker>,
 }
 
@@ -623,19 +729,19 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
     };
     let tabs = [
         (
-            "movers",
-            if is_en {
-                "Movers"
-            } else {
-                td_string!(locale, market_movers_title)
-            },
-        ),
-        (
             "flips",
             if is_en {
                 "Opportunities"
             } else {
                 td_string!(locale, top_opportunities_title)
+            },
+        ),
+        (
+            "movers",
+            if is_en {
+                "Movers"
+            } else {
+                td_string!(locale, market_movers_title)
             },
         ),
         (
@@ -668,12 +774,6 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
         } else {
             td_string!(locale, analyzer_col_sales_per_day)
         },
-        if is_en {
-            "30d average"
-        } else {
-            td_string!(locale, market_vwap_30)
-        },
-        td_string!(locale, roi),
         if is_en {
             "Net profit"
         } else {
@@ -752,7 +852,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
             }
             <nav id="tc-activity-tabs" class="tc-tabs tc-dashboard" aria-label=(tabs_aria)>
                 for (key,title) in tabs {
-                    <a aria-current=((panel==key).to_string()) (browse_link(cx, signed_in, format!("{}#tc-activity-tabs",q.url(&[("panel",if key=="movers"{""}else{key})]))))>(title)</a>
+                    <a aria-current=((panel==key).to_string()) (browse_link(cx, signed_in, format!("{}#tc-activity-tabs",q.url(&[("panel",key)]))))>(title)</a>
                 }
             </nav>
             if panel=="sales" {
@@ -785,13 +885,9 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
             } else if panel=="flips" {
                 <div class="tc-title">
                     <h2>(if is_en{"Top opportunities"}else{td_string!(locale, top_opportunities_title)})" · "(name)</h2>
-                    <a (browse_link(cx, signed_in, format!("/flip-finder/{name}?profit=10000&vel=0.2&sales=2&sold=Week&max-roi=5000&rank=profit")))>(td_string!(locale, open_flip_finder))" →"</a>
+                    <a (browse_link(cx, signed_in, format!("/flip-finder/{name}")))>(td_string!(locale, open_flip_finder))" →"</a>
                 </div>
-                if is_en {
-                    <p class="tc-dim">"Estimated profit after 5% tax · 10,000 gil minimum · sold in the past week"</p>
-                } else {
-                    <p class="tc-dim">(td_string!(locale, item_compare_profit_after_tax))</p>
-                }
+                <p class="tc-dim">(td_string!(locale, topcoat_flips_basis))</p>
                 if let Some(deals)=opportunities {
                     if deals.is_empty(){
                         <p class="tc-note">(if is_en{"No flips met the price and sales filters. Try a lower minimum in Flip Finder."}else{td_string!(locale, top_deals_empty_title)})</p>
@@ -804,23 +900,17 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                     }
                                 </tr></thead>
                                 <tbody>
-                                for deal in deals {
-                                    let buy=world_name_by_id(world_helper,deal.world_id);
+                                for Flip{deal,sell,profit,daily_sales} in deals.iter() {
+                                    let (buy,far)=buy_place(world_helper,name,deal.world_id);
                                     let url=format!("/item/{name}/{}?quality={}&compare-buy-from={buy}#tc-trade",deal.item_id,if deal.hq{"hq"}else{"nq"});
                                     <tr>
                                         <th scope="row"><a (browse_link(cx, signed_in, url))><img src=(icon(deal.item_id)) width="28" height="28" alt="">
                                             (i18n::item_name_in(game_data, deal.item_id))" "<span class="tc-grade" data-hq=(if deal.hq{"true"}else{"false"})>(quality_in(locale, deal.hq))</span></a></th>
-                                        <td data-column=(titles[1])><a (browse_link(cx, signed_in, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a></td>
+                                        <td data-column=(titles[1])><a (browse_link(cx, signed_in, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a>if let Some(dc)=far {<small class="tc-dim">" "(dc)</small>}</td>
                                         <td class="tc-gil" data-column=(titles[2])>(i18n::gil_in(locale, deal.buy_price))</td>
-                                        <td class="tc-gil" data-column=(titles[3])>(i18n::gil_in(locale, deal.est_sale_price))</td>
-                                        <td data-column=(titles[4])>(deal.velocity_per_day.map(|v|format!("{v:.1}")).unwrap_or_else(||"—".into()))</td>
-                                        if deal.vwap_30d>0{
-                                            <td data-column=(titles[5]) class="tc-gil">(i18n::gil_in(locale, deal.vwap_30d))</td>
-                                        }else{
-                                            <td data-column=(titles[5])>"—"</td>
-                                        }
-                                        <td data-column=(titles[6])>(format!("{:.1}%",deal.return_on_investment))</td>
-                                        <td data-column=(titles[7]) class="tc-gain tc-gil">(i18n::gil_in(locale, deal.profit))</td>
+                                        <td class="tc-gil" data-column=(titles[3])>(i18n::gil_in(locale, *sell))</td>
+                                        <td data-column=(titles[4])>(format!("{daily_sales:.1}"))</td>
+                                        <td data-column=(titles[5]) class="tc-gain tc-gil">(i18n::gil_in(locale, *profit))</td>
                                     </tr>
                                 }
                                 </tbody>
@@ -839,8 +929,8 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                 <div class="tc-title"><h2>(if is_en{"24h movers"}else{td_string!(locale, market_movers_title)}) if !name.is_empty(){" · "(name)}</h2>
                     <nav class="tc-tabs" aria-label=(rank_aria)>
                         for (key,label) in [
-                            ("volume", td_string!(locale, market_movers_units)),
                             ("gil", td_string!(locale, market_movers_gil)),
+                            ("volume", td_string!(locale, market_movers_units)),
                             ("rising", td_string!(locale, market_movers_rising)),
                             ("falling", td_string!(locale, market_movers_falling)),
                         ] {
@@ -993,7 +1083,6 @@ mod tests {
     use chrono::NaiveDate;
     use ultros_api_types::{
         sparklines::MoverItem,
-        trends::ConfidenceBand,
         world::{Datacenter, Region, World, WorldData},
     };
 
@@ -1136,6 +1225,138 @@ mod tests {
         }
     }
 
+    fn deal(item_id: i32) -> ResaleStatsDto {
+        ResaleStatsDto {
+            profit: 25_000,
+            item_id,
+            hq: true,
+            sold_within: "Week".into(),
+            return_on_investment: 50.0,
+            buy_price: 50_000,
+            est_sale_price: 100_000,
+            world_id: 73,
+            confidence_band: ConfidenceBand::High,
+            vwap_30d: 100_000,
+            sample_size_30d: 25,
+            launder_suspicion: 0.0,
+            velocity_per_day: Some(1.0),
+            buffer_sale_count: 5,
+            recent_price_low: 48_000,
+            recent_price_high: 82_000,
+        }
+    }
+
+    #[test]
+    fn one_lucky_sale_does_not_make_a_trade() {
+        // Five million once, on an item that usually sells for 60,000.
+        let mut lucky = deal(1);
+        lucky.est_sale_price = 5_000_000;
+        lucky.vwap_30d = 60_000;
+        assert!(best_flips(vec![lucky.clone()], None).is_empty());
+
+        lucky.vwap_30d = 100_000;
+        let mut unknown = deal(2);
+        unknown.vwap_30d = 0;
+        let found = best_flips(vec![lucky, unknown, deal(3)], None);
+        assert_eq!(found.len(), 3);
+        assert!(
+            found
+                .iter()
+                .all(|f| (f.sell, f.profit) == (100_000, 45_000))
+        );
+    }
+
+    #[test]
+    fn untrusted_prices_stay_off_home() {
+        let mut unusable = deal(1);
+        unusable.confidence_band = ConfidenceBand::Unusable;
+        let mut laundered = deal(2);
+        laundered.launder_suspicion = 0.9;
+        assert!(best_flips(vec![unusable, laundered], None).is_empty());
+    }
+
+    #[test]
+    fn trades_that_sell_come_before_bigger_ones_that_wait() {
+        let mut slow = deal(1);
+        slow.est_sale_price = 200_000;
+        slow.vwap_30d = 200_000;
+        slow.velocity_per_day = Some(0.2);
+        let mut busy = deal(2);
+        busy.velocity_per_day = Some(30.0);
+        let order = |rows, week: Option<&StatsIndex>| {
+            best_flips(rows, week)
+                .iter()
+                .map(|f| f.deal.item_id)
+                .collect::<Vec<_>>()
+        };
+        // Past one sale a day, a faster item does not beat a better one.
+        let mut better = deal(3);
+        better.vwap_30d = 110_000;
+        better.est_sale_price = 110_000;
+        assert_eq!(
+            order(vec![slow.clone(), busy.clone(), better.clone()], None),
+            [3, 2, 1]
+        );
+
+        // Six sales in an afternoon are not eighteen a day.
+        let week = StatsIndex::from([(
+            (2, true),
+            ultros_api_types::sale_stats::ItemSaleStats {
+                item_id: 2,
+                hq: true,
+                sales_per_day: 0.1,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(order(vec![slow, busy, better], Some(&week)), [3, 1, 2]);
+    }
+
+    #[test]
+    fn a_plain_address_leaves_the_panel_to_the_market() {
+        let panel = |uri: &str| chosen_panel(&Query::parse(&uri.parse().unwrap()));
+        assert_eq!(panel("/"), None);
+        assert_eq!(panel("/?world=Gilgamesh"), None);
+        assert_eq!(panel("/?panel=flips"), Some("flips"));
+        assert_eq!(panel("/?panel=sales"), Some("sales"));
+        assert_eq!(panel("/?panel=movers"), Some("movers"));
+        assert_eq!(panel("/?direction=rising"), Some("movers"));
+    }
+
+    #[test]
+    fn only_a_longer_trip_names_the_data_center() {
+        let mut data = WorldData {
+            regions: vec![Region {
+                id: 1,
+                name: "North-America".into(),
+                datacenters: Vec::new(),
+            }],
+        };
+        for (id, name, world_id, world) in [
+            (2, "Aether", 63, "Gilgamesh"),
+            (3, "Crystal", 91, "Balmung"),
+        ] {
+            data.regions[0].datacenters.push(Datacenter {
+                id,
+                region_id: 1,
+                name: name.into(),
+                worlds: vec![World {
+                    id: world_id,
+                    datacenter_id: id,
+                    name: world.into(),
+                }],
+            });
+        }
+        let worlds = WorldHelper::new(data);
+        assert_eq!(
+            buy_place(&worlds, "Gilgamesh", 63),
+            ("Gilgamesh".into(), None)
+        );
+        assert_eq!(
+            buy_place(&worlds, "Gilgamesh", 91),
+            ("Balmung".into(), Some("Crystal".into()))
+        );
+    }
+
     #[tokio::test]
     async fn activity_panels_respect_auth_policy_and_preserve_non_browse_links() {
         let worlds = test_worlds();
@@ -1270,7 +1491,7 @@ mod tests {
                     pulse: None,
                     heat: None,
                     movers: None,
-                    opportunities: Some(vec![sample_deal.clone()]),
+                    opportunities: Some(Arc::new(best_flips(vec![sample_deal.clone()], None))),
                     sales: None,
                 },
             )
@@ -1280,7 +1501,7 @@ mod tests {
             assert!(
                 flip_anchors
                     .iter()
-                    .any(|(href, _)| href.starts_with("/flip-finder/Gilgamesh?"))
+                    .any(|(href, _)| href == "/flip-finder/Gilgamesh")
             );
             assert!(
                 flip_anchors

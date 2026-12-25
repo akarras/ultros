@@ -310,7 +310,9 @@ export async function openBoard({one, all, el}, source, lifetime) {
         tr.cells[0].dataset.listQuality = at(pack.quality, row);
         link.setAttribute('href', at(pack.href, row).replace('{}', id));
         one('img', link).src = '/static/itemicon/' + id + '?size=Small';
-        const small = el('small', at(pack.meta, row));
+        const meta = at(pack.meta, row), cut = meta.lastIndexOf(' · ');
+        const small = el('small', cut < 0 ? meta : meta.slice(0, cut));
+        if (cut >= 0) small.append(el('span', meta.slice(cut), 'tc-meta-place'));
         const warning = at(pack.warning, row);
         if (warning) {
             const strong = el('strong', warning, 'tc-caution');

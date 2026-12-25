@@ -1966,6 +1966,8 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
 }
 .tc-recent-card:hover { background: var(--tc-tint); text-decoration: none; }
 .tc-recent-card img { border-radius: 4px; flex: none; }
+.tc-recent-text { display: grid; min-width: 0; }
+.tc-recent-text small { color: var(--tc-gold); font-variant-numeric: tabular-nums; font-weight: 600; }
 .tc-rule-preview:not(:empty) { font-size: var(--tc-caption); color: var(--tc-link); font-weight: 550; }
 #tc-item-tooltip {
     position: fixed;
