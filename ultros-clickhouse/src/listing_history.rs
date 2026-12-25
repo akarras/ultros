@@ -46,6 +46,10 @@ pub async fn window(
         .map(i32::to_string)
         .collect::<Vec<_>>()
         .join(",");
+    // No FINAL on `sales`: it merges every part of the window in memory and a
+    // 90-day window went over the cap. The counts only size batches, so a sale
+    // stored twice costs nothing, and `item_id` is in the sorting key, so the
+    // items found are the same. `add_missing_receipts` does the exact count.
     let items = ch.client().query(&format!("/* listing_history_items */ SELECT item_id,sum(event_rows) AS events,sum(receipt_rows) AS receipts,sum(floor_rows) AS floors,sum(sale_rows) AS sales FROM (
         SELECT item_id,count() AS event_rows,toUInt64(0) AS receipt_rows,toUInt64(0) AS floor_rows,toUInt64(0) AS sale_rows FROM listing_events WHERE world_id IN ({world_sql}) AND event_time >= toDateTime({}) AND event_time < toDateTime({to}) GROUP BY item_id
         UNION ALL
@@ -53,7 +57,7 @@ pub async fn window(
         UNION ALL
         SELECT item_id,toUInt64(0),toUInt64(0),countIf(event_time > toDateTime({from})),toUInt64(0) FROM floor_changes WHERE world_id IN ({world_sql}) AND event_time < toDateTime({to}) GROUP BY item_id
         UNION ALL
-        SELECT item_id,toUInt64(0),toUInt64(0),toUInt64(0),count() FROM sales FINAL WHERE world_id IN ({world_sql}) AND sold_date >= toDateTime({from}) AND sold_date < toDateTime({to}) GROUP BY item_id
+        SELECT item_id,toUInt64(0),toUInt64(0),toUInt64(0),count() FROM sales WHERE world_id IN ({world_sql}) AND sold_date >= toDateTime({from}) AND sold_date < toDateTime({to}) GROUP BY item_id
         ) GROUP BY item_id ORDER BY item_id{LIMITS}", from-600, from-600))
         .fetch_all::<ItemCounts>().await?;
     if items.len() > 100_000 {
