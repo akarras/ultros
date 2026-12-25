@@ -567,7 +567,7 @@
         align-items: baseline;
         justify-content: space-between;
         column-gap: .25rem;
-        padding: .17rem .48rem;
+        padding: .12rem .48rem; /* Four rows leave room for the first offer. */
     }
     #overview .tc-stats > div:last-child:nth-child(odd) { grid-column: 1/-1; }
     #overview .tc-stats dd { font-size: 1rem; }
