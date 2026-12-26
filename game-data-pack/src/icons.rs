@@ -61,8 +61,8 @@ pub fn item_map_contents(item_to_icon: &[(i32, i32)]) -> String {
 
 /// Name of a single icon inside the tar.
 ///
-/// `ultros-xiv-icons` parses these back at runtime by splitting on `.` then `_`
-/// (see `ultros-frontend/ultros-xiv-icons/src/lib.rs`), so the stem must stay
+/// `ultros-xiv-icons` parses these back at build time by splitting on `.` then `_`
+/// (see `ultros-frontend/ultros-xiv-icons/build.rs`), so the stem must stay
 /// the numeric icon id and the suffix must stay `IconSize`'s `Display`.
 pub fn entry_name(icon_id: i32, size: IconSize) -> String {
     format!("{icon_id}_{size}.webp")
