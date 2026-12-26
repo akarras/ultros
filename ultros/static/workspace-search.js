@@ -366,9 +366,8 @@ function optionId(url) {
     return 'tc-hit-' + url.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
-function linkModeFor(hit, signedIn) {
-    if (!INTENT_TYPES.has(hit.type) || NO_INTENT_URLS.has(hit.url)) return null;
-    return signedIn ? 'never' : 'intent';
+function linkModeFor(hit) {
+    return INTENT_TYPES.has(hit.type) && !NO_INTENT_URLS.has(hit.url) ? 'intent' : null;
 }
 
 function ensureIndex(url) {
@@ -410,7 +409,6 @@ export function setup(find, loadRuntime, signal) {
     find.setAttribute('aria-autocomplete', 'list');
     find.setAttribute('aria-expanded', 'false');
 
-    const signedIn = Boolean(document.querySelector('.tc-tools')?.dataset.viewer);
     const indexUrl = find.dataset.searchIndex || '';
     const rowCache = new Map();
 
@@ -475,7 +473,7 @@ export function setup(find, loadRuntime, signal) {
         a.tabIndex = -1;
         a.setAttribute('aria-selected', 'false');
         a.setAttribute('href', hit.url);
-        const linkMode = linkModeFor(hit, signedIn);
+        const linkMode = linkModeFor(hit);
         if (linkMode) a.dataset.topcoatLink = linkMode;
 
         const main = document.createElement('span');

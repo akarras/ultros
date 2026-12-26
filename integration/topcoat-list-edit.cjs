@@ -5,7 +5,7 @@ module.exports = async function checkList(tab,visit,id) {
     const go = async selector => {
         // Keep clear of the bar fixed to the bottom of a phone.
         await tab.$eval(selector,node=>node.scrollIntoView({block:'center'}));
-        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
+        await require('./topcoat-follow.cjs').landed(tab,()=>tab.click(selector),selector);
     };
     const save = '#tc-adjust-form button[type=submit]';
     const rowButton = 'button.tc-edit-row[data-item="5057"]';
@@ -13,6 +13,7 @@ module.exports = async function checkList(tab,visit,id) {
         await tab.waitForSelector(rowButton+':not([hidden])');
         await reveal(tab,rowButton);
         await tab.waitForSelector(rowButton,{visible:true});
+        await tab.$eval(rowButton,node=>node.scrollIntoView({block:'center'}));
         await tab.click(rowButton);
         await tab.waitForSelector(save,{visible:true});
     };

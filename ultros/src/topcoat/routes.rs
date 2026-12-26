@@ -16,9 +16,16 @@ use ::topcoat::{
 use axum::http::{Request, request::Parts};
 use std::sync::LazyLock;
 
-/// Only read-only destinations can be opened speculatively. Account,
-/// invitation, local-editor and consent pages always get a new document.
+/// Read-only destinations, which can also be opened speculatively. Links to
+/// them load on hover, focus or touch.
 struct Browse;
+
+/// Pages that open in place but never speculatively, because they show an
+/// account's own data or take edits. Their responses are never stored, and the
+/// browser runtime carries no page state into or out of them. Invitation,
+/// local-editor and consent pages have neither mark and always get a new
+/// document.
+struct Private;
 
 static ROUTER: LazyLock<Router> = LazyLock::new(|| {
     let mut router = Router::builder()
@@ -78,9 +85,8 @@ static ROUTER: LazyLock<Router> = LazyLock::new(|| {
             );
     }
     for path in ["/retainers", "/retainers/listings", "/retainers/undercuts"] {
-        router = router.route(RouteFn::new(Method::GET, path, |cx, _| {
-            Box::pin(dashboard(cx))
-        }));
+        router = router
+            .route(RouteFn::new(Method::GET, path, |cx, _| Box::pin(dashboard(cx))).with(Private));
     }
     for path in ["/plugin", "/plugin/{*any}"] {
         router = router.route(RouteFn::new(Method::GET, path, |cx, _| {
@@ -96,14 +102,32 @@ static ROUTER: LazyLock<Router> = LazyLock::new(|| {
         .build()
 });
 
-pub(crate) fn runtime_paths() -> impl Iterator<Item = &'static str> {
+fn marked_paths<T: Send + Sync + 'static>() -> impl Iterator<Item = &'static str> {
     ROUTER
         .routes()
-        .filter(|route| route.context().contains::<Browse>())
+        .filter(|route| route.context().contains::<T>())
         .map(|route| {
             let path = route.path().as_str();
             if path.is_empty() { "/" } else { path }
         })
+}
+
+pub(super) fn browse_paths() -> impl Iterator<Item = &'static str> {
+    marked_paths::<Browse>()
+}
+
+/// Every page that accepts a runtime POST and so can be opened in place.
+pub(crate) fn runtime_paths() -> impl Iterator<Item = &'static str> {
+    browse_paths().chain(marked_paths::<Private>())
+}
+
+/// The registered patterns, for the browser runtime to recognize links to.
+pub(super) static BROWSE_PATHS: LazyLock<String> = LazyLock::new(|| join(browse_paths()));
+pub(super) static PRIVATE_PATHS: LazyLock<String> =
+    LazyLock::new(|| join(marked_paths::<Private>()));
+
+fn join(paths: impl Iterator<Item = &'static str>) -> String {
+    paths.collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) fn runtime_request(parts: &Parts) -> bool {
@@ -195,13 +219,23 @@ pub(super) struct Content(Option<Page>);
 impl AsyncIntoResponse for Content {
     async fn async_into_response(self, cx: &Cx) -> Result<Response> {
         let doc = context::<Document>(cx);
+        let browse = try_context::<Browse>(cx).is_some();
+        // Topcoat's prefetch cache honors no-store. A Browse page may live
+        // briefly in this tab, so a hovered link opens at once. That includes
+        // a signed-in shell: another account's document has a different
+        // script URL, which makes Topcoat load the page instead.
+        let cache = if browse {
+            "private, max-age=10"
+        } else {
+            "private, no-store"
+        };
         let mut frame = site(cx).frame(self.0).await;
         if let Some(frame) = &mut frame
             && frame.page.is_some()
-            && try_context::<Browse>(cx).is_some()
+            && (browse || try_context::<Private>(cx).is_some())
         {
             static SECTIONS: LazyLock<Vec<&str>> = LazyLock::new(|| {
-                runtime_paths()
+                browse_paths()
                     .filter_map(|path| path.split('/').nth(1))
                     .collect()
             });
@@ -219,11 +253,6 @@ impl AsyncIntoResponse for Content {
                 shell::complete(doc, request::uri(cx), request::headers(cx), frame).await,
             );
             let mut response = view! { (html) }.single().await?.into_response(cx)?;
-            let cache = if doc.user.is_some() {
-                "private, no-store"
-            } else {
-                "private, max-age=10"
-            };
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, cache.parse().unwrap());
@@ -240,13 +269,6 @@ impl AsyncIntoResponse for Content {
         let bytes = axum::body::to_bytes(response.into_body(), 8 << 20).await?;
         let html = Unescaped::new_unchecked(String::from_utf8(bytes.into())?);
         let mut response = view! { (html) }.single().await?.into_response(cx)?;
-        // Topcoat's prefetch cache honors no-store. Never keep an account's
-        // shell for later use. Guest snapshots live briefly in this tab only.
-        let cache = if doc.user.is_some() {
-            "private, no-store"
-        } else {
-            "private, max-age=10"
-        };
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, cache.parse().unwrap());
@@ -311,7 +333,7 @@ async fn gear(cx: &Cx) -> Result<Content> {
     ))
 }
 
-#[route(GET "/items/jobset/{jobset}/set/{ilvl}")]
+#[route(GET "/items/jobset/{jobset}/set/{ilvl}", with(Private))]
 async fn gear_set(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(
@@ -411,7 +433,7 @@ async fn cookie_policy(cx: &Cx) -> Result<Content> {
     }))
 }
 
-#[route(GET "/recipe/{id}")]
+#[route(GET "/recipe/{id}", with(Private))]
 async fn recipe(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(if crafting::is_estimate(&s.query) {
@@ -448,7 +470,7 @@ async fn history(cx: &Cx) -> Result<Content> {
     }))
 }
 
-#[route(GET "/welcome")]
+#[route(GET "/welcome", with(Private))]
 async fn welcome(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(if s.query.supports(&[]) {
@@ -458,7 +480,7 @@ async fn welcome(cx: &Cx) -> Result<Content> {
     }))
 }
 
-#[route(GET "/settings")]
+#[route(GET "/settings", with(Private))]
 async fn settings(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(if s.query.supports(&["saved"]) {
@@ -473,13 +495,13 @@ async fn api_docs(cx: &Cx) -> Result<Content> {
     Ok(Content(reference::render(&site(cx)).await))
 }
 
-#[route(GET "/alerts")]
+#[route(GET "/alerts", with(Private))]
 async fn alerts_page(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(alerts::render(&s, s.user, &s.zone).await))
 }
 
-#[route(GET "/profile")]
+#[route(GET "/profile", with(Private))]
 async fn profile_page(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(if s.query.supports(&["find", "status"]) {
@@ -489,7 +511,7 @@ async fn profile_page(cx: &Cx) -> Result<Content> {
     }))
 }
 
-#[route(GET "/profile/gil")]
+#[route(GET "/profile/gil", with(Private))]
 async fn gil_page(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(wallet::dashboard(&s, s.user).await))
@@ -511,7 +533,7 @@ async fn dashboard(cx: &Cx) -> Result<Response> {
     .await
 }
 
-#[route(GET "/retainers/edit")]
+#[route(GET "/retainers/edit", with(Private))]
 async fn retainer_edit(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(if s.query.supports(&["q", "world", "status"]) {
@@ -521,7 +543,7 @@ async fn retainer_edit(cx: &Cx) -> Result<Content> {
     }))
 }
 
-#[route(GET "/retainers/listings/{id}")]
+#[route(GET "/retainers/listings/{id}", with(Private))]
 async fn retainer_detail(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(if s.query.supports(&["page"]) {
@@ -531,7 +553,7 @@ async fn retainer_detail(cx: &Cx) -> Result<Content> {
     }))
 }
 
-#[route(GET "/list")]
+#[route(GET "/list", with(Private))]
 async fn list_directory(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(
@@ -543,7 +565,7 @@ async fn list_directory(cx: &Cx) -> Result<Content> {
     ))
 }
 
-#[route(GET "/list/{id}")]
+#[route(GET "/list/{id}", with(Private))]
 async fn list_detail(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     let q = &s.query;
@@ -588,7 +610,7 @@ async fn device(cx: &Cx) -> Result<Content> {
     ))
 }
 
-#[route(GET "/groups")]
+#[route(GET "/groups", with(Private))]
 async fn groups(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(
@@ -600,7 +622,7 @@ async fn groups(cx: &Cx) -> Result<Content> {
     ))
 }
 
-#[route(GET "/groups/{id}")]
+#[route(GET "/groups/{id}", with(Private))]
 async fn group(cx: &Cx) -> Result<Content> {
     let s = site(cx);
     Ok(Content(
@@ -645,7 +667,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_registered_browse_routes_accept_runtime_posts() {
+    fn only_registered_routes_accept_runtime_posts() {
         let paths: std::collections::HashSet<_> = runtime_paths().collect();
         assert_eq!(paths.len(), runtime_paths().count());
         for path in [
@@ -665,15 +687,30 @@ mod tests {
         for (tool, _) in analysis::TOOLS {
             assert!(paths.contains(format!("/{tool}/{{world}}").as_str()));
         }
+        let browse: std::collections::HashSet<_> = browse_paths().collect();
         for path in [
             "/settings",
             "/groups/{id}",
             "/alerts",
             "/list/{id}",
+            "/retainers/undercuts",
+            "/recipe/{id}",
+        ] {
+            assert!(paths.contains(path), "{path}");
+            assert!(!browse.contains(path), "{path} must not load on hover");
+        }
+        for path in [
             "/plugin",
+            "/list/device/{device_id}",
+            "/list/invite/{invite_id}",
+            "/group/invite/{invite_id}",
             "/{*rest}",
         ] {
             assert!(!paths.contains(path), "{path}");
+        }
+        // The shell writes these into an attribute, separated by spaces.
+        for path in runtime_paths() {
+            assert!(!path.contains([' ', '"', '&', '<']), "{path}");
         }
     }
 

@@ -519,7 +519,6 @@ async fn suggestion_options(
     hits: Vec<ultros_api_types::search::SearchResult>,
     locale: ultros_app::i18n::Locale,
 ) -> Result<impl View> {
-    let signed_in = try_context::<Option<u64>>(cx).is_some_and(|v| v.is_some());
     let term = query.trim().to_owned();
     let visible: Vec<_> = hits
         .into_iter()
@@ -532,8 +531,7 @@ async fn suggestion_options(
         for (i, hit) in visible.into_iter().enumerate() {
             let link_mode = super::discovery::result_intent(&hit.result_type)
                 .or_else(|| matches!(hit.result_type.as_str(), "tool" | "guide").then_some("intent"))
-                .filter(|_| !matches!(hit.url.as_str(), "/list" | "/retainers" | "/alerts" | "/settings"))
-                .map(|mode| if signed_in { "never" } else { mode });
+                .filter(|_| !matches!(hit.url.as_str(), "/list" | "/retainers" | "/alerts" | "/settings"));
             <a id=(format!("tc-hit-{i}")) role="option" tabindex="-1" aria-selected="false"
                 data-query=(&term) href=(&hit.url) data-topcoat-link=(link_mode)>
                 <span class="tc-hit-main">

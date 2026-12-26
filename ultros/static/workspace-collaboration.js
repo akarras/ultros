@@ -10,6 +10,7 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     const [{watchMarkets},{snapshot}]=await Promise.all([
         import('./workspace-live.js'+revision),import('./workspace-runtime.js'+revision)
     ]);
+    if(helpers.signal?.aborted)return;
     const tools=document.importNode(one('#tc-list-live').content.firstElementChild,true);
     const [back,status,toggle,reload,recovery]=tools.children;
     const shop=one('.tc-back-shop',room);
@@ -75,6 +76,7 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     }
     let manual;
     const lifetime=new AbortController();
+    helpers.signal?.addEventListener('abort',()=>{lifetime.abort();manual?.abort();},{once:true});
     function lostAccess(){
         if(lifetime.signal.aborted)return;
         lifetime.abort();
@@ -246,5 +248,5 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
         if(localWork()===wasHeld)return;
         last=undefined;
         refresh();
-    });
+    },{signal:lifetime.signal});
 }

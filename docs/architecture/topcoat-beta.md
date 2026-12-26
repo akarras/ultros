@@ -185,7 +185,7 @@ Use a labeled `select[data-place]` with the exact options the server accepts. Th
 
 The [control](../../ultros/static/workspace-locations.js) can activate while history or rankings are still streaming. It loads the popup, its styles and the world directory on first use. Market defaults share the directory. Device lists supply their existing directory. A failed load restores the native control.
 
-Item market and world changes submit immediately. Account settings wait for Save. Browsing a different region never changes home world cookies. Closing Market defaults discards unsaved picks. Saving changed defaults reloads the page.
+Item market and world changes submit immediately. Account settings wait for Save. Browsing a different region never changes home world cookies. Closing Market defaults discards unsaved picks. Saving changed defaults renders the page again in place.
 
 ### Progressive rendering
 
@@ -237,17 +237,19 @@ Set `TOPCOAT_RETURN_VIA=site` to test a return through the same origin’s `/rob
 
 ### Navigation and preloading
 
-Mark public read-only destinations with `Browse` in the [route table](../../ultros/src/topcoat/routes.rs). Those registrations also determine which paths accept runtime requests in Axum and which sidebar sections can use intent prefetch. Use Topcoat's `link` component or `link_attrs` with `PrefetchMode::Intent` for eligible anchors. A hover, focus or touch can start the request. Topcoat handles request reuse, navigation, history, scrolling and focus.
+Mark public read-only destinations with `Browse` in the [route table](../../ultros/src/topcoat/routes.rs). Mark a page that shows an account's own data or takes edits with `Private`. Both kinds open in place and accept runtime requests in Axum. Only `Browse` routes load before a click and give sidebar sections their intent prefetch. Use Topcoat's `link` component or `link_attrs` with `PrefetchMode::Intent` for eligible anchors. A hover, focus or touch can start the request. Topcoat handles request reuse, navigation, history, scrolling and focus.
 
-Topcoat issues a same-origin POST with `X-Topcoat-Runtime: true`. Its `RuntimeLayer` decodes the signals and reruns the GET route. Direct requests stream the shared shell. Runtime requests render the complete shell and pass it to Topcoat as one view, which Topcoat encodes as a snapshot. Guest snapshots can be reused for ten seconds. Account responses use `private, no-store`. A change in the viewer, build, language or renderer can require a fresh document.
+Topcoat issues a same-origin POST with `X-Topcoat-Runtime: true`. Its `RuntimeLayer` decodes the signals and reruns the GET route. Direct requests stream the shared shell. Runtime requests render the complete shell and pass it to Topcoat as one view, which Topcoat encodes as a snapshot. Snapshots of `Browse` pages can be reused for ten seconds, in this tab's memory only. `Private` pages use `private, no-store`. A change in the viewer, build, language or renderer can require a fresh document.
 
 Use `data-topcoat-link="never"` for links that should navigate in place only when clicked, such as a saved view or a full price chart. Mark a public GET form with `data-tc-browse="true"` only if its action and every submit button's `formaction` lead to a `Browse` route. Search, market selection, filters and pagination submit through Topcoat after native validation. The address keeps the submitted fields in order and any fragment on the action. Back and Forward restore the applied filters. If a request takes longer than 150 ms a thin bar appears above the current page.
 
 Topcoat hands a page it could not fetch to the browser. `recover` in [the entry point](../../ultros/browser/runtime.mjs) steps in only when the connection itself fails. It asks the site for one small file. If that answers, the browser loads the page as before. If not, the current page stays, a message offers **Retry**, and the visit repeats by itself when the browser reports a connection.
 
-Unmarked forms, account and consent flows, downloads, mutations, and Classic links use browser navigation. All links and GET forms still work with scripts disabled. A private workflow never registers a speculative POST. Preloads do not enroll visitors or count as fresh document visits. Live price and shopping-list updates remain scoped to their own feeds.
+The shell lists both kinds of route on `#tc-runtime`. The entry point opens a plain link in place if its address matches one, so a link needs no attribute unless it should load on hover. A mouse press on a link without that attribute starts the request, and the click that follows uses it. A `Private` page is replaced whole instead of morphed: its signals, form edits and listeners never reach the next page, and none enter it. Its scripts therefore have to stop when the page's `signal` aborts, as they would when a document unloads. Scripts show the result of a save with `visit` from the entry point, which falls back to an ordinary load. A page's own stylesheets finish loading before it is shown.
 
-The browser suite includes the [world picker](../../integration/topcoat-worlds.cjs) and [navigation](../../integration/topcoat-navigation.cjs) probes. They exercise touch and keyboard selection, a reduced visual viewport, restricted source markets, Back, failed requests, and unchanged document identity. Run `node --test integration/topcoat-worlds.test.cjs` to check the hierarchy and submitted values without a server.
+Sign-in, invitation, device-list and consent pages, unmarked forms, downloads, form posts, and Classic links use browser navigation. All links and GET forms still work with scripts disabled. A `Private` page is never requested before a press. Preloads do not enroll visitors or count as fresh document visits. Live price and shopping-list updates remain scoped to their own feeds.
+
+The browser suite includes the [world picker](../../integration/topcoat-worlds.cjs) and [navigation](../../integration/topcoat-navigation.cjs) probes. [A third probe](../../integration/topcoat-in-place.cjs) walks through the account pages as the demo player and compares each with a full load (`npm --prefix integration run test:topcoat-in-place`). The first two exercise touch and keyboard selection, a reduced visual viewport, restricted source markets, Back, failed requests, and unchanged document identity. Run `node --test integration/topcoat-worlds.test.cjs` to check the hierarchy and submitted values without a server.
 
 ### Interaction checks
 

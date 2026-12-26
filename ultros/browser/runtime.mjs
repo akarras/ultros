@@ -4,7 +4,8 @@ import { Runtime } from 'topcoat-runtime/browser/src/runtime';
 import { PageRequest } from 'topcoat-runtime/browser/src/render/prefetch';
 export { invalidatePrefetches } from 'topcoat-runtime/browser/src/render/prefetch';
 export { signal, effect, flush } from './state.mjs';
-export { mount, send, template, snapshot, instantiate } from './signals.mjs';
+import { mount as hydrate } from './signals.mjs';
+export { send, template, snapshot, instantiate } from './signals.mjs';
 
 export function start(enhance) {
     const runtime = new Runtime();
@@ -18,9 +19,12 @@ export function start(enhance) {
         throw error;
     }
     runtime.page.listenForDevRefresh();
-    browse(runtime.navigation);
+    const visits = open(runtime);
+    browse(runtime.navigation, visits.kind);
     function ready(replaced = false) {
         const signal = runtime.page.contentScope.abortSignal;
+        visits.shown();
+        owned = new WeakSet(document.querySelectorAll(OWNED));
         // Topcoat releases the old scope just before morphing and hydrating
         // the next document. Its replacement is live at the next microtask.
         signal.addEventListener('abort', () => queueMicrotask(() => ready(true)), {once:true});
@@ -38,15 +42,183 @@ export function start(enhance) {
     ready();
 }
 
-// Only forms whose server-rendered actions are Browse routes opt in. Run
-// after validation and local submit handlers, including the chart date check.
-function browse(navigation) {
-    document.addEventListener('submit', event => {
+// Controls that a private page binds after replacing its own content. The
+// document runtime has already bound the ones it was served with, and a second
+// set of listeners would run every action twice.
+const OWNED = '#tc-shopping,#tc-sync';
+let owned = new WeakSet();
+export function mount(panel, lifetime) {
+    const control = panel.querySelector(OWNED);
+    if (!control || !owned.has(control)) hydrate(panel, lifetime);
+}
+
+// Follow a script's own save, or load this page again after one that affects
+// all of it, such as the home world. Falls back to an ordinary page load.
+let go;
+export function visit(href = location.href) {
+    const url = new URL(href, location.href);
+    if (go?.(url)) return;
+    if (url.pathname + url.search !== location.pathname + location.search) return location.assign(url);
+    history.replaceState(history.state, '', url);
+    location.reload();
+}
+
+// Topcoat morphs one page into the next and keeps the signals both declare.
+// That is right for a filter or a market change. A private page instead starts
+// and ends clean: its forms, counts and listeners belong to one list or account.
+const EMPTY = JSON.stringify({signals:{}});
+function open(runtime) {
+    const {navigation, page} = runtime;
+    const {prefetches} = navigation;
+    const routes = Object.entries(document.getElementById('tc-runtime')?.dataset ?? {}).flatMap(([kind, paths]) =>
+        ['browse', 'private'].includes(kind) ? paths.split(' ').map(path => [kind, new RegExp('^' +
+            path.split('/').map(part => part[0] === '{' ? '[^/]+' : part.replace(/[^\w-]/g, '\\$&')).join('/') + '/?$')]) : []);
+    const kind = url => {
+        if (url.origin !== location.origin || url.searchParams.get('full') === '1') return;
+        return routes.find(([, pattern]) => pattern.test(url.pathname))?.[0];
+    };
+    let current, clean = false;
+    const body = () => current === 'private' ? EMPTY : page.signalBody();
+
+    // Both read the page's signals before their first await.
+    for (const name of ['navigate', 'prefetch']) {
+        const run = navigation[name].bind(navigation);
+        navigation[name] = (...args) => {
+            if (current !== 'private' && !clean) return run(...args);
+            page.signalBody = () => EMPTY;
+            try { return run(...args); } finally { delete page.signalBody; }
+        };
+    }
+    const morphDocument = page.replaceDocument.bind(page);
+    // On a page load the browser opens the sections around a fragment's target.
+    const replaceDocument = (next, render) => {
+        morphDocument(next, render);
+        const target = location.hash && document.getElementById(location.hash.slice(1));
+        for (let box = target && target.closest('details'); box; box = box.parentElement.closest('details')) box.open = true;
+    };
+    const replace = page.replace.bind(page);
+    page.replaceDocument = (next, render) => {
+        // The address already names the next page.
+        const fresh = clean || current === 'private' || kind(new URL(location.href)) === 'private';
+        clean = false;
+        if (!fresh) return replaceDocument(next, render);
+        page.replace = (insert, token) => {
+            delete page.replace;
+            replace((scope, signals) => {
+                for (const id of signals) runtime.registry.delete(id);
+                signals.clear();
+                document.getElementById('tc-page')?.replaceChildren();
+                insert(scope, signals);
+            }, token);
+        };
+        try { replaceDocument(next, render); } finally { delete page.replace; }
+    };
+
+    // Most links are plain anchors, so a route that starts to open in place
+    // needs no change where it is linked from. Listen on the window: a script
+    // that handles a link itself has cancelled the event by then.
+    const plain = event => event.button === 0 && !event.defaultPrevented &&
+        !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+    const anchor = event => event.target.closest?.('a[href]:not([download],[rel~=external],[data-topcoat-link=intent])');
+    window.addEventListener('click', event => {
+        const link = plain(event) && anchor(event);
+        if (!link || link.hasAttribute('data-topcoat-link')) return;
+        const url = navigation.destination(link);
+        if (!url || !kind(url)) return;
+        event.preventDefault();
+        navigation.navigate(url, url.href === location.href ? 'replace' : 'push');
+        document.dispatchEvent(new Event('ultros:visit'));
+    });
+
+    // Pages that never load on hover can start when the button goes down,
+    // about a tenth of a second before the click that opens them.
+    let pressed;
+    const release = () => { pressed?.request.abort(); pressed = null; };
+    window.addEventListener('pointerdown', event => {
+        release();
+        const link = event.pointerType === 'mouse' && plain(event) && anchor(event);
+        // "never" waits for the click: a live table sorts by its own headings.
+        // The rest act here too, and their address is only a fallback.
+        const url = link && !link.matches('[data-topcoat-link],.tc-world,.tc-add-link,.tc-list-pick,#tc-plan-share,#tc-plan-refresh') &&
+            navigation.destination(link);
+        if (!url || !kind(url)) return;
+        const target = url.href.split('#')[0];
+        if (target === location.href.split('#')[0]) return;
+        const signals = body();
+        pressed = {target, signals, request:new PageRequest(target, signals)};
+    });
+    for (const type of ['dragstart', 'pointercancel', 'pagehide']) window.addEventListener(type, release);
+    // The click follows pointerup. Drop the request if it opened nothing.
+    window.addEventListener('pointerup', () => { const held = pressed; if (held) setTimeout(() => { if (pressed === held) release(); }, 100); });
+
+    // A page's own stylesheets must be ready when it is shown.
+    const sheets = html => [...html.slice(0, html.indexOf('</head>')).matchAll(/<link id="(tc-css-[\w-]+)" rel="stylesheet" href="([^"]+)"/g)];
+    const style = ([, id, href]) => new Promise(resolve => {
+        let link = document.getElementById(id);
+        if (link?.sheet) return resolve();
+        if (!link) {
+            link = Object.assign(document.createElement('link'), {id, rel:'stylesheet', href, media:'not all'});
+            link.fetchPriority = 'high';
+            const last = [...document.querySelectorAll('head > link[rel=stylesheet]')].pop();
+            if (last) last.after(link); else document.head.append(link);
+        }
+        for (const type of ['load', 'error']) link.addEventListener(type, resolve, {once:true});
+        setTimeout(resolve, 1000);
+    });
+    const styled = request => {
+        const frames = request.frames.bind(request);
+        request.frames = async function* () {
+            for await (const frame of frames()) {
+                if (frame.t === 'snapshot') await Promise.all(sheets(frame.html).map(style));
+                yield frame;
+            }
+        };
+        return request;
+    };
+    const prefetch = prefetches.prefetch.bind(prefetches);
+    prefetches.prefetch = (target, signals) => {
+        // A quick click can come before the hover delay ends.
+        if (navigation.uncommitted?.url === target) return true;
+        const started = prefetch(target, signals);
+        const request = prefetches.entries.get(target);
+        request?.done.then(() => { if (request.buffer[0]?.t === 'snapshot') sheets(request.buffer[0].html).forEach(style); });
+        return started;
+    };
+    const take = prefetches.take.bind(prefetches);
+    prefetches.take = (target, signals) => {
+        const held = pressed;
+        pressed = null;
+        if (held?.target === target && held.signals === signals && !held.request.failed) return styled(held.request);
+        held?.request.abort();
+        return styled(take(target, signals) ?? new PageRequest(target, signals));
+    };
+
+    go = url => {
+        if (!kind(url)) return false;
+        const here = url.pathname + url.search === location.pathname + location.search;
+        // If the server asks for a full load, a fragment would only scroll.
+        if (here) url.hash = '';
+        clean = true;
+        release();
+        prefetches.clear();
+        if (here) navigation.navigate(url, 'traverse', {x:scrollX, y:scrollY});
+        else navigation.navigate(url, 'push');
+        document.dispatchEvent(new Event('ultros:visit'));
+        return true;
+    };
+    return {kind, shown() { current = kind(new URL(location.href)); }};
+}
+
+// Forms whose server-rendered actions are Browse routes opt in, as does any
+// GET form on a page that is replaced whole. Run after validation and local
+// submit handlers, including the chart date check.
+function browse(navigation, kind) {
+    window.addEventListener('submit', event => {
         const {target:form, submitter} = event;
         // Named fields shadow DOM properties, including form.method on
         // the leve analyzer. Check the actual attributes instead.
         if (event.defaultPrevented || !(form instanceof HTMLFormElement) ||
-            !form.matches('[data-tc-browse][method=get i]:not([target])') ||
+            !form.matches('[method=get i]:not([target])') ||
             submitter?.matches('[formmethod],[formtarget],[type=image]')) return;
         const url = new URL(submitter?.hasAttribute('formaction') ? submitter.formAction : form.action);
         if (url.origin !== location.origin || !['http:', 'https:'].includes(url.protocol)) return;
@@ -55,6 +227,8 @@ function browse(navigation) {
         const data = new FormData(form, submitter);
         url.search = new URLSearchParams(data);
         if (url.searchParams.get('full') === '1') return;
+        if (!form.matches('[data-tc-browse]') &&
+            !(kind(url) && kind(new URL(location.href)) === 'private')) return;
         event.preventDefault();
         navigation.navigate(url, url.href === location.href ? 'replace' : 'push');
         progress();
@@ -77,6 +251,7 @@ function browse(navigation) {
         });
     }
     document.addEventListener('click', progress);
+    document.addEventListener('ultros:visit', progress);
     window.addEventListener('popstate', progress);
     recover(navigation, progress);
 }
@@ -107,7 +282,7 @@ function recover(navigation, progress) {
             });
         };
         prefetches.take = (target, body) => {
-            const request = take(target, body) ?? new PageRequest(target, body);
+            const request = take(target, body);
             const fail = request.fail.bind(request);
             request.fail = error => {
                 if (error instanceof TypeError && navigation.uncommitted === request) lost();

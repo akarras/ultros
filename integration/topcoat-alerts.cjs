@@ -20,9 +20,7 @@ module.exports=async (browser,base,world,artifacts)=>{
     };
     const nav=async selector=>{
         await tab.waitForSelector(selector,{visible:true});
-        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
-        assert.equal(response.status(),200,selector);
-        assert.equal(response.headers()['x-ultros-renderer'],'server',selector);
+        await require('./topcoat-follow.cjs').landed(tab,()=>tab.click(selector),selector);
         assert.notEqual(new URL(tab.url()).searchParams.get('status'),'failed',selector);
     };
     const snap=async name=>{

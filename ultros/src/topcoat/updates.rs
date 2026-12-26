@@ -145,12 +145,9 @@ pub(super) async fn sales(cx: &Cx, market: String) -> Result<impl View> {
     let html = if market.is_empty() {
         None
     } else {
-        let signed_in =
-            ::topcoat::context::try_context::<Option<u64>>(cx).is_some_and(Option::is_some);
         Box::pin(home::recent_in(
             context::<WebState>(cx),
             &market,
-            signed_in,
             shard_locale(cx, None),
         ))
         .await

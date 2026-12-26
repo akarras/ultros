@@ -69,7 +69,7 @@ module.exports=async function imports(browser,base,world,artifacts){
         await page.screenshot({path:artifacts+'/import-mobile.png'});
         await page.click('#tc-import input[type=checkbox]');
         await page.$eval('#tc-import [aria-label="Quantity of Ruby Red Dye"]',n=>{n.value='6';});
-        await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.click(save)]);
+        await require('./topcoat-follow.cjs').landed(page,()=>page.click(save),save);
         assert.deepEqual((await rows()).map(r=>[r.item_id,r.quantity]),[[30116,6]]);
         if(process.env.TEST_DEVICE==='1'){
             await page.setViewport({width:1150,height:820});

@@ -78,7 +78,7 @@ function button(el,text,action) {
     return b;
 }
 
-export function progressDirectory({one,el,link},viewer) {
+export function progressDirectory({one,el,link,signal},viewer) {
     const directory=one('#tc-accounts');
     if(!directory)return;
     const banner=el('div','','tc-note tc-progress-directory');
@@ -105,12 +105,12 @@ export function progressDirectory({one,el,link},viewer) {
             banner.append(line);
         }
     }
-    addEventListener('storage',e=>{if(!e.key||e.key.startsWith(prefix(viewer)))update();});
-    addEventListener('pageshow',update);
+    addEventListener('storage',e=>{if(!e.key||e.key.startsWith(prefix(viewer)))update();},{signal});
+    addEventListener('pageshow',update,{signal});
     update();
 }
 
-export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId,runtime){
+export function enableProgress({one,all,el,link,pendingLocalEdits,signal},viewer,listId,runtime){
     const room=one('#tc-list-room');
     const banner=document.importNode(one('#tc-progress-panel').content.firstElementChild,true);
     const [notice,actions,entries]=banner.children;
@@ -520,12 +520,15 @@ export function enableProgress({one,all,el,link,pendingLocalEdits},viewer,listId
     addEventListener('storage',e=>{
         if(e.key?.startsWith(scope) && !e.newValue && meta())refresh();
         if(!e.key || e.key.startsWith(scope) || e.key.startsWith('ultros.listdoc.'))render();
-    });
-    addEventListener('online',reconnect);
-    addEventListener('offline',()=>{controller?.abort();render();});
-    addEventListener('pagehide',()=>controller?.abort());
-    addEventListener('pageshow',event=>{if(event.persisted)reconnect();});
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)reconnect();});
+    },{signal});
+    addEventListener('online',reconnect,{signal});
+    addEventListener('offline',()=>{controller?.abort();render();},{signal});
+    // Leaving in place is the same as closing the page: stop a request that
+    // is under way and let the next visit check what it saved.
+    addEventListener('pagehide',()=>controller?.abort(),{signal});
+    signal?.addEventListener('abort',()=>controller?.abort(),{once:true});
+    addEventListener('pageshow',event=>{if(event.persisted)reconnect();},{signal});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)reconnect();},{signal});
     access();
     void sync();
     return {

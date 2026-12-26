@@ -46,8 +46,7 @@ module.exports=async function project(browser,base,world,artifacts){
     const follow=async(tab,selector)=>{
         await tab.waitForSelector(selector,{visible:true});
         await tab.$eval(selector,n=>n.scrollIntoView({block:'center'}));
-        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
-        assert.equal(response?.headers()['x-ultros-renderer'],'server',selector);
+        await require('./topcoat-follow.cjs').landed(tab,()=>tab.click(selector),selector);
     };
     const checkFill=async(tab,form)=>{
         const action=form+' .tc-count-shortcut';

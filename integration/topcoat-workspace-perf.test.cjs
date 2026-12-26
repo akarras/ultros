@@ -356,7 +356,7 @@ test('workspace-live watchItem caches innerHTML reads and aborts previous chart 
     });
 });
 
-test('workspace.js appearance avoids getComputedStyle on unchanged boot, preserves signed-in never, and lazily builds mobile nav', async () => {
+test('workspace.js appearance avoids getComputedStyle on unchanged boot, preserves an explicit link policy, and lazily builds mobile nav', async () => {
     const css = readStatic('workspace-foundation.css');
     const wsSource = readStatic('workspace.js');
 
@@ -460,8 +460,8 @@ test('workspace.js appearance avoids getComputedStyle on unchanged boot, preserv
         assert.equal(computedStyleCalls, 0, 'appearance() must not call getComputedStyle on unchanged boot');
         assert.equal(rafCalls, 0, 'appearance() must not schedule rAF when palette is in THEME_BG');
         assert.equal(datasetWrites, 0, 'appearance() must not rewrite unchanged dataset.theme/palette');
-        assert.equal(brandLink.dataset.topcoatLink, 'never', 'signed-in brand link must stay data-topcoat-link="never"');
-        assert.equal(mobileItemsLink.dataset.topcoatLink, 'never', 'signed-in mobile items link must stay data-topcoat-link="never"');
+        assert.equal(brandLink.dataset.topcoatLink, 'never', 'an explicit policy on the brand link must stay');
+        assert.equal(mobileItemsLink.dataset.topcoatLink, 'never', 'an explicit policy on the mobile items link must stay');
 
         // Mobile nav dialog must NOT be created eagerly on boot.
         assert.equal(createdTags.includes('dialog'), false, 'tc-mobile-nav dialog must not be created eagerly');
@@ -492,7 +492,7 @@ test('workspace.js appearance avoids getComputedStyle on unchanged boot, preserv
     });
 });
 
-test('workspace.js sets intent on fallback shell links when signed out and never overwrites signed-in never', async () => {
+test('workspace.js sets intent on fallback shell links and never overwrites an explicit policy', async () => {
     const wsSource = readStatic('workspace.js');
     const find = makeFakeElement('input', { id: 'tc-find' });
     find.form = makeFakeElement('form');
