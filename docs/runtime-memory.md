@@ -23,6 +23,14 @@ Queries or dashboards selecting/grouping the old `user_agent` label need to
 switch to the separate counter. Existing Prometheus history retains its old
 series until normal retention removes them.
 
+## Icons and maps
+
+`ultros-xiv-icons` unpacks its archives at build time and reads each image from
+the server binary. These are file-backed pages: they count toward RSS once read,
+but the kernel can drop them under pressure, and nothing is copied to the heap.
+Unpacking at run time used to hold about 90 MB for the life of the process and
+peaked near 270 MB while the first icon request waited.
+
 ## Websocket ingest
 
 `ULTROS_WEBSOCKET_MAX_IN_FLIGHT` controls accepted concurrent event tasks;

@@ -11949,7 +11949,6 @@ dependencies = [
 name = "ultros-xiv-icons"
 version = "0.1.0"
 dependencies = [
- "once_cell",
  "tar",
  "ultros-api-types",
  "zstd",
