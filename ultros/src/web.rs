@@ -1894,7 +1894,7 @@ async fn refresh_world_item_listings(
     }
     match market.refresh_listings(&world, item_id).await? {
         crate::market_client::RefreshOutcome::Refreshed => {
-            Ok(Redirect::to(&format!("/item/{world}/{item_id}")).into_response())
+            Ok(Redirect::to(&item_page_path(&world, item_id)).into_response())
         }
         crate::market_client::RefreshOutcome::MarketIsolationBlocked => Ok((
             axum::http::StatusCode::CONFLICT,
@@ -4428,8 +4428,23 @@ async fn detect_region(region: Option<Region>) -> impl IntoResponse {
     response
 }
 
+/// Percent-encodes a decoded name for use as one path segment of a redirect.
+///
+/// `Path` hands handlers the decoded name, and `Redirect` answers 500 when its
+/// target is not a valid header value, as any Chinese or Korean world name is.
+fn encode_path_segment(name: &str) -> String {
+    url::form_urlencoded::byte_serialize(name.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+/// The item page for a decoded world, datacenter or region name.
+fn item_page_path(world: &str, item_id: i32) -> String {
+    format!("/item/{}/{item_id}", encode_path_segment(world))
+}
+
 async fn listings_redirect(Path((world, id)): Path<(String, i32)>) -> Redirect {
-    Redirect::permanent(&format!("/item/{world}/{id}"))
+    Redirect::permanent(&item_page_path(&world, id))
 }
 
 fn redirect_with_query(path: &str, uri: &axum::http::Uri) -> Redirect {
@@ -4444,9 +4459,7 @@ async fn analyzer_redirect(uri: axum::http::Uri) -> Redirect {
 }
 
 async fn analyzer_world_redirect(Path(world): Path<String>, uri: axum::http::Uri) -> Redirect {
-    let encoded = url::form_urlencoded::byte_serialize(world.as_bytes())
-        .collect::<String>()
-        .replace('+', "%20");
+    let encoded = encode_path_segment(&world);
     redirect_with_query(&format!("/flip-finder/{encoded}"), &uri)
 }
 
@@ -5572,3 +5585,65 @@ mod analyzer_redirect_tests {
 #[cfg(test)]
 #[path = "web/retainer_compat_tests.rs"]
 mod retainer_compat_tests;
+
+#[cfg(test)]
+mod item_page_redirect_tests {
+    use super::{item_page_path, listings_redirect};
+    use axum::{
+        Router,
+        body::Body,
+        http::{Request, StatusCode, header},
+        response::{IntoResponse, Redirect},
+        routing::get,
+    };
+    use tower::ServiceExt;
+
+    async fn listings_location(uri: &str) -> (StatusCode, String) {
+        let response = Router::new()
+            .route("/listings/{world}/{item}", get(listings_redirect))
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        (response.status(), location)
+    }
+
+    #[tokio::test]
+    async fn old_listings_links_redirect_for_every_world_name() {
+        for (from, to) in [
+            ("/listings/Siren/5057", "/item/Siren/5057"),
+            ("/listings/North-America/5057", "/item/North-America/5057"),
+            (
+                "/listings/%E5%BB%B6%E5%A4%8F/26152",
+                "/item/%E5%BB%B6%E5%A4%8F/26152",
+            ),
+            // A decoded separator must stay inside the world segment.
+            ("/listings/a%2Fb%3Fc%20d/5057", "/item/a%2Fb%3Fc%20d/5057"),
+        ] {
+            assert_eq!(
+                listings_location(from).await,
+                (StatusCode::PERMANENT_REDIRECT, to.to_owned()),
+                "{from}"
+            );
+        }
+    }
+
+    /// The listing refresh route redirects through the same path.
+    #[test]
+    fn item_page_path_is_a_valid_redirect_target() {
+        for world in ["Siren", "延夏", "한국", "陸行鳥"] {
+            assert_eq!(
+                Redirect::to(&item_page_path(world, 5057))
+                    .into_response()
+                    .status(),
+                StatusCode::SEE_OTHER,
+                "{world}"
+            );
+        }
+    }
+}
