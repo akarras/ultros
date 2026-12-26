@@ -34,42 +34,12 @@ fn quality_in(locale: Locale, hq: bool) -> &'static str {
     }
 }
 
-/// Prefetch policy for Topcoat `Browse` links rendered on Home.
-///
-/// Guests receive short-lived `private, max-age=10` runtime snapshots and
-/// benefit from hover/focus/touch preloading (`Intent`). Signed-in accounts
-/// receive `private, no-store` responses that Topcoat discards from its
-/// prefetch cache, so skip speculative hover POSTs (`Never`) while keeping
-/// in-place navigation on click.
-fn browse_prefetch_mode(signed_in: bool) -> ::topcoat::runtime::PrefetchMode {
-    if signed_in {
-        ::topcoat::runtime::PrefetchMode::Never
-    } else {
-        ::topcoat::runtime::PrefetchMode::Intent
-    }
-}
-
-fn browse_link(
-    cx: &Cx,
-    signed_in: bool,
-    href: impl ::topcoat::view::AttributeValueViewParts,
-) -> ::topcoat::view::Attributes {
-    ::topcoat::runtime::link_attrs(cx, href, browse_prefetch_mode(signed_in))
-}
-
 /// Optional `data-topcoat-link` value for Home's primary shortcut cards.
 ///
-/// `/list` is a document-only (non-`Browse`) route: omitting `data-topcoat-link`
-/// preserves direct GET navigation and avoids a wasted Topcoat runtime POST
-/// that falls back to a full reload (`204 No Content`).
-fn shortcut_link_mode(key: &str, signed_in: bool) -> Option<&'static str> {
-    if key == "list" {
-        None
-    } else if signed_in {
-        Some("never")
-    } else {
-        Some("intent")
-    }
+/// `/list` is not a `Browse` route, so it must not be loaded on hover. The
+/// browser runtime still opens it in place.
+fn shortcut_link_mode(key: &str) -> Option<&'static str> {
+    (key != "list").then_some("intent")
 }
 
 fn percentage(value: f32) -> String {
@@ -275,7 +245,6 @@ async fn trades(
     locale: Locale,
     world: &str,
     ticks: Ticker,
-    signed_in: bool,
 ) -> ::topcoat::Result<impl View> {
     let data = i18n::data_for_locale(locale);
     let empty_msg = if locale == Locale::en {
@@ -291,7 +260,7 @@ async fn trades(
                 <ol>
                     for (item,hq,sale) in ticks {
                         <li>
-                            <a (browse_link(cx, signed_in, format!("/item/{world}/{item}?quality={}&view=sales",if hq{"hq"}else{"nq"})))>
+                            <a (super::intent(cx, format!("/item/{world}/{item}?quality={}&view=sales",if hq{"hq"}else{"nq"})))>
                                 <img src=(icon(item)) alt="" width="30" height="30">
                                 <span>(i18n::item_name_in(data, item))<small>" · "(quality_in(locale, hq))</small></span>
                             </a>
@@ -308,23 +277,18 @@ async fn trades(
 }
 
 #[allow(dead_code)]
-pub(super) async fn recent(state: &WebState, market: &str, signed_in: bool) -> Option<String> {
-    recent_in(state, market, signed_in, Locale::en).await
+pub(super) async fn recent(state: &WebState, market: &str) -> Option<String> {
+    recent_in(state, market, Locale::en).await
 }
 
 #[allow(dead_code)]
-pub(super) async fn recent_in(
-    state: &WebState,
-    market: &str,
-    signed_in: bool,
-    locale: Locale,
-) -> Option<String> {
+pub(super) async fn recent_in(state: &WebState, market: &str, locale: Locale) -> Option<String> {
     let scope = state.world_helper.lookup_world_by_name(market)?;
     let name = scope.get_name();
     let rows = timeout(BUDGET, ticker(state, name)).await.ok()??;
     let cx = &Cx::new();
     Some(
-        view! {trades(locale:locale,world:name,ticks:rows,signed_in:signed_in)}
+        view! {trades(locale:locale,world:name,ticks:rows)}
             .single()
             .await
             .ok()?
@@ -368,7 +332,6 @@ async fn home_navs(
     locale: Locale,
     name: &str,
     trading_world: Option<&str>,
-    signed_in: bool,
 ) -> ::topcoat::Result<impl View> {
     let is_en = locale == Locale::en;
     let shortcuts_aria = if is_en {
@@ -452,7 +415,7 @@ async fn home_navs(
                     "items" | "list" => format!("/{key}"),
                     _ => trading_world.map_or_else(||format!("/{key}"),|w|format!("/{key}/{w}")),
                 };
-                <a href=(target) data-topcoat-link=(shortcut_link_mode(key, signed_in))>
+                <a href=(target) data-topcoat-link=(shortcut_link_mode(key))>
                     <img alt="" width="36" height="36" src=(if art==1{"/static/images/gil.webp".into()}else{icon(art)})>
                     <strong>(title)<span aria-hidden="true">"\u{a0}→"</span></strong><span>(caption)</span>
                 </a>
@@ -465,7 +428,7 @@ async fn home_navs(
                 } else {
                     trading_world.map_or_else(|| format!("/{key}"), |w| format!("/{key}/{w}"))
                 };
-                <a (browse_link(cx, signed_in, target))>(label)</a>
+                <a (super::intent(cx, target))>(label)</a>
             }
         </nav>
     })
@@ -498,7 +461,6 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
         _ => "gil",
     };
     let name = world.unwrap_or_default();
-    let signed_in = site.user.is_some();
     let locale = site.locale;
     let is_en = locale == Locale::en;
     let heading = if is_en {
@@ -539,7 +501,7 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
                     if site.home.is_none(){ <a href="/welcome">(setup_label)</a> }
                 </form>
             </div>
-            home_navs(locale:locale,name:name,trading_world:trading_world,signed_in:signed_in)
+            home_navs(locale:locale,name:name,trading_world:trading_world)
         </section>
     }.single().await.ok()?.render(cx);
     let page_title = if is_en {
@@ -565,17 +527,9 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
     };
     page.deferred = Some(
         async move {
-            activity(
-                &api,
-                &state,
-                locale,
-                market.as_deref(),
-                direction,
-                &query,
-                signed_in,
-            )
-            .await
-            .unwrap_or(unavailable_html)
+            activity(&api, &state, locale, market.as_deref(), direction, &query)
+                .await
+                .unwrap_or(unavailable_html)
         }
         .boxed()
         .shared(),
@@ -592,7 +546,6 @@ async fn activity(
     world: Option<&str>,
     direction: &str,
     q: &Query,
-    signed_in: bool,
 ) -> Option<String> {
     let name = world.unwrap_or_default();
     let scope = world.and_then(|w| state.world_helper.lookup_world_by_name(w));
@@ -653,7 +606,6 @@ async fn activity(
             panel,
             q,
             subscription: &subscription,
-            signed_in,
             pulse: pulse.ok().flatten(),
             heat: heat.ok().flatten(),
             movers: movers.ok().flatten(),
@@ -673,7 +625,6 @@ struct ActivityRender<'a> {
     panel: &'a str,
     q: &'a Query,
     subscription: &'a str,
-    signed_in: bool,
     pulse: Option<MarketPulseDto>,
     heat: Option<MarketHeatResponse>,
     movers: Option<MoversResponse>,
@@ -691,7 +642,6 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
         panel,
         q,
         subscription,
-        signed_in,
         pulse,
         heat,
         movers,
@@ -852,7 +802,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
             }
             <nav id="tc-activity-tabs" class="tc-tabs tc-dashboard" aria-label=(tabs_aria)>
                 for (key,title) in tabs {
-                    <a aria-current=((panel==key).to_string()) (browse_link(cx, signed_in, format!("{}#tc-activity-tabs",q.url(&[("panel",key)]))))>(title)</a>
+                    <a aria-current=((panel==key).to_string()) (super::intent(cx, format!("{}#tc-activity-tabs",q.url(&[("panel",key)]))))>(title)</a>
                 }
             </nav>
             if panel=="sales" {
@@ -863,7 +813,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                             <span id="tc-live-status">"Snapshot"</span>
                             <button id="tc-live-toggle" data-feed=(subscription) data-world=(name) hidden="hidden" type="button">(td_string!(locale, gil_action_pause))</button>
                         }
-                        <a (browse_link(cx, signed_in, format!("{}#tc-activity-tabs",q.url(&[]))))>(td_string!(locale, refresh))</a>
+                        <a (super::intent(cx, format!("{}#tc-activity-tabs",q.url(&[]))))>(td_string!(locale, refresh))</a>
                     </div>
                 </div>
                 if is_en {
@@ -872,7 +822,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                     <p class="tc-dim">(td_string!(locale, unit_price))" · UTC"</p>
                 }
                 if let Some(ticks)=sales {
-                    trades(locale:locale,world:name,ticks:ticks,signed_in:signed_in)
+                    trades(locale:locale,world:name,ticks:ticks)
                 }else{
                     <div id="tc-ticker" data-world=(name)><p class="tc-note">(if is_en{"Sales are unavailable right now."}else{td_string!(locale, market_history_unavailable)})</p></div>
                 }
@@ -885,7 +835,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
             } else if panel=="flips" {
                 <div class="tc-title">
                     <h2>(if is_en{"Top opportunities"}else{td_string!(locale, top_opportunities_title)})" · "(name)</h2>
-                    <a (browse_link(cx, signed_in, format!("/flip-finder/{name}")))>(td_string!(locale, open_flip_finder))" →"</a>
+                    <a (super::intent(cx, format!("/flip-finder/{name}")))>(td_string!(locale, open_flip_finder))" →"</a>
                 </div>
                 <p class="tc-dim">(td_string!(locale, topcoat_flips_basis))</p>
                 if let Some(deals)=opportunities {
@@ -904,9 +854,9 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                     let (buy,far)=buy_place(world_helper,name,deal.world_id);
                                     let url=format!("/item/{name}/{}?quality={}&compare-buy-from={buy}#tc-trade",deal.item_id,if deal.hq{"hq"}else{"nq"});
                                     <tr>
-                                        <th scope="row"><a (browse_link(cx, signed_in, url))><img src=(icon(deal.item_id)) width="28" height="28" alt="">
+                                        <th scope="row"><a (super::intent(cx, url))><img src=(icon(deal.item_id)) width="28" height="28" alt="">
                                             (i18n::item_name_in(game_data, deal.item_id))" "<span class="tc-grade" data-hq=(if deal.hq{"true"}else{"false"})>(quality_in(locale, deal.hq))</span></a></th>
-                                        <td data-column=(titles[1])><a (browse_link(cx, signed_in, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a>if let Some(dc)=far {<small class="tc-dim">" "(dc)</small>}</td>
+                                        <td data-column=(titles[1])><a (super::intent(cx, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a>if let Some(dc)=far {<small class="tc-dim">" "(dc)</small>}</td>
                                         <td class="tc-gil" data-column=(titles[2])>(i18n::gil_in(locale, deal.buy_price))</td>
                                         <td class="tc-gil" data-column=(titles[3])>(i18n::gil_in(locale, *sell))</td>
                                         <td data-column=(titles[4])>(format!("{daily_sales:.1}"))</td>
@@ -918,7 +868,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                         </div>
                     }
                 }else{
-                    <p class="tc-note">(if is_en{"Opportunities are unavailable right now. "}else{td_string!(locale, top_opportunities_error)}) if !is_en{" "}<a (browse_link(cx, signed_in, q.url(&[])))>(retry_label)</a></p>
+                    <p class="tc-note">(if is_en{"Opportunities are unavailable right now. "}else{td_string!(locale, top_opportunities_error)}) if !is_en{" "}<a (super::intent(cx, q.url(&[])))>(retry_label)</a></p>
                 }
             }else{
                 let rank_aria = if is_en {
@@ -934,12 +884,12 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                             ("rising", td_string!(locale, market_movers_rising)),
                             ("falling", td_string!(locale, market_movers_falling)),
                         ] {
-                            <a (browse_link(cx, signed_in, format!("{}#tc-activity-tabs",q.url(&[("direction",key)])))) aria-current=((key==direction).to_string())>(label)</a>
+                            <a (super::intent(cx, format!("{}#tc-activity-tabs",q.url(&[("direction",key)])))) aria-current=((key==direction).to_string())>(label)</a>
                         }
                     </nav>
                 </div>
                 if movers.is_none() && !name.is_empty() {
-                    <p class="tc-note">(if is_en{"Movers are temporarily unavailable. "}else{td_string!(locale, market_pulse_load_failed)}) if !is_en{" "}<a (browse_link(cx, signed_in, q.url(&[])))>(retry_label)</a></p>
+                    <p class="tc-note">(if is_en{"Movers are temporarily unavailable. "}else{td_string!(locale, market_pulse_load_failed)}) if !is_en{" "}<a (super::intent(cx, q.url(&[])))>(retry_label)</a></p>
                 }else if let Some(list)=movers.filter(|m|!m.items.is_empty()) {
                     let (price_label,price_basis)=if single {
                         (
@@ -971,10 +921,10 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                 } else {
                                     format!("{row_item} {row_quality} · {name}")
                                 };
-                                <tr><th scope="row"><a (browse_link(cx, signed_in, &url))><img loading="lazy" width="28" height="28" alt="" src=(icon(row.item_id))>(row_item) " " <span class="tc-grade" data-hq=(if row.hq{"true"}else{"false"})>(row_quality)</span></a></th>
+                                <tr><th scope="row"><a (super::intent(cx, &url))><img loading="lazy" width="28" height="28" alt="" src=(icon(row.item_id))>(row_item) " " <span class="tc-grade" data-hq=(if row.hq{"true"}else{"false"})>(row_quality)</span></a></th>
                                 <td data-column=(price_label) class="tc-gil">(i18n::gil_in(locale, row.price_now))</td>
                                 <td data-column="Trend">if !points.is_empty() {
-                                    <a (browse_link(cx, signed_in, format!("{url}#market-history"))) class=(color)
+                                    <a (super::intent(cx, format!("{url}#market-history"))) class=(color)
                                         aria-label=(spark_aria)>
                                         <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true"><polyline points=(points) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
                                     </a>
@@ -989,7 +939,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                     <h2>(if is_en{"Browse crafting materials"}else{td_string!(locale, job_set_detail_materials_heading)})</h2>
                     <div class="tc-links">
                         for id in [2,3,4,5,6,7,5056,5057]{
-                            <a class="tc-material" (browse_link(cx, signed_in, if name.is_empty(){format!("/item/{id}")}else{format!("/item/{name}/{id}")}))><img src=(icon(id)) width="26" height="26" alt="">(i18n::item_name_in(game_data, id))</a>
+                            <a class="tc-material" (super::intent(cx, if name.is_empty(){format!("/item/{id}")}else{format!("/item/{name}/{id}")}))><img src=(icon(id)) width="26" height="26" alt="">(i18n::item_name_in(game_data, id))</a>
                         }
                     </div>
                 }
@@ -1148,10 +1098,10 @@ mod tests {
             .next()
             .unwrap_or("");
         if path.is_empty() || path == "/" {
-            return super::routes::runtime_paths().any(|route| route == "/");
+            return super::routes::browse_paths().any(|route| route == "/");
         }
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-        super::routes::runtime_paths().any(|route| {
+        super::routes::browse_paths().any(|route| {
             let route_segments: Vec<&str> = route.trim_matches('/').split('/').collect();
             route != "/"
                 && route_segments.len() == segments.len()
@@ -1163,63 +1113,39 @@ mod tests {
     }
 
     #[test]
-    fn link_helpers_enforce_auth_and_browse_policy() {
-        assert_eq!(
-            browse_prefetch_mode(false),
-            ::topcoat::runtime::PrefetchMode::Intent
-        );
-        assert_eq!(
-            browse_prefetch_mode(true),
-            ::topcoat::runtime::PrefetchMode::Never
-        );
-        assert_eq!(shortcut_link_mode("items", false), Some("intent"));
-        assert_eq!(shortcut_link_mode("items", true), Some("never"));
-        assert_eq!(shortcut_link_mode("flip-finder", false), Some("intent"));
-        assert_eq!(shortcut_link_mode("flip-finder", true), Some("never"));
-        assert_eq!(shortcut_link_mode("recipe-analyzer", false), Some("intent"));
-        assert_eq!(shortcut_link_mode("recipe-analyzer", true), Some("never"));
-        assert_eq!(shortcut_link_mode("list", false), None);
-        assert_eq!(shortcut_link_mode("list", true), None);
+    fn shortcuts_only_preload_browse_routes() {
+        for key in ["items", "flip-finder", "recipe-analyzer"] {
+            assert_eq!(shortcut_link_mode(key), Some("intent"));
+        }
+        assert_eq!(shortcut_link_mode("list"), None);
     }
 
     #[tokio::test]
-    async fn home_shortcuts_and_tools_use_intent_for_guests_never_for_signed_in_and_omit_list() {
+    async fn home_shortcuts_and_tools_use_intent_and_omit_list() {
         for (name, trading_world) in [("Gilgamesh", Some("Gilgamesh")), ("", None)] {
-            for (signed_in, expected_browse) in [(false, "intent"), (true, "never")] {
-                let cx = &Cx::new();
-                let html = view! {
-                    home_navs(locale:Locale::en,name:name,trading_world:trading_world,signed_in:signed_in)
-                }
-                .single()
-                .await
-                .unwrap()
-                .render(cx);
-                let anchors = extract_anchors(&html);
-                assert_eq!(anchors.len(), 11, "{anchors:?}");
-                for (href, mode) in &anchors {
-                    if href == "/list" {
-                        assert_eq!(
-                            mode.as_deref(),
-                            None,
-                            "/list is not a Browse route and must omit data-topcoat-link"
-                        );
-                    } else {
-                        assert!(
-                            is_browse_href(href),
-                            "expected {href} to target a registered Browse route"
-                        );
-                        assert_eq!(
-                            mode.as_deref(),
-                            Some(expected_browse),
-                            "unexpected data-topcoat-link for {href} (signed_in={signed_in})"
-                        );
-                    }
-                }
-                if signed_in {
-                    assert!(
-                        !html.contains(r#"data-topcoat-link="intent""#),
-                        "signed-in home nav must not emit speculative intent links: {html}"
+            let cx = &Cx::new();
+            let html = view! {
+                home_navs(locale:Locale::en,name:name,trading_world:trading_world)
+            }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+            let anchors = extract_anchors(&html);
+            assert_eq!(anchors.len(), 11, "{anchors:?}");
+            for (href, mode) in &anchors {
+                if href == "/list" {
+                    assert_eq!(
+                        mode.as_deref(),
+                        None,
+                        "/list is not a Browse route and must omit data-topcoat-link"
                     );
+                } else {
+                    assert!(
+                        is_browse_href(href),
+                        "expected {href} to target a registered Browse route"
+                    );
+                    assert_eq!(mode.as_deref(), Some("intent"), "{href}");
                 }
             }
         }
@@ -1358,7 +1284,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn activity_panels_respect_auth_policy_and_preserve_non_browse_links() {
+    async fn activity_panels_preload_browse_links_and_preserve_others() {
         let worlds = test_worlds();
         let sample_sale = Sales {
             price_per_unit: 1200,
@@ -1400,198 +1326,177 @@ mod tests {
             recent_price_high: 82_000,
         };
 
-        for (signed_in, expected_browse) in [(false, "intent"), (true, "never")] {
-            // 1. No world selected: `/settings` must omit `data-topcoat-link`, while tabs & material links use expected mode.
-            let q_empty = Query::parse(&"/".parse().unwrap());
-            let html_no_world = render_activity(
-                &worlds,
-                ActivityRender {
-                    locale: Locale::en,
-                    world: None,
-                    has_scope: false,
-                    single: false,
-                    direction: "volume",
-                    panel: "movers",
-                    q: &q_empty,
-                    subscription: "null",
-                    signed_in,
-                    pulse: None,
-                    heat: None,
-                    movers: None,
-                    opportunities: None,
-                    sales: None,
-                },
-            )
-            .await
-            .unwrap();
-            let anchors = extract_anchors(&html_no_world);
-            assert!(
-                anchors
-                    .iter()
-                    .any(|(href, mode)| href == "/settings" && mode.is_none()),
-                "/settings must omit data-topcoat-link: {anchors:?}"
-            );
-            for (href, mode) in &anchors {
-                if href == "/settings" {
-                    assert_eq!(mode.as_deref(), None);
-                } else {
-                    assert!(is_browse_href(href), "{href}");
-                    assert_eq!(mode.as_deref(), Some(expected_browse), "{href}");
-                }
-            }
-
-            // 2. Movers panel with sparkline + rank tabs.
-            let q_movers = Query::parse(&"/?world=Gilgamesh".parse().unwrap());
-            let html_movers = render_activity(
-                &worlds,
-                ActivityRender {
-                    locale: Locale::en,
-                    world: Some("Gilgamesh"),
-                    has_scope: true,
-                    single: true,
-                    direction: "volume",
-                    panel: "movers",
-                    q: &q_movers,
-                    subscription: "null",
-                    signed_in,
-                    pulse: None,
-                    heat: None,
-                    movers: Some(sample_mover.clone()),
-                    opportunities: None,
-                    sales: None,
-                },
-            )
-            .await
-            .unwrap();
-            let mover_anchors = extract_anchors(&html_movers);
-            assert!(
-                mover_anchors
-                    .iter()
-                    .any(|(href, _)| href.ends_with("#market-history"))
-            );
-            for (href, mode) in &mover_anchors {
+        let expected_browse = "intent";
+        // 1. No world selected: `/settings` must omit `data-topcoat-link`, while tabs & material links use expected mode.
+        let q_empty = Query::parse(&"/".parse().unwrap());
+        let html_no_world = render_activity(
+            &worlds,
+            ActivityRender {
+                locale: Locale::en,
+                world: None,
+                has_scope: false,
+                single: false,
+                direction: "volume",
+                panel: "movers",
+                q: &q_empty,
+                subscription: "null",
+                pulse: None,
+                heat: None,
+                movers: None,
+                opportunities: None,
+                sales: None,
+            },
+        )
+        .await
+        .unwrap();
+        let anchors = extract_anchors(&html_no_world);
+        assert!(
+            anchors
+                .iter()
+                .any(|(href, mode)| href == "/settings" && mode.is_none()),
+            "/settings must omit data-topcoat-link: {anchors:?}"
+        );
+        for (href, mode) in &anchors {
+            if href == "/settings" {
+                assert_eq!(mode.as_deref(), None);
+            } else {
                 assert!(is_browse_href(href), "{href}");
                 assert_eq!(mode.as_deref(), Some(expected_browse), "{href}");
             }
+        }
 
-            // 3. Opportunities (flips) panel on a single world.
-            let q_flips = Query::parse(&"/?world=Gilgamesh&panel=flips".parse().unwrap());
-            let html_flips = render_activity(
-                &worlds,
-                ActivityRender {
-                    locale: Locale::en,
-                    world: Some("Gilgamesh"),
-                    has_scope: true,
-                    single: true,
-                    direction: "volume",
-                    panel: "flips",
-                    q: &q_flips,
-                    subscription: "null",
-                    signed_in,
-                    pulse: None,
-                    heat: None,
-                    movers: None,
-                    opportunities: Some(Arc::new(best_flips(vec![sample_deal.clone()], None))),
-                    sales: None,
-                },
-            )
-            .await
-            .unwrap();
-            let flip_anchors = extract_anchors(&html_flips);
-            assert!(
-                flip_anchors
-                    .iter()
-                    .any(|(href, _)| href == "/flip-finder/Gilgamesh")
-            );
-            assert!(
-                flip_anchors
-                    .iter()
-                    .any(|(href, _)| href == "/item/Adamantoise/5057")
-            );
-            for (href, mode) in &flip_anchors {
-                assert!(is_browse_href(href), "{href}");
-                assert_eq!(mode.as_deref(), Some(expected_browse), "{href}");
-            }
+        // 2. Movers panel with sparkline + rank tabs.
+        let q_movers = Query::parse(&"/?world=Gilgamesh".parse().unwrap());
+        let html_movers = render_activity(
+            &worlds,
+            ActivityRender {
+                locale: Locale::en,
+                world: Some("Gilgamesh"),
+                has_scope: true,
+                single: true,
+                direction: "volume",
+                panel: "movers",
+                q: &q_movers,
+                subscription: "null",
+                pulse: None,
+                heat: None,
+                movers: Some(sample_mover.clone()),
+                opportunities: None,
+                sales: None,
+            },
+        )
+        .await
+        .unwrap();
+        let mover_anchors = extract_anchors(&html_movers);
+        assert!(
+            mover_anchors
+                .iter()
+                .any(|(href, _)| href.ends_with("#market-history"))
+        );
+        for (href, mode) in &mover_anchors {
+            assert!(is_browse_href(href), "{href}");
+            assert_eq!(mode.as_deref(), Some(expected_browse), "{href}");
+        }
 
-            // 4. Opportunities panel on a DC: `#tc-home-market` anchor must omit `data-topcoat-link`.
-            let q_dc = Query::parse(&"/?world=Aether&panel=flips".parse().unwrap());
-            let html_dc = render_activity(
-                &worlds,
-                ActivityRender {
-                    locale: Locale::en,
-                    world: Some("Aether"),
-                    has_scope: true,
-                    single: false,
-                    direction: "volume",
-                    panel: "flips",
-                    q: &q_dc,
-                    subscription: "null",
-                    signed_in,
-                    pulse: None,
-                    heat: None,
-                    movers: None,
-                    opportunities: None,
-                    sales: None,
-                },
-            )
-            .await
-            .unwrap();
-            let dc_anchors = extract_anchors(&html_dc);
-            assert!(
-                dc_anchors
-                    .iter()
-                    .any(|(href, mode)| href == "#tc-home-market" && mode.is_none()),
-                "#tc-home-market must omit data-topcoat-link: {dc_anchors:?}"
-            );
+        // 3. Opportunities (flips) panel on a single world.
+        let q_flips = Query::parse(&"/?world=Gilgamesh&panel=flips".parse().unwrap());
+        let html_flips = render_activity(
+            &worlds,
+            ActivityRender {
+                locale: Locale::en,
+                world: Some("Gilgamesh"),
+                has_scope: true,
+                single: true,
+                direction: "volume",
+                panel: "flips",
+                q: &q_flips,
+                subscription: "null",
+                pulse: None,
+                heat: None,
+                movers: None,
+                opportunities: Some(Arc::new(best_flips(vec![sample_deal.clone()], None))),
+                sales: None,
+            },
+        )
+        .await
+        .unwrap();
+        let flip_anchors = extract_anchors(&html_flips);
+        assert!(
+            flip_anchors
+                .iter()
+                .any(|(href, _)| href == "/flip-finder/Gilgamesh")
+        );
+        assert!(
+            flip_anchors
+                .iter()
+                .any(|(href, _)| href == "/item/Adamantoise/5057")
+        );
+        for (href, mode) in &flip_anchors {
+            assert!(is_browse_href(href), "{href}");
+            assert_eq!(mode.as_deref(), Some(expected_browse), "{href}");
+        }
 
-            // 5. Live sales panel & `trades` ticker rows.
-            let q_sales = Query::parse(&"/?world=Gilgamesh&panel=sales".parse().unwrap());
-            let html_sales = render_activity(
-                &worlds,
-                ActivityRender {
-                    locale: Locale::en,
-                    world: Some("Gilgamesh"),
-                    has_scope: true,
-                    single: true,
-                    direction: "volume",
-                    panel: "sales",
-                    q: &q_sales,
-                    subscription: "null",
-                    signed_in,
-                    pulse: None,
-                    heat: None,
-                    movers: None,
-                    opportunities: None,
-                    sales: Some(vec![(5057, true, sample_sale.clone())]),
-                },
-            )
-            .await
-            .unwrap();
-            let sales_anchors = extract_anchors(&html_sales);
-            assert!(
-                sales_anchors
-                    .iter()
-                    .any(|(href, _)| href == "/item/Gilgamesh/5057?quality=hq&view=sales")
-            );
-            for (href, mode) in &sales_anchors {
-                assert!(is_browse_href(href), "{href}");
-                assert_eq!(mode.as_deref(), Some(expected_browse), "{href}");
-            }
+        // 4. Opportunities panel on a DC: `#tc-home-market` anchor must omit `data-topcoat-link`.
+        let q_dc = Query::parse(&"/?world=Aether&panel=flips".parse().unwrap());
+        let html_dc = render_activity(
+            &worlds,
+            ActivityRender {
+                locale: Locale::en,
+                world: Some("Aether"),
+                has_scope: true,
+                single: false,
+                direction: "volume",
+                panel: "flips",
+                q: &q_dc,
+                subscription: "null",
+                pulse: None,
+                heat: None,
+                movers: None,
+                opportunities: None,
+                sales: None,
+            },
+        )
+        .await
+        .unwrap();
+        let dc_anchors = extract_anchors(&html_dc);
+        assert!(
+            dc_anchors
+                .iter()
+                .any(|(href, mode)| href == "#tc-home-market" && mode.is_none()),
+            "#tc-home-market must omit data-topcoat-link: {dc_anchors:?}"
+        );
 
-            if signed_in {
-                for html in [
-                    &html_no_world,
-                    &html_movers,
-                    &html_flips,
-                    &html_dc,
-                    &html_sales,
-                ] {
-                    assert!(
-                        !html.contains(r#"data-topcoat-link="intent""#),
-                        "signed-in activity panel must not emit speculative intent links: {html}"
-                    );
-                }
-            }
+        // 5. Live sales panel & `trades` ticker rows.
+        let q_sales = Query::parse(&"/?world=Gilgamesh&panel=sales".parse().unwrap());
+        let html_sales = render_activity(
+            &worlds,
+            ActivityRender {
+                locale: Locale::en,
+                world: Some("Gilgamesh"),
+                has_scope: true,
+                single: true,
+                direction: "volume",
+                panel: "sales",
+                q: &q_sales,
+                subscription: "null",
+                pulse: None,
+                heat: None,
+                movers: None,
+                opportunities: None,
+                sales: Some(vec![(5057, true, sample_sale.clone())]),
+            },
+        )
+        .await
+        .unwrap();
+        let sales_anchors = extract_anchors(&html_sales);
+        assert!(
+            sales_anchors
+                .iter()
+                .any(|(href, _)| href == "/item/Gilgamesh/5057?quality=hq&view=sales")
+        );
+        for (href, mode) in &sales_anchors {
+            assert!(is_browse_href(href), "{href}");
+            assert_eq!(mode.as_deref(), Some(expected_browse), "{href}");
         }
     }
 
@@ -1609,7 +1514,7 @@ mod tests {
 
         let cx = &Cx::new();
         let nav_html = view! {
-            home_navs(locale:Locale::ja,name:"Gilgamesh",trading_world:Some("Gilgamesh"),signed_in:false)
+            home_navs(locale:Locale::ja,name:"Gilgamesh",trading_world:Some("Gilgamesh"))
         }
         .single()
         .await
@@ -1643,7 +1548,6 @@ mod tests {
                 panel: "sales",
                 q: &q_sales,
                 subscription: "null",
-                signed_in: false,
                 pulse: None,
                 heat: None,
                 movers: None,
@@ -1669,7 +1573,6 @@ mod tests {
                 panel: "movers",
                 q: &q_empty,
                 subscription: "null",
-                signed_in: false,
                 pulse: None,
                 heat: None,
                 movers: None,

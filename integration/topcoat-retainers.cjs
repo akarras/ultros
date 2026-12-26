@@ -111,7 +111,7 @@ async function checkRetainers(tab, visit, base) {
             await visit('/retainers/listings?page=19&sort=value&q='+encodeURIComponent(shop.name));
             const sellerLink='#tc-shop-picker [data-shop="'+shop.id+'"]';
             await tab.waitForSelector(sellerLink,{visible:true});
-            await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(sellerLink)]);
+            await require('./topcoat-follow.cjs').landed(tab,()=>tab.click(sellerLink),sellerLink);
             const scope=new URL(tab.url()).searchParams;
             assert.equal(scope.get('retainer'),String(shop.id));
             assert.equal(scope.get('sort'),'value');

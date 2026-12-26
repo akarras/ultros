@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Pages open without a full reload",
+  "blurb": "In the beta, lists, groups, retainers, alerts, recipes and settings now open in place like the market pages do. Pages also start loading as you point at a link while signed in.",
+  "link": "/list",
+  "labs": true
+}

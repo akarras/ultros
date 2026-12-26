@@ -481,7 +481,7 @@ pub fn shell_with_ads(
             })}
             <script type="module" src=workspace::script_url()></script>
             {styles.iter().map(|name| view! {
-                <link rel="stylesheet" href=format!("/static/workspace-{name}.css?v={version}") />
+                <link id=format!("tc-css-{name}") rel="stylesheet" href=format!("/static/workspace-{name}.css?v={version}") />
             }).collect_view()}
         }
     });

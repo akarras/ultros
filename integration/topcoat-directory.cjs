@@ -22,8 +22,7 @@ module.exports=async function directory(browser,base,world,artifacts){
         return text?JSON.parse(text):null;
     },path,method,body);
     const follow=async selector=>{
-        const [response]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),activate(tab,selector)]);
-        if(response)assert.equal(response.status(),200);
+        await require('./topcoat-follow.cjs').landed(tab,()=>activate(tab,selector),selector);
     };
     const shot=async name=>{
         assert.ok(await tab.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),'Overflow at '+name);

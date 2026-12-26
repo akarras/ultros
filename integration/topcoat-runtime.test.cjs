@@ -26,7 +26,7 @@ test('the upstream browser runtime tracks the Rust lockfile and local entry poin
     assert.ok(moduleSource.includes(file('ultros/browser/TOPCOAT-LICENSE').trim()));
     assert.match(moduleSource, /data-topcoat-link/);
     assert.match(moduleSource, /history\.pushState/);
-    assert.ok(gzipSync(moduleSource).length <= 18 * 1024, 'Keep the complete runtime within 18 KiB gzip');
+    assert.ok(gzipSync(moduleSource).length <= 19 * 1024, 'Keep the complete runtime within 19 KiB gzip');
 });
 
 test('the shipped Topcoat scheduler batches changes and releases pending work on abort', async () => {

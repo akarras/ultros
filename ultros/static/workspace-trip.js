@@ -162,7 +162,7 @@ export function enableTrips(helpers,viewer,listId,queued){
             if(signal.aborted)return;
             if(!quote){
                 room.dispatchEvent(new Event('ultros:trip-revoked'));
-                if(meta()){room.replaceChildren();room.dispatchEvent(new Event('ultros:list-access'));location.reload();}
+                if(meta() && room.isConnected){room.replaceChildren();room.dispatchEvent(new Event('ultros:list-access'));location.reload();}
                 return;
             }
             if(quote.dataset.snapshot==='changed')return null;
@@ -175,7 +175,7 @@ export function enableTrips(helpers,viewer,listId,queued){
     room.addEventListener('ultros:list-access',session.update);
     addEventListener('storage',event=>{
         if(!event.key || event.key.startsWith('ultros.listdoc.'))session.draw();
-    });
+    },{signal:helpers.signal});
     queued.watchTrip(session.progress,options.read);
     return session;
 }
@@ -561,9 +561,12 @@ export function mountTrip(helpers,options){
         const choice=event.target.closest('[data-lock-trip]');
         if(!active && choice && live && !options.blocked())activate(choice.closest('details'));
     });
-    addEventListener('offline',()=>{discardReview();draw();});
-    addEventListener('online',()=>{if(active){refresh();draw();}});
-    addEventListener('pagehide',()=>{discardReview();companion?.closeCompanion();});
+    const {signal}=helpers;
+    const leave=()=>{discardReview();companion?.closeCompanion();};
+    addEventListener('offline',()=>{discardReview();draw();},{signal});
+    addEventListener('online',()=>{if(active){refresh();draw();}},{signal});
+    addEventListener('pagehide',leave,{signal});
+    signal?.addEventListener('abort',leave,{once:true});
     adoptCounts();
     return {
         update:adoptCounts,draw,close,

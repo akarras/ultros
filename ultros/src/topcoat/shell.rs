@@ -65,15 +65,38 @@ fn request_hides_ads(headers: &HeaderMap) -> bool {
         })
 }
 
-fn nav_link_attr(browse_sections: &[&str], section: &str, signed_in: bool) -> &'static str {
-    if !browse_sections.contains(&section) {
-        return "";
-    }
-    if signed_in {
-        r#" data-topcoat-link="never""#
-    } else {
+fn nav_link_attr(browse_sections: &[&str], section: &str) -> &'static str {
+    if browse_sections.contains(&section) {
         r#" data-topcoat-link="intent""#
+    } else {
+        ""
     }
+}
+
+/// Modules `workspace.js` imports for what a page contains. Naming them in the
+/// head lets the browser fetch them alongside it, instead of one after another
+/// once each has run.
+fn module_hints<'a>(
+    parts: &'a [&'a str],
+    locale: Locale,
+    signed_in: bool,
+) -> impl Iterator<Item = &'static str> + 'a {
+    [
+        ("class=\"tc-bar", "bar"),
+        ("id=\"tc-analysis\"", "tables"),
+        ("id=\"tc-analysis\"", "analysis"),
+        ("id=\"tc-explorer\"", "tables"),
+        ("id=\"tc-exchange\"", "tables"),
+        ("id=\"tc-plan\"", "plan"),
+        ("id=\"tc-shopping\"", "lists"),
+        ("id=\"tc-project\"", "lists"),
+        ("id=\"tc-devices\"", "lists"),
+    ]
+    .into_iter()
+    .filter(|(marker, _)| parts.iter().any(|html| html.contains(marker)))
+    .map(|(_, module)| module)
+    .chain((locale != Locale::en).then_some("i18n"))
+    .chain(signed_in.then_some("inbox"))
 }
 
 fn world_href(home: Option<&str>, with_world: &str, no_world: &str) -> String {
@@ -101,7 +124,6 @@ struct NavWriter<'a> {
     out: &'a mut String,
     active: &'a str,
     browse: &'a [&'a str],
-    signed_in: bool,
 }
 
 impl NavWriter<'_> {
@@ -128,7 +150,7 @@ impl NavWriter<'_> {
         } else {
             ""
         };
-        let link_attr = nav_link_attr(self.browse, section, self.signed_in);
+        let link_attr = nav_link_attr(self.browse, section);
         self.out.push_str(r#"<a href=""#);
         write_escaped(self.out, href);
         let _ = write!(
@@ -285,7 +307,9 @@ async fn build_parts(
     for style in styles {
         let _ = write!(
             prefix,
-            r#"<link rel="stylesheet" href="/static/workspace-{style}.css?v={GIT_HASH}">"#
+            // The browser runtime loads these before it shows the page. The id
+            // keeps the loaded link in place while the head is updated.
+            r#"<link id="tc-css-{style}" rel="stylesheet" href="/static/workspace-{style}.css?v={GIT_HASH}">"#
         );
     }
     let _ = write!(
@@ -295,7 +319,20 @@ async fn build_parts(
     if !browse.is_empty() {
         let _ = write!(
             prefix,
-            r#"<link id="tc-runtime" rel="modulepreload" href="/static/workspace-runtime.js?v={GIT_HASH}">"#
+            r#"<link id="tc-runtime" rel="modulepreload" href="/static/workspace-runtime.js?v={GIT_HASH}" data-browse="{}" data-private="{}">"#,
+            *super::routes::BROWSE_PATHS,
+            *super::routes::PRIVATE_PATHS,
+        );
+    }
+    let mut hinted = Vec::new();
+    for module in module_hints(&[&content, &secondary], locale, signed_in) {
+        if hinted.contains(&module) {
+            continue;
+        }
+        hinted.push(module);
+        let _ = write!(
+            prefix,
+            r#"<link rel="modulepreload" href="/static/workspace-{module}.js?v={GIT_HASH}" fetchpriority="low">"#
         );
     }
     let viewer = doc.user.as_ref().map(|u| u.id);
@@ -377,7 +414,7 @@ async fn build_parts(
     );
 
     // SideNav
-    let home_link_attr = nav_link_attr(browse, "", signed_in);
+    let home_link_attr = nav_link_attr(browse, "");
     let sidebar_aria = escaped(if is_en {
         "Sidebar navigation"
     } else {
@@ -409,7 +446,6 @@ async fn build_parts(
         out: &mut prefix,
         active,
         browse,
-        signed_in,
     };
     nav.write(
         "/items",
@@ -723,7 +759,7 @@ async fn build_parts(
     suffix.push_str("</div></main>");
 
     // MobileBar
-    let items_link_attr = nav_link_attr(browse, "items", signed_in);
+    let items_link_attr = nav_link_attr(browse, "items");
     let items_current = if active == "items" {
         r#" aria-current="page""#
     } else {
@@ -786,8 +822,8 @@ async fn build_parts(
     }
 
     // Close app-shell + min-h-screen wrapper + Footer + sentinel
-    let api_link_attr = nav_link_attr(browse, "api-docs", signed_in);
-    let help_link_attr = nav_link_attr(browse, "help", signed_in);
+    let api_link_attr = nav_link_attr(browse, "api-docs");
+    let help_link_attr = nav_link_attr(browse, "help");
     let about_site_aria = escaped(if is_en {
         "About this site"
     } else {
@@ -935,17 +971,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nav_links_disable_speculative_prefetch_for_signed_in_users() {
+    fn only_browse_sections_preload_from_the_sidebar() {
         let sections = &["items", "help"];
         assert_eq!(
-            nav_link_attr(sections, "items", false),
+            nav_link_attr(sections, "items"),
             r#" data-topcoat-link="intent""#
         );
+        assert_eq!(nav_link_attr(sections, "settings"), "");
+    }
+
+    #[test]
+    fn module_hints_name_real_files_the_page_will_import() {
+        let hints = |html: &str, locale, signed_in| {
+            module_hints(&[html, ""], locale, signed_in).collect::<Vec<_>>()
+        };
+        assert!(hints("<h1>About</h1>", Locale::en, false).is_empty());
         assert_eq!(
-            nav_link_attr(sections, "items", true),
-            r#" data-topcoat-link="never""#
+            hints(
+                r#"<form class="tc-bar"></form><section id="tc-analysis">"#,
+                Locale::de,
+                true
+            ),
+            ["bar", "tables", "analysis", "i18n", "inbox"]
         );
-        assert_eq!(nav_link_attr(sections, "settings", false), "");
+        let every = r#"class="tc-bar" id="tc-analysis" id="tc-plan" id="tc-shopping""#;
+        for module in hints(every, Locale::de, true) {
+            let file = format!(
+                "{}/static/workspace-{module}.js",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            assert!(std::path::Path::new(&file).exists(), "{file}");
+        }
     }
 
     #[test]

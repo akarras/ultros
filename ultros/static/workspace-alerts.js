@@ -102,7 +102,7 @@ export function enable(ctx){
                     body:JSON.stringify({endpoint,p256dh:keys.p256dh,auth:keys.auth,user_agent:navigator.userAgent})
                 });
                 if(!saved.ok)throw new Error();
-                location.assign('/alerts?tab=destinations&status=saved');
+                if(push.isConnected)ctx.visit('/alerts?tab=destinations&status=saved');
             }catch{
                 feedback.textContent='This browser couldn’t subscribe. Check your connection and signed-in account.';
             }finally{push.disabled=false;}
@@ -127,7 +127,7 @@ export function enable(ctx){
                         if(local?.endpoint===result.push_endpoint)await local.unsubscribe();
                     }catch{ /* Removal has already been committed on the server. */ }
                 }
-                location.assign('/alerts?tab=destinations&status=removed');
+                if(e.target.isConnected)ctx.visit('/alerts?tab=destinations&status=removed');
             }catch{
                 e.submitter.disabled=false;
                 one('#tc-alert-message').textContent='Couldn’t confirm removal. Refresh the page to check your account.';

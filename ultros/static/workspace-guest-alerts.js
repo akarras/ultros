@@ -50,7 +50,7 @@ function save(key,rows){
 }
 const lock=action=>navigator.locks?navigator.locks.request('ultros.guest_alerts.v1',action):Promise.resolve().then(action);
 
-export async function enable({page,viewer,one,guestKey,historyKey,counts,announce,subscribe,state,signal}){
+export async function enable({page,viewer,one,guestKey,historyKey,counts,announce,subscribe,state,visit,signal}){
     const signed=!!viewer;
     const feedback=one('#tc-alert-message');
     const say=message=>{if(feedback)feedback.textContent=message;};
@@ -130,7 +130,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
                     const rows=load(guestKey);
                     if(rows.length>=50){say('This browser has reached its limit of 50 rules. Remove a rule or sign in.');return;}
                     save(guestKey,[...rows,rule]);
-                    location.assign('/alerts?tab=rules');
+                    visit('/alerts?tab=rules');
                 });
             }catch{say('Couldn’t save this alert. Allow browser storage and try again.');}
             finally{submit.disabled=false;}
@@ -220,7 +220,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
                     }
                     save(guestKey,load(guestKey).filter(r=>r.id!==row.id));
                 }
-                location.assign('/alerts?tab=rules');
+                visit('/alerts?tab=rules');
             });
         });
     }

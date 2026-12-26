@@ -83,7 +83,7 @@ async function checkGil(tab,visit) {
         await visit('/profile/gil?category='+category+'&q='+encodeURIComponent(event.character_name)+'&page=2');
         await tab.select('#tc-balances select[name=character_id]',event.character_id);
         await tab.click('#tc-balances input[name=include_transfers]');
-        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('#tc-balances button')]);
+        await require('./topcoat-follow.cjs').landed(tab,()=>tab.click('#tc-balances button'),'balances');
         const scope=new URL(tab.url()).searchParams;
         assert.equal(scope.get('category'),category);
         assert.equal(scope.get('q'),event.character_name);

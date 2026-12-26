@@ -44,7 +44,7 @@ export async function deviceTarget({one,el},host,editorURL){
             const {addProject}=await import(editorURL);
             const id=await addProject(list.value,name.value.trim(),request);
             status.textContent=t('saved','Saved');
-            location.assign('/list/device/'+encodeURIComponent(id));
+            if(form.isConnected)location.assign('/list/device/'+encodeURIComponent(id));
         }catch(error){
             status.textContent=error.code==='conflict'?'The list changed in another tab. Reload before adding the project.':
                 'Couldn’t save this project. Check the connection and browser storage, then try again.';

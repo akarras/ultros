@@ -29,6 +29,9 @@ function controlUrl(name) {
 }
 const places = ()=>import('./workspace-locations.js' + revision);
 const state = () => import('./workspace-runtime.js' + revision);
+// Show the result of a save in place, or load it if the runtime cannot.
+const visit = href => state().then(runtime => runtime.visit(href))
+    .catch(() => href ? location.assign(href) : location.reload());
 async function dialogControl(name) {
     const [runtime,response] = await Promise.all([
         state(), fetch(controlUrl(name), {redirect:'error'}),
@@ -75,13 +78,9 @@ const THEME_BG = Object.assign(Object.create(null), {
 });
 function shortcuts(find, signal) {
     // These two links live in the shared Classic shell. Only opt them in
-    // on pages where Topcoat owns navigation, preserving signed-in "never".
+    // on pages where Topcoat owns navigation.
     if (one('#tc-runtime')) {
-        const mode = one('.tc-tools')?.dataset.viewer ? 'never' : 'intent';
-        for (const a of all('.side-nav-brand-link[href="/"], .mobile-bar a[href="/items"]')) {
-            if (!a.dataset.topcoatLink) a.dataset.topcoatLink = mode;
-            else if (mode === 'never' && a.dataset.topcoatLink !== 'never') a.dataset.topcoatLink = 'never';
-        }
+        for (const a of all('.side-nav-brand-link[href="/"], .mobile-bar a[href="/items"]')) a.dataset.topcoatLink ||= 'intent';
     }
     const focus = () => { find.focus(); find.select(); };
     document.addEventListener('keydown', event => {
@@ -336,20 +335,20 @@ function lists(signal) {
     if (one('#tc-set')) {
         guardProject(one('#tc-set-save form[method=post]'),one('#tc-set-status'));
         if (one('#tc-set-owned')) Promise.all([import('./workspace-gear.js'+revision),state()])
-            .then(([{enable},runtime])=>enable({one,all,revision},runtime))
+            .then(([{enable},runtime])=>{ if (!signal.aborted) enable({one,all,revision,signal},runtime); })
             .catch(()=>{ /* Server-rendered prices remain available. */ });
     }
     if (one('#tc-plan')) {
         const note=one('#tc-plan-message');
         guardProject(one('#tc-plan-save form[method=post]'),note);
         Promise.all([import('./workspace-plan.js'+revision),state()])
-            .then(([{enable},runtime])=>enable({one,all,el,revision,lifetime:signal},runtime))
+            .then(([{enable},runtime])=>{ if (!signal.aborted) enable({one,all,el,revision,lifetime:signal},runtime); })
             .catch(()=>{note.textContent='Private planning is unavailable. Use the public plan or Classic view.';});
     }
     if(one('.tc-tools').dataset.device) {
         const destination=one('[data-craft-request]');
         if(destination)import('./workspace-project.js'+revision)
-            .then(({deviceTarget})=>deviceTarget({one,el},destination,one('.tc-tools').dataset.device))
+            .then(({deviceTarget})=>{ if (!signal.aborted) deviceTarget({one,el},destination,one('.tc-tools').dataset.device); })
             .catch(()=>{ /* Keep the full editor link if local storage is unavailable. */ });
     }
     const here = location.pathname.match(/^\/list\/(?:device\/device(?:%3a|:)[\w-]+|\d+)$/i);
@@ -357,7 +356,7 @@ function lists(signal) {
     function load() {
         menu.removeEventListener('toggle', load);
         import('./workspace-lists.js' + revision).then(({enableLists}) => {
-            if (!signal.aborted) return enableLists({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies, revision, tabStrip, signal});
+            if (!signal.aborted) return enableLists({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies, revision, tabStrip, visit, signal});
         }).catch(() => {
             if (!signal.aborted) one('#tc-lists').textContent = 'Lists unavailable. Open Manage lists to retry.';
         });
@@ -444,7 +443,9 @@ function bindDefaults(dialog,signal) {
             document.cookie = key + '=' + encodeURIComponent(field.value) + '; Path=/; SameSite=' + sameSite +
                 '; Max-Age=' + (field.value ? 31536000 : 0) + (location.protocol === 'https:' ? '; Secure' : '');
         }
-        location.reload();
+        dialog.close();
+        // The world changes nearly everything here, but not the page itself.
+        visit();
     }, {signal});
 }
 
@@ -600,7 +601,7 @@ function enhance(signal = new AbortController().signal) {
     const alerts=one('#tc-alerts');
     if (viewer || alerts || read('ultros.guest_alerts.v1')?.length || read('ultros.inbox.local.v1')?.length) {
         import('./workspace-inbox.js'+revision).then(({notifications})=>{
-            if (!signal.aborted) notifications({one,all,el,link,viewer,read,revision,state,signal});
+            if (!signal.aborted) notifications({one,all,el,link,viewer,read,revision,state,visit,signal});
         }).catch(()=>{
             if(alerts && !signal.aborted)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
         });
@@ -608,7 +609,7 @@ function enhance(signal = new AbortController().signal) {
 }
 
 // Parse the complete streamed document before Topcoat hydrates its signals.
-// Consent, private editors and Classic never start a second document router.
+// Consent, device editors and Classic never start a second document router.
 function start() {
     syncI18n();
     if (one('#tc-runtime')) state().then(runtime => runtime.start(enhance), () => enhance());
@@ -754,6 +755,7 @@ function enhanceResults(signal) {
     for (const strip of all('.tc-tabs')) signal.addEventListener('abort',tabStrip(strip),{once:true});
     if (one('.tc-copy-access, #tc-sync, form[data-quiet]')) {
         import('./workspace-access.js' + revision)
+            .then(({enableAccess})=>{ if (!signal.aborted) enableAccess(signal); })
             .catch(()=>{ /* The original links and refresh action still work. */ });
     }
     if (one('#tc-characters')) {
@@ -763,12 +765,12 @@ function enhanceResults(signal) {
             })
             .catch(()=>{ /* Chart values are always available as text. */ });
         if (one('#tc-consent')) import('./workspace-wallet.js' + revision)
-            .then(({walletControls})=>walletControls({one,all}))
+            .then(({walletControls})=>{ if (!signal.aborted) walletControls({one,all,visit}); })
             .catch(()=>{ /* Consent actions remain available in Classic view. */ });
     }
     if (one('#tc-manage .tc-position')) {
         import('./workspace-retainers.js' + revision)
-            .then(({enableReorder})=>enableReorder())
+            .then(({enableReorder})=>{ if (!signal.aborted) enableReorder(); })
             .catch(()=>{ /* The position buttons submit without scripting. */ });
     }
     if (one('#tc-history')) {

@@ -331,7 +331,7 @@ test('local search keeps the dropdown open, reuses keyed DOM nodes, preserves va
     });
 });
 
-test('signed-in viewers receive data-topcoat-link="never" and cold index arrival never rug-pulls visible remote results', async () => {
+test('signed-in viewers preload results and cold index arrival never rug-pulls visible remote results', async () => {
     const { setup, resetIndexCache } = await modPromise;
     resetIndexCache();
 
@@ -402,12 +402,12 @@ test('signed-in viewers receive data-topcoat-link="never" and cold index arrival
         assert.equal(remotePane.hidden, false, 'cold index arrival must not swap visible remote results');
         assert.equal(localPane.hidden, true);
 
-        // Next keystroke seamlessly switches to local index and respects signed-in "never".
+        // Next keystroke seamlessly switches to local index and keeps the preload policy.
         api.search('iron ingot');
         assert.equal(localPane.hidden, false);
         assert.equal(remotePane.hidden, true);
         const itemLink = localPane.querySelectorAll('a[role=option]').find(a => a.getAttribute('href') === '/item/5057');
-        assert.equal(itemLink.dataset.topcoatLink, 'never', 'signed-in users must keep data-topcoat-link="never"');
+        assert.equal(itemLink.dataset.topcoatLink, 'intent', 'signed-in users preload read-only pages too');
         const listLink = localPane.querySelectorAll('a[role=option]').find(a => a.getAttribute('href') === '/list');
         assert.equal(listLink, undefined);
 

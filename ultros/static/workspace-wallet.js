@@ -3,7 +3,7 @@
 const i18n = () => globalThis.__ultrosI18n;
 const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
-export function walletControls({one,all}) {
+export function walletControls({one,all,visit}) {
     const dialog = one('#tc-consent');
     const viewer = one('.tc-tools').dataset.viewer;
     if (!viewer || !dialog?.showModal) return;
@@ -71,10 +71,8 @@ export function walletControls({one,all}) {
                 if (all || url.searchParams.get('character_id') === id) url.searchParams.delete('character_id');
             }
             url.hash = 'tc-characters';
-            if (url.pathname+url.search === location.pathname+location.search) {
-                history.replaceState(history.state,'',url);
-                location.reload();
-            } else location.replace(url);
+            // The answer can arrive after the player has moved on.
+            if (dialog.isConnected) visit(url.href);
         } catch {
             status.textContent = 'Could not confirm this change. Reload to check your signed-in account and settings.';
             pending = cancel.disabled = false;

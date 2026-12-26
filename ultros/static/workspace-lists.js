@@ -48,7 +48,7 @@ export async function enableLists(helpers) {
                 try{
                     const {createDevice}=await import(one('.tc-tools').dataset.device);
                     const id=await createDevice(form.elements.title.value.trim(),file);
-                    location.assign('/list/device/'+encodeURIComponent(id));
+                    if(form.isConnected)location.assign('/list/device/'+encodeURIComponent(id));
                 }catch{
                     status.textContent=file?'Couldn’t restore this file. Check the backup and your browser storage.':
                         'Couldn’t create a list. Check its name and your browser storage.';
@@ -81,9 +81,10 @@ export async function enableLists(helpers) {
                 event.preventDefault();
                 location.assign('/list/'+listId+'?full=1'+trip);
             }
-        });
+        },{signal:helpers.signal});
         if (pendingLocalEdits()(listId)) {
             await helpers.checkCopies([listId],one('#tc-list-watch')?.dataset.doc);
+            if (helpers.signal.aborted) return;
             if (pendingLocalEdits()(listId)) {
                 location.replace('/list/' + listId + '?full=1'+trip);
                 return;
@@ -92,10 +93,12 @@ export async function enableLists(helpers) {
     }
     const runtime = viewer
         ? await import('./workspace-runtime.js'+helpers.revision).catch(()=>null) : null;
+    if (helpers.signal.aborted) return;
     let queued;
     if (viewer && (one('#tc-shopping') || devices)) {
         try {
             const drafts=await import('./workspace-progress.js'+helpers.revision);
+            if (helpers.signal.aborted) return;
             if(listId) queued=drafts.enableProgress(helpers,viewer,listId,runtime);
             else drafts.progressDirectory(helpers,viewer);
         } catch { /* Network-only edits still work if the optional module is unavailable. */ }
@@ -134,8 +137,7 @@ export async function enableLists(helpers) {
                         }).catch(()=>null);
                         if(!response?.ok)throw Error('Save unconfirmed. Check the list before trying again.');
                         const next=new URL('/list/'+listId+'?status=saved'+trip,location.href);
-                        if(location.pathname+location.search===next.pathname+next.search)location.reload();
-                        else location.replace(next.href);
+                        if(importer.isConnected)helpers.visit(next.href);
                     });
                 }catch{importer.textContent=loc()==='en'?'Retry import':t('retry','Retry');}
                 finally{importer.disabled=false;}
@@ -202,11 +204,11 @@ export async function enableLists(helpers) {
                     if (!progress) {
                         // A name filter, later page or previous deletion
                         // review can hide the newly created account list.
-                        location.assign('/list?status=created');
+                        if(form.isConnected)helpers.visit('/list?status=created');
                     } else if (queued) {
                         if(await response.json()!==null)throw new Error();
                         queued.confirm(form,body);
-                    } else location.reload();
+                    } else if(form.isConnected)helpers.visit();
                 } catch {
                     output.replaceChildren('Save unconfirmed. ',link(location.href,'Reload to check changes.'));
                     if (progress) queued?.unconfirmed(form,body);
@@ -225,6 +227,7 @@ export async function enableLists(helpers) {
         if (queued && one('#tc-trip-data')) {
             try {
                 const {enableTrips}=await import('./workspace-trip.js'+helpers.revision);
+                if (helpers.signal.aborted) return;
                 trip=enableTrips({...helpers,runtime},viewer,listId,queued);
             } catch { /* The server comparison and full trip editor remain usable. */ }
         }
@@ -317,7 +320,7 @@ function enableCountShortcut({one,el},form) {
 }
 
 // The row and account rendered in this tab must still match on submit.
-function enableRowEditing({one,all,link,pendingLocalEdits},viewer,listId,{send,flush}) {
+function enableRowEditing({one,all,link,pendingLocalEdits,visit},viewer,listId,{send,flush}) {
     const dialog = one('#tc-adjust');
     if (!dialog.showModal) return;
     const form = one('#tc-adjust-form');
@@ -375,7 +378,7 @@ function enableRowEditing({one,all,link,pendingLocalEdits},viewer,listId,{send,f
                 return;
             }
             if (!response.ok || response.redirected) throw new Error();
-            location.reload();
+            if (dialog.isConnected) visit();
         } catch {
             status.replaceChildren('Save unconfirmed. ',link(location.href,'Check the list before retrying.'));
         } finally {

@@ -412,21 +412,12 @@ fn gil(n: impl Into<i128>) -> String {
     i18n::gil_in(ultros_app::i18n::Locale::en, n)
 }
 
-/// Use Topcoat's normal hover, focus and touch policy on read-only links for
-/// guests. Signed-in accounts receive `private, no-store` responses, so skip
-/// speculative hover POSTs (`Never`) while keeping in-place navigation on click.
+/// Use Topcoat's normal hover, focus and touch policy on read-only links.
 fn intent(
     cx: &::topcoat::context::Cx,
     href: impl ::topcoat::view::AttributeValueViewParts,
 ) -> ::topcoat::view::Attributes {
-    let mode = if ::topcoat::context::try_context::<crate::leptos::Document>(cx)
-        .is_some_and(|doc| doc.user.is_some())
-    {
-        ::topcoat::runtime::PrefetchMode::Never
-    } else {
-        ::topcoat::runtime::PrefetchMode::Intent
-    };
-    ::topcoat::runtime::link_attrs(cx, href, mode)
+    ::topcoat::runtime::link_attrs(cx, href, ::topcoat::runtime::PrefetchMode::Intent)
 }
 
 // Render the action once with its row, including when a shard replaces a

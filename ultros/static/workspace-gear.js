@@ -22,7 +22,7 @@ const fmtNum = (n, opts) => {
 };
 const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 
-export function enable({one,all,revision},{signal,effect}){
+export function enable({one,all,revision,signal:lifetime},{signal,effect}){
     const materials=one('#tc-set-materials');
     const toggle=one('#tc-set-owned');
     if(!materials||!toggle)return;
@@ -110,5 +110,5 @@ export function enable({one,all,revision},{signal,effect}){
     }
     toggle.hidden=false;
     toggle.addEventListener('click',()=>change(!active()));
-    addEventListener('ultros:stock',()=>{if(active())void change(true);});
+    addEventListener('ultros:stock',()=>{if(active())void change(true);},{signal:lifetime});
 }

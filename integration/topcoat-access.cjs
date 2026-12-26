@@ -49,9 +49,7 @@ module.exports=async function testAccess(browser,base,artifacts){
         await tab.waitForSelector(selector);
         await reveal(tab,selector);
         await tab.waitForSelector(selector,{visible:true});
-        const [r]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click(selector)]);
-        assert.equal(r.status(),200,action);
-        assert.equal(r.headers()['x-ultros-renderer'],'server',action);
+        await require('./topcoat-follow.cjs').landed(tab,()=>tab.click(selector),action);
         const params=new URL(tab.url()).searchParams;
         assert.ok(!['changed','failed','invalid'].includes(params.get('status')),action+' '+params.get('status'));
     };

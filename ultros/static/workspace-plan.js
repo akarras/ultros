@@ -251,5 +251,5 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
             api.consent(data,()=>location.assign(planUrl({stock:'1',purchases:committed()})),notice);
         }).catch(()=>notice('Could not read your saved materials.')));
     }
-    addEventListener('ultros:stock',()=>{if(useStock)location.reload();});
+    addEventListener('ultros:stock',()=>{if(useStock)location.reload();},{signal:lifetime});
 }

@@ -22,7 +22,7 @@ module.exports=async function planner(browser,base,world,artifacts){
         await page.$eval(selector,node=>node.scrollIntoView({block:'center'}));
         await page.click(selector);
     };
-    const follow=async selector=>Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),click(selector)]);
+    const follow=async selector=>require('./topcoat-follow.cjs').landed(page,()=>click(selector),selector);
     const spend=()=>page.$eval('#tc-trip dd',node=>Number(node.textContent.replace(/\D/g,'')));
     const query=()=>new URL(page.url()).searchParams;
     const link=async selector=>new URL(await page.$eval(selector,a=>a.href));
