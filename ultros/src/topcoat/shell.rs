@@ -325,7 +325,9 @@ async fn build_parts(
         );
     }
     let mut hinted = Vec::new();
-    for module in module_hints(&[&content, &secondary], locale, signed_in) {
+    // Consent pages run only their own controls, never the account inbox.
+    let inbox = signed_in && !plugin_page;
+    for module in module_hints(&[&content, &secondary], locale, inbox) {
         if hinted.contains(&module) {
             continue;
         }

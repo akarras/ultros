@@ -137,8 +137,10 @@ function open(runtime) {
     window.addEventListener('pointerdown', event => {
         release();
         const link = event.pointerType === 'mouse' && plain(event) && anchor(event);
-        // These open a dialog here. Their address is only a fallback.
-        const url = link && !link.matches('.tc-world,.tc-add-link,.tc-list-pick') && navigation.destination(link);
+        // "never" waits for the click: a live table sorts by its own headings.
+        // The rest act here too, and their address is only a fallback.
+        const url = link && !link.matches('[data-topcoat-link],.tc-world,.tc-add-link,.tc-list-pick,#tc-plan-share,#tc-plan-refresh') &&
+            navigation.destination(link);
         if (!url || !kind(url)) return;
         const target = url.href.split('#')[0];
         if (target === location.href.split('#')[0]) return;

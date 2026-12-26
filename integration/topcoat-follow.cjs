@@ -70,11 +70,24 @@ module.exports.landed = async function landed(tab, action, label) {
             await new Promise(resolve=>setTimeout(resolve,50));
         }
     };
-    const navigated = tab.waitForNavigation({waitUntil:'domcontentloaded'}).then(response => response ?? new Promise(()=>{}));
-    navigated.catch(()=>{});
-    await action();
-    const response = await Promise.race([navigated, replaced(),
-        new Promise((_, reject)=>setTimeout(reject, 60000, new Error('Nothing opened: ' + label)).unref())]);
+    // A script can rewrite the address just before it reloads. That ends
+    // waitForNavigation without a response, so watch for the document itself.
+    let received, loaded;
+    const onResponse = response => {
+        if (response.request().isNavigationRequest() && response.frame() === tab.mainFrame()) received = response;
+    };
+    const navigated = new Promise(resolve => { loaded = () => { if (received) resolve(received); }; });
+    tab.on('response', onResponse);
+    tab.on('domcontentloaded', loaded);
+    let response;
+    try {
+        await action();
+        response = await Promise.race([navigated, replaced(),
+            new Promise((_, reject)=>setTimeout(reject, 60000, new Error('Nothing opened: ' + label)).unref())]);
+    } finally {
+        tab.off('response', onResponse);
+        tab.off('domcontentloaded', loaded);
+    }
     if (response) {
         assert.equal(response.status(),200,label);
         assert.equal(response.headers()['x-ultros-renderer'],'server',label);
