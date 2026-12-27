@@ -66,7 +66,8 @@ clickhouse_sql "CREATE DATABASE IF NOT EXISTS ultros_audit"
 CLICKHOUSE_DATABASE=ultros_audit \
     cargo test --locked --workspace --exclude universalis --exclude ultros-client --lib --bins -- \
     --ignored --test-threads=1 \
-    native_market:: native_sales:: sale_trim:: worker_lease:: clickhouse_outbox:: sale_acceptance_is_idempotent backfill:: recently_updated::
+    native_market:: native_sales:: sale_trim:: worker_lease:: clickhouse_outbox:: backfill:: recently_updated:: \
+    sale_acceptance_is_idempotent unchanged_snapshots_skip multi_world_sale_history_reads
 
 # Some ClickHouse tests look at whatever is for sale, so give them a month of 12
 # items. Each sells half as often as the one before. The backfill test above has

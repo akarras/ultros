@@ -557,6 +557,16 @@ impl AnalyticsBackend {
         }
     }
 
+    /// Whether the native board is recent. It is always complete: a refresh
+    /// covers every listing in PostgreSQL or is not published.
+    fn native_board_ready(&self) -> bool {
+        let now = self.now();
+        self.store
+            .as_ref()
+            .and_then(|store| store.listing_alive_computed_at())
+            .is_some_and(|at| (now - LISTING_ALIVE_MAX_STALENESS_SECS..=now + 5).contains(&at))
+    }
+
     fn native_active_listing_count(
         &self,
         world_ids: &[i32],
@@ -564,11 +574,7 @@ impl AnalyticsBackend {
         let store = self.require_store()?;
         let worlds = Self::to_u16_worlds(world_ids);
         let count = store.active_listing_count(&worlds);
-        let now = self.now();
-        let ready = store
-            .listing_alive_computed_at()
-            .is_some_and(|ts| (now - LISTING_ALIVE_MAX_STALENESS_SECS..=now + 5).contains(&ts));
-        if ready {
+        if self.native_board_ready() {
             Ok(ActiveListingCount::Ready(count))
         } else {
             Ok(ActiveListingCount::NotReady { count })
@@ -608,9 +614,7 @@ impl AnalyticsBackend {
         let now = self.now();
         let refreshed = store.listing_alive_computed_at();
         let elapsed = now.saturating_sub(refreshed.unwrap_or(now)).max(0) as u32;
-        if refreshed
-            .is_none_or(|t| !(now - LISTING_ALIVE_MAX_STALENESS_SECS..=now + 5).contains(&t))
-        {
+        if !self.native_board_ready() {
             return Err(observations::unavailable(
                 "native board refresh is missing or stale",
             ));
@@ -650,8 +654,11 @@ impl AnalyticsBackend {
         let start = Instant::now();
         let (to, history) =
             ultros_clickhouse::listing_snapshots::read(&self.ch, world_ids, days, now).await?;
+        let board_ready =
+            (self.readers.board == AnalyticsMode::Native).then(|| self.native_board_ready());
         let stock =
-            ultros_clickhouse::listing_history::stock(&self.ch, world_ids, days, now).await?;
+            ultros_clickhouse::listing_history::stock(&self.ch, world_ids, days, now, board_ready)
+                .await?;
         let primary = Ok((to, history, stock));
         if self.readers.listings == AnalyticsMode::Shadow {
             record_shadow_latency("clickhouse", "listing_snapshot", start.elapsed());

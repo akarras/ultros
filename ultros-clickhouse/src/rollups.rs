@@ -817,7 +817,10 @@ pub async fn refresh_vendor_prices(ch: &ClickHouseClient) -> Result<u64, ClickHo
 /// once everything has had its turn. Before, a single checksum failure in the
 /// 90-day window skipped quality scores, KPIs, the hourly series and
 /// `listing_alive` until their own ticks came round.
-pub async fn refresh_all(ch: &ClickHouseClient) -> Result<(), ClickHouseError> {
+pub async fn refresh_all(
+    ch: &ClickHouseClient,
+    with_listing_alive: bool,
+) -> Result<(), ClickHouseError> {
     // Vendor prices first — the window refresh's noise filter references
     // them. Skipping or failing this leaves the table empty, in which case
     // the LEFT JOIN inside build_refresh_sql makes the vendor-anchored
@@ -851,7 +854,9 @@ pub async fn refresh_all(ch: &ClickHouseClient) -> Result<(), ClickHouseError> {
     if let Err(e) = retrying_corruption("sales_hourly", || refresh_sales_hourly(ch)).await {
         tracing::warn!(error = ?e, "sales_hourly refresh failed");
     }
-    refresh_listing_alive_if_seeded(ch).await;
+    if with_listing_alive {
+        refresh_listing_alive_if_seeded(ch).await;
+    }
     match first_error {
         Some(e) => Err(e),
         None => Ok(()),
@@ -915,15 +920,24 @@ pub async fn refresh_window_with(client: &Client, window_days: u16) -> Result<()
 ///
 /// Shutdown does not wait for a refresh. One can outlast the whole shutdown
 /// budget, and every refresh is made to be run again by the next process.
-pub async fn run_scheduler(ch: ClickHouseClient, token: tokio_util::sync::CancellationToken) {
-    token.run_until_cancelled(schedule(ch)).await;
+///
+/// Leave out `with_listing_alive` once the native store answers for the current
+/// board. Replaying every listing event is by far the most expensive refresh.
+pub async fn run_scheduler(
+    ch: ClickHouseClient,
+    with_listing_alive: bool,
+    token: tokio_util::sync::CancellationToken,
+) {
+    token
+        .run_until_cancelled(schedule(ch, with_listing_alive))
+        .await;
     tracing::info!("rollup scheduler exiting");
 }
 
-async fn schedule(ch: ClickHouseClient) {
+async fn schedule(ch: ClickHouseClient, with_listing_alive: bool) {
     // Seed: do one pass of everything before entering the schedule. If this
     // fails (e.g. CH unreachable), log and continue — scheduled ticks retry.
-    if let Err(e) = refresh_all(&ch).await {
+    if let Err(e) = refresh_all(&ch, with_listing_alive).await {
         tracing::warn!(error = ?e, "initial rollup seed failed");
     } else {
         tracing::info!("initial rollup seed complete");
@@ -1021,7 +1035,7 @@ async fn schedule(ch: ClickHouseClient) {
                         tracing::warn!(error = ?e, "sales_hourly refresh failed");
                     }
                 }
-                _ = tick_listing_alive.tick() => {
+                _ = tick_listing_alive.tick(), if with_listing_alive => {
                     refresh_listing_alive_if_seeded(&ch).await;
                 }
                 _ = tick_integrity.tick() => {
@@ -1042,7 +1056,7 @@ mod tests {
         let url = format!("http://{}", server.local_addr().unwrap());
         let ch = ClickHouseClient::from_client(Client::default().with_url(url));
         let token = tokio_util::sync::CancellationToken::new();
-        let scheduler = tokio::spawn(run_scheduler(ch, token.clone()));
+        let scheduler = tokio::spawn(run_scheduler(ch, true, token.clone()));
         let _query = server.accept().await.unwrap();
         token.cancel();
         tokio::time::timeout(std::time::Duration::from_secs(5), scheduler)

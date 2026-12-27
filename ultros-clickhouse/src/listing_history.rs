@@ -714,11 +714,15 @@ fn match_observations(
 /// A ratio of scope totals, with missing world snapshots distinct from zero sales.
 /// A delayed refresh can temporarily make stock unavailable. Never reuse a
 /// vanished rolling-window group's old positive snapshot indefinitely.
+///
+/// `board_ready` says whether another store has a current and complete board.
+/// Pass `None` to judge by `listing_alive` here.
 pub async fn stock(
     ch: &ClickHouseClient,
     worlds: &[i32],
     days: u16,
     to: i64,
+    board_ready: Option<bool>,
 ) -> Result<HashMap<(i32, bool), Option<u64>>, ClickHouseError> {
     use crate::rollups::{
         LISTING_ALIVE_REFRESH_SECS, SALE_STATS_1D_REFRESH_SECS, SALE_STATS_7D_REFRESH_SECS,
@@ -774,9 +778,13 @@ pub async fn stock(
         hq: u8,
         worlds: u64,
     }
-    let alive = ch.client().query(&format!("SELECT item_id, hq,
+    let alive = if board_ready.is_some() {
+        Vec::new()
+    } else {
+        ch.client().query(&format!("SELECT item_id, hq,
         uniqExactIf(world_id, computed_at >= toDateTime({alive_cutoff}) AND computed_at <= toDateTime({to})) AS worlds
-        FROM listing_alive FINAL WHERE world_id IN ({ids}) GROUP BY item_id,hq{LIMITS}")).fetch_all::<Alive>().await?;
+        FROM listing_alive FINAL WHERE world_id IN ({ids}) GROUP BY item_id,hq{LIMITS}")).fetch_all::<Alive>().await?
+    };
     let alive = alive
         .into_iter()
         .map(|r| ((r.item_id, r.hq != 0), r.worlds))
@@ -784,10 +792,11 @@ pub async fn stock(
     Ok(rows
         .into_iter()
         .map(|r| {
+            let key = (r.item_id, r.hq != 0);
+            let board_ready = board_ready.unwrap_or_else(|| alive.get(&key) == Some(&expected));
             (
-                (r.item_id, r.hq != 0),
-                (r.worlds == expected && alive.get(&(r.item_id, r.hq != 0)) == Some(&expected))
-                    .then_some(r.units),
+                key,
+                (r.worlds == expected && board_ready).then_some(r.units),
             )
         })
         .collect())

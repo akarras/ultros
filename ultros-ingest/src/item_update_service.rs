@@ -1313,7 +1313,7 @@ impl UpdateService {
                                 return CatchupOutcome::Failed;
                             }
                         }
-                        let sales_changed = match self.db.update_sales(sales, item_id, world_id).await {
+                        let sales_changed = match self.db.update_snapshot_sales(sales, item_id, world_id).await {
                             Ok(added) => {
                                 let sales_changed = !added.is_empty();
                                 let _ = self

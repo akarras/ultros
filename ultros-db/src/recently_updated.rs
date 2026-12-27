@@ -1,7 +1,7 @@
 use chrono::{NaiveDateTime, Utc};
 use sea_orm::{
-    ActiveValue, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect,
-    sea_query::OnConflict,
+    ActiveValue, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect,
+    Statement, sea_query::OnConflict,
 };
 use universalis::{ItemId, WorldId};
 
@@ -31,6 +31,58 @@ impl UltrosDb {
             .exec(connection)
             .await?;
         Ok(())
+    }
+
+    /// [`Self::set_last_updated_on`] after a whole snapshot's sales were stored.
+    pub(crate) async fn set_sales_fingerprint<C: ConnectionTrait>(
+        &self,
+        connection: &C,
+        world_id: WorldId,
+        item_id: ItemId,
+        fingerprint: i64,
+    ) -> Result<(), anyhow::Error> {
+        connection
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "INSERT INTO listing_last_updated (item_id, world_id, date_time, sales_fingerprint)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (item_id, world_id) DO UPDATE SET
+                     date_time = excluded.date_time,
+                     sales_fingerprint = excluded.sales_fingerprint",
+                [
+                    item_id.0.into(),
+                    world_id.0.into(),
+                    Utc::now().naive_utc().into(),
+                    fingerprint.into(),
+                ],
+            ))
+            .await?;
+        Ok(())
+    }
+
+    /// Marks a board as ingested if its last stored snapshot had these sales.
+    /// `false` means they still have to be compared and stored.
+    pub(crate) async fn mark_unchanged_sales(
+        &self,
+        world_id: WorldId,
+        item_id: ItemId,
+        fingerprint: i64,
+    ) -> Result<bool, anyhow::Error> {
+        let updated = self
+            .db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE listing_last_updated SET date_time = $3
+                 WHERE item_id = $1 AND world_id = $2 AND sales_fingerprint = $4",
+                [
+                    item_id.0.into(),
+                    world_id.0.into(),
+                    Utc::now().naive_utc().into(),
+                    fingerprint.into(),
+                ],
+            ))
+            .await?;
+        Ok(updated.rows_affected() == 1)
     }
 
     /// Newest `listing_last_updated` row per world, i.e. the last time anything
@@ -127,8 +179,8 @@ mod tests {
         // An index on `date_time` would make every update write to all indexes.
         let indexed = db
             .get_connection()
-            .query_all_raw(sea_orm::Statement::from_string(
-                sea_orm::DbBackend::Postgres,
+            .query_all_raw(Statement::from_string(
+                DbBackend::Postgres,
                 "SELECT indexname FROM pg_indexes
                  WHERE tablename = 'listing_last_updated' AND indexdef LIKE '%date_time%'",
             ))
