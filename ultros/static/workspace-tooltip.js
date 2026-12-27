@@ -1,5 +1,5 @@
-// Delegated desktop hover preview card for /item/ links inside #tc-page.
-// Lazy-loaded only after first hover on fine-pointer devices; zero mobile cost.
+// Delegated desktop previews for item links and price sparklines inside #tc-page.
+// Lazy-loaded on the first mouse hover. Touch interactions keep their normal behavior.
 const CACHE = new Map();
 const MAX_CACHE = 120;
 const TTL_MS = 45_000;
@@ -131,7 +131,56 @@ function placeCard(card, rect, width, height) {
     card.style.top = Math.round(top) + 'px';
 }
 
-export function enableTooltips(root, signal, initialAnchor) {
+// Match each real price to its plotted vertex. The Trends path starts each
+// run with M followed by h0 (an isolated hour), then L for each adjacent hour.
+// A zero advances the clock without consuming a vertex.
+function sparkSamples(svg) {
+    const prices = svg.dataset.spark.split(',').map(Number);
+    const points = svg.querySelector('polyline')?.points ??
+        Array.from(svg.querySelector('path').getAttribute('d').matchAll(/[ML](\d+) (\d+)/g),
+            ([, x, y]) => ({ x: Number(x), y: Number(y) }));
+    const samples = [];
+    for (const [i, price] of prices.entries()) {
+        if (!price) continue;
+        const point = points[samples.length];
+        if (!point) return [];
+        samples.push({ x: point.x, y: point.y, price, age: prices.length - 1 - i });
+    }
+    return samples;
+}
+
+function sparkHover(svg, shell) {
+    const samples = sparkSamples(svg);
+    // SVG view boxes can be padded and letterboxed in narrow columns.
+    const matrix = svg.getScreenCTM();
+    if (!samples.length || !matrix?.a) return;
+    const rect = svg.getBoundingClientRect();
+    const dot = mk('div', 'tc-spark-tip');
+    dot.style.color = getComputedStyle(svg).color;
+    dot.setAttribute('aria-hidden', 'true');
+    const label = mk('span');
+    if (rect.top < 48) label.style.top = (rect.bottom + 5) + 'px';
+    else label.style.bottom = (innerHeight - rect.top + 5) + 'px';
+    dot.append(label);
+    // Keep both marker and label outside clipped and recycled table rows.
+    shell.append(dot);
+    let previous;
+    const move = clientX => {
+        const x = (clientX - matrix.e) / matrix.a;
+        const sample = samples.reduce((a, b) => Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a);
+        if (previous === sample) return;
+        previous = sample;
+        const when = !sample.age ? t('sparkline_now', 'now') : (svg.dataset.daily
+            ? t('sparkline_days_ago', '{n}d ago')
+            : t('sparkline_hours_ago', '{n}h ago')).replace('{n}', fmtNum(sample.age));
+        label.textContent = fmtNum(sample.price) + ' ' + t('gil', 'gil') + ' · ' + when;
+        dot.style.setProperty('--spark-x', (matrix.e + matrix.a * sample.x) + 'px');
+        dot.style.top = (matrix.f + matrix.d * sample.y) + 'px';
+    };
+    return { move, remove: () => dot.remove() };
+}
+
+export function enableTooltips(root, signal, initialAnchor, initialX) {
     let card = document.getElementById('tc-item-tooltip');
     if (!card) {
         card = mk('div');
@@ -144,6 +193,7 @@ export function enableTooltips(root, signal, initialAnchor) {
     let positionFrame = 0;
     let activeAnchor = null;
     let inflight = null;
+    let spark;
 
     const hide = () => {
         clearTimeout(timer);
@@ -154,11 +204,21 @@ export function enableTooltips(root, signal, initialAnchor) {
         }
         inflight?.abort();
         inflight = null;
+        spark?.remove();
+        spark = null;
         activeAnchor = null;
         card.hidden = true;
     };
 
-    const showFor = anchor => {
+    const showFor = (anchor, clientX) => {
+        const svg = anchor.dataset.spark ? anchor : anchor.querySelector('svg[data-spark]');
+        if (svg) {
+            hide();
+            activeAnchor = anchor;
+            spark = sparkHover(svg, card.parentElement);
+            spark?.move(clientX);
+            return;
+        }
         const info = parseItemLink(anchor);
         if (!info) return;
         if (activeAnchor === anchor && !card.hidden) return;
@@ -190,8 +250,12 @@ export function enableTooltips(root, signal, initialAnchor) {
 
     root.addEventListener('pointerover', e => {
         if (e.pointerType !== 'mouse') return;
-        const anchor = e.target.closest?.('a[href*="/item/"]');
-        if (anchor && anchor !== activeAnchor) showFor(anchor);
+        const anchor = e.target.closest?.('svg[data-spark], a[href*="/item/"]');
+        if (anchor && anchor !== activeAnchor) showFor(anchor, e.clientX);
+    }, { signal });
+
+    root.addEventListener('pointermove', e => {
+        if (spark && e.pointerType === 'mouse') spark.move(e.clientX);
     }, { signal });
 
     root.addEventListener('pointerout', e => {
@@ -202,8 +266,9 @@ export function enableTooltips(root, signal, initialAnchor) {
 
     root.addEventListener('pointerdown', hide, { signal });
     window.addEventListener('scroll', hide, { signal, passive: true, capture: true });
+    window.addEventListener('resize', hide, { signal });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); }, { signal });
     signal.addEventListener('abort', hide, { once: true });
 
-    if (initialAnchor) showFor(initialAnchor);
+    if (initialAnchor) showFor(initialAnchor, initialX);
 }

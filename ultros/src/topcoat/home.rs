@@ -320,7 +320,13 @@ pub(super) fn sparkline(values: &[u32]) -> String {
             } else {
                 26 - 24 * u64::from(v - low) / u64::from(high - low)
             };
-            format!("{},{y}", i * 120 / width)
+            // A week can contain more hourly observations than SVG units.
+            // Keep adjacent samples distinct for pointer hit testing.
+            if width > 120 {
+                format!("{:.1},{y}", i as f32 * 120.0 / width as f32)
+            } else {
+                format!("{},{y}", i * 120 / width)
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -926,7 +932,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                 <td data-column="Trend">if !points.is_empty() {
                                     <a (super::intent(cx, format!("{url}#market-history"))) class=(color)
                                         aria-label=(spark_aria)>
-                                        <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true"><polyline points=(points) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
+                                        <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true" data-spark=(traces::spark_prices(&row.sparkline))><polyline points=(points) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
                                     </a>
                                 }else{"—"}</td>
                                 <td data-column=(col_change) class=(color)>(percentage(row.pct_change_24h))</td>
@@ -1388,6 +1394,7 @@ mod tests {
         .await
         .unwrap();
         let mover_anchors = extract_anchors(&html_movers);
+        assert!(html_movers.contains(r#"data-spark="2000,2200,2500""#));
         assert!(
             mover_anchors
                 .iter()

@@ -360,6 +360,7 @@ fn item_category_in(
 struct PriceTrace {
     path: String,
     label: String,
+    prices: String,
 }
 
 #[cfg(test)]
@@ -422,7 +423,11 @@ fn price_trace_in(locale: Locale, points: &[u32]) -> Option<PriceTrace> {
             i18n::gil_in(locale, high),
         )
     };
-    Some(PriceTrace { path, label })
+    Some(PriceTrace {
+        path,
+        label,
+        prices: traces::spark_prices(points),
+    })
 }
 
 #[cfg(test)]
@@ -3532,8 +3537,8 @@ async fn results(
                                 data-lead=((Some(column.key)==lead).then_some("true"))>
                                 if column.key=="trend" {
                                     if let Some(trace)=&row.trace {
-                                        <svg class="tc-trace" viewBox="0 0 96 24" role="img" aria-label=(&trace.label)>
-                                            <title>(&trace.label)</title>
+                                        <svg class="tc-trace" viewBox="0 0 96 24" role="img" aria-label=(&trace.label) data-spark=(&trace.prices)>
+                                            <desc>(&trace.label)</desc>
                                             <path d=(&trace.path) fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>
                                         </svg>
                                     } else {
@@ -3761,6 +3766,7 @@ mod tests {
         prices[4] = 75;
         let trace = price_trace(&prices).unwrap();
         assert_eq!(trace.path, "M2 22h0L6 2M18 12h0");
+        assert_eq!(trace.prices, traces::spark_prices(&prices));
         assert!(trace.label.contains("First 50, last 75, low 50, high 100"));
         let flat = price_trace(&[u32::MAX; 24]).unwrap();
         assert!(flat.path.starts_with("M2 12h0L6 12"));

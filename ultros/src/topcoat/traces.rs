@@ -24,10 +24,17 @@ pub(super) fn is_chart(key: &str) -> bool {
 
 pub(super) struct Trace {
     pub points: String,
+    pub prices: String,
     pub class: &'static str,
     pub delta: String,
     pub summary: String,
     pub url: String,
+}
+
+/// One slot per hour (or per day for the floor), oldest first. Keep gaps,
+/// including those trimmed off the plotted line, so hover ages stay accurate.
+pub(super) fn spark_prices(values: &[u32]) -> String {
+    itertools::join(values, ",")
 }
 
 #[cfg(test)]
@@ -108,6 +115,7 @@ fn trace_in(
     );
     Some(Trace {
         points: home::sparkline(observed),
+        prices: spark_prices(values),
         class,
         delta,
         summary,
@@ -259,11 +267,11 @@ pub(super) async fn chart_cell(
     Ok(view! {
         <td data-column=(label) data-field=(key)>
             if let Some(line)=trace {
-                <a class=(line.class) href=(&line.url) aria-label=(&line.summary) title=(&line.summary)>
-                    if key!="market-drift-7" && !line.points.is_empty() {
-                        <svg class="tc-spark" viewBox="-2 -1 124 30" aria-hidden="true"><polyline points=(&line.points) fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"></polyline></svg>
-                    }
-                    if key=="market-drift-7" || line.points.is_empty() { (&line.delta) }
+                let plot = key != DRIFT && !line.points.is_empty();
+                <a class=(line.class) href=(&line.url) aria-label=(&line.summary) title=((!plot).then_some(line.summary.as_str()))>
+                    if plot {
+                        <svg class="tc-spark" viewBox="-2 -1 124 30" aria-hidden="true" data-spark=(&line.prices) data-daily=((key == FLOOR).then_some("true"))><polyline points=(&line.points) fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"></polyline></svg>
+                    } else { (&line.delta) }
                 </a>
             } else {
                 <span class="tc-dim">"—"</span>
@@ -281,6 +289,7 @@ mod tests {
         let line = trace(5057, false, "Aether", &[0, 150, 0, 120, 0], true).unwrap();
         assert_eq!(line.delta, "-20.0%");
         assert_eq!(line.points, "0,2 120,26");
+        assert_eq!(line.prices, "0,150,0,120,0");
         assert!(line.summary.contains("2 observations across 3 days"));
         assert!(line.url.contains("5057?quality=nq&period=30"));
         assert!(trace(5057, false, "Aether", &[0, 0], true).is_none());

@@ -824,6 +824,56 @@ test('workspace-resize avoids getBoundingClientRect after style writes on drag/k
     });
 });
 
+test('sparkline hover follows real observations without reading layout on each move', async () => {
+    const { enableTooltips } = await import(asDataUrl(readStatic('workspace-tooltip.js'), 'sparkline-test'));
+    const root = makeFakeElement('main');
+    const doc = makeFakeElement('document');
+    const shell = makeFakeElement('div');
+    doc.getElementById = () => null;
+    doc.querySelector = () => shell;
+    doc.createElement = tag => makeFakeElement(tag);
+    const svg = makeFakeElement('svg', { dataset: { spark: '0,1250,0,800,0', daily: 'true' } });
+    const link = makeFakeElement('a');
+    link.querySelector = () => svg;
+    const points = [{ x: 0, y: 2 }, { x: 120, y: 26 }];
+    svg.querySelector = () => ({ points });
+    let reads = 0;
+    svg.getScreenCTM = () => {
+        reads++;
+        return { a: .5, d: .5, e: 100, f: 80 };
+    };
+    svg.getBoundingClientRect = () => ({ top: 78, bottom: 95 });
+    const window = makeFakeElement('window');
+    await withGlobals({ window, document: doc, innerHeight: 600, getComputedStyle: () => ({ color: 'green' }) }, () => {
+        const controller = new AbortController();
+        enableTooltips(root, controller.signal, link, 101);
+        const [card, dot] = shell.children;
+        assert.ok(card.hidden);
+        assert.equal(dot.children[0].textContent, '1,250 gil · 3d ago');
+        assert.equal(dot.style.getPropertyValue('--spark-x'), '100px');
+        assert.equal(dot.style.top, '81px');
+        root.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', clientX: 134 });
+        assert.equal(dot.children[0].textContent, '800 gil · 1d ago');
+        assert.equal(dot.style.getPropertyValue('--spark-x'), '160px');
+        assert.equal(dot.style.top, '93px');
+        assert.equal(reads, 1);
+        window.dispatchEvent({ type: 'scroll' });
+        assert.ok(dot._removed);
+
+        // A newly rendered Trends row has a segmented path, including an isolated point.
+        svg.dataset = { spark: '50,100,0,0,75' };
+        svg.querySelector = sel => sel === 'path' ? { getAttribute: () => 'M2 22h0L6 2M18 12h0' } : null;
+        svg.closest = () => svg;
+        root.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: svg, clientX: 104 });
+        const hourly = shell.children.at(-1);
+        assert.equal(hourly.children[0].textContent, '100 gil · 3h ago');
+        root.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', clientX: 109 });
+        assert.equal(hourly.children[0].textContent, '75 gil · now');
+        controller.abort();
+        assert.ok(hourly._removed);
+    });
+});
+
 test('workspace-tooltip reads anchor.getBoundingClientRect before mutating card DOM', async () => {
     const { enableTooltips } = await import(asDataUrl(readStatic('workspace-tooltip.js'), 'workspace-tooltip-test'));
     const events = [];
