@@ -201,3 +201,56 @@ fn reentrant_read_is_reported_not_deadlocked() {
     }
     assert_eq!(worker.join().unwrap(), 7);
 }
+
+/// Two sources change one after the other: the first leaves an upstream memo's
+/// value as it was, the second lands on another thread while that memo is
+/// still being recomputed. A reader further down must not settle on "nothing
+/// changed", or it serves the old value until the next change. A page whose
+/// rows need two resources rendered an empty table this way.
+#[test]
+fn a_change_during_an_unchanged_walk_is_not_lost() {
+    use std::sync::mpsc;
+
+    let owner = Owner::new();
+    owner.set();
+    let first = ArcRwSignal::new(false);
+    let second = ArcRwSignal::new(false);
+    // Lets the test hold one computation open after it has read both sources.
+    let pause = Arc::new(Mutex::new(None::<mpsc::Sender<()>>));
+    let (resume_tx, resume_rx) = mpsc::channel::<()>();
+    let resume_rx = Mutex::new(resume_rx);
+    let rows = ArcMemo::new({
+        let (first, second, pause) =
+            (first.clone(), second.clone(), pause.clone());
+        move |_| {
+            let ready = first.get() & second.get();
+            let paused = pause.lock().unwrap().take();
+            if let Some(paused) = paused {
+                paused.send(()).unwrap();
+                resume_rx.lock().unwrap().recv().unwrap();
+            }
+            ready
+        }
+    });
+    let shown = ArcMemo::new({
+        let rows = rows.clone();
+        move |_| rows.get()
+    });
+    assert!(!shown.get());
+
+    let (paused_tx, paused_rx) = mpsc::channel();
+    *pause.lock().unwrap() = Some(paused_tx);
+    first.set(true);
+    let reader = thread::spawn({
+        let shown = shown.clone();
+        move || shown.get()
+    });
+    paused_rx.recv().unwrap();
+    second.set(true);
+    resume_tx.send(()).unwrap();
+    // This read overlapped the change, so either answer is fine here.
+    reader.join().unwrap();
+
+    // Reading `rows` first would mark `shown` again and hide the loss.
+    assert!(shown.get(), "the second change was dropped");
+}

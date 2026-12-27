@@ -96,6 +96,9 @@ impl Drop for ComputeGuard<'_> {
 
 pub(crate) struct MemoInnerReactivity {
     pub(crate) state: ReactiveNodeState,
+    /// Counts `mark_dirty` and `mark_check` calls, so that a walk over the
+    /// sources can tell whether one arrived while it was running.
+    pub(crate) marks: usize,
     pub(crate) sources: SourceSet,
     pub(crate) subscribers: SubscriberSet,
     pub(crate) any_subscriber: AnySubscriber,
@@ -125,6 +128,7 @@ where
             owner: Owner::new(),
             reactivity: RwLock::new(MemoInnerReactivity {
                 state: ReactiveNodeState::Dirty,
+                marks: 0,
                 sources: Default::default(),
                 subscribers: SubscriberSet::new(),
                 any_subscriber,
@@ -142,6 +146,7 @@ where
         let subs = {
             let mut lock = self.reactivity.write().or_poisoned();
             lock.state = ReactiveNodeState::Dirty;
+            lock.marks = lock.marks.wrapping_add(1);
             lock.subscribers.clone()
         };
 
@@ -158,6 +163,7 @@ where
                 if lock.state != ReactiveNodeState::Dirty {
                     lock.state = ReactiveNodeState::Check;
                 }
+                lock.marks = lock.marks.wrapping_add(1);
                 lock.subscribers.clone()
             };
 
@@ -195,6 +201,8 @@ where
             }
         }
 
+        // Read before the walk: a later mark must outlive it.
+        let marks = self.reactivity.read().or_poisoned().marks;
         if needs_update(&self.reactivity) {
             // Another thread may already be recomputing this memo. Wait for
             // it rather than racing it: once it finishes, the memo is `Clean`
@@ -294,17 +302,24 @@ where
             changed
         } else {
             /// codegen optimisation:
-            fn inner(reactivity: &RwLock<MemoInnerReactivity>) -> bool {
+            fn inner(
+                reactivity: &RwLock<MemoInnerReactivity>,
+                marks: usize,
+            ) -> bool {
                 let mut lock = reactivity.write().or_poisoned();
                 // Only settle a `Check` we just walked. Overwriting a `Dirty`
                 // that another thread stamped in the meantime would drop that
-                // update on the floor.
-                if lock.state == ReactiveNodeState::Check {
+                // update on the floor. So would settling a `Check` that was
+                // stamped again after the walk had passed the changed source
+                // (or while it was waiting for that source to recompute to an
+                // equal value): leave it for the next read to walk.
+                if lock.state == ReactiveNodeState::Check && lock.marks == marks
+                {
                     lock.state = ReactiveNodeState::Clean;
                 }
                 false
             }
-            inner(&self.reactivity)
+            inner(&self.reactivity, marks)
         }
     }
 }

@@ -422,6 +422,30 @@ fn exchange_world(
         .or(home)
 }
 
+/// The first failure from the two feeds the exchange grid is priced from.
+///
+/// Call it inside the grid's `<Suspense>`. The grid's `rows` memo is created
+/// outside that boundary, so its own reads never hold the boundary open; the
+/// reads here do. Both feeds must be read every time: when only `sales` was,
+/// a world whose sales answered first streamed an empty grid, and the browser,
+/// holding both feeds, then failed to hydrate it.
+fn price_feed_error<S, L, C>(
+    sales: &ArcResource<Result<S, AppError>, C>,
+    listings: &ArcResource<Result<L, AppError>, C>,
+) -> Option<String>
+where
+    S: Send + Sync + 'static,
+    L: Send + Sync + 'static,
+    C: Send + Sync + 'static,
+{
+    fn error<T>(result: &Option<Result<T, AppError>>) -> Option<String> {
+        result.as_ref()?.as_ref().err().map(ToString::to_string)
+    }
+    let sales = sales.with(error);
+    let listings = listings.with(error);
+    sales.or(listings)
+}
+
 /// Gates the exchange-item page on the `:id` route param naming a real item —
 /// same "fake item 0 page at 200" bug as `ItemView`, see
 /// `crate::routes::item_view::ItemView`.
@@ -729,19 +753,13 @@ fn ExchangeItemContent() -> impl IntoView {
                                         </p>
                                     </Show>
                                 {move || {
-                                    s_getter_2
-                                        .with(|sales| {
-                                            if let Some(Err(e)) = sales {
-                                                Either::Left(
-                                                    view! {
-                                                        <div class="bg-red-900/50 p-4 rounded-lg text-white mt-4">
-                                                            {t!(i18n, currency_exchange_error_loading)}<br />
-                                                            {e.to_string()}
-                                                        </div>
-                                                    },
-                                                )
-                                            } else {
-                                                Either::Right(())
+                                    price_feed_error(&sales, &world_cheapest_listings)
+                                        .map(|error| {
+                                            view! {
+                                                <div class="bg-red-900/50 p-4 rounded-lg text-white mt-4">
+                                                    {t!(i18n, currency_exchange_error_loading)}<br />
+                                                    {error}
+                                                </div>
                                             }
                                         })
                                 }}
@@ -999,6 +1017,63 @@ mod tests {
             number_received: value,
             total_profit: value as i64,
             hours_between_sales: value as i16,
+        }
+    }
+
+    /// The server used to stream the grid as soon as `sales` answered. Rows
+    /// also need `listings`, so the markup was an empty grid that the browser
+    /// (holding both feeds) could not hydrate, and the page crashed.
+    #[tokio::test]
+    async fn the_server_waits_for_both_price_feeds_whichever_is_slower() {
+        use futures::{StreamExt, channel::oneshot, future::join};
+        let _ = any_spawner::Executor::init_futures_executor();
+        for slow_listings in [true, false] {
+            let (send, receive) = oneshot::channel::<()>();
+            let receive = std::sync::Mutex::new(Some(receive));
+            let gate = std::sync::Arc::new(receive);
+            let owner = Owner::new();
+            let stream = owner.with(|| {
+                let feed = |slow: bool| {
+                    let gate = gate.clone();
+                    ArcResource::new(
+                        || (),
+                        move |_| {
+                            let wait = slow.then(|| gate.lock().unwrap().take()).flatten();
+                            async move {
+                                if let Some(wait) = wait {
+                                    let _ = wait.await;
+                                }
+                                Ok::<i32, AppError>(1)
+                            }
+                        },
+                    )
+                };
+                let sales = feed(!slow_listings);
+                let listings = feed(slow_listings);
+                // Same shape as the page: the memo lives outside `<Suspense>`.
+                let (sales_rows, listing_rows) = (sales.clone(), listings.clone());
+                let rows = Memo::new(move |_| {
+                    let sales = sales_rows.get().and_then(Result::ok);
+                    let listings = listing_rows.get().and_then(Result::ok);
+                    sales.zip(listings).map_or(0, |(a, b)| a + b)
+                });
+                view! {
+                    <Suspense fallback=|| "loading">
+                        <p>{move || format!("rows={}", rows.get())}</p>
+                        {move || price_feed_error(&sales, &listings)}
+                    </Suspense>
+                }
+                .to_html_stream_in_order()
+            });
+            let release = async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let _ = send.send(());
+            };
+            let (html, ()) = join(stream.collect::<String>(), release).await;
+            assert!(
+                html.contains("rows=2"),
+                "slow_listings={slow_listings}: {html}"
+            );
         }
     }
 

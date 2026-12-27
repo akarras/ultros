@@ -287,7 +287,7 @@ index f6e0c12..0761187 100644
      }
 
 diff --git a/src/computed/inner.rs b/src/computed/inner.rs
-index 1bb9057..33857ca 100644
+index 1bb9057..d17da3a 100644
 --- a/src/computed/inner.rs
 +++ b/src/computed/inner.rs
 @@ -8,7 +8,8 @@ use crate::{
@@ -300,7 +300,7 @@ index 1bb9057..33857ca 100644
  };
 
  pub struct MemoInner<T, S>
-@@ -21,6 +22,76 @@ where
+@@ -21,10 +22,83 @@ where
      pub(crate) fun: Arc<dyn Fn(Option<T>) -> (T, bool) + Send + Sync>,
      pub(crate) owner: Owner,
      pub(crate) reactivity: RwLock<MemoInnerReactivity>,
@@ -377,7 +377,19 @@ index 1bb9057..33857ca 100644
  }
 
  pub(crate) struct MemoInnerReactivity {
-@@ -58,6 +129,7 @@ where
+     pub(crate) state: ReactiveNodeState,
++    /// Counts `mark_dirty` and `mark_check` calls, so that a walk over the
++    /// sources can tell whether one arrived while it was running.
++    pub(crate) marks: usize,
+     pub(crate) sources: SourceSet,
+     pub(crate) subscribers: SubscriberSet,
+     pub(crate) any_subscriber: AnySubscriber,
+@@ -54,10 +128,12 @@ where
+             owner: Owner::new(),
+             reactivity: RwLock::new(MemoInnerReactivity {
+                 state: ReactiveNodeState::Dirty,
++                marks: 0,
+                 sources: Default::default(),
                  subscribers: SubscriberSet::new(),
                  any_subscriber,
              }),
@@ -385,9 +397,28 @@ index 1bb9057..33857ca 100644
          }
      }
  }
-@@ -124,8 +196,48 @@ where
+@@ -70,6 +146,7 @@ where
+         let subs = {
+             let mut lock = self.reactivity.write().or_poisoned();
+             lock.state = ReactiveNodeState::Dirty;
++            lock.marks = lock.marks.wrapping_add(1);
+             lock.subscribers.clone()
+         };
+
+@@ -86,6 +163,7 @@ where
+                 if lock.state != ReactiveNodeState::Dirty {
+                     lock.state = ReactiveNodeState::Check;
+                 }
++                lock.marks = lock.marks.wrapping_add(1);
+                 lock.subscribers.clone()
+             };
+
+@@ -123,9 +201,51 @@ where
+             }
          }
 
++        // Read before the walk: a later mark must outlive it.
++        let marks = self.reactivity.read().or_poisoned().marks;
          if needs_update(&self.reactivity) {
 +            // Another thread may already be recomputing this memo. Wait for
 +            // it rather than racing it: once it finishes, the memo is `Clean`
@@ -434,7 +465,7 @@ index 1bb9057..33857ca 100644
 
              /// codegen optimisation:
              fn inner_1(
-@@ -155,10 +267,10 @@ where
+@@ -155,10 +275,10 @@ where
              /// codegen optimisation:
              fn inner_2(
                  changed: bool,
@@ -448,7 +479,7 @@ index 1bb9057..33857ca 100644
                  if changed {
                      let subs = reactivity_lock.subscribers.clone();
                      drop(reactivity_lock);
-@@ -175,13 +287,21 @@ where
+@@ -175,16 +295,31 @@ where
                  }
              }
              inner_2(changed, reactivity_lock);
@@ -459,18 +490,30 @@ index 1bb9057..33857ca 100644
              changed
          } else {
              /// codegen optimisation:
-             fn inner(reactivity: &RwLock<MemoInnerReactivity>) -> bool {
+-            fn inner(reactivity: &RwLock<MemoInnerReactivity>) -> bool {
++            fn inner(
++                reactivity: &RwLock<MemoInnerReactivity>,
++                marks: usize,
++            ) -> bool {
                  let mut lock = reactivity.write().or_poisoned();
 -                lock.state = ReactiveNodeState::Clean;
 +                // Only settle a `Check` we just walked. Overwriting a `Dirty`
 +                // that another thread stamped in the meantime would drop that
-+                // update on the floor.
-+                if lock.state == ReactiveNodeState::Check {
++                // update on the floor. So would settling a `Check` that was
++                // stamped again after the walk had passed the changed source
++                // (or while it was waiting for that source to recompute to an
++                // equal value): leave it for the next read to walk.
++                if lock.state == ReactiveNodeState::Check && lock.marks == marks
++                {
 +                    lock.state = ReactiveNodeState::Clean;
 +                }
                  false
              }
-             inner(&self.reactivity)
+-            inner(&self.reactivity)
++            inner(&self.reactivity, marks)
+         }
+     }
+ }
 diff --git a/src/effect/effect.rs b/src/effect/effect.rs
 index f05f34b..52f21e9 100644
 --- a/src/effect/effect.rs
@@ -2251,10 +2294,10 @@ index 0000000..4819949
 +}
 diff --git a/tests/memo_concurrent.rs b/tests/memo_concurrent.rs
 new file mode 100644
-index 0000000..9a9cd73
+index 0000000..284b602
 --- /dev/null
 +++ b/tests/memo_concurrent.rs
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,256 @@
 +//! Regression tests for cross-thread reads racing writes.
 +//!
 +//! Reading a memo from several threads while one of its sources changes must
@@ -2457,6 +2500,59 @@ index 0000000..9a9cd73
 +        thread::sleep(Duration::from_millis(5));
 +    }
 +    assert_eq!(worker.join().unwrap(), 7);
++}
++
++/// Two sources change one after the other: the first leaves an upstream memo's
++/// value as it was, the second lands on another thread while that memo is
++/// still being recomputed. A reader further down must not settle on "nothing
++/// changed", or it serves the old value until the next change. A page whose
++/// rows need two resources rendered an empty table this way.
++#[test]
++fn a_change_during_an_unchanged_walk_is_not_lost() {
++    use std::sync::mpsc;
++
++    let owner = Owner::new();
++    owner.set();
++    let first = ArcRwSignal::new(false);
++    let second = ArcRwSignal::new(false);
++    // Lets the test hold one computation open after it has read both sources.
++    let pause = Arc::new(Mutex::new(None::<mpsc::Sender<()>>));
++    let (resume_tx, resume_rx) = mpsc::channel::<()>();
++    let resume_rx = Mutex::new(resume_rx);
++    let rows = ArcMemo::new({
++        let (first, second, pause) =
++            (first.clone(), second.clone(), pause.clone());
++        move |_| {
++            let ready = first.get() & second.get();
++            let paused = pause.lock().unwrap().take();
++            if let Some(paused) = paused {
++                paused.send(()).unwrap();
++                resume_rx.lock().unwrap().recv().unwrap();
++            }
++            ready
++        }
++    });
++    let shown = ArcMemo::new({
++        let rows = rows.clone();
++        move |_| rows.get()
++    });
++    assert!(!shown.get());
++
++    let (paused_tx, paused_rx) = mpsc::channel();
++    *pause.lock().unwrap() = Some(paused_tx);
++    first.set(true);
++    let reader = thread::spawn({
++        let shown = shown.clone();
++        move || shown.get()
++    });
++    paused_rx.recv().unwrap();
++    second.set(true);
++    resume_tx.send(()).unwrap();
++    // This read overlapped the change, so either answer is fine here.
++    reader.join().unwrap();
++
++    // Reading `rows` first would mark `shown` again and hide the loss.
++    assert!(shown.get(), "the second change was dropped");
 +}
 diff --git a/tests/track_disposed_race.rs b/tests/track_disposed_race.rs
 new file mode 100644
