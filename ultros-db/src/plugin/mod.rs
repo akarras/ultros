@@ -3,6 +3,7 @@
 pub(crate) mod auth;
 pub(crate) mod crypto;
 mod gil;
+mod gil_sales;
 mod notifications;
 mod prices;
 #[cfg(test)]

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -21,10 +22,53 @@ internal static class GilTrackingChecks
 
     internal static async Task Run()
     {
+        SaleDetails();
         TrackerCategorizationAndTransfers();
         OutboxDurabilityAndFencing();
         await WorkerGilSyncAndConsent();
         Console.WriteLine("PASS: gil tracking categorization, retainer transfer collapsing, local store, outbox durability, and worker sync/consent.");
+    }
+
+    private static void SaleDetails()
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_790_000_000);
+        foreach (var text in new[] {
+            "The 10 iron ingots you put up for sale in the Limsa Lominsa markets have sold for 1,900 gil (after fees).",
+            "Dein Gehilfe hat 10 Eisenbarren auf dem Markt von Limsa Lominsa für 1.900 Gil verkauft.",
+            "Un servant a vendu 10 lingots de fer pour 1 900 gils à Limsa Lominsa.",
+            "マーケットに2,000ギルで出品したアイアンインゴット×10が売れ、1,900ギルを入手しました。",
+        })
+        {
+            Require(GilSales.Notification(text, 5057, true, now) is
+                { ItemId: 5057, Hq: true, NetGil: 1900, Quantity: 10, RetainerName: null },
+                "Sale notice lost item, quality, stack size, or net proceeds.");
+        }
+        Require(GilSales.Notification("Received 2,000 gil.", 1, false, now) is null
+            && GilSales.Notification("markets has sold for 0 gil", 1, false, now) is null
+            && GilSales.Notification("markets has sold for 1,200 gil", 0, false, now) is null,
+            "Unrelated or invalid chat created a receipt.");
+
+        var data = new byte[GilSales.HistorySize];
+        var row = data.AsSpan(8, 52);
+        BinaryPrimitives.WriteUInt32LittleEndian(row, 5057);
+        BinaryPrimitives.WriteUInt32LittleEndian(row[4..], 1900);
+        BinaryPrimitives.WriteUInt32LittleEndian(row[8..], (uint)now.AddHours(-2).ToUnixTimeSeconds());
+        BinaryPrimitives.WriteUInt32LittleEndian(row[12..], 10);
+        row[16] = 1;
+        Encoding.UTF8.GetBytes("Not Uploaded", row[19..]);
+        row.CopyTo(data.AsSpan(60));
+        var sales = GilSales.History(data, "Vault", now.AddDays(-1), now);
+        Require(sales.Length == 2 && sales[0] == sales[1] && sales[0].SoldAt == now.AddHours(-2)
+            && sales[0] is { ItemId: 5057, Hq: true, Quantity: 10, NetGil: 1900, RetainerName: "Vault" }
+            && !JsonSerializer.Serialize(sales).Contains("Not Uploaded", StringComparison.Ordinal),
+            "History lost identical stacks, exposed buyer data, or used the wrong timestamp.");
+        Require(GilSales.History(data, "Vault", now.AddHours(-1), now).Length == 0
+            && GilSales.History(data.AsSpan(1), "Vault", now.AddDays(-1), now).Length == 0,
+            "History read before consent or accepted a short response.");
+        row[18] = 1;
+        Require(GilSales.History(data, "Vault", now.AddDays(-1), now).Length == 1, "Mannequin sale was counted.");
+        row[16] = 9;
+        Require(GilSales.History(data, "Vault", now.AddDays(-1), now).Length == 0, "Malformed history was used.");
     }
 
     private static void TrackerCategorizationAndTransfers()
@@ -133,7 +177,8 @@ internal static class GilTrackingChecks
             var now = DateTimeOffset.UtcNow;
             var outbox = new GilOutbox(path);
             var obs = new GilObservationOutput("char-1", "Warrior One", 63,
-                new GilSnapshotUpload("snap0123456789abcdef", now, 2_000_000),
+                new GilSnapshotUpload("snap0123456789abcdef", now, 2_000_000,
+                    Sales: [new(now, 5057, true, 10, 1900, null)]),
                 [new GilEventUpload("evnt0123456789abcdef", now, GilCategory.QuestDuty, 5_000, 0)]);
             outbox.Enqueue(obs, 0);
             Require(outbox.PendingCount == 2, "Outbox did not count snapshot + event.");
@@ -148,6 +193,8 @@ internal static class GilTrackingChecks
             Require(reopened.PendingCount == 2 && reopened.PeekNextBatch()!.OperationId == firstBatch.OperationId,
                 "Outbox lost pending items or operation ID across reload.");
 
+            Require(reopened.PeekNextBatch()!.Snapshots[0].Sales?.Single() == obs.Snapshot.Sales!.Single(),
+                "Pending sale evidence was lost on restart.");
             reopened.Acknowledge(firstBatch, 1);
             Require(reopened.PendingCount == 0, "Acknowledged items stayed in outbox.");
 
@@ -261,8 +308,13 @@ internal static class GilTrackingChecks
             await OnWorker(() => Set(conn, "<Session>k__BackingField", gilSession));
             await Until(() => worker.View.Scopes.Contains("gil:write") && worker.View.GilTrackingSupported);
 
-            Require(worker.EnqueueGilObservation(obs), "Authorized gil observation was not queued.");
+            var withSale = obs with { Snapshot = obs.Snapshot with {
+                Sales = [new(now, 5057, true, 10, 1900, null)] } };
+            Require(worker.EnqueueGilObservation(withSale), "Authorized gil observation was not queued.");
             await Until(() => handler.SyncBatches.Count == 1 && worker.View.PendingGilUploads == 0 && worker.View.GilSummary?.TotalGil == 4_500_000);
+
+            Require(handler.SyncBatches.Single().Snapshots.Single().Sales is null,
+                "A legacy server received an unsupported receipt field.");
 
             // Pause consent via worker and ensure subsequent observations are skipped.
             Require(worker.SetGilConsent("10", false, true), "SetGilConsent did not queue.");

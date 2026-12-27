@@ -538,6 +538,7 @@ impl Demo<'_> {
         for day in 0..DAYS {
             let noon = self.now - Duration::days(day);
             snapshots.push(GilSnapshotUpload {
+                sales: vec![],
                 snapshot_id: format!("demo-snapshot-{seed}-{day}-{}", self.now.timestamp()),
                 observed_at: noon - Duration::minutes(3),
                 pocket_gil: pocket,

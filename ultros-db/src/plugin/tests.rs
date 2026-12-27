@@ -1666,6 +1666,7 @@ async fn plugin_gil_sync_consent_fencing_and_rollups() {
         home_world: 63,
         gil_epoch: None,
         snapshots: vec![ultros_api_types::gil::GilSnapshotUpload {
+            sales: vec![],
             snapshot_id: "gilsnap0000000000001".into(),
             observed_at: now - chrono::Duration::minutes(10),
             pocket_gil: 1_000_000,
@@ -1709,6 +1710,7 @@ async fn plugin_gil_sync_consent_fencing_and_rollups() {
         gil_epoch: Some(receipt.gil_epoch),
         snapshots: vec![
             ultros_api_types::gil::GilSnapshotUpload {
+                sales: vec![],
                 snapshot_id: "gilsnap0000000000002".into(),
                 observed_at: now - chrono::Duration::minutes(5),
                 pocket_gil: 1_000_000,
@@ -1719,6 +1721,7 @@ async fn plugin_gil_sync_consent_fencing_and_rollups() {
                 }]),
             },
             ultros_api_types::gil::GilSnapshotUpload {
+                sales: vec![],
                 snapshot_id: "gilsnap0000000000003".into(),
                 observed_at: now,
                 pocket_gil: 1_000_000,
@@ -1751,6 +1754,85 @@ async fn plugin_gil_sync_consent_fencing_and_rollups() {
     assert!(overview.has_data);
     assert_eq!(overview.total_gil, 22_500_000);
     assert_eq!(overview.net_24h, 1_500_000);
+
+    // A notification can arrive before the bell, yet sync afterwards.
+    // Neither more evidence nor retries create a second financial event.
+    use ultros_api_types::gil::{GilSaleReceipt, GilSaleSource, GilTimeframe};
+    let notice = GilSaleReceipt {
+        sold_at: now - chrono::Duration::minutes(2),
+        item_id: 5057,
+        hq: true,
+        quantity: Some(10),
+        net_gil: 600_000,
+        retainer_name: None,
+    };
+    let mut extra = batch2.clone();
+    extra.operation_id = "gilop0000000000000011".into();
+    extra.events.clear();
+    extra.snapshots.remove(0);
+    extra.snapshots[0].snapshot_id = "gilsnap0000000000011".into();
+    extra.snapshots[0].observed_at = now + chrono::Duration::seconds(1);
+    extra.snapshots[0].sales = vec![notice.clone()];
+    let synced = db.sync_plugin_gil(&principal, &keys, &extra).await.unwrap();
+    assert_eq!(synced.accepted_events, 0);
+    let view = db
+        .user_gil_dashboard(owner, GilTimeframe::Day, None, false, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(view.events.len(), 2);
+    assert_eq!(
+        view.events[0].sale_source,
+        Some(GilSaleSource::Notification)
+    );
+    assert_eq!(view.events[1].net_delta, 900_000);
+
+    let history = GilSaleReceipt {
+        retainer_name: Some("Vault".into()),
+        ..notice
+    };
+    extra.snapshots[0].sales = vec![history.clone(), history];
+    for i in 12..14 {
+        extra.operation_id = format!("gilop00000000000000{i}");
+        extra.snapshots[0].snapshot_id = format!("gilsnap00000000000{i}");
+        extra.snapshots[0].observed_at = now + chrono::Duration::seconds(i);
+        db.sync_plugin_gil(&principal, &keys, &extra).await.unwrap();
+    }
+    let view = db
+        .user_gil_dashboard(owner, GilTimeframe::Day, None, false, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(view.total_gil, 22_500_000);
+    assert_eq!(view.period_earned, 1_500_000);
+    assert_eq!(view.events.len(), 3);
+    assert_eq!(
+        view.events.iter().map(|e| e.net_delta).sum::<i64>(),
+        1_500_000
+    );
+    assert!(
+        view.events[..2]
+            .iter()
+            .all(|e| e.sale_source == Some(GilSaleSource::History))
+    );
+    assert_eq!(view.events[2].item_id, None);
+    assert_eq!(view.events[2].net_delta, 300_000);
+    let page = db
+        .user_gil_dashboard_filtered(
+            owner,
+            GilTimeframe::Day,
+            None,
+            false,
+            GilLedgerPage {
+                search: "ingot".into(),
+                item_ids: vec![5057],
+                limit: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(page.has_more_events);
+    assert_eq!(page.events[0].id, view.events[0].id);
+    assert_eq!(page.events[0].net_delta, 600_000);
 
     // Pause and delete history fences stale batches.
     let char_id: i64 = receipt.character_id.parse().unwrap();

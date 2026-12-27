@@ -1,4 +1,8 @@
+using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.Text;
+using Dalamud.Game.Text.SeStringHandling;
+using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Dalamud.Game.Inventory;
 using Dalamud.Game.Inventory.InventoryEventArgTypes;
 using Dalamud.Plugin.Services;
@@ -33,6 +37,11 @@ internal sealed unsafe class GilCapture : IDisposable
     private readonly Configuration config;
     private readonly GilTracker tracker;
     private readonly List<TimedItemDelta> recentItemDeltas = [];
+    private readonly RetainerHistoryCapture history;
+    private readonly Queue<GilSaleReceipt[]> pendingSales = new();
+    private string? saleContext;
+    private DateTimeOffset historySince;
+    private bool bellObserved;
     private DateTimeOffset nextRead;
     private DateTimeOffset lastBellOpen;
     private DateTimeOffset lastBankOpen;
@@ -74,8 +83,49 @@ internal sealed unsafe class GilCapture : IDisposable
             config.GilTrackingGameBuild = reader.GameBuild;
             Plugin.Interface.SavePluginConfig(config);
         }
+        history = new RetainerHistoryCapture(reader, () => SaleContext() is not null, OnHistory);
+        Plugin.Chat.ChatMessage += OnChat;
         Plugin.Inventory.InventoryChanged += OnInventoryChanged;
         Plugin.Framework.Update += Update;
+    }
+
+    // Receipts belong to one authorized device, character and consent epoch.
+    // Never retain the message, buyer, or a game pointer in the upload queue.
+    private string? SaleContext()
+    {
+        if (!config.GilTrackingEnabled || !reader.Compatible || reader.GameBuild is null
+            || config.GilTrackingGameBuild != reader.GameBuild || !Plugin.Player.IsLoaded
+            || Plugin.Player.ContentId == 0) return null;
+        var view = worker.View;
+        if (!view.Connected || view.Session is not { } session || !view.Scopes.Contains("gil:write")) return null;
+        var character = view.GilSummary?.Characters.FirstOrDefault(c =>
+            c.Name == Plugin.Player.CharacterName && c.HomeWorld == Plugin.Player.HomeWorld.RowId);
+        if (character is { GilEnabled: false }) return null;
+        return $"{session.Id}/{Plugin.Player.ContentId}/{character?.GilEpoch}";
+    }
+
+    private void OnChat(IHandleableChatMessage message)
+    {
+        if (message.LogKind != XivChatType.RetainerSale || !Plugin.Framework.IsInFrameworkUpdateThread) return;
+        try
+        {
+            if (saleContext is null || SaleContext() != saleContext || pendingSales.Count >= 32) return;
+            var original = SeString.Parse(message.OriginalMessage.Data.Span);
+            var links = original.Payloads.OfType<ItemPayload>().Take(2).ToArray();
+            if (links.Length != 1 || links[0].ItemId is 0 or > int.MaxValue
+                || !Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>().HasRow(links[0].ItemId)) return;
+            var sale = GilSales.Notification(original.TextValue, (int)links[0].ItemId, links[0].IsHQ, DateTimeOffset.UtcNow);
+            if (sale is not null) pendingSales.Enqueue([sale]);
+        }
+        catch { /* A malformed link must never interfere with chat. */ }
+    }
+
+    private void OnHistory(string retainer, ReadOnlySpan<byte> data)
+    {
+        if (saleContext is null || saleContext != SaleContext() || pendingSales.Count >= 32) return;
+        var rows = GilSales.History(data, retainer, historySince, DateTimeOffset.UtcNow);
+        if (rows.Length > 0 && rows.All(s => Plugin.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>().HasRow((uint)s.ItemId)))
+            pendingSales.Enqueue(rows);
     }
 
     private void OnInventoryChanged(IReadOnlyCollection<InventoryEventArgs> changes)
@@ -132,6 +182,12 @@ internal sealed unsafe class GilCapture : IDisposable
         if (now < nextRead) return;
         nextRead = now.AddMilliseconds(350);
 
+        if (!config.GilTrackingEnabled || !Plugin.Player.IsLoaded || Plugin.Player.ContentId == 0)
+        {
+            pendingSales.Clear();
+            saleContext = null;
+            bellObserved = false;
+        }
         if (!config.GilTrackingEnabled)
         {
             lastAuthorizedContext = null;
@@ -196,22 +252,42 @@ internal sealed unsafe class GilCapture : IDisposable
                 recentItemDeltas.Clear();
 
             var view = worker.View;
+            var context = SaleContext();
+            if (context != saleContext)
+            {
+                pendingSales.Clear();
+                saleContext = context;
+                bellObserved = false;
+                // A resumed character must not import sales from a paused epoch.
+                var known = view.GilSummary?.Characters.FirstOrDefault(c => c.Name == characterName && c.HomeWorld == homeWorld);
+                historySince = known is { GilEpoch: 0 } && view.Session is { } device ? device.CreatedAt : now;
+            }
+            var firstBell = retainers is not null && !bellObserved;
+            bellObserved = retainers is not null;
             var canSync = view.Connected && view.Scopes.Contains("gil:write");
             if (canSync && view.Session is { } session)
             {
                 var authKey = $"{session.Id}/{contentIdStr}";
-                if (output is not null)
+                pendingSales.TryPeek(out var sales);
+                if (sales is not null && (sales.Any(s => s.SoldAt > now || s.SoldAt < now.AddDays(-30))
+                    || (sales[0].RetainerName is { } seller
+                        && (retainers is null || !retainers.Any(r => r.Name == seller)))))
                 {
-                    worker.EnqueueGilObservation(output);
-                    lastAuthorizedContext = authKey;
+                    pendingSales.Dequeue();
+                    sales = null;
                 }
-                else if (lastAuthorizedContext != authKey)
+                if (output is not null || firstBell || lastAuthorizedContext != authKey || sales is not null)
                 {
-                    // On fresh authorization or character switch after authorization,
-                    // push a clean current-balance baseline snapshot (no pre-auth history).
-                    var snap = new GilSnapshotUpload(Guid.NewGuid().ToString("N"), now, pocketGil, retainers);
-                    worker.EnqueueGilObservation(new GilObservationOutput(contentIdStr, characterName, homeWorld, snap, []));
-                    lastAuthorizedContext = authKey;
+                    // Even an unchanged visit closes the previous sales window.
+                    output ??= new GilObservationOutput(contentIdStr, characterName, homeWorld,
+                        new GilSnapshotUpload(Guid.NewGuid().ToString("N"), now, pocketGil, retainers), []);
+                    if (sales is not null)
+                        output = output with { Snapshot = output.Snapshot with { Sales = sales } };
+                    if (worker.EnqueueGilObservation(output))
+                    {
+                        if (sales is not null) pendingSales.Dequeue();
+                        lastAuthorizedContext = authKey;
+                    }
                 }
                 Status = retainers is not null
                     ? "Tracking pocket and retainer gil (syncing to Ultros)."
@@ -311,6 +387,9 @@ internal sealed unsafe class GilCapture : IDisposable
 
     public void Dispose()
     {
+        history.Dispose();
+        Plugin.Chat.ChatMessage -= OnChat;
+        pendingSales.Clear();
         Plugin.Inventory.InventoryChanged -= OnInventoryChanged;
         Plugin.Framework.Update -= Update;
         recentItemDeltas.Clear();

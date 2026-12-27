@@ -430,7 +430,7 @@ impl UltrosDb {
         {
             return serde_json::from_value(response).map_err(|_| PluginError::Storage);
         }
-        let row=one(&txn,"SELECT r.revision,r.disabled,c.upload_enabled,c.capture_epoch FROM plugin_retainer r JOIN plugin_character c ON c.id=r.registered_character AND c.owner=r.owner WHERE r.id=$1 AND r.owner=$2 AND c.registered FOR UPDATE OF r,c",vec![retainer.into(),principal.owner.into()]).await?;
+        let row=one(&txn,"SELECT r.revision,r.disabled,c.upload_enabled,c.capture_epoch,c.id AS character_id,c.gil_enabled FROM plugin_retainer r JOIN plugin_character c ON c.id=r.registered_character AND c.owner=r.owner WHERE r.id=$1 AND r.owner=$2 AND c.registered FOR UPDATE OF r,c",vec![retainer.into(),principal.owner.into()]).await?;
         if row.try_get::<bool>("", "disabled")? {
             return Err(PluginError::Conflict("retainer_disabled"));
         }
@@ -468,6 +468,10 @@ impl UltrosDb {
         )
         .await?;
         exec(&txn,"DELETE FROM plugin_snapshot WHERE id IN (SELECT id FROM plugin_snapshot WHERE owner=$1 AND retainer_id=$2 ORDER BY revision DESC OFFSET 100)",vec![principal.owner.into(),retainer.into()]).await?;
+        if row.try_get::<bool>("", "gil_enabled")? {
+            super::gil_sales::reconcile(&txn, principal.owner, row.try_get("", "character_id")?)
+                .await?;
+        }
         txn.commit().await?;
         Ok(response)
     }

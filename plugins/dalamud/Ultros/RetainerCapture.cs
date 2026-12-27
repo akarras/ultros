@@ -41,6 +41,7 @@ internal sealed unsafe class RetainerCapture : IDisposable
         }
     }
     internal string? GameBuild { get; }
+    internal string? ClientStructsHash { get; }
     internal bool Compatible { get; }
     internal string CompatibilityStatus { get; } = "Package verification files could not be read. Keep capture-compatibility.json beside the plugin DLL and reload.";
     private sealed record Compatibility(string ClientStructsSha256);
@@ -66,6 +67,7 @@ internal sealed unsafe class RetainerCapture : IDisposable
             var expected=JsonSerializer.Deserialize<Compatibility>(File.ReadAllBytes(file));
             if(expected?.ClientStructsSha256 is not { Length: 64 } hash||!hash.All(Uri.IsHexDigit))throw new JsonException();
             var actual=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(RetainerManager).Assembly.Location)));
+            ClientStructsHash=actual;
             Compatible=string.Equals(hash,actual,StringComparison.OrdinalIgnoreCase);
             CompatibilityStatus=Compatible
                 ? "Matches the loaded Dalamud client structs."
