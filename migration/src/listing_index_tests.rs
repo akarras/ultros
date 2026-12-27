@@ -1,6 +1,7 @@
 use crate::{
     m20261214_000001_drop_unused_active_listing_indexes::Migration as Listings,
     m20261214_000002_notification_event_id_indexes::Migration as Deliveries,
+    m20261226_000001_drop_listing_last_updated_time_index::Migration as Markers,
 };
 use sea_orm_migration::{
     prelude::*,
@@ -11,6 +12,7 @@ use sea_orm_migration::{
 fn concurrent_index_operations_are_outside_transactions() {
     assert_eq!(Listings.use_transaction(), Some(false));
     assert_eq!(Deliveries.use_transaction(), Some(false));
+    assert_eq!(Markers.use_transaction(), Some(false));
 }
 
 #[tokio::test]
@@ -110,6 +112,52 @@ async fn listing_and_delivery_indexes_upgrade_retry_and_rollback() -> Result<(),
     check("NOT EXISTS (SELECT FROM materia_listing)").await?;
     Listings.up(&manager).await?;
     Deliveries.up(&manager).await?;
+    db.execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL via MIGRATION_TEST_DATABASE_URL"]
+async fn marker_time_index_drops_retries_and_rolls_back() -> Result<(), DbErr> {
+    let mut opts = ConnectOptions::new(std::env::var("MIGRATION_TEST_DATABASE_URL").unwrap());
+    opts.max_connections(1).min_connections(1);
+    let db = Database::connect(opts).await?;
+    let manager = SchemaManager::new(&db);
+    let schema = format!("marker_index_test_{}", std::process::id());
+    db.execute_unprepared(&format!(
+        "CREATE SCHEMA {schema};
+         SET search_path TO {schema};
+         CREATE TABLE listing_last_updated (item_id int, world_id int, date_time timestamp,
+             PRIMARY KEY (item_id, world_id));
+         CREATE INDEX listing_last_updated_world_id_date_time_idx
+             ON listing_last_updated (world_id, date_time DESC);
+         INSERT INTO listing_last_updated VALUES (1, 1, now());"
+    ))
+    .await?;
+    let state = async || {
+        let row = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                "SELECT to_regclass('listing_last_updated_world_id_date_time_idx') IS NOT NULL AS indexed,
+                        reloptions IS NOT NULL AS roomy
+                 FROM pg_class WHERE oid = 'listing_last_updated'::regclass",
+            ))
+            .await?
+            .unwrap();
+        Ok::<_, DbErr>((
+            row.try_get::<bool>("", "indexed")?,
+            row.try_get::<bool>("", "roomy")?,
+        ))
+    };
+    for _ in 0..2 {
+        Markers.up(&manager).await?;
+        assert_eq!(state().await?, (false, true));
+    }
+    for _ in 0..2 {
+        Markers.down(&manager).await?;
+        assert_eq!(state().await?, (true, false));
+    }
     db.execute_unprepared(&format!("DROP SCHEMA {schema} CASCADE"))
         .await?;
     Ok(())

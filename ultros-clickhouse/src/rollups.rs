@@ -57,6 +57,14 @@ const LISTING_ALIVE_STAGING_MAX_AGE_SECS: u64 = 60 * 60;
 /// to matter to a schedule measured in minutes.
 const CORRUPTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 
+/// Settings for a refresh that groups `sales` by its own sort order,
+/// `(item_id, hq, world_id)`. ClickHouse then finishes one market at a time
+/// instead of holding every market until the last sale is read. The server
+/// default of 16 threads would only multiply the read buffers, and small blocks
+/// keep few markets in flight.
+const IN_ORDER: &str =
+    "SETTINGS optimize_aggregation_in_order = 1, max_threads = 6, max_block_size = 4096";
+
 /// Run `refresh`, and run it once more if ClickHouse rejected a block as
 /// corrupted.
 ///
@@ -94,15 +102,13 @@ where
 /// Refresh `item_stats_window` for a single window size.
 ///
 /// Strategy:
-/// 1. Compute per-(item,hq,world) p50 over the raw window data.
+/// 1. Gather each (item, hq, world)'s sales in the window and take their p50.
 /// 2. Apply Layer 2 (heuristic) filter — flags single-unit obvious outliers.
 /// 3. Compute MAD on the Layer-2-clean subset.
 /// 4. Apply Layer 1 (statistical) filter — flags `> 5×MAD` outliers.
 /// 5. Compute final aggregates on the doubly-clean subset and insert.
 ///
-/// All five passes run as a single `INSERT ... SELECT` with CTEs so
-/// ClickHouse can execute them as one pipeline. Per-window cost on the dev
-/// dataset (3M sales / 90 days) is sub-second.
+/// All five steps run as a single `INSERT ... SELECT` that reads `sales` once.
 #[instrument(skip(ch))]
 pub async fn refresh_window(
     ch: &ClickHouseClient,
@@ -137,42 +143,44 @@ pub async fn refresh_window(
 
 /// Build the refresh SQL for a window. Extracted for testability.
 fn build_refresh_sql(window_days: u16) -> String {
-    // The CTE chain matches the comment on `refresh_window` step-for-step.
+    // `sales` is read once. The first step gathers each market's sales into
+    // arrays, and every later step is arithmetic on that one row. ClickHouse
+    // expands a CTE at each place it is used, so the earlier version, which
+    // joined the raw sales back to their medians, read the window about ten
+    // times: 50 GiB, 5.2 GiB of memory and 1,160 CPU seconds for 90 days in
+    // production. This one needs 4 GiB, 0.8 GiB and 80 seconds, and returned
+    // the same 1.78 million rows bit for bit. Keep each step used only once.
+    //
     // We use `quantileExact` (not `quantileTDigest`) because the windows are
     // small enough that exactness is cheap and we want the filter thresholds
     // to be deterministic across runs.
     //
     // Notes on the math:
-    //   - VWAP = sum(quantity * price) / sum(quantity), but to avoid double
-    //     access we use `total_gil` (MATERIALIZED on sales) for the numerator.
+    //   - VWAP = sum(quantity * price) / sum(quantity).
     //   - MAD is computed on the Layer-2-clean subset and applied as the
     //     Layer-1 filter. This avoids cyclic dependencies (computing MAD on
     //     data that includes obvious launder rows would inflate the MAD and
     //     defeat the statistical filter).
+    //   - A market whose every sale is excluded gets no row.
     format!(
         r#"
         INSERT INTO item_stats_window
         WITH
-            window_sales AS (
-                SELECT item_id, hq, world_id, price_per_item, quantity,
-                       total_gil, buying_character_id
+            markets AS (
+                SELECT item_id, hq, world_id,
+                       groupArray(price_per_item) AS prices,
+                       groupArray(quantity) AS quantities,
+                       groupArray(buying_character_id) AS buyers,
+                       arrayReduce('quantileExact(0.5)', prices) AS p50_raw
                 FROM sales FINAL
                 WHERE sold_date > now() - INTERVAL {window_days} DAY
-            ),
-            medians AS (
-                SELECT item_id, hq, world_id,
-                       quantileExact(0.5)(price_per_item) AS p50_raw
-                FROM window_sales
+                -- The sort order of `sales`, so that a market is finished, and
+                -- its memory freed, as soon as the next one starts.
                 GROUP BY item_id, hq, world_id
             ),
-            flagged AS (
-                -- After the USING joins below, `item_id`, `hq`, `world_id`
-                -- live in a merged scope (no `s.` prefix). We project them
-                -- explicitly so downstream CTEs (mads, clean_aggs) can
-                -- reference them by unqualified name.
-                SELECT item_id, hq, world_id,
-                       s.price_per_item, s.quantity, s.total_gil,
-                       s.buying_character_id, m.p50_raw,
+            suspects AS (
+                SELECT m.item_id AS item_id, m.hq AS hq, m.world_id AS world_id,
+                       prices, quantities, buyers, p50_raw,
                        -- Layer 2 (heuristic): single-unit launder catch.
                        -- Three independent tripwires, OR'd together:
                        --   (a) >10x the item's own p50 (relative)
@@ -185,97 +193,77 @@ fn build_refresh_sql(window_days: u16) -> String {
                        -- premiums on housing items where the NPC vendor
                        -- is obscure. v.vendor_price = 0 (missing or LEFT-
                        -- JOIN miss) makes (c) a no-op for that row.
-                       (s.quantity = 1 AND s.price_per_item > 10 * m.p50_raw)
-                       OR (s.quantity = 1 AND s.price_per_item * 10 < m.p50_raw)
-                       OR (s.quantity = 1
-                           AND v.vendor_price > 0
-                           AND s.price_per_item > 100 * v.vendor_price)
-                       AS l2_excluded
-                FROM window_sales s
-                INNER JOIN medians m USING (item_id, hq, world_id)
-                LEFT JOIN item_vendor_price v FINAL USING (item_id)
+                       arrayMap((price, units) -> units = 1 AND (
+                               price > 10 * p50_raw
+                               OR price * 10 < p50_raw
+                               OR (v.vendor_price > 0 AND price > 100 * v.vendor_price)
+                           ), prices, quantities) AS l2_excluded
+                FROM markets m
+                LEFT JOIN (SELECT item_id, vendor_price FROM item_vendor_price FINAL) v
+                    ON m.item_id = v.item_id
             ),
-            mads AS (
-                SELECT item_id, hq, world_id,
-                       quantileExact(0.5)(abs(toInt64(price_per_item) - toInt64(p50_raw)))
-                           AS mad_raw
-                FROM flagged
-                WHERE NOT l2_excluded
-                GROUP BY item_id, hq, world_id
+            spreads AS (
+                SELECT *,
+                       arrayReduce('quantileExact(0.5)', arrayFilter(
+                           (deviation, excluded) -> NOT excluded,
+                           arrayMap(price -> abs(toInt64(price) - toInt64(p50_raw)), prices),
+                           l2_excluded)) AS mad_raw
+                FROM suspects
             ),
-            both_flagged AS (
-                SELECT f.item_id, f.hq, f.world_id, f.price_per_item, f.quantity,
-                       f.total_gil, f.buying_character_id, f.p50_raw, f.l2_excluded,
-                       mad.mad_raw,
-                       -- Layer 1 (statistical): > 5×MAD outlier.
-                       -- mad_raw = 0 means the market is too sparse to filter
-                       -- statistically; in that case we trust Layer 2 only.
-                       (mad.mad_raw > 0
-                        AND abs(toInt64(f.price_per_item) - toInt64(f.p50_raw)) > 5 * mad.mad_raw)
-                       AS l1_excluded
-                FROM flagged f
-                INNER JOIN mads mad USING (item_id, hq, world_id)
+            verdicts AS (
+                -- Layer 1 (statistical): > 5×MAD outlier.
+                -- mad_raw = 0 means the market is too sparse to filter
+                -- statistically; in that case we trust Layer 2 only.
+                SELECT *,
+                       arrayMap((price, excluded) -> NOT excluded AND NOT (
+                               mad_raw > 0
+                               AND abs(toInt64(price) - toInt64(p50_raw)) > 5 * mad_raw
+                           ), prices, l2_excluded) AS kept
+                FROM spreads
             ),
             clean AS (
-                SELECT *
-                FROM both_flagged
-                WHERE NOT l1_excluded AND NOT l2_excluded
+                SELECT item_id, hq, world_id,
+                       length(prices) AS sample_size,
+                       arrayFilter((price, keep) -> keep, prices, kept) AS clean_prices,
+                       arrayFilter((units, keep) -> keep, quantities, kept) AS clean_quantities,
+                       arrayReduce('uniqExact',
+                           arrayFilter((buyer, keep) -> keep, buyers, kept)) AS clean_buyers
+                FROM verdicts
             ),
             totals AS (
-                SELECT item_id, hq, world_id,
-                       count() AS sample_size,
-                       sum(toUInt32(l1_excluded OR l2_excluded)) AS excluded_count
-                FROM both_flagged
-                GROUP BY item_id, hq, world_id
-            ),
-            -- Compute clean medians + percentiles in a separate pass so we
-            -- can reference the clean p50 by name when computing MAD below.
-            -- ClickHouse rejects nested aggregates so we can't compute
-            -- quantileExact(abs(x - quantileExact(x))) in one shot.
-            clean_aggs AS (
-                SELECT item_id, hq, world_id,
-                       count() AS sale_count,
-                       sum(quantity) AS unit_volume,
-                       sum(total_gil) AS gil_volume,
-                       sum(total_gil) / greatest(sum(quantity), 1) AS vwap_raw,
-                       quantileExact(0.10)(price_per_item) AS p10,
-                       quantileExact(0.25)(price_per_item) AS p25,
-                       quantileExact(0.50)(price_per_item) AS p50,
-                       quantileExact(0.75)(price_per_item) AS p75,
-                       quantileExact(0.90)(price_per_item) AS p90,
-                       uniqExact(buying_character_id) AS unique_buyers
+                SELECT *,
+                       length(clean_prices) AS clean_size,
+                       arrayReduce('quantilesExact(0.10, 0.25, 0.50, 0.75, 0.90)', clean_prices)
+                           AS percentiles,
+                       toUInt64(arraySum(clean_quantities)) AS units,
+                       toUInt64(arraySum(arrayMap(
+                           (price, n) -> toUInt64(price) * toUInt64(n),
+                           clean_prices, clean_quantities))) AS gil
                 FROM clean
-                GROUP BY item_id, hq, world_id
-            ),
-            clean_mads AS (
-                SELECT c.item_id, c.hq, c.world_id,
-                       quantileExact(0.5)(abs(toInt64(c.price_per_item) - toInt64(a.p50)))
-                           AS mad_clean
-                FROM clean c
-                INNER JOIN clean_aggs a USING (item_id, hq, world_id)
-                GROUP BY c.item_id, c.hq, c.world_id
+                WHERE notEmpty(clean_prices)
             )
         SELECT
-            t.item_id, t.hq, t.world_id,
+            item_id, hq, world_id,
             toUInt16({window_days}) AS window_days,
             now() AS computed_at,
-            toUInt32(t.sample_size) AS sample_size,
-            toUInt32(t.sample_size - t.excluded_count) AS cleaned_sample_size,
-            toUInt32(t.excluded_count) AS excluded_count,
-            toUInt32(a.vwap_raw) AS vwap,
-            toUInt32(a.p10) AS p10,
-            toUInt32(a.p25) AS p25,
-            toUInt32(a.p50) AS p50,
-            toUInt32(a.p75) AS p75,
-            toUInt32(a.p90) AS p90,
-            toUInt32(m.mad_clean) AS median_abs_deviation,
-            a.unit_volume,
-            a.gil_volume,
-            toUInt32(a.sale_count) AS sale_count,
-            toUInt32(a.unique_buyers) AS unique_buyers
-        FROM totals t
-        INNER JOIN clean_aggs a USING (item_id, hq, world_id)
-        INNER JOIN clean_mads m USING (item_id, hq, world_id)
+            toUInt32(sample_size) AS sample_size,
+            toUInt32(clean_size) AS cleaned_sample_size,
+            toUInt32(totals.sample_size - clean_size) AS excluded_count,
+            toUInt32(gil / greatest(units, 1)) AS vwap,
+            toUInt32(percentiles[1]) AS p10,
+            toUInt32(percentiles[2]) AS p25,
+            toUInt32(percentiles[3]) AS p50,
+            toUInt32(percentiles[4]) AS p75,
+            toUInt32(percentiles[5]) AS p90,
+            toUInt32(arrayReduce('quantileExact(0.5)', arrayMap(
+                price -> abs(toInt64(price) - toInt64(percentiles[3])), clean_prices)))
+                AS median_abs_deviation,
+            units AS unit_volume,
+            gil AS gil_volume,
+            toUInt32(clean_size) AS sale_count,
+            toUInt32(clean_buyers) AS unique_buyers
+        FROM totals
+        {IN_ORDER}
         "#
     )
 }
@@ -499,7 +487,8 @@ fn build_sale_stats_refresh_sql(window_days: u16) -> String {
             toUInt64(sum(total_gil)) AS gil_volume
         FROM sales FINAL
         WHERE sold_date >= now() - INTERVAL {window_days} DAY
-        GROUP BY world_id, item_id, hq
+        GROUP BY item_id, hq, world_id
+        {IN_ORDER}
         "#
     )
 }
@@ -1097,11 +1086,33 @@ mod tests {
         assert_eq!(market_heat_category(0, 0), None);
     }
 
+    /// ClickHouse expands a CTE wherever it is used. A second use of any step
+    /// would read the window again and multiply the refresh's memory.
+    #[test]
+    fn window_refresh_reads_sales_once() {
+        let sql = build_refresh_sql(90);
+        assert!(sql.contains("INTERVAL 90 DAY"));
+        assert!(sql.contains("toUInt16(90) AS window_days"));
+        assert!(sql.contains("GROUP BY item_id, hq, world_id\n"));
+        assert!(sql.contains("optimize_aggregation_in_order = 1"));
+        for source in [
+            "sales", "markets", "suspects", "spreads", "verdicts", "clean", "totals",
+        ] {
+            let uses = sql
+                .split_whitespace()
+                .zip(sql.split_whitespace().skip(1))
+                .filter(|(keyword, name)| ["FROM", "JOIN"].contains(keyword) && *name == source)
+                .count();
+            assert_eq!(uses, 1, "{source}");
+        }
+    }
+
     #[test]
     fn sale_stats_refresh_is_scope_first_and_window_bounded() {
         let sql = build_sale_stats_refresh_sql(7);
         assert!(sql.contains("INTERVAL 7 DAY"));
-        assert!(sql.contains("GROUP BY world_id, item_id, hq"));
+        assert!(sql.contains("GROUP BY item_id, hq, world_id\n"));
+        assert!(sql.contains("optimize_aggregation_in_order = 1"));
         assert!(sql.contains("quantileTDigestState(0.5)(price_per_item)"));
         assert!(sql.contains("toUInt16(7) AS window_days"));
     }

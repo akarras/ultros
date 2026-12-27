@@ -1,6 +1,6 @@
 use chrono::{NaiveDateTime, Utc};
 use sea_orm::{
-    ActiveValue, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    ActiveValue, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect,
     sea_query::OnConflict,
 };
 use universalis::{ItemId, WorldId};
@@ -68,16 +68,72 @@ impl UltrosDb {
             .await?)
     }
 
-    pub async fn get_recently_updated_listings_for_world(
+    /// Returns one world's ingest markers for the given items. Items that have
+    /// never been ingested on that world simply have no row.
+    ///
+    /// This reads the primary key once per item. Do not replace it with "the
+    /// newest N markers of the world": that needs an index on `date_time`, and
+    /// such an index makes every ingested board rewrite both indexes of this
+    /// table (see `m20261226_000001_drop_listing_last_updated_time_index`).
+    pub async fn get_listing_last_updated_for_items(
         &self,
         world_id: i32,
-        number_of_listings: u64,
+        item_ids: &[i32],
     ) -> Result<Vec<listing_last_updated::Model>, anyhow::Error> {
+        if item_ids.is_empty() {
+            return Ok(vec![]);
+        }
         Ok(listing_last_updated::Entity::find()
+            .filter(listing_last_updated::Column::ItemId.is_in(item_ids.iter().copied()))
             .filter(listing_last_updated::Column::WorldId.eq(world_id))
-            .limit(number_of_listings)
-            .order_by_desc(listing_last_updated::Column::DateTime)
             .all(&self.db)
             .await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::test_db::{connect, seed_market};
+
+    #[tokio::test]
+    #[ignore = "requires explicit disposable PostgreSQL via ULTROS_PLUGIN_TEST_DATABASE_URL"]
+    async fn markers_are_found_by_item_and_updated_in_place() {
+        let db = connect().await;
+        seed_market(&db).await;
+        let world = WorldId(30001);
+        for item in [9001, 9002, 9003] {
+            db.set_last_updated_on(db.get_connection(), world, ItemId(item))
+                .await
+                .unwrap();
+        }
+        let mut found: Vec<i32> = db
+            .get_listing_last_updated_for_items(world.0, &[9003, 9001, 9999])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|marker| marker.item_id)
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [9001, 9003]);
+        for (world, items) in [(world.0, &[][..]), (30002, &[9001][..])] {
+            assert!(
+                db.get_listing_last_updated_for_items(world, items)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        // An index on `date_time` would make every update write to all indexes.
+        let indexed = db
+            .get_connection()
+            .query_all_raw(sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                "SELECT indexname FROM pg_indexes
+                 WHERE tablename = 'listing_last_updated' AND indexdef LIKE '%date_time%'",
+            ))
+            .await
+            .unwrap();
+        assert!(indexed.is_empty());
     }
 }
