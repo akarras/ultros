@@ -254,7 +254,7 @@ async fn plugin_connected_flows_postgres() {
         disposable_plugin_database(&url),
         "refusing a non-test database"
     );
-    let mut options = ConnectOptions::new(url);
+    let mut options = ConnectOptions::new(url.clone());
     options
         .max_connections(10)
         .min_connections(1)
@@ -471,11 +471,33 @@ async fn plugin_connected_flows_postgres() {
         "default upload preferences must still require an approved upload scope"
     );
     // The first snapshot needs no second, per-character opt-in.
+    let mut wakes = sea_orm::sqlx::postgres::PgListener::connect(&url)
+        .await
+        .unwrap();
+    wakes
+        .listen(crate::wakeup::CHANNEL_RETAINER_SNAPSHOT)
+        .await
+        .unwrap();
     let receipt = db
         .upload_plugin_listings(&principal, retainer, &capture)
         .await
         .unwrap();
     assert_eq!(receipt.revision, 1);
+    // The listener is database-wide. Ignore captures from other fixtures.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let wake = wakes.recv().await.unwrap();
+            let payload: crate::wakeup::RetainerWakeup =
+                serde_json::from_str(wake.payload()).unwrap();
+            if payload.o == db.notify_origin() {
+                assert_eq!(payload.u, owner);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("a committed private upload must wake the owner's live report");
+    drop(wakes);
     let private = db.website_retainer_listings(owner).await.unwrap();
     let private_rows = &private.retainers[0].1[0].1;
     assert_eq!(private_rows.len(), 1);

@@ -38,8 +38,9 @@ async function checkRetainers(tab, visit, base) {
         assert.equal((await tab.$$('#tc-retainer-report tr[data-item]')).length,Math.min(40,result.rows));
         if (!result.shops.length) {
             assert.ok(await tab.$('#tc-retainer-report a[href="/retainers/edit#tc-track"]'));
-            assert.equal(await tab.$('#tc-retainers .tc-controls, #tc-live-toggle'),null);
+            assert.ok(await tab.$('#tc-retainer-controls[hidden]'));
         }
+        await tab.waitForSelector('#tc-live-status.tc-online');
         if (!result.rows) return;
         assert.ok(await tab.$('#tc-retainer-report .tc-stats'));
         // One retainer needs no picker.
@@ -61,7 +62,6 @@ async function checkRetainers(tab, visit, base) {
             } finally { await tab.setViewport(initial); }
         }
         if (await tab.$('#tc-retainer-report[data-subscription]:not([data-subscription=""])')) {
-            await tab.waitForSelector('#tc-live-status.tc-online');
             const pause = '#tc-live-toggle';
             await tab.click(pause);
             assert.equal(await tab.$eval('#tc-live-status',node=>node.textContent),'Paused');

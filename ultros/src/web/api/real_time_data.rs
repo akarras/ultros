@@ -163,6 +163,30 @@ fn notification_relay(
     Box::pin(futures::stream::select(events, resyncs))
 }
 
+/// A roster change or capture invalidates the whole private report, even if
+/// it had no market subscriptions yet. Recover from lag and listener gaps by
+/// requesting the same authenticated read, without putting listings on the bus.
+fn retainer_relay(
+    roster: crate::event::EventBus<ultros_api_types::user::OwnedRetainer>,
+    snapshots: tokio::sync::broadcast::Receiver<i64>,
+    wakeup_resync: tokio::sync::broadcast::Receiver<()>,
+    subscription_id: u64,
+    owner: i64,
+) -> BoxStream<'static, ServerClient> {
+    let roster = BroadcastStream::new(roster).map(|event| event.map(|e| e.as_ref().discord_id));
+    let changes = futures::stream::select(roster, BroadcastStream::new(snapshots)).filter_map(
+        move |event| async move {
+            match event {
+                Ok(id) if id != owner => None,
+                _ => Some(ServerClient::Stale { subscription_id }),
+            }
+        },
+    );
+    let resyncs =
+        BroadcastStream::new(wakeup_resync).map(move |_| ServerClient::Stale { subscription_id });
+    Box::pin(futures::stream::select(changes, resyncs))
+}
+
 fn list_doc_relay<F, A>(
     receiver: tokio::sync::broadcast::Receiver<EventType<Arc<ListDocEvent>>>,
     wakeup_resync: tokio::sync::broadcast::Receiver<()>,
@@ -322,7 +346,8 @@ async fn handle_socket(
     list_sync: ListSync,
 ) -> Result<(), Box<dyn Error>> {
     let EventReceivers {
-        retainers: _,
+        retainers,
+        retainer_snapshots,
         listings,
         alerts: _,
         retainer_undercut: _,
@@ -998,7 +1023,11 @@ async fn handle_socket(
                                 }
                                 ClientMessage::SubscribeNotifications {
                                     subscription_id,
-                                    expected_user_id,
+                                    ref expected_user_id,
+                                }
+                                | ClientMessage::SubscribeRetainers {
+                                    subscription_id,
+                                    ref expected_user_id,
                                 } => {
                                     let subscription_id = subscription_id.unwrap_or_else(|| {
                                         let id = next_subscription_id;
@@ -1032,18 +1061,31 @@ async fn handle_socket(
                                         close_socket = true;
                                         break;
                                     }
-                                    match authorize_notifications(
+                                    match authorize_account_subscription(
                                         user.as_ref(),
                                         subscription_id,
                                         expected_user_id.as_deref(),
                                     ) {
                                         Ok(owner) => {
-                                            let stream = notification_relay(
-                                                notifications.resubscribe(),
-                                                wakeup_resync.resubscribe(),
-                                                subscription_id,
-                                                owner,
-                                            );
+                                            let stream = if matches!(
+                                                msg,
+                                                ClientMessage::SubscribeRetainers { .. }
+                                            ) {
+                                                retainer_relay(
+                                                    retainers.resubscribe(),
+                                                    retainer_snapshots.resubscribe(),
+                                                    wakeup_resync.resubscribe(),
+                                                    subscription_id,
+                                                    owner,
+                                                )
+                                            } else {
+                                                notification_relay(
+                                                    notifications.resubscribe(),
+                                                    wakeup_resync.resubscribe(),
+                                                    subscription_id,
+                                                    owner,
+                                                )
+                                            };
                                             subscriptions.insert(subscription_id, stream);
                                             sender
                                                 .send(Message::Text(
@@ -1213,14 +1255,13 @@ fn finish_list_authorization(
     )
 }
 
-/// Anonymous sockets have no owner to address an inbox to, so the handshake
-/// is rejected up front rather than installing a relay that would forward
-/// nothing (mirrors `ClientMessage::ListDocUpdate`'s anonymous handling).
+/// Account relays always use the authenticated socket's owner. Reject an
+/// old page reconnecting with another account's cookie before subscribing.
 ///
 /// The error is boxed because `ServerClient` is large (its `ListDocSubscribed`
 /// variant carries a version vector and a document payload); clippy's
 /// `result_large_err` flags returning it by value.
-fn authorize_notifications(
+fn authorize_account_subscription(
     user: Option<&AuthDiscordUser>,
     subscription_id: u64,
     expected: Option<&str>,
@@ -1231,7 +1272,7 @@ fn authorize_notifications(
             Box::new(scoped_event(
                 subscription_id,
                 ServerClient::Error {
-                    message: "sign in to receive notifications".to_string(),
+                    message: "sign in to receive account updates".to_string(),
                 },
             ))
         })
@@ -1287,6 +1328,58 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::{broadcast, oneshot};
     use ultros_api_types::alert::AlertEvent;
+
+    #[tokio::test]
+    async fn retainer_relay_invalidates_only_the_owner_and_recovers_after_gaps() {
+        let (roster, _) = broadcast::channel(4);
+        let (snapshots, _) = broadcast::channel(1);
+        let (resync, _) = broadcast::channel(4);
+        let mut relay = retainer_relay(
+            roster.subscribe(),
+            snapshots.subscribe(),
+            resync.subscribe(),
+            2,
+            42,
+        );
+        let change = |discord_id| {
+            EventType::updated(ultros_api_types::user::OwnedRetainer {
+                id: 0,
+                retainer_id: 0,
+                discord_id,
+                character_id: None,
+                weight: None,
+            })
+        };
+        snapshots.send(41).unwrap();
+        roster.send(change(41)).unwrap();
+        assert!(relay.next().now_or_never().is_none());
+
+        snapshots.send(42).unwrap();
+        let stale = relay.next().now_or_never().unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(stale).unwrap(),
+            serde_json::json!({"Stale": {"subscription_id": 2}})
+        );
+        roster.send(change(42)).unwrap();
+        assert!(matches!(
+            relay.next().now_or_never(),
+            Some(Some(ServerClient::Stale { subscription_id: 2 }))
+        ));
+
+        // The owner's wake was overwritten by an unrelated upload.
+        snapshots.send(42).unwrap();
+        snapshots.send(41).unwrap();
+        assert!(matches!(
+            relay.next().now_or_never(),
+            Some(Some(ServerClient::Stale { subscription_id: 2 }))
+        ));
+        assert!(relay.next().now_or_never().is_none());
+        resync.send(()).unwrap();
+        assert!(matches!(
+            relay.next().now_or_never(),
+            Some(Some(ServerClient::Stale { subscription_id: 2 }))
+        ));
+    }
 
     /// The reply uses the wording the client's `classify_error` already
     /// recognises as NotFound, so a still-subscribed page treats it like a
@@ -1399,8 +1492,8 @@ mod tests {
     }
 
     #[test]
-    fn anonymous_notification_subscribe_gets_scoped_error() {
-        let error = match authorize_notifications(None, 11, None) {
+    fn anonymous_account_subscribe_gets_scoped_error() {
+        let error = match authorize_account_subscription(None, 11, None) {
             Err(error) => *error,
             Ok(owner) => panic!("anonymous socket should not be authorized, got owner {owner}"),
         };
@@ -1410,7 +1503,7 @@ mod tests {
                 event,
             } => match *event {
                 ServerClient::Error { message } => {
-                    assert_eq!(message, "sign in to receive notifications")
+                    assert_eq!(message, "sign in to receive account updates")
                 }
                 other => panic!("expected Error, got {other:?}"),
             },
@@ -1422,12 +1515,12 @@ mod tests {
             name: "someone".to_string(),
             avatar_url: String::new(),
         };
-        assert!(authorize_notifications(Some(&user), 11, Some("41")).is_err());
+        assert!(authorize_account_subscription(Some(&user), 11, Some("41")).is_err());
         assert_eq!(
-            authorize_notifications(Some(&user), 11, Some("42")).unwrap(),
+            authorize_account_subscription(Some(&user), 11, Some("42")).unwrap(),
             42
         );
-        match authorize_notifications(Some(&user), 11, None) {
+        match authorize_account_subscription(Some(&user), 11, None) {
             Ok(owner) => assert_eq!(owner, 42),
             Err(e) => panic!("an authenticated user should be authorized, got {e:?}"),
         }

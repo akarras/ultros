@@ -387,6 +387,8 @@ impl UltrosDb {
         if request.delete_snapshots {
             exec(&txn,"DELETE FROM plugin_snapshot WHERE owner=$1 AND retainer_id IN (SELECT id FROM plugin_retainer WHERE owner=$1 AND registered_character=$2)",vec![principal.owner.into(),character.into()]).await?;
             exec(&txn,"DELETE FROM plugin_operation WHERE owner=$1 AND kind IN (SELECT 'capture/'||id::text FROM plugin_retainer WHERE owner=$1 AND registered_character=$2)",vec![principal.owner.into(),character.into()]).await?;
+            self.notify_retainer_snapshot_on(&txn, principal.owner)
+                .await?;
         }
         let result = roster(&txn, principal.owner).await?;
         txn.commit().await?;
@@ -472,6 +474,8 @@ impl UltrosDb {
             super::gil_sales::reconcile(&txn, principal.owner, row.try_get("", "character_id")?)
                 .await?;
         }
+        self.notify_retainer_snapshot_on(&txn, principal.owner)
+            .await?;
         txn.commit().await?;
         Ok(response)
     }

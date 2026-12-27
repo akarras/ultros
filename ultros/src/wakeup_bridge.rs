@@ -28,7 +28,8 @@ use ultros_db::{
     wakeup::{
         ALL_WAKEUP_CHANNELS, AlertWakeup, AlertWakeupKind, AuthRevokeWakeup, CHANNEL_ALERT,
         CHANNEL_AUTH_REVOKE, CHANNEL_LIST_DOC, CHANNEL_NOTIFICATION, CHANNEL_RETAINER,
-        ListDocWakeup, NotificationWakeup, NotificationWakeupKind, RetainerWakeup,
+        CHANNEL_RETAINER_SNAPSHOT, ListDocWakeup, NotificationWakeup, NotificationWakeupKind,
+        RetainerWakeup,
     },
 };
 
@@ -422,17 +423,20 @@ pub(crate) async fn dispatch_notification(
                 }
             }
         }
-        CHANNEL_RETAINER => {
+        CHANNEL_RETAINER | CHANNEL_RETAINER_SNAPSHOT => {
             let Ok(msg) = serde_json::from_str::<RetainerWakeup>(payload) else {
                 warn!(channel, "ignoring malformed retainer wakeup");
                 return;
             };
-            if msg.o == local_origin {
-                return;
+            if channel == CHANNEL_RETAINER_SNAPSHOT {
+                // The upload transaction wakes the local replica through
+                // Postgres too. Only roster writes have a separate local send.
+                let _ = senders.retainer_snapshots.send(msg.u);
+            } else if msg.o != local_origin {
+                let _ = senders
+                    .retainers
+                    .send(EventType::updated(retainer_wake_event(msg.u)));
             }
-            let _ = senders
-                .retainers
-                .send(EventType::updated(retainer_wake_event(msg.u)));
         }
         other => {
             debug!(channel = other, "ignoring unknown wakeup channel");
@@ -562,6 +566,18 @@ mod tests {
             receivers.retainers.try_recv().unwrap().as_ref().discord_id,
             555
         );
+
+        for origin in [db.notify_origin(), "remote0000000001"] {
+            let payload = serde_json::to_string(&RetainerWakeup {
+                o: origin.into(),
+                u: 555,
+            })
+            .unwrap();
+            dispatch_notification(CHANNEL_RETAINER_SNAPSHOT, &payload, &db, &cache, &senders).await;
+            assert_eq!(receivers.retainer_snapshots.try_recv().unwrap(), 555);
+        }
+        assert!(receivers.retainers.try_recv().is_err());
+        assert!(receivers.listings.try_recv().is_err());
     }
 
     #[tokio::test]
