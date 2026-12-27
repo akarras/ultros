@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Currency Exchange links open again",
+  "blurb": "Opening or reloading a currency's page with a world in the link could leave an empty, frozen table, most often on worlds with few recent sales. It now loads with its results and responds as usual.",
+  "link": "/currency-exchange"
+}
