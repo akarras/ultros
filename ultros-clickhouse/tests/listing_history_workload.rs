@@ -173,7 +173,7 @@ async fn listing_history_scope_workload() {
                 let result = tokio::time::timeout(Duration::from_secs(12), async {
                     let alive = queries::bulk_listing_alive(&ch, &worlds).await?;
                     let (_, mut history) = listing_snapshots::read(&ch, &worlds, days, to).await?;
-                    let stock = listing_history::stock(&ch, &worlds, days, to).await?;
+                    let stock = listing_history::stock(&ch, &worlds, days, to, None).await?;
                     for row in &alive {
                         let key = (row.item_id, row.hq != 0);
                         listing_history::set_stock(

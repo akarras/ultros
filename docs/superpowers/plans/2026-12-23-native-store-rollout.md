@@ -167,13 +167,17 @@ sql()  { docker exec -i postgres psql -U <user> -d ultros -Xq; }
 Move one family at a time with `ULTROS_ANALYTICS_READS`, lowest risk first, with at least two days including a weekend peak for each:
 
 1. `charts`: computed on request, easy to compare
-2. `board`: the listing board, which ClickHouse is failing to refresh today
+2. `board`: the listing board. It needs no loaded history, so it can go first
 3. `floors`: floor history and undercut pressure
 4. `rollups`: sale statistics, used by every analyzer
 5. `listings`: listing windows, the most expensive refresh
 6. `live`: market pulse and trends
 
-ClickHouse stays current throughout, so undoing a step is one switch and a restart. Go back if errors or p95 latency exceed the stage 0 baseline, or a refresh misses its interval twice in a row.
+The native board was compared on December 27, 2026, and ClickHouse was the one that was wrong. It counted 12.10 million listings where PostgreSQL has 11.45 million, because a removal it never received leaves a listing for sale forever. Five boards that differed were checked against Universalis, which agreed with PostgreSQL each time.
+
+ClickHouse rebuilds its board by replaying every listing event, which took about three quarters of its CPU time and disk reads. That job stops when `board` is `native`. After switching back, the old board is served until the first refresh has finished, which takes some minutes.
+
+For everything else ClickHouse stays current, so undoing a step is one switch and a restart. Go back if errors or p95 latency exceed the stage 0 baseline, or a refresh misses its interval twice in a row.
 
 ### 6. ClickHouse off
 

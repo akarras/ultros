@@ -19,9 +19,10 @@ use migration::{
     sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set},
 };
 use sea_orm::{
-    ActiveValue, Condition, DatabaseTransaction, DbBackend, FromQueryResult, QueryOrder,
-    QuerySelect, Select, Statement,
+    ActiveValue, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend,
+    FromQueryResult, QueryOrder, QuerySelect, Select, Statement, TransactionTrait,
 };
+use sha2::{Digest, Sha256};
 use tracing::{instrument, warn};
 use ultros_api_types::{SaleHistory, UnknownCharacter};
 use universalis::{ItemId, SaleView, WorldId};
@@ -32,21 +33,15 @@ const SALE_HISTORY_COLUMNS: &str =
 /// Chart endpoints do not need `id`, `sold_item_id` or the buyer.
 const COMPACT_SALE_HISTORY_COLUMNS: &str = "quantity, price_per_item, hq, sold_date, world_id";
 
-/// The newest sales of one item across several worlds, as a lazy merge.
+/// When the oldest of an item's newest `$2` sales happened, or no row if there
+/// are fewer.
 ///
 /// `sale_history_lookup_index` is `(sold_item_id, world_id, sold_date DESC)`, so
 /// one world's sales come out of it newest first, but `world_id = ANY(...)` does
 /// not. One `UNION ALL` branch per world lets PostgreSQL put a `Merge Append`
-/// over the per-world index scans: it holds one row per world, returns the
-/// newest, and stops at the limit. A region page (32 worlds, 200 sales) reads
-/// about 230 rows from the table.
-///
-/// The previous `unnest(...) CROSS JOIN LATERAL` form read each world's newest
-/// 200 before sorting, 6,400 rows to return 200. Every one is a random page of a
-/// table far larger than memory, which made popular items slow on a cold cache.
-/// Choosing the winners with an index-only scan first does not fix that: the
-/// newest pages are the ones vacuum has not marked visible yet, so those scans
-/// read the table as well.
+/// over the per-world scans, which stops at the limit. Only `sold_date` is read,
+/// so the index alone answers this, as long as the newest pages of the table are
+/// vacuumed often (see `m20261227_000001_fewer_sale_reads`).
 ///
 /// Keep the inner `ORDER BY` strictly `sold_date DESC` so it matches the index,
 /// and keep the inner `LIMIT` so the planner prefers that ordered scan to a
@@ -55,11 +50,11 @@ const COMPACT_SALE_HISTORY_COLUMNS: &str = "quantity, price_per_item, hq, sold_d
 /// `$1` is the item, `$2` the limit and `$3` onwards the worlds. The text depends
 /// only on the number of worlds, so the statement cache holds one entry per
 /// scope size.
-fn newest_sales_sql(columns: &str, worlds: usize) -> String {
+fn newest_sales_edge_sql(worlds: usize) -> String {
     let branches = (0..worlds)
         .map(|world| {
             format!(
-                "(SELECT {columns} FROM sale_history \
+                "(SELECT sold_date FROM sale_history \
                  WHERE sold_item_id = $1 AND world_id = ${} \
                  ORDER BY sold_date DESC LIMIT $2)",
                 world + 3
@@ -67,19 +62,84 @@ fn newest_sales_sql(columns: &str, worlds: usize) -> String {
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
-    format!("SELECT {columns} FROM ({branches}) s ORDER BY sold_date DESC LIMIT $2")
+    format!(
+        "SELECT sold_date FROM ({branches}) s ORDER BY sold_date DESC OFFSET $2::bigint - 1 LIMIT 1"
+    )
 }
 
-fn newest_sales_statement(columns: &str, worlds: Vec<i32>, item_id: i32, limit: u64) -> Statement {
-    let sql = newest_sales_sql(columns, worlds.len());
-    let values = [item_id.into(), postgres_limit(limit).into()]
+fn newest_sales_edge_statement(worlds: &[i32], item_id: i32, limit: i64) -> Statement {
+    let values = [item_id.into(), limit.into()]
         .into_iter()
-        .chain(worlds.into_iter().map(Into::into));
-    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
+        .chain(worlds.iter().map(|&world| world.into()));
+    Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        newest_sales_edge_sql(worlds.len()),
+        values,
+    )
+}
+
+/// The newest `limit` sales, all of which are at or after `edge`.
+fn sales_since_statement(
+    columns: &str,
+    worlds: Vec<i32>,
+    item_id: i32,
+    limit: i64,
+    edge: Option<NaiveDateTime>,
+) -> Statement {
+    let mut values = vec![item_id.into(), limit.into(), worlds.into()];
+    let mut since = "";
+    if let Some(edge) = edge {
+        values.push(edge.into());
+        since = " AND sold_date >= $4";
+    }
+    Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        format!(
+            "SELECT {columns} FROM sale_history \
+             WHERE sold_item_id = $1 AND world_id = ANY($3){since} \
+             ORDER BY sold_date DESC LIMIT $2"
+        ),
+        values,
+    )
+}
+
+/// The newest sales of one item across `worlds`, newest first.
+///
+/// Each sale is on a random page of a table far larger than memory, and an
+/// ordered index scan reads those pages one after the other. On production's
+/// disk that took half a second for the 200 sales of an item page. A bitmap scan
+/// asks for many pages at once, but has no order to stop at. So the index says
+/// first how far back to go, and the bitmap scan then reads exactly those sales.
+///
+/// Cold boards in production, same pages read: 12 instead of 34 ms (median) for
+/// one world, 387 instead of 983 ms for a region while the disk was busy.
+async fn newest_sales<T: FromQueryResult>(
+    db: &DatabaseConnection,
+    columns: &str,
+    worlds: Vec<i32>,
+    item_id: i32,
+    limit: u64,
+) -> Result<Vec<T>, DbErr> {
+    let limit = postgres_limit(limit);
+    let transaction = db.begin().await?;
+    let edge = transaction
+        .query_one_raw(newest_sales_edge_statement(&worlds, item_id, limit))
+        .await?
+        .map(|row| row.try_get("", "sold_date"))
+        .transpose()?;
+    // This also turns off index-only scans, so it has to come second.
+    transaction
+        .execute_unprepared("SET LOCAL enable_indexscan = off")
+        .await?;
+    let sales = T::find_by_statement(sales_since_statement(columns, worlds, item_id, limit, edge))
+        .all(&transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(sales)
 }
 
 /// Deduplicate and sort requested world IDs. A repeated world would add a second
-/// branch to [`newest_sales_sql`] and return its sales twice.
+/// branch to [`newest_sales_edge_sql`] and count its sales twice.
 fn normalize_world_ids(world_ids: impl Iterator<Item = i32>) -> Vec<i32> {
     let mut worlds: Vec<i32> = world_ids.collect();
     worlds.sort_unstable();
@@ -95,32 +155,15 @@ fn postgres_limit(limit: u64) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX)
 }
 
-fn single_world_sale_history_query(
-    world_id: i32,
+/// The same sales for in-memory SQLite fixtures, which have no bitmap scans.
+fn fixture_newest_sales(
+    worlds: Vec<i32>,
     item_id: i32,
     limit: u64,
 ) -> Select<sale_history::Entity> {
     sale_history::Entity::find()
         .filter(sale_history::Column::SoldItemId.eq(item_id))
-        .filter(sale_history::Column::WorldId.eq(world_id))
-        .order_by_desc(sale_history::Column::SoldDate)
-        .limit(limit.min(i64::MAX as u64))
-}
-
-fn single_world_compact_sale_history_query(
-    world_id: i32,
-    item_id: i32,
-    limit: u64,
-) -> Select<sale_history::Entity> {
-    sale_history::Entity::find()
-        .select_only()
-        .column(sale_history::Column::Quantity)
-        .column(sale_history::Column::PricePerItem)
-        .column(sale_history::Column::Hq)
-        .column(sale_history::Column::SoldDate)
-        .column(sale_history::Column::WorldId)
-        .filter(sale_history::Column::SoldItemId.eq(item_id))
-        .filter(sale_history::Column::WorldId.eq(world_id))
+        .filter(sale_history::Column::WorldId.is_in(worlds))
         .order_by_desc(sale_history::Column::SoldDate)
         .limit(limit.min(i64::MAX as u64))
 }
@@ -158,6 +201,35 @@ impl SaleIdentity {
     }
 }
 
+/// Identifies the content of a sales batch, whatever its order. It is stored, so
+/// it has to be the same in every build.
+fn sales_fingerprint(sales: &[SaleView]) -> i64 {
+    let mut sales: Vec<_> = sales
+        .iter()
+        .map(|sale| {
+            (
+                sale.timestamp.timestamp(),
+                sale.price_per_unit,
+                sale.quantity,
+                sale.hq,
+                sale.buyer_name.as_str(),
+            )
+        })
+        .collect();
+    sales.sort_unstable();
+    let mut hash = Sha256::new();
+    for (second, price, quantity, hq, buyer) in sales {
+        hash.update(second.to_le_bytes());
+        hash.update(price.to_le_bytes());
+        hash.update(quantity.to_le_bytes());
+        hash.update([hq.into()]);
+        hash.update((buyer.len() as u64).to_le_bytes());
+        hash.update(buyer);
+    }
+    let [a, b, c, d, e, f, g, h, ..] = hash.finalize().0;
+    i64::from_le_bytes([a, b, c, d, e, f, g, h])
+}
+
 impl UltrosDb {
     /// Stores a sale from a given sale view.
     /// Demands that a world name for the sale is provided as it is optional on the sale view, but can be determined other ways
@@ -181,10 +253,48 @@ impl UltrosDb {
         world_id: WorldId,
         received_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Vec<(SaleHistory, UnknownCharacter)>> {
+        let _budget = self.ingest_budget.acquire().await?;
+        self.store_sales(sales, item_id, world_id, received_at, None)
+            .await
+    }
+
+    /// Stores the recent sales that came with a snapshot of a board.
+    ///
+    /// The market sweep fetches every board again and again, and about nine in
+    /// ten have not sold anything since the last visit. Comparing such a batch
+    /// with `sale_history` costs a few random reads each time, which kept
+    /// production's disk busy around the clock. A batch that matches the
+    /// fingerprint of the last one stored is known to be there already.
+    pub async fn update_snapshot_sales(
+        &self,
+        sales: Vec<SaleView>,
+        item_id: ItemId,
+        world_id: WorldId,
+    ) -> Result<Vec<(SaleHistory, UnknownCharacter)>> {
+        let _budget = self.ingest_budget.acquire().await?;
+        let fingerprint = sales_fingerprint(&sales);
+        if self
+            .mark_unchanged_sales(world_id, item_id, fingerprint)
+            .await?
+        {
+            counter!("ultros_db_unchanged_sales_batches_total").increment(1);
+            return Ok(Vec::new());
+        }
+        self.store_sales(sales, item_id, world_id, None, Some(fingerprint))
+            .await
+    }
+
+    async fn store_sales(
+        &self,
+        sales: Vec<SaleView>,
+        item_id: ItemId,
+        world_id: WorldId,
+        received_at: Option<chrono::DateTime<chrono::Utc>>,
+        fingerprint: Option<i64>,
+    ) -> Result<Vec<(SaleHistory, UnknownCharacter)>> {
         let instant = Instant::now();
         // Resolve names before claiming a transaction connection. This avoids
         // waiting for a second pooled connection while holding the board lock.
-        let _budget = self.ingest_budget.acquire().await?;
         let buyers = self.lookup_buyer_names(&sales).await?;
         let transaction = self.lock_listing_board(world_id, item_id, None).await?;
         let recorded_sales = self
@@ -198,8 +308,16 @@ impl UltrosDb {
         // Universalis' recently-updated feed, so bumping it ahead of a write that
         // then fails makes the resulting gap invisible to every later catch-up
         // pass -- the item looks fresher than their upload and is never retried.
-        self.set_last_updated_on(&transaction, world_id, item_id)
-            .await?;
+        match fingerprint {
+            Some(fingerprint) => {
+                self.set_sales_fingerprint(&transaction, world_id, item_id, fingerprint)
+                    .await?
+            }
+            None => {
+                self.set_last_updated_on(&transaction, world_id, item_id)
+                    .await?
+            }
+        }
         // Sales share the board's writer lock but do not replace listings, so
         // leave its snapshot revision unchanged.
         transaction.commit().await?;
@@ -382,31 +500,50 @@ impl UltrosDb {
             }
             _ => {
                 let start = Instant::now();
-                let mut sales = if self.db.get_database_backend() == DbBackend::Postgres {
-                    sale_history::Entity::find()
-                        .from_raw_sql(newest_sales_statement(
-                            SALE_HISTORY_COLUMNS,
-                            worlds,
-                            item_id,
-                            limit,
-                        ))
-                        .all(&self.db)
-                        .await?
-                } else {
-                    // In-memory SQLite fixtures cannot order and limit a `UNION ALL` branch.
-                    sale_history::Entity::find()
-                        .filter(sale_history::Column::SoldItemId.eq(item_id))
-                        .filter(sale_history::Column::WorldId.is_in(worlds))
-                        .order_by_desc(sale_history::Column::SoldDate)
-                        .limit(limit.min(i64::MAX as u64))
-                        .all(&self.db)
-                        .await?
-                };
+                let mut sales = self.newest_sale_models(worlds, item_id, limit).await?;
                 self.cut_incomplete(&mut sales, |sale| sale.sold_date)
                     .await?;
                 histogram!("ultros_db_query_sale_history_duration_seconds").record(start.elapsed());
                 Ok(sales)
             }
+        }
+    }
+
+    async fn newest_sale_models(
+        &self,
+        worlds: Vec<i32>,
+        item_id: i32,
+        limit: u64,
+    ) -> Result<Vec<sale_history::Model>, DbErr> {
+        if self.db.get_database_backend() == DbBackend::Postgres {
+            newest_sales(&self.db, SALE_HISTORY_COLUMNS, worlds, item_id, limit).await
+        } else {
+            fixture_newest_sales(worlds, item_id, limit)
+                .all(&self.db)
+                .await
+        }
+    }
+
+    async fn newest_compact_sales(
+        &self,
+        worlds: Vec<i32>,
+        item_id: i32,
+        limit: u64,
+    ) -> Result<Vec<CompactSaleRow>, DbErr> {
+        if self.db.get_database_backend() == DbBackend::Postgres {
+            newest_sales(
+                &self.db,
+                COMPACT_SALE_HISTORY_COLUMNS,
+                worlds,
+                item_id,
+                limit,
+            )
+            .await
+        } else {
+            fixture_newest_sales(worlds, item_id, limit)
+                .into_model::<CompactSaleRow>()
+                .all(&self.db)
+                .await
         }
     }
 
@@ -461,8 +598,8 @@ impl UltrosDb {
             return Ok(Vec::new());
         }
         let start = Instant::now();
-        let data = single_world_sale_history_query(world_id, item_id, limit)
-            .all(&self.db)
+        let data = self
+            .newest_sale_models(vec![world_id], item_id, limit)
             .await?;
         histogram!("ultros_db_query_sale_history_duration_seconds").record(start.elapsed());
         Ok(data)
@@ -486,41 +623,15 @@ impl UltrosDb {
             [] => Ok(Vec::new()),
             &[world_id] => {
                 let start = Instant::now();
-                let sales = single_world_compact_sale_history_query(world_id, item_id, limit)
-                    .into_model::<CompactSaleRow>()
-                    .all(&self.db)
+                let sales = self
+                    .newest_compact_sales(vec![world_id], item_id, limit)
                     .await?;
                 histogram!("ultros_db_query_sale_history_duration_seconds").record(start.elapsed());
                 Ok(sales)
             }
             _ => {
                 let start = Instant::now();
-                let mut sales = if self.db.get_database_backend() == DbBackend::Postgres {
-                    CompactSaleRow::find_by_statement(newest_sales_statement(
-                        COMPACT_SALE_HISTORY_COLUMNS,
-                        worlds,
-                        item_id,
-                        limit,
-                    ))
-                    .all(&self.db)
-                    .await?
-                } else {
-                    // In-memory SQLite fixtures cannot order and limit a `UNION ALL` branch.
-                    sale_history::Entity::find()
-                        .select_only()
-                        .column(sale_history::Column::Quantity)
-                        .column(sale_history::Column::PricePerItem)
-                        .column(sale_history::Column::Hq)
-                        .column(sale_history::Column::SoldDate)
-                        .column(sale_history::Column::WorldId)
-                        .filter(sale_history::Column::SoldItemId.eq(item_id))
-                        .filter(sale_history::Column::WorldId.is_in(worlds))
-                        .order_by_desc(sale_history::Column::SoldDate)
-                        .limit(limit.min(i64::MAX as u64))
-                        .into_model::<CompactSaleRow>()
-                        .all(&self.db)
-                        .await?
-                };
+                let mut sales = self.newest_compact_sales(worlds, item_id, limit).await?;
                 self.cut_incomplete(&mut sales, |sale| sale.sold_date)
                     .await?;
                 histogram!("ultros_db_query_sale_history_duration_seconds").record(start.elapsed());
@@ -656,7 +767,7 @@ pub struct RecentProjectionSale {
 mod tests {
     use super::*;
     use chrono::NaiveDate;
-    use sea_orm::{ConnectionTrait, Database, QueryTrait, Value};
+    use sea_orm::{Database, Value};
 
     fn incoming_sale(buyer: &str, price: i32, second: i64) -> SaleView {
         SaleView {
@@ -860,19 +971,17 @@ mod tests {
     }
 
     #[test]
-    fn newest_sales_statement_orders_and_limits_one_branch_per_world() {
-        let stmt = newest_sales_statement(COMPACT_SALE_HISTORY_COLUMNS, vec![40, 73], 38262, 200);
-
-        assert_eq!(stmt.db_backend, DbBackend::Postgres);
+    fn the_edge_is_found_with_one_ordered_branch_per_world() {
+        let stmt = newest_sales_edge_statement(&[40, 73], 38262, 200);
         assert_eq!(
             stmt.sql,
-            "SELECT quantity, price_per_item, hq, sold_date, world_id FROM (\
-             (SELECT quantity, price_per_item, hq, sold_date, world_id FROM sale_history \
+            "SELECT sold_date FROM (\
+             (SELECT sold_date FROM sale_history \
              WHERE sold_item_id = $1 AND world_id = $3 ORDER BY sold_date DESC LIMIT $2) \
              UNION ALL \
-             (SELECT quantity, price_per_item, hq, sold_date, world_id FROM sale_history \
+             (SELECT sold_date FROM sale_history \
              WHERE sold_item_id = $1 AND world_id = $4 ORDER BY sold_date DESC LIMIT $2)\
-             ) s ORDER BY sold_date DESC LIMIT $2"
+             ) s ORDER BY sold_date DESC OFFSET $2::bigint - 1 LIMIT 1"
         );
         assert_eq!(
             stmt.values.expect("statement must bind parameters").0,
@@ -883,64 +992,155 @@ mod tests {
                 Value::Int(Some(73)),
             ]
         );
+
+        let region = newest_sales_edge_statement(&(1..=32).collect::<Vec<_>>(), 38262, i64::MAX);
+        assert_eq!(region.sql.matches("FROM sale_history").count(), 32);
+        assert!(region.sql.contains("world_id = $34 "));
+        assert_eq!(region.values.unwrap().0.len(), 34);
     }
 
     #[test]
-    fn newest_sales_statement_covers_a_region_in_one_query_and_clamps_the_limit() {
-        let stmt =
-            newest_sales_statement(SALE_HISTORY_COLUMNS, (1..=32).collect(), 38262, u64::MAX);
-
-        assert_eq!(stmt.sql.matches("FROM sale_history").count(), 32);
-        assert!(stmt.sql.contains("world_id = $34 "));
-        let values = stmt.values.expect("statement must bind parameters").0;
-        assert_eq!(values.len(), 34);
-        assert_eq!(values[1], Value::BigInt(Some(i64::MAX)));
-        assert_eq!(values[33], Value::Int(Some(32)));
+    fn sales_are_bounded_by_the_edge_if_there_is_one() {
+        let edge = NaiveDate::from_ymd_opt(2026, 5, 15)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let bounded =
+            sales_since_statement(COMPACT_SALE_HISTORY_COLUMNS, vec![40], 1, 200, Some(edge));
+        assert_eq!(
+            bounded.sql,
+            "SELECT quantity, price_per_item, hq, sold_date, world_id FROM sale_history \
+             WHERE sold_item_id = $1 AND world_id = ANY($3) AND sold_date >= $4 \
+             ORDER BY sold_date DESC LIMIT $2"
+        );
+        assert_eq!(bounded.values.unwrap().0.len(), 4);
+        let all = sales_since_statement(COMPACT_SALE_HISTORY_COLUMNS, vec![40], 1, 200, None);
+        assert!(!all.sql.contains("$4"));
+        assert_eq!(all.values.unwrap().0.len(), 3);
     }
 
     #[test]
-    fn single_world_queries_need_no_merge() {
-        let full = single_world_sale_history_query(73, 38262, 200).build(DbBackend::Postgres);
-        assert!(!full.sql.contains("UNION"), "got: {}", full.sql);
+    fn a_fingerprint_covers_every_sale_and_no_order() {
+        let a = incoming_sale("Buyer", 100, 1_700_000_000);
+        let b = incoming_sale("Buyer", 200, 1_700_000_001);
+        let of = |sales: &[&SaleView]| {
+            sales_fingerprint(&sales.iter().map(|&sale| sale.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(of(&[&a, &b]), of(&[&b, &a]));
+        let mut seen = std::collections::HashSet::from([of(&[]), of(&[&a]), of(&[&a, &b])]);
         assert!(
-            full.sql.contains(r#""sale_history"."sold_item_id" = $1"#),
-            "got: {}",
-            full.sql
+            seen.insert(of(&[&a, &a])),
+            "a repeated sale is a second one"
         );
-        assert!(
-            full.sql.contains(r#""sale_history"."world_id" = $2"#),
-            "got: {}",
-            full.sql
-        );
-        assert!(
-            full.sql
-                .contains(r#"ORDER BY "sale_history"."sold_date" DESC LIMIT $3"#),
-            "got: {}",
-            full.sql
-        );
+        for change in [
+            |sale: &mut SaleView| sale.hq = true,
+            |sale: &mut SaleView| sale.quantity = 2,
+            |sale: &mut SaleView| sale.price_per_unit = 101,
+            |sale: &mut SaleView| sale.buyer_name.push('s'),
+            |sale: &mut SaleView| sale.timestamp += Duration::seconds(1),
+        ] {
+            let mut other = a.clone();
+            change(&mut other);
+            assert!(seen.insert(of(&[&other])), "{other:?}");
+        }
+        // Stored in the database, so a new build must agree with an old one.
+        assert_eq!(of(&[&a, &b]), -6187093123683253872);
+    }
 
-        let compact =
-            single_world_compact_sale_history_query(73, 38262, 1000).build(DbBackend::Postgres);
-        assert!(!compact.sql.contains("UNION"), "got: {}", compact.sql);
-        assert!(
-            compact.sql.starts_with(
-                r#"SELECT "sale_history"."quantity", "sale_history"."price_per_item", "sale_history"."hq", "sale_history"."sold_date", "sale_history"."world_id" FROM "sale_history""#
-            ),
-            "got: {}",
-            compact.sql
+    #[tokio::test]
+    #[ignore = "requires ULTROS_PLUGIN_TEST_DATABASE_URL pointing at a disposable loopback database"]
+    async fn unchanged_snapshots_skip_the_sales_table_postgres() {
+        let db = crate::common::test_db::connect().await;
+        crate::common::test_db::seed_market(&db).await;
+        let (world, item) = (WorldId(30001), ItemId(9031));
+        db.db
+            .execute_unprepared(
+                "DELETE FROM sale_history WHERE world_id = 30001 AND sold_item_id = 9031;
+                 DELETE FROM listing_last_updated WHERE world_id = 30001 AND item_id = 9031",
+            )
+            .await
+            .unwrap();
+        let sale = |price| incoming_sale("SnapshotBuyer", price, 1_700_000_000 + i64::from(price));
+        let stored = async || {
+            let mut prices: Vec<_> = db
+                .get_sale_history_for_item(world.0, item.0, 100)
+                .await
+                .unwrap()
+                .iter()
+                .map(|sale| sale.price_per_item)
+                .collect();
+            prices.sort_unstable();
+            prices
+        };
+        let marked = async || {
+            db.get_listing_last_updated_for_worlds(item, &[world.0])
+                .await
+                .unwrap()[0]
+                .date_time
+        };
+        let snapshot = async |sales: Vec<SaleView>| {
+            db.update_snapshot_sales(sales, item, world)
+                .await
+                .map(|added| added.len())
+        };
+
+        assert_eq!(snapshot(vec![sale(1), sale(2)]).await.unwrap(), 2);
+        let first = marked().await;
+
+        // Take a sale away behind its back: only a skipped comparison leaves the
+        // gap, and the board still counts as visited.
+        db.db
+            .execute_unprepared(
+                "DELETE FROM sale_history
+                 WHERE world_id = 30001 AND sold_item_id = 9031 AND price_per_item = 1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot(vec![sale(2), sale(1)]).await.unwrap(), 0);
+        assert_eq!(stored().await, [2]);
+        assert!(marked().await > first);
+
+        // A live sale is stored as ever. The next snapshot includes it, so it is
+        // compared, which also finds the sale that went missing.
+        assert_eq!(
+            db.update_sales(vec![sale(3)], item, world)
+                .await
+                .unwrap()
+                .len(),
+            1
         );
-        assert!(
-            !compact.sql.contains("buying_character_id"),
-            "got: {}",
-            compact.sql
-        );
-        assert!(
-            compact
-                .sql
-                .contains(r#"ORDER BY "sale_history"."sold_date" DESC LIMIT $3"#),
-            "got: {}",
-            compact.sql
-        );
+        let newer = vec![sale(3), sale(2), sale(1)];
+        assert_eq!(snapshot(newer.clone()).await.unwrap(), 1);
+        assert_eq!(stored().await, [1, 2, 3]);
+        assert_eq!(snapshot(newer).await.unwrap(), 0);
+
+        // If a batch could not be stored, it must not look stored afterwards.
+        db.db
+            .execute_unprepared(
+                "CREATE OR REPLACE FUNCTION ultros_audit_snapshot_fail() RETURNS trigger
+                 LANGUAGE plpgsql AS $fixture$ BEGIN RAISE EXCEPTION 'snapshot fixture failure'; END; $fixture$;
+                 DROP TRIGGER IF EXISTS ultros_audit_snapshot_fail ON sale_history;
+                 CREATE TRIGGER ultros_audit_snapshot_fail BEFORE INSERT ON sale_history
+                 FOR EACH ROW WHEN (NEW.world_id = 30001 AND NEW.sold_item_id = 9031)
+                 EXECUTE FUNCTION ultros_audit_snapshot_fail()",
+            )
+            .await
+            .unwrap();
+        let failed = snapshot(vec![sale(4)]).await;
+        db.db
+            .execute_unprepared(
+                "DROP TRIGGER ultros_audit_snapshot_fail ON sale_history;
+                 DROP FUNCTION ultros_audit_snapshot_fail()",
+            )
+            .await
+            .unwrap();
+        assert!(failed.is_err());
+        assert_eq!(snapshot(vec![sale(4)]).await.unwrap(), 1);
+
+        // A board without sales is only marked.
+        assert_eq!(snapshot(vec![]).await.unwrap(), 0);
+        assert_eq!(snapshot(vec![]).await.unwrap(), 0);
+        assert_eq!(stored().await, [1, 2, 3, 4]);
     }
 
     async fn sqlite_sales_db() -> UltrosDb {
@@ -1152,8 +1352,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires ULTROS_PLUGIN_TEST_DATABASE_URL pointing at a disposable loopback database"]
     async fn multi_world_sale_history_reads_only_the_newest_rows_postgres() {
-        use sea_orm::TransactionTrait;
-
         let db = crate::common::test_db::connect().await;
         crate::common::test_db::seed_market(&db).await;
         db.db
@@ -1222,30 +1420,48 @@ mod tests {
             .unwrap();
         let compact_prices: Vec<i32> = compact.iter().map(|s| s.price_per_item).collect();
         assert_eq!(compact_prices, vec![600, 500, 400, 300]);
+        // One world, and more than there are.
+        for limit in [3, 200, u64::MAX] {
+            let one = db
+                .get_compact_sale_history([worlds[1].0].into_iter(), item.0, limit)
+                .await
+                .unwrap();
+            let prices: Vec<i32> = one.iter().map(|s| s.price_per_item).collect();
+            assert_eq!(prices, vec![600, 400, 200], "limit {limit}");
+        }
+        for limit in [6, 7, u64::MAX] {
+            let all = db
+                .get_compact_sale_history(world_ids.into_iter(), item.0, limit)
+                .await
+                .unwrap();
+            assert_eq!(all.len(), 6, "limit {limit}");
+        }
 
-        // With real history behind it, the query must read about as many rows as
-        // it returns: `LIMIT` plus the one row held back per world.
-        fn rows_read(plan: &serde_json::Value) -> f64 {
-            let children = plan["Plans"].as_array().into_iter().flatten();
-            let own = if plan["Relation Name"] == "sale_history" {
-                plan["Actual Rows"].as_f64().unwrap() * plan["Actual Loops"].as_f64().unwrap()
-            } else {
-                0.0
-            };
-            own + children.map(rows_read).sum::<f64>()
+        // With real history behind it, both steps must read about as many rows as
+        // they return, plus the one held back per world: the first from the index
+        // alone, the second in a scan that can fetch many pages at once.
+        fn scans(plan: &serde_json::Value, found: &mut Vec<(String, f64)>) {
+            if plan["Relation Name"] == "sale_history" {
+                found.push((
+                    plan["Node Type"].as_str().unwrap().into(),
+                    plan["Actual Rows"].as_f64().unwrap() * plan["Actual Loops"].as_f64().unwrap(),
+                ));
+            }
+            for child in plan["Plans"].as_array().into_iter().flatten() {
+                scans(child, found);
+            }
         }
         let txn = db.db.begin().await.unwrap();
         txn.execute_unprepared(
             "INSERT INTO sale_history(quantity,price_per_item,buying_character_id,hq,sold_item_id,sold_date,world_id)
              SELECT 1, g, buyer.id, false, 9021, timestamp '2020-01-01' + g * interval '1 minute', 30001 + g % 2
-             FROM generate_series(1, 4000) g,
+             FROM generate_series(1, 20000) g,
                   (SELECT id FROM unknown_final_fantasy_character WHERE name = 'MergeBuyerA' LIMIT 1) buyer;
              ANALYZE sale_history;",
         )
         .await
         .unwrap();
-        for columns in [SALE_HISTORY_COLUMNS, COMPACT_SALE_HISTORY_COLUMNS] {
-            let stmt = newest_sales_statement(columns, world_ids.to_vec(), item.0, 100);
+        let explain = async |stmt: Statement| {
             let explain = Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 format!("EXPLAIN (ANALYZE, FORMAT JSON) {}", stmt.sql),
@@ -1253,9 +1469,32 @@ mod tests {
             );
             let row = txn.query_one_raw(explain).await.unwrap().unwrap();
             let plan: serde_json::Value = row.try_get("", "QUERY PLAN").unwrap();
-            let read = rows_read(&plan[0]["Plan"]);
-            assert!((100.0..=102.0).contains(&read), "read {read} rows: {plan}");
+            let mut found = Vec::new();
+            scans(&plan[0]["Plan"], &mut found);
+            let rows: f64 = found.iter().map(|(_, rows)| rows).sum();
+            assert!((100.0..=102.0).contains(&rows), "read {rows} rows: {plan}");
             assert!(plan.to_string().contains("sale_history_lookup_index"));
+            found
+        };
+        let edge = newest_sales_edge_statement(&world_ids, item.0, 100);
+        let at: NaiveDateTime = txn
+            .query_one_raw(edge.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "sold_date")
+            .unwrap();
+        for (kind, _) in explain(edge).await {
+            assert_eq!(kind, "Index Only Scan");
+        }
+        txn.execute_unprepared("SET LOCAL enable_indexscan = off")
+            .await
+            .unwrap();
+        for columns in [SALE_HISTORY_COLUMNS, COMPACT_SALE_HISTORY_COLUMNS] {
+            let stmt = sales_since_statement(columns, world_ids.to_vec(), item.0, 100, Some(at));
+            for (kind, _) in explain(stmt).await {
+                assert_eq!(kind, "Bitmap Heap Scan");
+            }
         }
         txn.rollback().await.unwrap();
     }

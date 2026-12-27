@@ -96,6 +96,12 @@ fn flag(name: &str, input: Option<String>, default: bool) -> Result<bool> {
 }
 
 impl Settings {
+    /// Whether anything still reads ClickHouse's copy of the current board. Its
+    /// other readers take their board from the native store as well then.
+    pub(crate) fn ch_listing_alive(&self) -> bool {
+        self.readers.board != AnalyticsMode::Native
+    }
+
     pub(crate) fn from_env(roles: Roles) -> Result<Self> {
         Self::parse(roles, |name| std::env::var(name).ok())
     }
@@ -203,6 +209,9 @@ mod tests {
         assert_eq!(canary.readers.board, AnalyticsMode::Shadow);
         assert_eq!(canary.readers.listings, AnalyticsMode::ClickHouse);
         assert!(canary.native_ingest && canary.ch_writers && canary.ch_rollups);
+        assert!(canary.ch_listing_alive(), "still compared with it");
+        let board = settings(&[("ULTROS_ANALYTICS_READS", "board=native")])?;
+        assert!(board.ch_rollups && !board.ch_listing_alive());
         let reads = ("ULTROS_ANALYTICS_BACKEND", "native");
         let scheduler = settings(&[reads, ("ULTROS_CLICKHOUSE_ROLLUPS", "off")])?;
         assert!(!scheduler.ch_rollups && scheduler.ch_writers);

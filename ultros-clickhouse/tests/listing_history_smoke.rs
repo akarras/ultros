@@ -266,7 +266,7 @@ async fn window_history_receipts_floors_stock_and_bounds() {
     req.item_ids = vec![item; 21];
     assert!(floor_history::batch(&ch, &[1, 2], &req).await.is_err());
     assert!(
-        listing_history::stock(&ch, &[1, 2], 1, to)
+        listing_history::stock(&ch, &[1, 2], 1, to, None)
             .await
             .unwrap()
             .is_empty()
@@ -276,19 +276,38 @@ async fn window_history_receipts_floors_stock_and_bounds() {
         ch.client().query(&format!("INSERT INTO sale_stats_window SELECT {world},toUInt16(1),{item},toUInt8(0),toDateTime({to}),toUInt32(100),quantileTDigestState(0.5)(toUInt32(100)),toUInt64(100),toUInt64(1),toInt64({to}-1),toUInt64({}),toUInt64(100)",if world==1 { 0 } else { 50 })).execute().await.unwrap();
     }
     assert_eq!(
-        listing_history::stock(&ch, &[1], 1, to).await.unwrap()[&(item, false)],
+        listing_history::stock(&ch, &[1], 1, to, None)
+            .await
+            .unwrap()[&(item, false)],
         Some(0)
     );
     assert_eq!(
-        listing_history::stock(&ch, &[1, 2], 1, to).await.unwrap()[&(item, false)],
+        listing_history::stock(&ch, &[1, 2], 1, to, None)
+            .await
+            .unwrap()[&(item, false)],
         Some(50)
     );
     assert_eq!(
-        listing_history::stock(&ch, &[1, 2, 3], 1, to)
+        listing_history::stock(&ch, &[1, 2, 3], 1, to, None)
             .await
             .unwrap()[&(item, false)],
         None
     );
+
+    // With the board in another store, only that store's answer counts.
+    ch.client()
+        .query("TRUNCATE TABLE listing_alive")
+        .execute()
+        .await
+        .unwrap();
+    for (board_ready, units) in [(None, None), (Some(false), None), (Some(true), Some(50))] {
+        assert_eq!(
+            listing_history::stock(&ch, &[1, 2], 1, to, board_ready)
+                .await
+                .unwrap()[&(item, false)],
+            units
+        );
+    }
 
     // Evaluate at a fixed window end so exact cutoffs do not depend on how
     // quickly ClickHouse executes the inserts. Each case has a separate key.
@@ -320,7 +339,9 @@ async fn window_history_receipts_floors_stock_and_bounds() {
             )
             .await;
         }
-        let actual = listing_history::stock(&ch, &[1], days, to).await.unwrap();
+        let actual = listing_history::stock(&ch, &[1], days, to, None)
+            .await
+            .unwrap();
         for (offset, &(_, _, _, _, expected)) in cases.iter().enumerate() {
             assert_eq!(
                 actual[&(first + offset as i32, false)],
@@ -331,7 +352,7 @@ async fn window_history_receipts_floors_stock_and_bounds() {
         let mixed = first + 10;
         stock_snapshot(&ch, mixed, 1, days, (to, to - 1, 50), to).await;
         stock_snapshot(&ch, mixed, 2, days, (to - cadence - 1, to - 1, 50), to).await;
-        let actual = listing_history::stock(&ch, &[1, 2], days, to)
+        let actual = listing_history::stock(&ch, &[1, 2], days, to, None)
             .await
             .unwrap();
         assert_eq!(
@@ -361,7 +382,9 @@ async fn window_history_receipts_floors_stock_and_bounds() {
         "the real producer retains the obsolete positive row"
     );
     assert_eq!(
-        listing_history::stock(&ch, &[1], 1, to).await.unwrap()[&(expired, false)],
+        listing_history::stock(&ch, &[1], 1, to, None)
+            .await
+            .unwrap()[&(expired, false)],
         None
     );
 }

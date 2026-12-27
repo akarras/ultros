@@ -178,6 +178,7 @@ const ROLLUP_SCHEDULER_LOCK_KEY: i64 = 0x55_4c_54_52_4f_53;
 fn spawn_rollup_scheduler(
     ch: ultros_clickhouse::ClickHouseClient,
     db: UltrosDb,
+    with_listing_alive: bool,
     token: CancellationToken,
     sale_outbox: ultros_clickhouse::sale_outbox::SaleOutboxDrainer,
 ) -> tokio::task::JoinHandle<()> {
@@ -230,6 +231,7 @@ fn spawn_rollup_scheduler(
                         ));
                     let scheduler = ultros_clickhouse::rollups::run_scheduler(
                         ch.clone(),
+                        with_listing_alive,
                         scheduler_token.clone(),
                     );
                     tokio::pin!(scheduler);
@@ -1077,6 +1079,7 @@ async fn main() -> Result<()> {
         Some(spawn_rollup_scheduler(
             ch_client.clone(),
             db.clone(),
+            analytics_settings.ch_listing_alive(),
             token.clone(),
             sale_outbox
                 .as_ref()
