@@ -256,6 +256,7 @@ internal sealed class Connection : IDisposable
     private bool? retainerPreferencesSupported;
     private DateTimeOffset retainerCapabilitiesCheckAt;
     private bool? gilTrackingSupported;
+    internal bool GilSaleDetails { get; private set; }
     private DateTimeOffset gilCapabilitiesCheckAt;
     internal async Task<bool> RetainerPreferences(CancellationToken cancellation)
     {
@@ -273,6 +274,8 @@ internal sealed class Connection : IDisposable
             using var capabilities=await Public<JsonDocument>("/api/v1/plugin/capabilities",cancellation).ConfigureAwait(false);
             gilTrackingSupported=capabilities.RootElement.TryGetProperty("features",out var features)
                 &&features.EnumerateArray().Any(feature=>feature.GetString()=="gil-tracking");
+            GilSaleDetails=gilTrackingSupported==true
+                &&features.EnumerateArray().Any(feature=>feature.GetString()=="gil-sale-details");
             gilCapabilitiesCheckAt=DateTimeOffset.UtcNow.AddSeconds(gilTrackingSupported==true?300:60);
         }
         return gilTrackingSupported==true;

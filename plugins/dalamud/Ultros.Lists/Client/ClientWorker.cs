@@ -504,6 +504,8 @@ public sealed class ClientWorker : IDisposable
                 gilStatus="Gil sync is paused for this character.";
                 return Task.CompletedTask;
             }
+            if (!connection.GilSaleDetails && output.Snapshot.Sales is not null)
+                output = output with { Snapshot = output.Snapshot with { Sales = null } };
             gilOutbox.Enqueue(output,known?.GilEpoch);
             nextGilFlush=DateTimeOffset.MinValue;
             return Task.CompletedTask;

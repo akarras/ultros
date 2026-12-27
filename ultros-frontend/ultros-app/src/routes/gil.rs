@@ -6,7 +6,7 @@ use thousands::Separable;
 use ultros_api_types::{
     gil::{
         GilCategory, GilCharacterSummary, GilConsentUpdate, GilDashboardResponse, GilLedgerEvent,
-        GilTimeframe,
+        GilSaleSource, GilTimeframe,
     },
     world_helper::AnySelector,
 };
@@ -1089,6 +1089,23 @@ fn render_ledger_row(i18n: I18nContext<Locale, I18nKeys>, ev: GilLedgerEvent) ->
                             <span class="text-xs text-[color:var(--color-text-muted)] tabular-nums">"×"{qty}</span>
                         })}
                     })}
+                    {ev.sale_source.map(|source| view! {
+                        <span class="text-xs text-[color:var(--color-text-muted)]">
+                            {move || match source {
+                                GilSaleSource::History => t_string!(i18n, gil_sale_history),
+                                GilSaleSource::Notification => t_string!(i18n, gil_sale_notification),
+                                GilSaleSource::Inferred => t_string!(i18n, gil_sale_inferred),
+                            }}
+                        </span>
+                    })}
+                    {ev.sold_at.map(|at| view! {
+                        <time class="text-xs text-[color:var(--color-text-muted)]" datetime=at.to_rfc3339()>
+                            {t!(i18n, gil_sale_sold)}" "{at.format("%Y-%m-%d %H:%M UTC").to_string()}
+                        </time>
+                    })}
+                    {(ev.category == GilCategory::RetainerSale && ev.item_id.is_none()).then(|| view! {
+                        <span class="text-xs text-[color:var(--color-text-muted)]">{t!(i18n, gil_sale_unknown)}</span>
+                    })}
                     {ev.retainer_name.map(|name| view! {
                         <span class="text-xs text-[color:var(--color-text-muted)]">{name}</span>
                     })}
@@ -1111,6 +1128,49 @@ fn render_ledger_row(i18n: I18nContext<Locale, I18nKeys>, ev: GilLedgerEvent) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn sale_rows_show_item_source_or_unidentified_remainder() {
+        let _ = any_spawner::Executor::init_futures_executor();
+        Owner::new().with(|| {
+            let i18n = leptos_i18n::context::init_i18n_context::<Locale>();
+            provide_context(i18n);
+            let mut event = GilLedgerEvent {
+                id: "1-1".into(),
+                character_id: "1".into(),
+                character_name: "Gil Main".into(),
+                home_world: 63,
+                observed_at: chrono::Utc::now(),
+                category: GilCategory::RetainerSale,
+                pocket_delta: 0,
+                retainer_delta: 1900,
+                net_delta: 1900,
+                retainer_name: Some("Vault".into()),
+                item_id: Some(5057),
+                hq: Some(true),
+                quantity: Some(10),
+                sale_source: Some(GilSaleSource::Inferred),
+                sold_at: None,
+            };
+            let row = render_ledger_row(i18n, event.clone()).to_html();
+            for expected in [
+                "/item/5057",
+                "Vault",
+                "Inferred from listings",
+                "HQ",
+                "×",
+                "+1,900",
+            ] {
+                assert!(row.contains(expected), "missing {expected} in {row}");
+            }
+            event.item_id = None;
+            event.sale_source = None;
+            let row = render_ledger_row(i18n, event).to_html();
+            assert!(row.contains("Unidentified retainer sales"));
+            assert!(!row.contains("/item/"));
+        });
+    }
 
     #[test]
     fn signed_gil_formats_large_64_bit_totals() {

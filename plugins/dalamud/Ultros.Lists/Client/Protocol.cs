@@ -110,7 +110,8 @@ public static class GilCategory
 
 public sealed record ObservedRetainerGil(string ContentId, string Name, long Gil);
 public sealed record GilSnapshotUpload(string SnapshotId, DateTimeOffset ObservedAt, long PocketGil,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ObservedRetainerGil[]? Retainers = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ObservedRetainerGil[]? Retainers = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GilSaleReceipt[]? Sales = null);
 public sealed record GilEventUpload(string EventId, DateTimeOffset ObservedAt, string Category, long PocketDelta, long RetainerDelta,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RetainerName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ItemId = null,

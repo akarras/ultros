@@ -1,7 +1,7 @@
 //! Private Gil History. Keep account permissions and series calculations
 //! in the same database service as the hydrated profile page.
 use super::*;
-use ultros_api_types::gil::{GilCategory, GilDashboardResponse, GilTimeframe};
+use ultros_api_types::gil::{GilCategory, GilDashboardResponse, GilSaleSource, GilTimeframe};
 use ultros_app::i18n::{Locale, td_string};
 use ultros_db::plugin::GilLedgerPage;
 
@@ -56,6 +56,14 @@ fn category_name_in(locale: Locale, category: GilCategory) -> &'static str {
         RetainerTransfer => td_string!(locale, gil_cat_retainer_transfer),
         FcChest => td_string!(locale, gil_cat_fc_chest),
         Other => td_string!(locale, gil_cat_other),
+    }
+}
+
+fn sale_source_label(locale: Locale, source: GilSaleSource) -> &'static str {
+    match source {
+        GilSaleSource::History => td_string!(locale, gil_sale_history),
+        GilSaleSource::Notification => td_string!(locale, gil_sale_notification),
+        GilSaleSource::Inferred => td_string!(locale, gil_sale_inferred),
     }
 }
 
@@ -743,11 +751,21 @@ async fn transactions(
                                                     <span>(site.item_name(item))
                                                         if event.hq==Some(true) {" "(hq_badge)}
                                                         if let Some(n)=event.quantity.filter(|n|*n>1) {" × "(site.gil(n))}
-                                                        <small>(category_name_in(locale, event.category)) if let Some(seller)=&event.retainer_name {" · "(seller)}</small>
+                                                        <small>
+                                                            (category_name_in(locale, event.category))
+                                                            if let Some(seller)=&event.retainer_name {" · "(seller)}
+                                                            if let Some(source)=event.sale_source {" · "(sale_source_label(locale, source))}
+                                                        </small>
+                                                        if let Some(at)=event.sold_at {
+                                                            <small>(td_string!(locale, gil_sale_sold))" "(at.format("%Y-%m-%d %H:%M UTC").to_string())</small>
+                                                        }
                                                     </span>
                                                 </a>
                                             } else {
-                                                <span class="tc-ledger-plain">(category_name_in(locale, event.category))
+                                                <span class="tc-ledger-plain">
+                                                    if event.category == GilCategory::RetainerSale {
+                                                        (td_string!(locale, gil_sale_unknown))
+                                                    } else { (category_name_in(locale, event.category)) }
                                                     if let Some(seller)=&event.retainer_name {<small>(seller)</small>}
                                                 </span>
                                             }
@@ -923,6 +941,22 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sale_sources_distinguish_receipts_from_estimates() {
+        assert_eq!(
+            sale_source_label(Locale::en, GilSaleSource::Inferred),
+            "Inferred from listings"
+        );
+        assert_eq!(
+            sale_source_label(Locale::en, GilSaleSource::Notification),
+            "Sale notification"
+        );
+        assert_eq!(
+            sale_source_label(Locale::ja, GilSaleSource::History),
+            "販売履歴"
+        );
+    }
 
     #[test]
     fn days_are_named_the_way_people_say_them() {

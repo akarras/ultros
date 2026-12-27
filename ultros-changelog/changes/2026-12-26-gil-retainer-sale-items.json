@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "See what your retainers sold",
+  "blurb": "Search your Gil History by item to see which stacks sold and how much you earned. Sales inferred from your listings are labeled, and gil we can't match stays in your total.",
+  "link": "/profile/gil",
+  "labs": true
+}

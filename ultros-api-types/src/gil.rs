@@ -160,6 +160,27 @@ pub struct ObservedRetainerGil {
     pub gil: i64,
 }
 
+/// A private receipt, never a balance change. Only the retainer history window
+/// identifies the seller. A live sale notification can omit the stack size.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GilSaleReceipt {
+    pub sold_at: DateTime<Utc>,
+    pub item_id: i32,
+    pub hq: bool,
+    pub quantity: Option<i32>,
+    pub net_gil: i64,
+    pub retainer_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GilSaleSource {
+    History,
+    Notification,
+    Inferred,
+}
+
 /// One balance observation from the plugin. `retainers` is `Some` when the
 /// complete summoning-bell retainer roster was loaded, and `None` when only
 /// pocket gil was observed.
@@ -171,6 +192,8 @@ pub struct GilSnapshotUpload {
     pub pocket_gil: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retainers: Option<Vec<ObservedRetainerGil>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sales: Vec<GilSaleReceipt>,
 }
 
 /// One categorized transaction ledger event observed by the plugin.
@@ -293,6 +316,11 @@ pub struct GilCategoryTotal {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GilLedgerEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sale_source: Option<GilSaleSource>,
+    /// Actual sale time, when available. Bucketing still uses observed_at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sold_at: Option<DateTime<Utc>>,
     pub id: String,
     pub character_id: String,
     pub character_name: String,

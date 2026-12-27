@@ -82,6 +82,31 @@ duplicate labels, confirmation/cancellation, narrow layout and token revocation.
 Run it against a fresh test server separately from `RUN_DALAMUD` when WSL or other
 loopback forwarding collapses the QA source addresses into one pairing quota.
 
+## Retainer sales in Gil History
+
+With gil sync enabled, visit the bell to record each retainer’s balance. A linked
+sale notification supplies the item and net proceeds while you play. Opening a
+retainer’s **Markets** window updates their private listings if listing uploads
+are enabled. When missing stacks account for the balance change, the website
+labels those sales **Inferred from listings**. The local Gil tab still shows
+the balance change per retainer.
+
+Only structured sale details go to the private gil ledger. No chat text or
+buyer names are sent. A balance change can cover several sales. The ledger
+groups them by the date the balance was observed and keeps unmatched gil as
+**Unidentified retainer sales**. Opening the same window again cannot add gil.
+
+### Verifying View sale history
+
+The native history observer is disabled until a game build and client-struct
+hash have been verified together. The [history response layout](https://github.com/jkleinne/ascended-ledger/blob/a5c67ddceb78859b699732845ad5f56ec1e3ed2f/AscendedLedger/Services/RetainerHistoryEntry.cs)
+is independent of the SDK. Before adding a pair to `RetainerHistoryCapture.Verified`,
+verify the function signature, calling convention, 8-byte header and 20 slots of
+52 bytes against that build in game. Check empty and full histories, identical
+stacks, HQ, the after-fee amount, UTC time, switching retainers and opening
+history twice. Confirm the ledger upgrades a matching notification in place.
+Leave the reader disabled on any mismatch.
+
 ## Privacy and history
 
 The connected Account page shows status and feature access instead of pairing instructions. The Discord name is masked and its account ID is hidden until **Reveal account details for this visit** is checked. Leaving Account, closing the window, disconnecting or changing account/device hides them again. Pairing codes also require an explicit reveal or copy action.

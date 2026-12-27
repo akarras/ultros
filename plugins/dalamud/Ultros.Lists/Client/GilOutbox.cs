@@ -91,7 +91,11 @@ public sealed class GilOutbox
             Save(new([.. list]));
             entry = list[idx];
         }
-        var snaps = entry.Snapshots.Take(BatchSnapshotCap).ToArray();
+        // A history window can contain 20 sale receipts. Bound the additional
+        // payload so a run of full windows still fits the 256 KiB sync route.
+        var count = 0;
+        var snaps = entry.Snapshots.Take(BatchSnapshotCap)
+            .TakeWhile(s => (count += s.Sales?.Length ?? 0) <= 200).ToArray();
         var events = entry.Events.Take(BatchEventCap).ToArray();
         return new GilSyncBatch(opId, entry.CharacterContentId, entry.CharacterName, entry.HomeWorld, entry.GilEpoch, snaps, events);
     }

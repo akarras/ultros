@@ -65,6 +65,24 @@ pub(crate) fn validate_sync_batch(batch: &GilSyncBatch, now: DateTime<Utc>) -> R
             return Err(PluginError::Invalid("invalid_gil_snapshot"));
         }
         validate_timestamp(snap.observed_at, now)?;
+        if snap.sales.len() > 20
+            || snap.sales.iter().any(|sale| {
+                sale.item_id <= 0
+                    || !(1..=MAX_SINGLE_WALLET_GIL).contains(&sale.net_gil)
+                    || sale.quantity.is_some_and(|n| !(1..=999).contains(&n))
+                    || sale.sold_at > snap.observed_at
+                    || sale.sold_at < snap.observed_at - Duration::days(30)
+                    || sale.retainer_name.as_ref().is_some_and(|name| {
+                        sale.quantity.is_none()
+                            || !snap
+                                .retainers
+                                .as_ref()
+                                .is_some_and(|roster| roster.iter().any(|r| r.name == *name))
+                    })
+            })
+        {
+            return Err(PluginError::Invalid("invalid_gil_sale"));
+        }
         if let Some(retainers) = &snap.retainers {
             if retainers.len() > 10 {
                 return Err(PluginError::Invalid("invalid_gil_retainer"));
@@ -820,8 +838,8 @@ impl UltrosDb {
 
             let inserted = query(
                 &txn,
-                "INSERT INTO plugin_gil_snapshot(owner, character_id, client_id, pocket_gil, retainer_gil, observed_at)
-                 VALUES($1, $2, $3, $4, $5, $6)
+                "INSERT INTO plugin_gil_snapshot(owner, character_id, client_id, pocket_gil, retainer_gil, observed_at, bell, sale_evidence)
+                 VALUES($1, $2, $3, $4, $5, $6, $7, $8)
                  ON CONFLICT(owner, character_id, client_id) DO NOTHING
                  RETURNING id",
                 vec![
@@ -831,6 +849,8 @@ impl UltrosDb {
                     snap.pocket_gil.into(),
                     snap_retainer_total.into(),
                     snap.observed_at.into(),
+                    snap.retainers.is_some().into(),
+                    (!snap.sales.is_empty()).then(|| json!(snap.sales)).into(),
                 ],
             )
             .await?;
@@ -937,6 +957,20 @@ impl UltrosDb {
                 )
                 .await?;
             }
+        }
+
+        if (accepted_snapshots > 0
+            && batch
+                .snapshots
+                .iter()
+                .any(|s| s.retainers.is_some() || !s.sales.is_empty()))
+            || (accepted_events > 0
+                && batch
+                    .events
+                    .iter()
+                    .any(|e| e.category == GilCategory::RetainerSale))
+        {
+            super::gil_sales::reconcile(&txn, owner, char_id).await?;
         }
 
         let receipt = GilSyncReceipt {
@@ -1415,9 +1449,15 @@ impl UltrosDb {
         let event_rows = query(
             &txn,
             "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                    e.observed_at, e.category, e.pocket_delta, e.retainer_delta, e.net_delta,
-                    e.retainer_name, e.item_id, e.hq, e.quantity
+                    e.observed_at, e.category, e.pocket_delta,
+                    coalesce(line.amount, e.retainer_delta) AS retainer_delta,
+                    coalesce(line.amount, e.net_delta) AS net_delta, e.retainer_name,
+                    coalesce(line.item_id, e.item_id) AS item_id, coalesce(line.hq, e.hq) AS hq,
+                    coalesce(line.quantity, e.quantity) AS quantity, line.source, line.sold_at, line.ordinality
              FROM plugin_gil_event e
+             LEFT JOIN LATERAL ROWS FROM (jsonb_to_recordset(e.sale_lines) AS
+                 (amount bigint, item_id integer, hq boolean, quantity integer, source text, sold_at timestamptz))
+                 WITH ORDINALITY AS line ON true
              JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
              WHERE e.owner=$1
                AND ($2::bigint IS NULL OR e.character_id=$2)
@@ -1426,8 +1466,8 @@ impl UltrosDb {
                AND ($5::text IS NULL OR e.category=$5)
                AND ($6::text='' OR strpos(lower(c.name), lower($6))>0
                     OR strpos(lower(e.retainer_name), lower($6))>0
-                    OR e.item_id=ANY($7::integer[]))
-             ORDER BY e.observed_at DESC, e.id DESC
+                    OR coalesce(line.item_id, e.item_id)=ANY($7::integer[]))
+             ORDER BY e.observed_at DESC, e.id DESC, line.ordinality
              LIMIT $8 OFFSET $9",
             vec![
                 owner.into(),
@@ -1447,8 +1487,19 @@ impl UltrosDb {
         for row in event_rows.into_iter().take(limit as usize) {
             let cat_str: String = row.try_get("", "category")?;
             let category = GilCategory::from_db_str(&cat_str).unwrap_or(GilCategory::Other);
+            let id = row.try_get::<i64>("", "id")?.to_string();
             events.push(GilLedgerEvent {
-                id: row.try_get::<i64>("", "id")?.to_string(),
+                id: match row.try_get::<Option<i64>>("", "ordinality")? {
+                    Some(index) => format!("{id}-{index}"),
+                    None => id,
+                },
+                sale_source: match row.try_get::<Option<String>>("", "source")?.as_deref() {
+                    Some("history") => Some(GilSaleSource::History),
+                    Some("notification") => Some(GilSaleSource::Notification),
+                    Some("inferred") => Some(GilSaleSource::Inferred),
+                    _ => None,
+                },
+                sold_at: row.try_get("", "sold_at")?,
                 character_id: row.try_get::<i64>("", "character_id")?.to_string(),
                 character_name: row.try_get("", "character_name")?,
                 home_world: row.try_get("", "home_world")?,
@@ -1617,6 +1668,7 @@ mod unit_tests {
             home_world: 63,
             gil_epoch: Some(0),
             snapshots: vec![GilSnapshotUpload {
+                sales: vec![],
                 snapshot_id: "snap0123456789abcdef".into(),
                 observed_at: now,
                 pocket_gil: 1_500_000,
@@ -1639,6 +1691,25 @@ mod unit_tests {
             }],
         };
         assert!(validate_sync_batch(&valid_batch, now).is_ok());
+
+        let mut sale = valid_batch.clone();
+        sale.snapshots[0].sales.push(GilSaleReceipt {
+            item_id: 5057,
+            hq: true,
+            quantity: Some(10),
+            net_gil: 19_000,
+            sold_at: now,
+            retainer_name: Some("Retainer One".into()),
+        });
+        assert!(validate_sync_batch(&sale, now).is_ok());
+        sale.snapshots[0].sales[0].retainer_name = Some("Unknown".into());
+        assert!(validate_sync_batch(&sale, now).is_err());
+        sale.snapshots[0].sales[0].retainer_name = None;
+        sale.snapshots[0].sales[0].net_gil = 0;
+        assert!(validate_sync_batch(&sale, now).is_err());
+        sale.snapshots[0].sales[0].net_gil = 1;
+        sale.snapshots[0].sales[0].sold_at = now + Duration::seconds(1);
+        assert!(validate_sync_batch(&sale, now).is_err());
 
         let mut empty = valid_batch.clone();
         empty.snapshots.clear();
