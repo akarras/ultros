@@ -1123,17 +1123,14 @@ impl UpdateService {
                 RECENTLY_UPDATED_WINDOW,
             )
             .await?;
-        let our_recently_updated = self
+        let window_ids: Vec<i32> = recently_updated.items.iter().map(|i| i.item_id).collect();
+        let our_markers = self
             .db
-            .get_recently_updated_listings_for_world(
-                world.id,
-                recently_updated.items.len() as u64 * 2,
-            )
+            .get_listing_last_updated_for_items(world.id, &window_ids)
             .await?;
-        let window_ids = recently_updated.items.iter().map(|i| i.item_id).collect();
         Ok((
             window_ids,
-            missed_updates(our_recently_updated, recently_updated.items),
+            missed_updates(our_markers, recently_updated.items),
         ))
     }
 
@@ -1382,7 +1379,7 @@ fn drifted_items(
 }
 
 /// Items Universalis has seen updates for that we appear to have missed:
-/// either absent from our recent-update list entirely, or present but with a
+/// either never ingested by us on that world, or ingested, but with a
 /// Universalis upload newer than our last ingest (allowing
 /// [`UPLOAD_TIME_SLACK_SECONDS`] of slack since we store ingest time, not
 /// upload time).
