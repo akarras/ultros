@@ -115,6 +115,19 @@ reproduces the page's graph (label, view and grid readers, fresh and hydrated)
 and fails on the previous version of the patch in every shape that has a memo
 reader over the async value.
 
+The follow-up in akarras/ultros#1812 fixes a lost update in the path that does
+*not* recompute. A memo in the `Check` state walks its sources and, when none
+of them changed value, settles to `Clean`. A source that changed on another
+thread during that walk had already stamped `Check` again, and settling
+overwrote it, so the memo served its old value until the next change. The walk
+can be long, because it recomputes the sources. On the currency page `rows`
+needs two resources: the first to answer recomputed it to the same empty list,
+the second answered meanwhile, and the server streamed an empty grid that the
+browser could not hydrate. `MemoInnerReactivity::marks` now counts incoming
+marks, and a walk settles only when none arrived since it began.
+`a_change_during_an_unchanged_walk_is_not_lost` in `tests/memo_concurrent.rs`
+forces that order with channels and fails without the counter.
+
 The unit tests in `src/computed/arc_memo.rs` use thread-local, test-only
 scheduling hooks and channels to force the publish-before-owner-check
 interleaving (fails before the repair) and a computation unwind in the same
@@ -332,6 +345,7 @@ the same `try_read`-only `Plain::try_new`. Once it is fixed upstream and
   at hand: it reconstructed the pristine tree by reverse-applying the
   previous diff (`git apply -R`), diffed per file in git path order, and
   checked that the new diff applied to that tree reproduces this one.
+  The 2026-12-27 regeneration was made the same way.
 - Run its tests with
   `cargo test --manifest-path vendor/reactive_graph/Cargo.toml --features effects`;
   `scripts/check_tests.sh` runs the unit tests and the `memo_concurrent`,
