@@ -715,19 +715,25 @@ function enhanceCopy(root = document, signal) {
     }, { signal });
 }
 function wireTooltips(page, signal) {
-    if (!page || !matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    if (!page) return;
     let loading = false;
+    let target, clientX;
     const onFirstHover = event => {
-        if (event.pointerType !== 'mouse' || loading) return;
-        const anchor = event.target.closest?.('a[href*="/item/"]');
-        if (!anchor) return;
+        // A mouse can hover even when the primary input is a touchscreen.
+        if (event.pointerType !== 'mouse') return;
+        target = event.target.closest?.('svg[data-spark], a[href*="/item/"]');
+        clientX = event.clientX;
+        if (!target || loading) return;
         loading = true;
-        page.removeEventListener('pointerover', onFirstHover);
+        // Follow the pointer while the first hover loads the module.
+        page.addEventListener('pointermove', onFirstHover, { signal });
         import('./workspace-tooltip.js' + revision)
             .then(({ enableTooltips }) => {
-                if (!signal.aborted) enableTooltips(page, signal, anchor);
+                page.removeEventListener('pointerover', onFirstHover);
+                if (!signal.aborted) enableTooltips(page, signal, target?.matches(':hover') ? target : null, clientX);
             })
-            .catch(() => { loading = false; });
+            .catch(() => { loading = false; })
+            .finally(() => page.removeEventListener('pointermove', onFirstHover));
     };
     page.addEventListener('pointerover', onFirstHover, { signal });
 }

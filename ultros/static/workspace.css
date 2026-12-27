@@ -1984,6 +1984,34 @@ li:has(> .tc-menu[open]), li:has(> .tc-controls > .tc-menu[open]) { position: re
     line-height: 1.4;
 }
 #tc-item-tooltip[hidden] { display: none; }
+.tc-spark-tip {
+    position: fixed;
+    z-index: 80;
+    pointer-events: none;
+    left: var(--spark-x);
+    width: 8px;
+    height: 8px;
+    margin: -4px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 0 1.5px var(--tc-page);
+}
+.tc-spark-tip > span {
+    position: fixed;
+    left: var(--spark-x);
+    /* Center on the sample, keeping both ends inside the viewport. */
+    translate: clamp(calc(8px - var(--spark-x)), -50%, calc(100vw - var(--spark-x) - 100% - 8px));
+    width: max-content;
+    padding: .22rem .5rem;
+    border: 1px solid var(--tc-line);
+    border-radius: var(--tc-radius-sm);
+    color: var(--tc-ink);
+    background: var(--tc-elevated);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 22%);
+    font-size: var(--tc-label);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+}
 #tc-item-tooltip .tc-tip-head { display: flex; align-items: center; gap: .6rem; margin-bottom: .55rem; }
 #tc-item-tooltip .tc-tip-head img { width: 40px; height: 40px; border-radius: 6px; flex: none; }
 #tc-item-tooltip .tc-tip-meta { min-width: 0; display: grid; gap: .1rem; }

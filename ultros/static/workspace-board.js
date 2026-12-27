@@ -354,7 +354,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
         if (!path || !chart) return el('span', '—', 'tc-dim');
         const svg = chart.cloneNode(true), label = pack.trace.label[row];
         svg.setAttribute('aria-label', label);
-        one('title', svg).textContent = label;
+        svg.dataset.spark = pack.trace.prices[row];
+        one('desc', svg).textContent = label;
         one('path', svg).setAttribute('d', path);
         return svg;
     }

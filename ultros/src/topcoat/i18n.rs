@@ -398,6 +398,12 @@ pub(crate) fn js_dictionary_json(locale: Locale) -> String {
         ("error", td_string!(locale, error)),
         ("export_backup", td_string!(locale, guest_workspace_export)),
         ("gil", td_string!(locale, grid_unit_gil)),
+        ("sparkline_now", td_string!(locale, sparkline_now)),
+        (
+            "sparkline_hours_ago",
+            td_string!(locale, sparkline_hours_ago),
+        ),
+        ("sparkline_days_ago", td_string!(locale, sparkline_days_ago)),
         (
             "history_loading",
             td_string!(locale, market_history_loading),

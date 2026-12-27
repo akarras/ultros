@@ -152,6 +152,7 @@ struct Cells {
 struct Traces {
     path: Vec<String>,
     label: Vec<String>,
+    prices: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -299,16 +300,20 @@ impl Pack {
                 .map(|(i, column)| cells(i, *column, table, locale))
                 .collect(),
             trace: rows.iter().any(|r| r.trace.is_some()).then(|| {
-                let (path, label) = rows
+                let (path, label, prices) = rows
                     .iter()
                     .map(|r| {
                         r.trace
                             .as_ref()
-                            .map(|t| (t.path.clone(), t.label.clone()))
+                            .map(|t| (t.path.clone(), t.label.clone(), t.prices.clone()))
                             .unwrap_or_default()
                     })
-                    .unzip();
-                Traces { path, label }
+                    .collect::<(_, _, _)>();
+                Traces {
+                    path,
+                    label,
+                    prices,
+                }
             }),
         }
     }

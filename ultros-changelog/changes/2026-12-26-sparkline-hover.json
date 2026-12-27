@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Read prices on sparklines again",
+  "blurb": "Hover over a trend line in the beta’s Market Movers or market tables to see the exact gil price and how long ago it was recorded.",
+  "link": "/trends",
+  "labs": true
+}
