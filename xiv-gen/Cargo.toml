@@ -16,13 +16,6 @@ derive_more = {version = "2.1.1", features = ["from_str"]}
 dumb_csv = {path = "../dumb-csv"}
 xiv-gen-macros = {path = "../proc-macros/xiv-gen-macros"}
 
-[build-dependencies]
-codegen-rs = { git = "https://github.com/sayanarijit/codegen-rs" }
-csv = "1.4.0"
-heck = "0.5.0"
-regex = "1.12"
-lazy_static = "1.5.0"
-
 [features]
 csv_to_rkyv = []
 
