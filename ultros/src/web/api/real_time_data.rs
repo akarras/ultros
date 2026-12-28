@@ -1495,7 +1495,7 @@ mod tests {
     fn anonymous_account_subscribe_gets_scoped_error() {
         let error = match authorize_account_subscription(None, 11, None) {
             Err(error) => *error,
-            Ok(owner) => panic!("anonymous socket should not be authorized, got owner {owner}"),
+            Ok(_) => panic!("anonymous socket should not be authorized"),
         };
         match error {
             ServerClient::SubscriptionEvent {
