@@ -793,7 +793,7 @@ function enhanceResults(signal) {
             .then(({watchSales})=>!signal.aborted && watchSales({one,signal}))
             .catch(()=>{ /* The snapshot and refresh link stay available. */ });
     }
-    if (one('#tc-retainer-report[data-subscription]:not([data-subscription=""])')) {
+    if (one('#tc-retainer-report[data-subscription]')) {
         import('./workspace-live.js' + revision)
             .then(({watchRetainers})=>!signal.aborted && watchRetainers({one,enhanceCopy,signal}))
             .catch(()=>{ /* The report and refresh link work without live updates. */ });

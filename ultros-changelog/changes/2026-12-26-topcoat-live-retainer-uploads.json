@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Retainer uploads appear live",
+  "blurb": "Keep your listings or undercuts open while you visit a retainer in game. New listings and price changes from the Ultros plugin now appear without a page refresh.",
+  "link": "/retainers/listings",
+  "labs": true
+}

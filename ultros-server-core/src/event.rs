@@ -163,6 +163,7 @@ pub enum AuthRevocationSignal {
 
 pub fn create_event_busses() -> (EventSenders, EventReceivers) {
     let (retainer_sender, retainer_receiver) = channel(10);
+    let (snapshot_sender, snapshot_receiver) = channel(256);
     let (listing_sender, listing_receiver) = channel(LISTINGS_BUS_SIZE);
     let (alert_sender, alert_receiver) = channel(10);
     let (retainer_undercut_sender, retainer_undercut_receiver) = channel(40);
@@ -176,6 +177,7 @@ pub fn create_event_busses() -> (EventSenders, EventReceivers) {
     (
         EventSenders {
             retainers: retainer_sender,
+            retainer_snapshots: snapshot_sender,
             listings: listing_sender,
             alerts: alert_sender,
             retainer_undercut: retainer_undercut_sender,
@@ -189,6 +191,7 @@ pub fn create_event_busses() -> (EventSenders, EventReceivers) {
         },
         EventReceivers {
             retainers: retainer_receiver,
+            retainer_snapshots: snapshot_receiver,
             listings: listing_receiver,
             alerts: alert_receiver,
             retainer_undercut: retainer_undercut_receiver,
@@ -206,6 +209,8 @@ pub fn create_event_busses() -> (EventSenders, EventReceivers) {
 #[derive(Clone)]
 pub struct EventSenders {
     pub retainers: EventProducer<OwnedRetainer>,
+    /// Owner IDs only. A private capture changes neither ownership nor public prices.
+    pub retainer_snapshots: tokio::sync::broadcast::Sender<i64>,
     pub listings: EventProducer<ListingEventData>,
     pub alerts: EventProducer<alert::Model>,
     pub retainer_undercut: EventProducer<alert_retainer_undercut::Model>,
@@ -230,6 +235,7 @@ pub struct EventSenders {
 #[derive(Debug)]
 pub struct EventReceivers {
     pub retainers: EventBus<OwnedRetainer>,
+    pub retainer_snapshots: tokio::sync::broadcast::Receiver<i64>,
     pub listings: EventBus<ListingEventData>,
     pub alerts: EventBus<alert::Model>,
     pub retainer_undercut: EventBus<alert_retainer_undercut::Model>,
@@ -298,6 +304,7 @@ impl Clone for EventReceivers {
     fn clone(&self) -> Self {
         Self {
             retainers: self.retainers.resubscribe(),
+            retainer_snapshots: self.retainer_snapshots.resubscribe(),
             listings: self.listings.resubscribe(),
             alerts: self.alerts.resubscribe(),
             retainer_undercut: self.retainer_undercut.resubscribe(),

@@ -333,6 +333,15 @@ pub enum ClientMessage {
         subscription_id: Option<u64>,
         list_id: i32,
     },
+    /// Refresh the caller's retainer report on `Stale`. The socket never
+    /// carries the private listings or accepts a target account to watch.
+    SubscribeRetainers {
+        #[serde(default)]
+        subscription_id: Option<u64>,
+        /// Compare the rendered account without rounding a Discord ID in JS.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_user_id: Option<String>,
+    },
     /// Subscribe to a list's document (spec section 5). `version` is the
     /// client's encoded version vector; empty on a first visit.
     SubscribeListDoc {

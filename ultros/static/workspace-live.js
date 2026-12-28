@@ -57,6 +57,8 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
             }
             if (result === 'changed') {
                 disconnect();
+                // Cover events between reading the new filters and subscribing.
+                dirty = true;
                 connect();
             }
             if (socket?.readyState === WebSocket.OPEN && result !== 'changed') {
@@ -109,7 +111,8 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
         try { socket = new WebSocket(url); }
         catch { reconnect(); return; }
         const channel = socket;
-        const pending = new Set(subscriptions.map(x=>x.AddSubscribe?.subscription_id ?? x.SubscribeList?.subscription_id));
+        const pending = new Set(subscriptions.map(x=>
+            (x.AddSubscribe ?? x.SubscribeList ?? x.SubscribeRetainers).subscription_id));
         expiry = setTimeout(reconnect,15000);
         channel.onopen = ()=>{
             if (socket !== channel) return;
@@ -182,7 +185,8 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
     let report = one('#tc-retainer-report');
     const seller = report?.dataset.seller;
     const viewer = one('.tc-tools').dataset.viewer || (seller ? 'guest' : '');
-    if (!viewer || !report?.dataset.subscription) return;
+    if (!viewer || !report) return;
+    const controls = one('#tc-retainer-controls');
     const status = one('#tc-live-status');
     const endpoint = one('.tc-live').dataset.report + location.search;
     const subscriptions = [];
@@ -190,13 +194,28 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
     function readWatch() {
         const {subscription,pairs:watch} = report.dataset;
         subscriptions.length = 0;
+        // A capture can add the very first item or clear the last one.
+        // Keep the owner subscription independent of the public item filter.
+        if (viewer !== 'guest') subscriptions.push({
+            SubscribeRetainers:{subscription_id:2,expected_user_id:viewer}
+        });
         if (subscription) subscriptions.push(JSON.parse(subscription));
+        if (controls) controls.hidden = report.dataset.tracked !== 'true';
         // The wire filter combines the set of worlds with the set of items.
         // For multi-world sellers, discard events outside the actual pairs.
         pairs = watch ? new Set(JSON.parse(watch).map(([world,item])=>world+':'+item)) : null;
     }
+    function accountChanged() {
+        report.replaceChildren();
+        one('#tc-add')?.close();
+        one('#tc-copy-status')?.replaceChildren();
+        status.textContent = 'Account changed. Reload this page.';
+        status.classList.remove('tc-online');
+    }
     readWatch();
     watchMarkets({subscriptions, status, toggle:one('#tc-live-toggle'),signal:pageSignal,
+        initial:viewer !== 'guest',
+        rejected:viewer !== 'guest' ? accountChanged : undefined,
         relevant(event) {
             const data = event?.Listings;
             const listing = data?.Added || data?.Removed || data?.Updated;
@@ -207,11 +226,7 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
             const result=await snapshot('tc-seller-update',endpoint,viewer,signal);
             if (signal.aborted) return;
             if (!result) {
-                report.replaceChildren();
-                one('#tc-add')?.close();
-                one('#tc-copy-status')?.replaceChildren();
-                status.textContent = 'Account changed. Reload this page.';
-                status.classList.remove('tc-online');
+                accountChanged();
                 return 'stop';
             }
             const html=result.innerHTML;
