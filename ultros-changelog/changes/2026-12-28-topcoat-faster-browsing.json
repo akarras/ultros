@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Faster item browsing in Topcoat",
+  "blurb": "Open an item from search or Item Explorer, check recent sales, and jump back to your filtered results with less waiting. Topcoat prepares likely next pages while you browse.",
+  "link": "/items",
+  "labs": true
+}

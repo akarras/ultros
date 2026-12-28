@@ -215,18 +215,28 @@ function appearance(signal) {
     }, {signal});
 }
 
-// Keep partial searches out of page navigation and preload requests.
-// Warm the local search module and immutable index on focus; fall back to
-// the isolated Topcoat shard only when needed.
-function suggestions(find, signal) {
+// On first focus start the immutable index alongside the search module.
+// The module caches the parsed index across visits. Share an in-flight read
+// too, even when a navigation replaces the input before the import finishes.
+let searchDownload;
+function suggestions(find, signal, prefetch) {
     let ready, api, pending;
-    const load = () => ready ??= import('./workspace-search.js' + revision)
-        .then(({setup}) => {
+    function load() {
+        if (ready) return ready;
+        const module = import('./workspace-search.js' + revision);
+        const url = find.dataset.searchIndex;
+        if (url && searchDownload?.url !== url) {
+            const response = fetch(url, {credentials:'omit', referrerPolicy:'no-referrer'}).catch(() => null);
+            searchDownload = {url, response};
+        }
+        const index = searchDownload?.response;
+        ready = module.then(({setup}) => {
             if (signal.aborted) return null;
-            api = setup(find, state, signal);
+            api = setup(find, state, signal, index, prefetch);
             return api;
-        })
-        .catch(() => { ready = null; return null; }); // Native GET still works.
+        }).catch(() => { ready = null; return null; }); // Native GET still works.
+        return ready;
+    }
     function update(text) {
         if (!text && !pending && !api) return;
         pending = text;
@@ -235,10 +245,11 @@ function suggestions(find, signal) {
             else api.search(text);
             return;
         }
+        const typedAt = performance.now();
         load().then(panel => {
             if (!panel || signal.aborted || pending !== text) return;
             if (!text) panel.hide();
-            else panel.search(text);
+            else panel.search(text, performance.now() - typedAt);
         });
     }
     const warm = () => {
@@ -264,6 +275,7 @@ function suggestions(find, signal) {
     document.addEventListener('focusin', outside, {signal});
     document.addEventListener('pointerdown', outside, {signal});
     addEventListener('pagehide', () => update(''), {signal});
+    if (document.activeElement === find) warm();
 }
 
 // A row's menu closes like a native one. Without this file it still opens and
@@ -545,9 +557,33 @@ function renderRecents(signal) {
     }
 }
 
+// Fetch the first ranking for each analyzer as soon as its page opens,
+// including in-place visits. The board keeps its own data on later visits.
+// Filtered URLs can use a wider result, so let openBoard choose their URL.
+const openedTools = new Set();
+function prepareRanking(results) {
+    if (!results || navigator.connection?.saveData) return;
+    const {board, tool} = results.dataset;
+    if (!board?.startsWith('/market-beta/') || openedTools.has(tool)) return;
+    openedTools.add(tool);
+    if (/[?&](q|gf|source)=/.test(board)) return;
+    document.head.append(Object.assign(document.createElement('link'), {
+        rel:'preload', as:'fetch', href:board, crossOrigin:'anonymous'
+    }));
+}
+
 function tables(signal) {
     const analysis = one('#tc-analysis');
     if (!analysis && !one('#tc-explorer, #tc-exchange')) return;
+    const board = analysis && one('#tc-results[data-board]');
+    if (board) {
+        // Let the controls get ahead of the queue of item thumbnails.
+        if (navigator.connection?.saveData) delete board.dataset.board;
+        else {
+            prepareRanking(board);
+            preloadModule('board', 'high');
+        }
+    }
     Promise.all([
         import('./workspace-tables.js' + revision),
         analysis && import('./workspace-analysis.js' + revision),
@@ -559,7 +595,219 @@ function tables(signal) {
     }).catch(()=>{ /* Native table links and GET forms remain usable. */ });
 }
 
-function enhance(signal = new AbortController().signal) {
+const loadingSheets = new WeakMap();
+function loadedSheet(node) {
+    if (node.disabled) {
+        node.media = 'not all';
+        node.disabled = false;
+    }
+    if (node.sheet) return;
+    if (loadingSheets.has(node)) return loadingSheets.get(node);
+    const loaded = new Promise(resolve => {
+        const finish = event => {
+            node.removeEventListener('load', finish);
+            node.removeEventListener('error', finish);
+            if (event.type === 'error' && node.media === 'not all') node.remove();
+            resolve();
+        };
+        for (const type of ['load', 'error']) node.addEventListener(type, finish);
+    });
+    loadingSheets.set(node, loaded);
+    return loaded;
+}
+
+// A quick click shouldn't wait for another copy of the shared styles.
+// Insert them before the destination's own rules until both links load.
+function carryStyles(next) {
+    const inline = one('#tc-initial-css');
+    if (inline) one('head > link[href^="/static/workspace.css?"]', next)?.after(inline.cloneNode(true));
+}
+
+// Give the next page's assets a head start on the background cache fill.
+// Switch all sheets together when idle. Keep the inline rules on failure.
+function cacheInitialStyles(signal) {
+    const inline = one('#tc-initial-css');
+    if (!inline || navigator.connection?.saveData) return;
+    const page = one('#tc-initial-page');
+    const nodes = all('head > link[rel=stylesheet][href^="/static/workspace"]:is([disabled],:not([id]))');
+    function prepare() {
+        if (signal.aborted) return;
+        Promise.all(nodes.map(loadedSheet)).then(() => {
+            if (window.requestIdleCallback) requestIdleCallback(activate);
+            else activate();
+        });
+    }
+    function activate() {
+        if (signal.aborted || !inline.isConnected || !nodes.every(node => node.sheet)) return;
+        for (const node of nodes) node.removeAttribute('media');
+        inline.remove();
+        page?.remove();
+        // The marker is just a hint. Evicted files load normally next time.
+        document.cookie = 'TC_CSS=' + encodeURIComponent(inline.dataset.version) +
+            '; Path=/; SameSite=Lax; Max-Age=31536000' + (location.protocol === 'https:' ? '; Secure' : '');
+    }
+    const schedule = () => setTimeout(prepare, 250);
+    if (document.readyState === 'complete') schedule();
+    else window.addEventListener('load', schedule, {once:true, signal});
+}
+
+// Keep speculative sheets inactive until the runtime morphs them in place
+// by id. A preload and a click share the same wait.
+function sheet(id, href) {
+    let node = document.getElementById(id);
+    if (!node) {
+        node = Object.assign(document.createElement('link'), {id, rel:'stylesheet', href, media:'not all', fetchPriority:'high'});
+        const last = all('head > link[rel=stylesheet]').at(-1);
+        if (last) last.after(node); else document.head.append(node);
+    }
+    return loadedSheet(node);
+}
+
+// Preloading a module fetches it without executing a speculative page's code.
+function preloadModule(name, fetchPriority = 'low') {
+    const href = '/static/workspace-' + name + '.js' + revision;
+    if (!one('head > link[rel=modulepreload][href="' + href + '"]')) {
+        document.head.append(Object.assign(document.createElement('link'), {rel:'modulepreload', href, fetchPriority}));
+    }
+}
+
+// Follow the same hints as a direct load. Only styles need to finish
+// before the runtime can show the server HTML.
+function pageAssets(html) {
+    const end = html.indexOf('</head>');
+    if (end < 0) return;
+    const head = html.slice(0, end);
+    for (const [,name,media] of head.matchAll(/<link rel="modulepreload" href="\/static\/workspace-([\w-]+)\.js[^"]*"(?: media="([^"]+)")?/g)) {
+        if (!media || matchMedia(media).matches) preloadModule(name);
+    }
+    if (!navigator.connection?.saveData && html.includes(' data-board="/market-beta/')) {
+        preloadModule('board', 'high');
+    }
+    const sheets = [];
+    for (const [,id,href] of head.matchAll(/<link id="(tc-css-[\w-]+)" rel="stylesheet" href="([^"]+)"/g)) {
+        sheets.push(sheet(id,href));
+    }
+    if (!sheets.some(Boolean)) return;
+    // Don't stall navigation on a missing stylesheet. Late downloads can
+    // still finish populating the cache for the next document.
+    return new Promise(resolve => {
+        const timer = setTimeout(resolve, 1000);
+        Promise.all(sheets).then(() => { clearTimeout(timer); resolve(); });
+    });
+}
+
+// A click without a preceding hover (touch, keyboard, a submitted filter or
+// Back) should not pay another round trip for styles and controls. These
+// are hints only. The returned document decides which sheets to apply.
+function routeAssets(url) {
+    const load = (...names) => {
+        for (const name of names) sheet('tc-css-' + name, '/static/workspace-' + name + '.css' + revision);
+    };
+    const [, section, sub, id, detail] = url.pathname.split('/');
+    if (section === 'item') {
+        load('item');
+        const item = id || sub;
+        if (/^\d+$/.test(item) && one('#overview')?.dataset.item !== item) {
+            // Result rows use the small icon. The item heading needs the large one.
+            const image = new Image();
+            image.fetchPriority = 'low';
+            image.src = '/static/itemicon/' + item + '?size=Large';
+        }
+        const view = url.searchParams.get('view');
+        if (view === 'sources') load('map', 'sources');
+        const study = view === 'overlay' || view === 'grid' || (!view && url.searchParams.has('range'));
+        if (study) load('study');
+        preloadModule(study ? 'study' : 'item');
+    } else if (section === 'items') {
+        if (sub === 'jobset') return load(detail === 'set' ? 'gear' : 'explorer');
+        if (!url.searchParams.get('search')?.trim()) {
+            load('grid');
+            preloadModule('tables');
+        }
+        if (url.searchParams.has('research') || url.searchParams.get('metrics')?.includes('market-')) load('fields');
+        load('explorer');
+    } else if (section === 'currency-exchange') {
+        if (sub) {
+            load('grid', 'fields', 'explorer');
+            preloadModule('tables');
+        }
+        load('exchange');
+    } else if (section === 'npc') {
+        load('map');
+    } else if (section === 'api-docs') {
+        load('account', 'reference');
+        if (url.searchParams.has('op')) preloadModule('reference');
+    } else if (section === 'history') {
+        preloadModule('history');
+    } else if (section === 'recipe') {
+        load('plan');
+    } else if (['profile','settings','welcome','alerts','groups','retainers'].includes(section)) {
+        load('account');
+    } else if (section === 'list') {
+        if (!sub || sub === 'device') load('local');
+        else if (/^\d+$/.test(sub)) load(url.searchParams.get('share') === '1' ? 'account' : 'project');
+    } else if (one('#tc-runtime')?.dataset.browse?.split(' ').includes('/' + section + '/{world}')) {
+        // Analyzer tools register both /tool and /tool/{world}.
+        load('grid', 'fields');
+        preloadModule('tables');
+        preloadModule('analysis');
+    }
+}
+
+// Spend one of Topcoat's two concurrent reads on likely next steps. The
+// other stays free for actual intent.
+let previousBrowse;
+function nextPages(signal, prefetch) {
+    // Only the public router supplies prefetch. Forget the previous URL
+    // when crossing a private page, even if it also has public links.
+    const back = previousBrowse;
+    previousBrowse = prefetch && location.href;
+    if (!prefetch) return;
+    const listing = one('#tc-search-results, #tc-explorer, #tc-exchange-results, #tc-trades');
+    const query = listing?.id === 'tc-explorer' && new URLSearchParams(location.search).get('q')?.trim().toLowerCase();
+    const root = listing || one('#history, .tc-shortcuts, .tc-guide-grid');
+    if (!root && !back) return;
+    const allowed = () => !signal.aborted && !document.hidden && navigator.onLine !== false &&
+        !navigator.connection?.saveData && !/2g$/.test(navigator.connection?.effectiveType);
+    async function warm() {
+        if (!allowed()) return;
+        const links = root ? all(listing
+            ? ':is(li, th[scope=row], th[role=rowheader]) a[data-topcoat-link=intent][href^="/item/"]'
+            : ':scope > a[data-topcoat-link=intent]:not([aria-current=true])', root) : [];
+        if (back) {
+            // A fresh read with this page's signals can serve Back. Never
+            // retain a snapshot across navigation or restore stale filters.
+            const previous = link(back);
+            previous.dataset.topcoatLink = 'intent';
+            links.unshift(previous);
+        }
+        // Give the exact item priority over Back and partial name matches.
+        if (query) {
+            const exact = links.find(a => one('span', a)?.firstChild?.textContent.trim().toLowerCase() === query);
+            if (exact) links.unshift(exact);
+        }
+        const here = location.href.split('#')[0];
+        const seen = new Set();
+        for (const a of links) {
+            const href = a.href.split('#')[0];
+            if (href === here || seen.has(href)) continue;
+            seen.add(href);
+            if (!allowed() || !await prefetch(a) || seen.size === 3) break;
+        }
+    }
+    const schedule = () => {
+        if (window.requestIdleCallback) requestIdleCallback(warm);
+        else setTimeout(warm, 50);
+    };
+    // A filtered result can be tapped as soon as the toolbar appears.
+    // Wait for this visit to commit, without waiting for an idle frame.
+    if (query) queueMicrotask(warm);
+    else if (document.readyState === 'complete') schedule();
+    else window.addEventListener('load', schedule, {once:true, signal});
+}
+
+function enhance(signal = new AbortController().signal, prefetch) {
+    cacheInitialStyles(signal);
     syncI18n();
     const find = one('#tc-find');
     if (!find) return;
@@ -574,7 +822,7 @@ function enhance(signal = new AbortController().signal) {
         }
         return;
     }
-    suggestions(find,signal);
+    suggestions(find,signal,prefetch);
     lists(signal);
     const page = one('#tc-page');
     if (!page) return classicLinks();
@@ -598,6 +846,7 @@ function enhance(signal = new AbortController().signal) {
     item(signal);
     tables(signal);
     enhanceResults(signal);
+    nextPages(signal, prefetch);
     const alerts=one('#tc-alerts');
     if (viewer || alerts || read('ultros.guest_alerts.v1')?.length || read('ultros.inbox.local.v1')?.length) {
         import('./workspace-inbox.js'+revision).then(({notifications})=>{
@@ -611,8 +860,8 @@ function enhance(signal = new AbortController().signal) {
 // Parse the complete streamed document before Topcoat hydrates its signals.
 // Consent, device editors and Classic never start a second document router.
 function start() {
-    syncI18n();
-    if (one('#tc-runtime')) state().then(runtime => runtime.start(enhance), () => enhance());
+    prepareRanking(one('#tc-results[data-board]'));
+    if (one('#tc-runtime')) state().then(runtime => runtime.start(enhance, {route:routeAssets, ready:pageAssets, carry:carryStyles}), () => enhance());
     else enhance();
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',start,{once:true});

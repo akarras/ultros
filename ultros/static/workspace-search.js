@@ -370,18 +370,18 @@ function linkModeFor(hit) {
     return INTENT_TYPES.has(hit.type) && !NO_INTENT_URLS.has(hit.url) ? 'intent' : null;
 }
 
-function ensureIndex(url) {
+function ensureIndex(url, download) {
     if (!url || (url === cachedUrl && cachedFailed)) return Promise.resolve(null);
     if (url === cachedUrl && cachedIndex) return Promise.resolve(cachedIndex);
     if (url === cachedUrl && cachedPromise) return cachedPromise;
     cachedUrl = url;
     cachedIndex = null;
     cachedFailed = false;
-    cachedPromise = fetch(url, {
+    cachedPromise = (download ?? fetch(url, {
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
-    }).then(response => {
-        if (!response.ok || response.redirected) throw new Error('Search index unavailable');
+    })).then(response => {
+        if (!response?.ok || response.redirected) throw new Error('Search index unavailable');
         return response.json();
     }).then(raw => {
         const prepared = prepareIndex(raw);
@@ -395,7 +395,7 @@ function ensureIndex(url) {
     return cachedPromise;
 }
 
-export function setup(find, loadRuntime, signal) {
+export function setup(find, loadRuntime, signal, download, prefetch) {
     const box = find.form.querySelector('#tc-suggestions');
     const localPane = document.createElement('div');
     localPane.className = 'tc-local-hits';
@@ -424,8 +424,7 @@ export function setup(find, loadRuntime, signal) {
     let remoteObserver = null;
     let remoteActiveTerm = '';
 
-    // Kick off lazy index download immediately on setup (triggered on focus).
-    const indexReady = ensureIndex(indexUrl);
+    const indexReady = ensureIndex(indexUrl, download);
     indexReady.then(index => {
         if (!index || signal.aborted || !term) return;
         // Never rug-pull an already visible list or active hover/selection.
@@ -635,7 +634,7 @@ export function setup(find, loadRuntime, signal) {
         applySelection('');
     }
 
-    function search(text) {
+    function search(text, waited = 0) {
         const next = text.trim();
         if (!next) {
             hide();
@@ -645,6 +644,8 @@ export function setup(find, loadRuntime, signal) {
         const token = seq;
         term = next;
         hovering = false;
+        // Count time loading this module toward the pause after typing.
+        const delay = Math.max(0, FALLBACK_DELAY_MS - waited);
 
         if (cachedIndex && cachedUrl === indexUrl) {
             const hits = searchIndex(cachedIndex, next);
@@ -659,7 +660,7 @@ export function setup(find, loadRuntime, signal) {
             applySelection('');
             if (next.length >= 3) {
                 if (!box.hidden) box.dataset.stale = 'true';
-                scheduleRemote(next, token, FALLBACK_DELAY_MS);
+                scheduleRemote(next, token, delay);
             } else {
                 cancelRemote();
                 renderLocal(next, []);
@@ -677,7 +678,7 @@ export function setup(find, loadRuntime, signal) {
             syncRemote();
             return;
         }
-        scheduleRemote(next, token, FALLBACK_DELAY_MS);
+        scheduleRemote(next, token, delay);
     }
 
     box.addEventListener('pointerenter', () => { hovering = true; }, { signal });
@@ -688,6 +689,12 @@ export function setup(find, loadRuntime, signal) {
         remoteObserver?.disconnect();
     }, { once: true });
 
+    // Keyboard selection leaves focus on the input. Give the highlighted
+    // link the same head start as a focused link, never the partial query.
+    function select(link) {
+        applySelection(link.getAttribute('href') || '');
+        if (link.dataset.topcoatLink === 'intent') prefetch?.(link);
+    }
     find.addEventListener('keydown', e => {
         if (e.isComposing) return;
         if (box.hidden) {
@@ -695,7 +702,7 @@ export function setup(find, loadRuntime, signal) {
                 e.preventDefault();
                 search(find.value.trim());
                 const list = options();
-                if (list.length > 0) applySelection(list[0].getAttribute('href') || '');
+                if (list.length > 0) select(list[0]);
             }
             return;
         }
@@ -713,7 +720,7 @@ export function setup(find, loadRuntime, signal) {
             const nextIndex = e.key === 'ArrowDown'
                 ? (currentIndex + 1) % n
                 : currentIndex <= 0 ? n - 1 : currentIndex - 1;
-            applySelection(list[nextIndex].getAttribute('href') || '');
+            select(list[nextIndex]);
         }
     }, { signal });
 

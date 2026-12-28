@@ -106,6 +106,14 @@ pub(crate) use market::stream as live_market;
 pub(crate) use retainers::dashboard::refresh as retainer_report;
 pub(crate) use retainers::editor::update as edit_retainers;
 
+/// Every Topcoat toolbar needs the immutable index URL. Compute its content
+/// hash off the request path while the web server is starting.
+pub(crate) fn warm_search_index() {
+    if Rollout::configured() != Rollout::Off {
+        tokio::task::spawn_blocking(search_index::search_index_url);
+    }
+}
+
 /// Fixed groups for comparing the two renderers during the rollout. Never
 /// record the requested URL, a character's world, a list ID or search terms.
 pub(crate) fn screen(path: &str) -> &'static str {

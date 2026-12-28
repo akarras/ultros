@@ -516,8 +516,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
     }
     function measure() {
         const headed = table.tHead.rows[0].getBoundingClientRect().height;
-        scroller.style.setProperty('--tc-head', headed + 'px');
         height = body.rows[0]?.getBoundingClientRect().height || height;
+        scroller.style.setProperty('--tc-head', headed + 'px');
     }
     function fill(line, rowsAway) {
         line.hidden = rowsAway <= 0;
@@ -525,14 +525,17 @@ export async function openBoard({one, all, el}, source, lifetime) {
     }
     function render(force) {
         let start = from, end = Math.min(shown, order.length);
-        if (!cards()) {
+        const virtual = !cards();
+        if (virtual) {
             const top = Math.max(0, scroller.scrollTop), room = scroller.clientHeight || innerHeight;
             // Stripes follow the row's place in the table, so begin on an even one.
             start = Math.max(0, Math.floor(top / height) - OVERSCAN) & ~1;
             end = Math.min(order.length, Math.ceil((top + room) / height) + OVERSCAN);
             start = Math.min(start, Math.max(0, end - 1) & ~1);
         }
-        const key = start + ':' + end;
+        // A resize can change the spacers without changing the visible rows.
+        // Sorting and filtering still force a redraw for the new order.
+        const key = (virtual ? height : 'cards') + ':' + start + ':' + end;
         if (!force && key === drawn) return;
         drawn = key;
         const wanted = [];
@@ -555,7 +558,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
             if (tr === next) next = next.nextSibling;
             else body.insertBefore(tr, next);
         }
-        const virtual = !cards();
         fill(above, virtual ? start : 0);
         fill(below, virtual ? order.length - end : 0);
         more.hidden = virtual || end >= order.length;
@@ -566,11 +568,14 @@ export async function openBoard({one, all, el}, source, lifetime) {
     let frame;
     const soon = () => { frame ??= requestAnimationFrame(() => { frame = undefined; if (!lifetime.aborted) render(); }); };
     function layout() {
+        // Phone cards use a fixed number of rows with no virtual scroll area.
+        // Leave their heights to the browser and measure only in table mode.
+        if (cards()) return render();
         measure();
-        render(true);
+        render();
         // The first pass can only guess at the height of a new kind of row.
         measure();
-        render(true);
+        render();
     }
 
     // --- Changing the view
@@ -777,9 +782,9 @@ export async function openBoard({one, all, el}, source, lifetime) {
             pack.note[index], new URL(at(pack.href, index).replace('{}', pack.item[index]), location.href).href,
         ]),
     });
-    measure();
     const place = places.get(entry());
-    if (!cards()) {
+    if (!cards() && (place || first)) {
+        measure();
         const back = place && !scroller.scrollTop ? place.top : undefined;
         // Give the scroller its full length before asking it to move.
         render(true);

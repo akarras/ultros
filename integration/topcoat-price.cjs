@@ -13,6 +13,13 @@ const path = '/item/' + world + '/' + (process.env.TEST_ITEM || 5057);
     const text = selector => tab.$eval(selector, n => n.textContent);
     const attr = (selector, name) => tab.$eval(selector, (n, key) => n.getAttribute(key), name);
     const top = selector => tab.$eval(selector, n => n.getBoundingClientRect().top + scrollY);
+    const aligned = async () => assert.ok(await tab.evaluate(() => {
+        const plot = document.querySelector('.tc-live-plot .tc-plot').getBoundingClientRect();
+        const tag = document.querySelector('.tc-ask-tag').getBoundingClientRect();
+        const line = document.querySelector('.tc-asking').getBoundingClientRect();
+        return tag.width > 0 && tag.left >= plot.left && tag.right <= plot.right &&
+            Math.abs(tag.top + tag.height / 2 - line.top) < 1;
+    }), 'The price handle should line up with the plotted asking price');
     const open = async (address, {phone = false, theme = 'dark'} = {}) => {
         await tab.setViewport({width:phone ? 390 : 1360, height:900, isMobile:phone, hasTouch:phone});
         await tab.setCookie(...Object.entries({TOPCOAT:'1', HOME_WORLD:world, HIDE_ADS:'true', theme_mode:theme}).map(([name, value]) => ({name, value, url:base})));
@@ -21,6 +28,7 @@ const path = '/item/' + world + '/' + (process.env.TEST_ITEM || 5057);
         await tab.$eval('#tc-chart-fold', n => { n.open = true; });
         await tab.waitForSelector('.tc-live-plot .tc-plot[role=slider]');
         await tab.waitForFunction(() => /sales/.test(document.querySelector('#tc-ask dl')?.textContent || ''));
+        await aligned();
     };
     const audit = async name => {
         await tab.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
@@ -76,6 +84,7 @@ const path = '/item/' + world + '/' + (process.env.TEST_ITEM || 5057);
         const raised = Number(await tab.$eval('#tc-ask-price', n => n.value));
         assert.ok(raised > before, raised + ' > ' + before);
         assert.equal(await attr('.tc-ask-tag', 'aria-valuenow'), String(raised));
+        await aligned();
         const rows = await tab.$$eval('#tc-ask dl > div', n => n.map(d => d.textContent));
         assert.match(rows[0], /Listed for less[\d,]+\+? units?/);
         assert.match(rows[1], /Sold at this price or more/);

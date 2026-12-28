@@ -7,7 +7,7 @@ export { signal, effect, flush } from './state.mjs';
 import { mount as hydrate } from './signals.mjs';
 export { send, template, snapshot, instantiate } from './signals.mjs';
 
-export function start(enhance) {
+export function start(enhance, assets) {
     const runtime = new Runtime();
     try {
         runtime.start(document);
@@ -19,14 +19,17 @@ export function start(enhance) {
         throw error;
     }
     runtime.page.listenForDevRefresh();
-    const visits = open(runtime);
+    let mounted;
+    const visits = open(runtime, assets, ready);
     browse(runtime.navigation, visits.kind);
     function ready(replaced = false) {
         const signal = runtime.page.contentScope.abortSignal;
-        visits.shown();
+        if (mounted === signal || signal.aborted) return;
+        mounted = signal;
+        const prefetch = visits.shown();
         owned = new WeakSet(document.querySelectorAll(OWNED));
-        // Topcoat releases the old scope just before morphing and hydrating
-        // the next document. Its replacement is live at the next microtask.
+        // Content-only and dev refreshes can also replace the page scope
+        // without going through replaceDocument. Mount once either way.
         signal.addEventListener('abort', () => queueMicrotask(() => ready(true)), {once:true});
         // Topcoat reuses DOM nodes and signals. Restore the new server
         // defaults before enhancing controls, including on Back/Forward.
@@ -37,7 +40,7 @@ export function start(enhance) {
                 form.reset();
             }
         }
-        enhance(signal);
+        enhance(signal, prefetch);
     }
     ready();
 }
@@ -67,7 +70,7 @@ export function visit(href = location.href) {
 // That is right for a filter or a market change. A private page instead starts
 // and ends clean: its forms, counts and listeners belong to one list or account.
 const EMPTY = JSON.stringify({signals:{}});
-function open(runtime) {
+function open(runtime, assets, ready) {
     const {navigation, page} = runtime;
     const {prefetches} = navigation;
     const routes = Object.entries(document.getElementById('tc-runtime')?.dataset ?? {}).flatMap(([kind, paths]) =>
@@ -92,7 +95,11 @@ function open(runtime) {
     const morphDocument = page.replaceDocument.bind(page);
     // On a page load the browser opens the sections around a fragment's target.
     const replaceDocument = (next, render) => {
+        assets?.carry(next);
         morphDocument(next, render);
+        // Apply the controls before Topcoat forces layout to restore scroll
+        // and focus. The first frame then uses the final page dimensions.
+        ready(true);
         const target = location.hash && document.getElementById(location.hash.slice(1));
         for (let box = target && target.closest('details'); box; box = box.parentElement.closest('details')) box.open = true;
     };
@@ -119,7 +126,7 @@ function open(runtime) {
     // that handles a link itself has cancelled the event by then.
     const plain = event => event.button === 0 && !event.defaultPrevented &&
         !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-    const anchor = event => event.target.closest?.('a[href]:not([download],[rel~=external],[data-topcoat-link=intent])');
+    const anchor = event => event.target.closest?.('a[href]:not([download],[rel~=external])');
     window.addEventListener('click', event => {
         const link = plain(event) && anchor(event);
         if (!link || link.hasAttribute('data-topcoat-link')) return;
@@ -137,6 +144,11 @@ function open(runtime) {
     window.addEventListener('pointerdown', event => {
         release();
         const link = event.pointerType === 'mouse' && plain(event) && anchor(event);
+        // A press can beat the hover delay. Let Topcoat reuse either read.
+        if (current === 'browse' && link?.dataset?.topcoatLink === 'intent') {
+            warm(link);
+            return;
+        }
         // "never" waits for the click: a live table sorts by its own headings.
         // The rest act here too, and their address is only a fallback.
         const url = link && !link.matches('[data-topcoat-link],.tc-world,.tc-add-link,.tc-list-pick,#tc-plan-share,#tc-plan-refresh') &&
@@ -146,42 +158,48 @@ function open(runtime) {
         if (target === location.href.split('#')[0]) return;
         const signals = body();
         pressed = {target, signals, request:new PageRequest(target, signals)};
+        assets?.route(url);
     });
     for (const type of ['dragstart', 'pointercancel', 'pagehide']) window.addEventListener(type, release);
     // The click follows pointerup. Drop the request if it opened nothing.
     window.addEventListener('pointerup', () => { const held = pressed; if (held) setTimeout(() => { if (pressed === held) release(); }, 100); });
 
     // A page's own stylesheets must be ready when it is shown.
-    const sheets = html => [...html.slice(0, html.indexOf('</head>')).matchAll(/<link id="(tc-css-[\w-]+)" rel="stylesheet" href="([^"]+)"/g)];
-    const style = ([, id, href]) => new Promise(resolve => {
-        let link = document.getElementById(id);
-        if (link?.sheet) return resolve();
-        if (!link) {
-            link = Object.assign(document.createElement('link'), {id, rel:'stylesheet', href, media:'not all'});
-            link.fetchPriority = 'high';
-            const last = [...document.querySelectorAll('head > link[rel=stylesheet]')].pop();
-            if (last) last.after(link); else document.head.append(link);
-        }
-        for (const type of ['load', 'error']) link.addEventListener(type, resolve, {once:true});
-        setTimeout(resolve, 1000);
-    });
     const styled = request => {
         const frames = request.frames.bind(request);
         request.frames = async function* () {
             for await (const frame of frames()) {
-                if (frame.t === 'snapshot') await Promise.all(sheets(frame.html).map(style));
+                if (frame.t === 'snapshot') await assets?.ready(frame.html);
                 yield frame;
             }
         };
         return request;
     };
+    // Another tab can switch renderer, world or language between a preload
+    // and a click. Keep the runtime's URL, signal and freshness checks too.
+    let cookies;
+    function checkCookies() {
+        // Populating the stylesheet cache doesn't change page content.
+        const value = document.cookie.split(/;\s*/).filter(pair => !pair.startsWith('TC_CSS=')).join(';');
+        if (cookies !== value) prefetches.clear();
+        cookies = value;
+    }
+    document.addEventListener('visibilitychange', () => { if (document.hidden) prefetches.clear(); });
     const prefetch = prefetches.prefetch.bind(prefetches);
     prefetches.prefetch = (target, signals) => {
         // A quick click can come before the hover delay ends.
         if (navigation.uncommitted?.url === target) return true;
+        checkCookies();
+        const previous = prefetches.entries.get(target);
         const started = prefetch(target, signals);
         const request = prefetches.entries.get(target);
-        request?.done.then(() => { if (request.buffer[0]?.t === 'snapshot') sheets(request.buffer[0].html).forEach(style); });
+        if (request && request !== previous) {
+            assets?.route(new URL(target));
+            request.done.then(() => {
+                if (prefetches.entries.get(target) !== request || !request.usable) return;
+                if (request.buffer[0]?.t === 'snapshot') assets?.ready(request.buffer[0].html);
+            });
+        }
         return started;
     };
     const take = prefetches.take.bind(prefetches);
@@ -190,9 +208,26 @@ function open(runtime) {
         pressed = null;
         if (held?.target === target && held.signals === signals && !held.request.failed) return styled(held.request);
         held?.request.abort();
-        return styled(take(target, signals) ?? new PageRequest(target, signals));
+        if (prefetches.entries.size) checkCookies();
+        const cached = take(target, signals);
+        if (cached) return styled(cached);
+        const request = new PageRequest(target, signals);
+        assets?.route(new URL(target));
+        return styled(request);
     };
 
+    // Idle work uses the same bounded, invalidatable cache as hover. Stop
+    // if a visit started, a request was refused, or a save cleared the cache.
+    async function warm(link) {
+        if (navigation.uncommitted || link.dataset.topcoatLink !== 'intent' || link.relList.contains('external')) return false;
+        const url = navigation.destination(link);
+        if (!url || kind(url) !== 'browse' || !navigation.prefetch(link)) return false;
+        const target = url.href.split('#')[0];
+        const request = prefetches.entries.get(target);
+        if (!request) return false;
+        await request.done;
+        return prefetches.entries.get(target) === request && request.usable;
+    }
     go = url => {
         if (!kind(url)) return false;
         const here = url.pathname + url.search === location.pathname + location.search;
@@ -206,7 +241,10 @@ function open(runtime) {
         document.dispatchEvent(new Event('ultros:visit'));
         return true;
     };
-    return {kind, shown() { current = kind(new URL(location.href)); }};
+    return {kind, shown() {
+        current = kind(new URL(location.href));
+        if (current === 'browse') return warm;
+    }};
 }
 
 // Forms whose server-rendered actions are Browse routes opt in, as does any

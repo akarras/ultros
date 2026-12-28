@@ -74,9 +74,13 @@ export function exploreChart(one, all, root = document, signal) {
     let axis = one('.tc-axis', box);
     if (!axis || axis.classList.contains('tc-time')) { axis = html('div', {class:'tc-axis'}); plot.before(axis); }
     axis.replaceChildren(legend, total, extra, reset);
-    box.append(tip, tag, handle);
+    // Keep the price labels and tooltip in the plot's coordinate system.
+    // Updating a label no longer forces layout to find the SVG's offset.
+    const area = html('div', {class:'tc-plot-area'});
+    plot.before(area);
+    area.append(plot, tip, tag, handle);
     const story = html('ul', {class:'tc-events', 'aria-label':'What changed'});
-    plot.after(story);
+    area.after(story);
 
     const memory = tried.get(fold) || {};
     if (fold) tried.set(fold, memory);
@@ -284,16 +288,11 @@ export function exploreChart(one, all, root = document, signal) {
         finish(shown, fit);
         placeAsk();
     }
-    // SVG has no offsetTop of its own.
-    const origin = () => {
-        const outer = box.getBoundingClientRect(), inner = plot.getBoundingClientRect();
-        return [inner.left - outer.left, inner.top - outer.top];
-    };
     function place(el, at, text) {
         el.textContent = text;
-        el.style.left = origin()[0] + view.right + 2 + 'px';
+        el.style.left = view.right + 2 + 'px';
         el.style.width = view.column - 4 + 'px';
-        el.style.top = origin()[1] + at + 'px';
+        el.style.top = at + 'px';
     }
     /** The listing's label makes way for yours, and the scale for both. */
     function placeTags(asked) {
@@ -388,9 +387,9 @@ export function exploreChart(one, all, root = document, signal) {
     function show(px, top, heading, rows) {
         tip.replaceChildren(html('small', {}, heading), ...rows.map(([text, name]) => html('div', {class:name || undefined}, text)));
         tip.hidden = false;
-        const left = origin()[0] + px, room = tip.offsetWidth + 14;
-        tip.style.left = (left + room > box.clientWidth ? Math.max(0, left - room) : left + 14) + 'px';
-        tip.style.top = origin()[1] + Math.max(0, Math.min(top - 10, view.bottom - tip.offsetHeight)) + 'px';
+        const room = tip.offsetWidth + 14;
+        tip.style.left = (px + room > size.width ? Math.max(0, px - room) : px + 14) + 'px';
+        tip.style.top = Math.max(0, Math.min(top - 10, view.bottom - tip.offsetHeight)) + 'px';
     }
     const local = event => {
         const bounds = plot.getBoundingClientRect();
@@ -788,6 +787,9 @@ export function exploreChart(one, all, root = document, signal) {
         size = {width, height};
         draw();
     };
+    // The pricing window is independent of the plot dimensions. Start its
+    // request before laying out the controls and drawing the first series.
+    const recent = month().catch(() => {});
     build();
     memory.price ??= start();
     measure();
@@ -796,15 +798,17 @@ export function exploreChart(one, all, root = document, signal) {
         qualities(Number(period), parts).then(result => { if (!signal?.aborted && period === first.period && result.length) { first.parts = parts = result; draw(); } }).catch(() => {});
     }
     // The price beside a chart that came without individual sales.
-    month().catch(() => {}).then(() => {
+    recent.then(() => {
         if (signal?.aborted) return;
         settled = true;
         if (!memory.used) memory.price = start() ?? memory.price;
         placeAsk();
         answer();
     });
+    // The first draw establishes the visible range for floor history.
+    stockOuts();
     const later = window.requestIdleCallback || (run => setTimeout(run, 200));
-    later(() => { if (!signal?.aborted) { stockOuts(); position(); } });
+    later(() => { if (!signal?.aborted) position(); });
     if (window.ResizeObserver) {
         const observer = new ResizeObserver(() => { if (plot.isConnected) measure(); else observer.disconnect(); });
         observer.observe(plot);

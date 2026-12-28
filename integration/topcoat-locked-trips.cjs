@@ -231,6 +231,9 @@ module.exports = async function trips({ page, create, load, checked, market, own
     await member.goto(url + sharedPath,{waitUntil:"domcontentloaded"});
     await member.waitForSelector(".tc-list-live .tc-online");
     await member.waitForSelector(lock,{visible:true});
+    // The fixed mobile bar can cover the button's center at 800 × 600
+    // even when Puppeteer considers the entire button in the viewport.
+    await member.$eval(lock, button => button.scrollIntoView({block:"center", behavior:"instant"}));
     await member.click(lock);
     await member.waitForSelector(buy+":enabled");
     const version = await member.$eval("#tc-list-watch",n=>n.dataset.version);

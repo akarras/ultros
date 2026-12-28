@@ -634,10 +634,11 @@
 
 /* The full ranking in one table (workspace-board.js). Its size, header and
    row height apply before the script arrives, so nothing moves when the
-   first page of rows becomes the whole market. */
+   first page of rows becomes the whole market. With Data Saver, the page
+   keeps the server rows and pager for the entire visit. */
 .tc-board-bar, .tc-board-more { display: none; }
 @media (scripting: enabled) {
-    #tc-results[data-board] .tc-grid-pager { display: none; }
+    :where(html:not(.tc-save-data)) #tc-results[data-board] .tc-grid-pager { display: none; }
 }
 #tc-trades .tc-space > td { padding: 0; border: 0; }
 #tc-trades .tc-sizer { visibility: collapse; }
@@ -646,7 +647,7 @@
     position: sticky; inset-inline-start: 0; padding: 1.4rem 1rem; text-align: center;
     & button { margin-inline-start: .5rem; }
 }
-#tc-results[data-board] :is(#tc-table-page, .tc-narrow input, .tc-board-bar :is(input,select)):focus-visible {
+:where(html:not(.tc-save-data)) #tc-results[data-board] :is(#tc-table-page, .tc-narrow input, .tc-board-bar :is(input,select)):focus-visible {
     outline: 2px solid var(--tc-accent); outline-offset: -2px;
 }
 .tc-narrow > .tc-pinned-cell {
@@ -668,7 +669,7 @@
     &:disabled { opacity: .6; cursor: not-allowed; }
 }
 @media (scripting: enabled) and (min-width: 721px) {
-    #tc-results[data-board] #tc-table-page {
+    :where(html:not(.tc-save-data)) #tc-results[data-board] #tc-table-page {
         max-height: max(24rem, calc(100dvh - 7.5rem));
         isolation: isolate;
         overflow-anchor: none;
@@ -676,7 +677,7 @@
         scroll-padding-block: calc(var(--tc-head, 2.3rem) + 2.8rem) .5rem;
         scrollbar-gutter: stable;
     }
-    #tc-results[data-board] #tc-trades {
+    :where(html:not(.tc-save-data)) #tc-results[data-board] #tc-trades {
         & thead > tr:first-child > th { position: sticky; top: 0; z-index: 3; }
         & thead > tr:first-child > th:first-child { z-index: 5; background: var(--tc-page); }
         & thead > tr:first-child > :not(:first-child) { background: var(--tc-page); }
@@ -706,7 +707,7 @@
     }
     /* Beside a column with the world to buy on, a long name gets both lines.
        The quality moves to the icon, where a cut-off name cannot take it. */
-    #tc-results[data-tool=flip-finder][data-board]:not(:has(#tc-dense:checked)) #tc-trades:has(> thead [data-width-key=source]) tbody th {
+    :where(html:not(.tc-save-data)) #tc-results[data-tool=flip-finder][data-board]:not(:has(#tc-dense:checked)) #tc-trades:has(> thead [data-width-key=source]) tbody th {
         /* Every row is two lines tall: the board scrolls by a fixed height. */
         & .tc-list-choice > a { position: relative; min-height: 2.5em; overflow: visible; }
         & a > span {
@@ -725,7 +726,7 @@
     /* A mouse shows a row's copy and list buttons over the end of its name;
        touch and keyboard users keep them within reach. */
     @media (hover: hover) and (pointer: fine) {
-        #tc-results[data-board] #tc-trades tbody .tc-list-choice {
+        :where(html:not(.tc-save-data)) #tc-results[data-board] #tc-trades tbody .tc-list-choice {
             position: relative;
             & .tc-row-tools {
                 position: absolute; inset-inline-end: -.4rem; opacity: 0; padding-inline-start: 1.6rem;
@@ -734,17 +735,17 @@
             & .tc-row-tools .tc-list-pick { width: 1.85rem; height: 1.85rem; }
             &:hover .tc-row-tools, & .tc-row-tools:focus-within, & .tc-row-tools:has([aria-expanded=true]) { opacity: 1; }
         }
-        #tc-results[data-board] #tc-trades tbody tr:hover .tc-row-tools { opacity: 1; }
+        :where(html:not(.tc-save-data)) #tc-results[data-board] #tc-trades tbody tr:hover .tc-row-tools { opacity: 1; }
         #ultros-workspace:not(:has(> .tc-tools > #tc-add-slot[data-ready])) + #tc-page #tc-trades .tc-list-pick { display: none; }
     }
     /* Hold the filter row's place until it exists. */
-    #tc-results[data-board]:not([data-live]) #tc-trades thead::after { content: ""; display: table-row; height: 2.3rem; }
+    :where(html:not(.tc-save-data)) #tc-results[data-board]:not([data-live]) #tc-trades thead::after { content: ""; display: table-row; height: 2.3rem; }
 }
 @media (max-width: 720px) {
     /* A filter box never widens a dense column, so prices stay in view. */
     .tc-narrow > td { padding-inline: .1rem; }
     .tc-narrow input { min-width: 0; padding-inline: .25rem; }
-    #tc-results[data-board] > .tc-title:not(:has(#tc-dense:checked)) {
+    :where(html:not(.tc-save-data)) #tc-results[data-board] > .tc-title:not(:has(#tc-dense:checked)) {
         & > .tc-board-bar { display: grid; grid-template-columns: minmax(0,1fr) 44px; gap: .35rem; }
         & ~ .tc-board-more:not([hidden]) { display: block; width: 100%; min-height: 44px; margin-top: .55rem; }
         & ~ #tc-table-page :is(.tc-space, .tc-sizer, tfoot) { display: none; }

@@ -11,7 +11,7 @@ module.exports = async function board(browser, base, world, artifacts) {
     tab.on('pageerror', error => errors.push(error.message));
     tab.on('request', request => requests.push(new URL(request.url()).pathname));
     tab.setDefaultTimeout(30000);
-    await tab.setCookie(...Object.entries({TOPCOAT:'1', theme_mode:'dark', theme_palette:'ishgard', HIDE_ADS:'true'})
+    await tab.setCookie(...Object.entries({TOPCOAT:'1', HOME_WORLD:world, theme_mode:'dark', theme_palette:'ishgard', HIDE_ADS:'true'})
         .map(([name, value]) => ({name, value, url:base.href})));
     const live = '#tc-results[data-live]';
     const open = async path => {
@@ -62,8 +62,25 @@ module.exports = async function board(browser, base, world, artifacts) {
     };
     try {
         await tab.setViewport({width:1360, height:850});
+        // A page-specific bootstrap script in the snapshot would make
+        // Topcoat discard the prefetched analyzer and load it a second time.
+        await tab.goto(base.href);
+        await tab.waitForSelector('#tc-appearance:not([hidden])');
+        const origin = await tab.evaluate(() => performance.timeOrigin);
+        const analyzer = 'a[data-topcoat-link=intent][href^="/scrip-sources/"]';
+        await tab.focus(analyzer);
+        await tab.waitForFunction(() => performance.getEntriesByType('resource').some(r =>
+            r.name.includes('/static/workspace-board.js')));
+        assert.ok(!requests.includes('/market-beta/scrip-sources/board'), 'Wait for the visit before fetching rankings');
+        await tab.$eval(analyzer, a => a.click());
+        await tab.waitForSelector(live);
+        assert.equal(await tab.evaluate(() => performance.timeOrigin), origin, 'Open the analyzer in place');
+        assert.equal(requests.filter(path => path === '/market-beta/scrip-sources/board').length, 1,
+            'Opening a prepared analyzer should download the ranking once');
         const shifts = '/vendor-sell/' + world + '?profit=-50000000&metrics=listing,profit,quality&rank=listing&dir=asc';
         await open(shifts);
+        assert.equal(requests.filter(path => path === '/market-beta/vendor-sell/board').length, 1,
+            'The controller should reuse the early ranking download');
         const total = await count();
         assert.ok(total > 80, 'Seed a market with several pages');
         await agrees('first view');
@@ -155,7 +172,23 @@ module.exports = async function board(browser, base, world, artifacts) {
         await open(shifts);
         assert.equal((await visible()).length, 40);
         await tab.click('.tc-board-more:not([hidden])');
-        assert.equal((await visible()).length, 80);
+        const cards = await visible();
+        assert.equal(cards.length, 80);
+        // Start without any measured row heights, then cross the breakpoint
+        // in the same document. The table needs spacers and the cards do not.
+        const mobile = tab.viewport();
+        const opened = await tab.evaluate(() => performance.timeOrigin);
+        await tab.setViewport({...mobile, width:1100});
+        await tab.waitForFunction(() => {
+            const grid = document.querySelector('#tc-table-page');
+            return grid.scrollHeight > grid.clientHeight && grid.querySelector('tfoot .tc-space:not([hidden])');
+        });
+        assert.ok((await visible()).length < cards.length);
+        await tab.setViewport(mobile);
+        await tab.waitForFunction(() => document.querySelectorAll('#tc-trades tbody tr').length === 80);
+        assert.equal(await tab.evaluate(() => performance.timeOrigin), opened);
+        assert.deepEqual(await visible(), cards);
+        assert.ok(await tab.$eval('#tc-trades', table => !table.querySelector('.tc-space:not([hidden])')));
         await tab.select('.tc-board-bar select', 'profit');
         await settle();
         assert.equal(new URL(tab.url()).searchParams.get('rank'), 'profit');
