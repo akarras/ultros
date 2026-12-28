@@ -1,11 +1,11 @@
 use chrono::{NaiveDateTime, Utc};
 use sea_orm::{
     ActiveValue, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, QuerySelect,
-    Statement, sea_query::OnConflict,
+    Statement, TransactionTrait, sea_query::OnConflict,
 };
 use universalis::{ItemId, WorldId};
 
-use crate::{UltrosDb, entity::listing_last_updated};
+use crate::{UltrosDb, common::NO_PARALLEL_WORKERS, entity::listing_last_updated};
 
 impl UltrosDb {
     pub(crate) async fn set_last_updated_on<C: ConnectionTrait>(
@@ -92,14 +92,22 @@ impl UltrosDb {
     pub async fn get_last_ingest_per_world(
         &self,
     ) -> Result<Vec<(i32, NaiveDateTime)>, anyhow::Error> {
-        Ok(listing_last_updated::Entity::find()
+        // The health check asks once a minute on whichever connection is free, so
+        // with workers it would leave every connection holding shared memory.
+        let transaction = self.db.begin().await?;
+        if transaction.get_database_backend() == DbBackend::Postgres {
+            transaction.execute_unprepared(NO_PARALLEL_WORKERS).await?;
+        }
+        let newest = listing_last_updated::Entity::find()
             .select_only()
             .column(listing_last_updated::Column::WorldId)
             .column_as(listing_last_updated::Column::DateTime.max(), "last_ingest")
             .group_by(listing_last_updated::Column::WorldId)
             .into_tuple::<(i32, NaiveDateTime)>()
-            .all(&self.db)
-            .await?)
+            .all(&transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(newest)
     }
 
     /// Returns the ingest markers for one item across the given worlds — i.e.
