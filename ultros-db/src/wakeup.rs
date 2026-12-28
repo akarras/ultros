@@ -22,14 +22,17 @@ pub const CHANNEL_NOTIFICATION: &str = "ultros_notification";
 pub const CHANNEL_ALERT: &str = "ultros_alert";
 /// Owned retainer add/remove/sync wake-ups (`AlertManager` undercut + sale trackers).
 pub const CHANNEL_RETAINER: &str = "ultros_retainer";
+/// Private listing changes must not reload the sale and undercut alert rules.
+pub const CHANNEL_RETAINER_SNAPSHOT: &str = "ultros_retainer_snapshot";
 
 /// Every channel subscribed by the cross-replica `PgListener` bridge.
-pub const ALL_WAKEUP_CHANNELS: [&str; 5] = [
+pub const ALL_WAKEUP_CHANNELS: [&str; 6] = [
     CHANNEL_AUTH_REVOKE,
     CHANNEL_LIST_DOC,
     CHANNEL_NOTIFICATION,
     CHANNEL_ALERT,
     CHANNEL_RETAINER,
+    CHANNEL_RETAINER_SNAPSHOT,
 ];
 
 /// Defensive upper bound well below Postgres's 8,000-byte `NOTIFY` payload cap.
@@ -142,7 +145,7 @@ pub struct AlertWakeup {
 pub struct RetainerWakeup {
     /// Emitting process origin ID.
     pub o: String,
-    /// Owner Discord user ID whose owned retainers changed.
+    /// Owner Discord user ID whose roster or private listings changed.
     pub u: i64,
 }
 
@@ -339,15 +342,30 @@ impl UltrosDb {
         }
     }
 
-    /// Wake remote `AlertManager` replicas that `owner`'s owned retainers changed.
-    pub async fn notify_retainer_changed(&self, owner: i64) {
-        let payload = RetainerWakeup {
+    fn retainer_wakeup(&self, owner: i64) -> RetainerWakeup {
+        RetainerWakeup {
             o: self.notify_origin().to_string(),
             u: owner,
-        };
-        if let Ok(json) = serde_json::to_string(&payload) {
+        }
+    }
+
+    /// Wake remote `AlertManager` replicas that `owner`'s owned retainers changed.
+    pub async fn notify_retainer_changed(&self, owner: i64) {
+        if let Ok(json) = serde_json::to_string(&self.retainer_wakeup(owner)) {
             self.notify_wakeup(CHANNEL_RETAINER, &json).await;
         }
+    }
+
+    /// All web replicas, including this one, receive the wakeup at commit.
+    pub(crate) async fn notify_retainer_snapshot_on(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        owner: i64,
+    ) -> Result<(), sea_orm::DbErr> {
+        if let Ok(json) = serde_json::to_string(&self.retainer_wakeup(owner)) {
+            pg_notify_on(txn, CHANNEL_RETAINER_SNAPSHOT, &json).await?;
+        }
+        Ok(())
     }
 }
 

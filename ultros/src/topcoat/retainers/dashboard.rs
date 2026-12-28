@@ -132,8 +132,8 @@ pub(in crate::topcoat) async fn dashboard(
                     <a href="/retainers/edit">(manage_tab)</a>
                 </nav>
             </div>
-            if tracked {
-                <div class="tc-title">
+            if user.is_some() {
+                <div class="tc-title" id="tc-retainer-controls" hidden=(!tracked)>
                     <form method="get" action=(&target) class="tc-controls" aria-label="Filter listings">
                         if !q.get("retainer").is_empty() {
                             <input type="hidden" name="retainer" value=(q.get("retainer"))>
@@ -351,7 +351,7 @@ impl Row<'_> {
 
 fn subscription(pairs: &[(i32, i32)]) -> Option<String> {
     // Bound both the document size and the depth of the world's OR tree on
-    // unexpectedly large imports. A manual refresh still works in that case.
+    // unexpectedly large imports. Private uploads are watched independently.
     if pairs.len() > 2048 || pairs.chunk_by(|a, b| a.0 == b.0).count() > 32 {
         return None;
     }
@@ -658,7 +658,7 @@ async fn report(
         td_string!(locale, retainers_all_listings_title)
     };
     Some(markup! {cx;
-        <section id="tc-retainer-report" aria-label="Current retainer prices" data-subscription=(&subscription) data-pairs=(&pairs)>
+        <section id="tc-retainer-report" aria-label="Current retainer prices" data-tracked=((!shops.is_empty()).to_string()) data-subscription=(&subscription) data-pairs=(&pairs)>
             if shops.is_empty() {
                 (blank(
                     "FaUserTieSolid",

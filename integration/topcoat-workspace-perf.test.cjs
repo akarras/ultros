@@ -168,7 +168,7 @@ function withGlobals(overrides, fn) {
     }
 }
 
-test('workspace-live watchItem caches innerHTML reads and aborts previous chart signal on refresh and page abort', async () => {
+async function liveFixture() {
     const sockets = [];
     class FakeWS {
         static OPEN = 1;
@@ -188,7 +188,6 @@ test('workspace-live watchItem caches innerHTML reads and aborts previous chart 
     docTarget.hidden = false;
     docTarget.activeElement = null;
 
-    const snapshotQueue = [];
     const mockRuntimeUrl = asDataUrl(
         'export const snapshot = (...args) => globalThis.__liveTestSnapshot(...args);',
         'mock-runtime-live'
@@ -200,7 +199,93 @@ test('workspace-live watchItem caches innerHTML reads and aborts previous chart 
     );
     assert.notEqual(replaced, liveSrc, 'workspace-live.js runtime import pattern must match');
 
-    const { watchItem } = await import(asDataUrl(replaced, 'workspace-live-test'));
+    const live = await import(asDataUrl(replaced, 'workspace-live-test'));
+    return { ...live, FakeWS, sockets, windowTarget, docTarget };
+}
+
+test('retainer uploads refresh an empty dashboard and keep watching after the last item disappears', async t => {
+    const {watchRetainers, FakeWS, sockets, windowTarget, docTarget} = await liveFixture();
+    const viewer = '900000000000000101';
+    const owner = {SubscribeRetainers:{subscription_id:2, expected_user_id:viewer}};
+    const market = {AddSubscribe:{subscription_id:1, msg_type:'Listings', filter:{Items:[8]}}};
+    const report = (tracked, price) => makeFakeElement('section', {
+        id:'tc-retainer-report', textContent:price || '',
+        dataset:{tracked:String(tracked), subscription:price ? JSON.stringify(market) : ''}
+    });
+    const initial = report(false);
+    const controls = makeFakeElement('div', {hidden:true});
+    const status = makeFakeElement('span');
+    const nodes = {
+        '#tc-retainer-report':initial, '#tc-retainer-controls':controls,
+        '.tc-tools':{dataset:{viewer}}, '.tc-live':{dataset:{report:'/market-beta/retainers/listings/report'}},
+        '#tc-live-status':status, '#tc-live-toggle':makeFakeElement('button')
+    };
+    const page = new AbortController();
+    const calls = [];
+    let next = initial;
+    t.mock.timers.enable({apis:['setTimeout','Date']});
+    await withGlobals({
+        window:Object.assign(windowTarget,{WebSocket:FakeWS}), WebSocket:FakeWS,
+        document:docTarget, navigator:{onLine:true},
+        location:new URL('https://ultros.invalid/retainers/listings?sort=value'),
+        __liveTestSnapshot:async (...args)=>{
+            calls.push(args.slice(0,3));
+            return {innerHTML:JSON.stringify([next.dataset,next.textContent]), firstElementChild:next};
+        }
+    }, async ()=>{
+        const message = data=>sockets.at(-1).onmessage({data:JSON.stringify(data)});
+        const connect = expected=>{
+            const ws = sockets.at(-1);
+            ws.onopen();
+            assert.deepEqual(ws.sent,expected);
+            message({Subscribed:{subscription_id:2}});
+            if (expected.length===2) {
+                assert.equal(status.textContent,'Connecting…');
+                message({Subscribed:{subscription_id:1}});
+            }
+            assert.equal(status.textContent,'Live');
+        };
+        const flush = async ()=>{
+            t.mock.timers.tick(3000);
+            await new Promise(resolve=>setImmediate(resolve));
+        };
+        watchRetainers({one:sel=>nodes[sel],enhanceCopy(){},signal:page.signal});
+        connect([owner]);
+        next = report(false);
+        await flush();
+        assert.deepEqual(calls,[['tc-seller-update','/market-beta/retainers/listings/report?sort=value',viewer]]);
+        const empty = next;
+        next = report(true,'100');
+        message({Stale:{subscription_id:2}});
+        message({Stale:{subscription_id:2}});
+        await flush();
+        assert.equal(calls.length,2);
+        assert.equal(empty._replacedWith,next);
+        assert.equal(controls.hidden,false);
+        assert.equal(sockets[0].readyState,FakeWS.CLOSED);
+        connect([owner,market]);
+        // A second upload during resubscription must be picked up without
+        // waiting for an unrelated public price change.
+        const first = next;
+        next = report(true,'90');
+        await flush();
+        assert.equal(first._replacedWith,next);
+        const repriced = next;
+        next = report(true);
+        message({Stale:{subscription_id:2}});
+        await flush();
+        assert.equal(repriced._replacedWith,next);
+        connect([owner]);
+        message({SubscriptionEvent:{subscription_id:2,event:{Error:{message:'sign in'}}}});
+        assert.match(status.textContent,/Account changed/);
+        assert.equal(sockets.at(-1).readyState,FakeWS.CLOSED);
+        page.abort();
+    });
+});
+
+test('workspace-live watchItem caches innerHTML reads and aborts previous chart signal on refresh and page abort', async () => {
+    const {watchItem, FakeWS, sockets, windowTarget, docTarget} = await liveFixture();
+    const snapshotQueue = [];
 
     const controls = makeFakeElement('div', { id: 'tc-watch', dataset: { filter: '{"Items":[5057]}', recent: 'true' } });
     const status = makeFakeElement('span', { id: 'tc-live-status' });
