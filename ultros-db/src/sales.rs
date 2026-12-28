@@ -103,6 +103,20 @@ fn sales_since_statement(
     )
 }
 
+/// How [`newest_sales`] reads the sales once it knows how far back to go.
+///
+/// Turning index scans off forces the bitmap scan. It also turns off index-only
+/// scans, so it has to come after the edge query.
+///
+/// Without an edge the planner expects a hundred times more sales than there are.
+/// It then starts parallel workers and compiles the query, for a few hundred rows
+/// one process reads in a millisecond. Compiling took 100 ms of every such read;
+/// see [`NO_PARALLEL_WORKERS`](crate::common::NO_PARALLEL_WORKERS) for what the
+/// workers cost.
+const READ_SALES_SETTINGS: &str = "SET LOCAL enable_indexscan = off; \
+     SET LOCAL jit = off; \
+     SET LOCAL max_parallel_workers_per_gather = 0";
+
 /// The newest sales of one item across `worlds`, newest first.
 ///
 /// Each sale is on a random page of a table far larger than memory, and an
@@ -127,10 +141,7 @@ async fn newest_sales<T: FromQueryResult>(
         .await?
         .map(|row| row.try_get("", "sold_date"))
         .transpose()?;
-    // This also turns off index-only scans, so it has to come second.
-    transaction
-        .execute_unprepared("SET LOCAL enable_indexscan = off")
-        .await?;
+    transaction.execute_unprepared(READ_SALES_SETTINGS).await?;
     let sales = T::find_by_statement(sales_since_statement(columns, worlds, item_id, limit, edge))
         .all(&transaction)
         .await?;
@@ -1487,15 +1498,42 @@ mod tests {
         for (kind, _) in explain(edge).await {
             assert_eq!(kind, "Index Only Scan");
         }
-        txn.execute_unprepared("SET LOCAL enable_indexscan = off")
-            .await
-            .unwrap();
+        txn.execute_unprepared(READ_SALES_SETTINGS).await.unwrap();
         for columns in [SALE_HISTORY_COLUMNS, COMPACT_SALE_HISTORY_COLUMNS] {
             let stmt = sales_since_statement(columns, world_ids.to_vec(), item.0, 100, Some(at));
             for (kind, _) in explain(stmt).await {
                 assert_eq!(kind, "Bitmap Heap Scan");
             }
         }
+
+        // However cheap parallel workers look, this read must not start any.
+        txn.execute_unprepared(
+            "SET LOCAL parallel_setup_cost = 0; SET LOCAL parallel_tuple_cost = 0;
+             SET LOCAL min_parallel_table_scan_size = 0; SET LOCAL min_parallel_index_scan_size = 0;
+             SET LOCAL jit_above_cost = 0",
+        )
+        .await
+        .unwrap();
+        let plan = async || {
+            let stmt =
+                sales_since_statement(SALE_HISTORY_COLUMNS, world_ids.to_vec(), item.0, 100, None);
+            let explain = Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!("EXPLAIN (ANALYZE, FORMAT JSON) {}", stmt.sql),
+                stmt.values.unwrap().0,
+            );
+            let row = txn.query_one_raw(explain).await.unwrap().unwrap();
+            let plan: serde_json::Value = row.try_get("", "QUERY PLAN").unwrap();
+            plan.to_string()
+        };
+        let serial = plan().await;
+        assert!(!serial.contains("Gather"), "{serial}");
+        assert!(!serial.contains("JIT"), "{serial}");
+        txn.execute_unprepared("SET LOCAL max_parallel_workers_per_gather = 2")
+            .await
+            .unwrap();
+        let parallel = plan().await;
+        assert!(parallel.contains("Gather"), "control: {parallel}");
         txn.rollback().await.unwrap();
     }
 
