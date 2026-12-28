@@ -23,6 +23,53 @@ use ultros_server_core::lists_readonly::lists_readonly;
 
 const GIT_HASH: &str = env!("GIT_HASH");
 
+// A new browser can paint the first document without another round trip.
+// On subsequent visits use the browser's versioned stylesheet cache. Never
+// put the sheets in a runtime snapshot, which always shares an open document.
+fn initial_css(headers: &HeaderMap, styles: &[&str]) -> Option<String> {
+    use crate::web::encoded_body::{ContentEncoding, negotiate_encodings};
+    if cookie(headers, "TC_CSS").as_deref() == Some(GIT_HASH)
+        || headers
+            .get("save-data")
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"on"))
+        || matches!(
+            negotiate_encodings(headers).ordered.first(),
+            None | Some(ContentEncoding::Identity)
+        )
+    {
+        return None;
+    }
+    // Read only the same static files selected by the server. A missing
+    // file or a closing tag leaves the ordinary stylesheet links in charge.
+    fn append(css: &mut String, name: &str) -> Option<()> {
+        let bytes = crate::web::static_files::get_static_file(name)?;
+        let text = std::str::from_utf8(bytes.as_ref()).ok()?;
+        if text.contains("</") {
+            return None;
+        }
+        css.push_str(text);
+        css.push('\n');
+        Some(())
+    }
+    // Keep the shared rules separate. They can survive an early navigation
+    // while the versioned sheets download, without leaking page styles.
+    let mut css = String::with_capacity(192 * 1024);
+    let _ = write!(
+        css,
+        r#"<style id="tc-initial-css" data-version="{GIT_HASH}">"#
+    );
+    append(&mut css, "workspace-foundation.css")?;
+    append(&mut css, "workspace.css")?;
+    if !styles.is_empty() {
+        css.push_str(r#"</style><style id="tc-initial-page">"#);
+        for style in styles {
+            append(&mut css, &format!("workspace-{style}.css"))?;
+        }
+    }
+    css.push_str("</style>");
+    Some(css)
+}
+
 pub(super) fn write_escaped(out: &mut String, text: &str) {
     for ch in text.chars() {
         match ch {
@@ -76,27 +123,43 @@ fn nav_link_attr(browse_sections: &[&str], section: &str) -> &'static str {
 /// Modules `workspace.js` imports for what a page contains. Naming them in the
 /// head lets the browser fetch them alongside it, instead of one after another
 /// once each has run.
-fn module_hints<'a>(
-    parts: &'a [&'a str],
+fn module_hints(
+    parts: &[&str],
+    section_id: Option<&str>,
+    styles: &[&str],
     locale: Locale,
     signed_in: bool,
-) -> impl Iterator<Item = &'static str> + 'a {
+) -> impl Iterator<Item = &'static str> {
+    let has = |marker: &str| parts.iter().any(|html| html.contains(marker));
+    // The shell supplies the outer section. The chart may still be streaming
+    // when we write the head, but its kind is already known from the page.
+    let analysis = has(r#"id="tc-analysis""#);
+    let tables = analysis || matches!(section_id, Some("tc-explorer" | "tc-exchange"));
+    let study = styles.contains(&"study");
+    let item = !study && styles.contains(&"item");
     [
-        ("class=\"tc-bar", "bar"),
-        ("id=\"tc-analysis\"", "tables"),
-        ("id=\"tc-analysis\"", "analysis"),
-        ("id=\"tc-explorer\"", "tables"),
-        ("id=\"tc-exchange\"", "tables"),
-        ("id=\"tc-plan\"", "plan"),
-        ("id=\"tc-shopping\"", "lists"),
-        ("id=\"tc-project\"", "lists"),
-        ("id=\"tc-devices\"", "lists"),
+        (has(r#"class="tc-bar"#), "bar"),
+        (has(r#"data-place="true""#), "locations"),
+        (tables, "tables"),
+        (analysis, "analysis"),
+        (item, "item"),
+        (item, "market"),
+        (item, "plot"),
+        (study, "study"),
+        (has(r#"id="tc-plan""#), "plan"),
+        (has(r#"id="tc-history""#), "history"),
+        (has(r#"id="tc-set-owned""#), "gear"),
+        (has(r#"id="tc-consent""#), "wallet"),
+        (has(r#"id="tc-wallet-charts""#), "chart"),
+        (
+            has(r#"id="tc-shopping""#) || has(r#"id="tc-project""#) || has(r#"id="tc-devices""#),
+            "lists",
+        ),
+        (locale != Locale::en, "i18n"),
+        (signed_in || has(r#"id="tc-alerts""#), "inbox"),
     ]
     .into_iter()
-    .filter(|(marker, _)| parts.iter().any(|html| html.contains(marker)))
-    .map(|(_, module)| module)
-    .chain((locale != Locale::en).then_some("i18n"))
-    .chain(signed_in.then_some("inbox"))
+    .filter_map(|(needed, module)| needed.then_some(module))
 }
 
 fn world_href(home: Option<&str>, with_world: &str, no_world: &str) -> String {
@@ -272,10 +335,18 @@ async fn build_parts(
         ..
     } = page;
 
-    let mut prefix = String::with_capacity(content.len() + secondary.len() + 14_000);
+    let initial = if streaming && !plugin_page {
+        initial_css(headers, styles)
+    } else {
+        None
+    };
+    let disabled = if initial.is_some() { " disabled" } else { "" };
+    let mut prefix = String::with_capacity(
+        content.len() + secondary.len() + 14_000 + initial.as_ref().map_or(0, String::len),
+    );
     let _ = write!(
         prefix,
-        r#"<!DOCTYPE html><html lang="{html_lang}" data-locale="{lang}" translate="no" class="notranslate" data-theme="{}" data-palette="{}"><head><meta charset="utf-8"><meta name="google" content="notranslate">"#,
+        r#"<!DOCTYPE html><html lang="{html_lang}" data-locale="{lang}" translate="no" class="notranslate" data-theme="{}" data-palette="{}"><head><meta charset="utf-8"><meta name="viewport" content="initial-scale=1.0,width=device-width,viewport-fit=cover"><meta name="google" content="notranslate">"#,
         theme.mode, theme.palette
     );
     if doc.measure && !plugin_page {
@@ -298,23 +369,58 @@ async fn build_parts(
         r#"<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png"><link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png"><link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16x16.png"><link rel="manifest" href="/static/site.webmanifest">"#,
     );
     let _ = write!(prefix, "<script>{THEME_BOOTSTRAP_JS}</script>");
-    // The page title is the first thing painted, so fetch its face with the CSS.
-    prefix.push_str(r#"<link rel="preload" as="font" type="font/woff2" href="/static/workspace-display.woff2" crossorigin="anonymous">"#);
+    if streaming && content.contains(r#"id="tc-analysis""#) {
+        // The full ranking adds filters and changes the table widths. Data
+        // Saver keeps the paged table, so give it the right layout at paint.
+        // In-place visits do this in tables(). Adding a new inline script
+        // to the snapshot would tell Topcoat to reload the whole document.
+        prefix.push_str(
+            r#"<script>if(navigator.connection?.saveData)document.documentElement.classList.add('tc-save-data')</script>"#,
+        );
+    }
+    // The currency icon is otherwise discovered only after style calculation.
+    // Let SVG <use> fetch the sprite itself. An image preload fetches it twice.
+    if content.contains("tc-gil") || secondary.contains("tc-gil") || styles.contains(&"item") {
+        prefix.push_str(r#"<link rel="preload" as="image" href="/static/images/gil.webp">"#);
+    }
+    prefix.push_str("<title>");
+    write_escaped(&mut prefix, &title);
+    prefix.push_str("</title>");
+    // Synchronous scripts wait on preceding stylesheets. Initialize the
+    // reporters first so parsing the streamed body can overlap CSS downloads.
+    if !plugin_page && let Some(script) = error_reporting_script_for_ssr() {
+        prefix.push_str("<script>");
+        prefix.push_str(&script);
+        prefix.push_str("</script>");
+    }
+    if !plugin_page {
+        prefix.push_str(
+            r#"<script>window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}gtag('js', new Date());gtag('config', 'G-WYVZLM39M3');</script>"#,
+        );
+    }
+
     let _ = write!(
         prefix,
-        r#"<link rel="stylesheet" href="/static/workspace-foundation.css?v={GIT_HASH}"><link rel="stylesheet" href="/static/workspace.css?v={GIT_HASH}">"#
+        r#"<link rel="stylesheet" href="/static/workspace-foundation.css?v={GIT_HASH}"{disabled}><link rel="stylesheet" href="/static/workspace.css?v={GIT_HASH}"{disabled}>"#
     );
     for style in styles {
         let _ = write!(
             prefix,
             // The browser runtime loads these before it shows the page. The id
             // keeps the loaded link in place while the head is updated.
-            r#"<link id="tc-css-{style}" rel="stylesheet" href="/static/workspace-{style}.css?v={GIT_HASH}">"#
+            r#"<link id="tc-css-{style}" rel="stylesheet" href="/static/workspace-{style}.css?v={GIT_HASH}"{disabled}>"#
         );
     }
+    // A font preload can hold up first paint even when all the CSS is
+    // inline. Let the size-adjusted fallback work while warming the face.
+    let font_hint = if initial.is_some() {
+        "prefetch"
+    } else {
+        "preload"
+    };
     let _ = write!(
         prefix,
-        r#"<link rel="preload" as="image" href="/static/workspace-icons.svg?v={GIT_HASH}">"#
+        r#"<link rel="{font_hint}" as="font" type="font/woff2" href="/static/workspace-display.woff2" crossorigin="anonymous">"#
     );
     if !browse.is_empty() {
         let _ = write!(
@@ -324,28 +430,37 @@ async fn build_parts(
             *super::routes::PRIVATE_PATHS,
         );
     }
-    let mut hinted = Vec::new();
-    // Consent pages run only their own controls, never the account inbox.
-    let inbox = signed_in && !plugin_page;
-    for module in module_hints(&[&content, &secondary], locale, inbox) {
-        if hinted.contains(&module) {
-            continue;
-        }
-        hinted.push(module);
-        let _ = write!(
-            prefix,
-            r#"<link rel="modulepreload" href="/static/workspace-{module}.js?v={GIT_HASH}" fetchpriority="low">"#
-        );
-    }
     let viewer = doc.user.as_ref().map(|u| u.id);
     let readonly = lists_readonly();
     let _ = write!(
         prefix,
         r#"<script type="module" src="/static/workspace.js?v={GIT_HASH}#{viewer:?}-{readonly}"></script>"#
     );
-    prefix.push_str("<title>");
-    write_escaped(&mut prefix, &title);
-    prefix.push_str(r#"</title><meta name="description" content=""#);
+    if !is_en {
+        let _ = write!(
+            prefix,
+            r#"<link rel="preload" as="fetch" crossorigin="anonymous" href="/static/workspace-i18n/{lang}.json?v={GIT_HASH}" fetchpriority="low">"#
+        );
+    }
+    // Consent pages run only their own controls, never the account inbox.
+    let inbox = signed_in && !plugin_page;
+    for module in module_hints(&[&content, &secondary], section_id, styles, locale, inbox) {
+        // A closed phone chart is a native SVG preview. Only request the
+        // interactive plot when it can be visible or was explicitly opened.
+        let media = if matches!(module, "market" | "plot")
+            && query.get("period").is_empty()
+            && query.get("against").is_empty()
+        {
+            r#" media="(min-width: 54rem)""#
+        } else {
+            ""
+        };
+        let _ = write!(
+            prefix,
+            r#"<link rel="modulepreload" href="/static/workspace-{module}.js?v={GIT_HASH}"{media} fetchpriority="low">"#
+        );
+    }
+    prefix.push_str(r#"<meta name="description" content=""#);
     write_escaped(&mut prefix, &description);
     prefix.push_str(r#""><meta property="og:title" content=""#);
     write_escaped(&mut prefix, &title);
@@ -357,7 +472,7 @@ async fn build_parts(
     write_escaped(&mut prefix, &description);
     let _ = write!(
         prefix,
-        r#""><meta name="twitter:card" content="summary_large_image"><meta name="twitter:site" content="@ultros_app"><meta name="viewport" content="initial-scale=1.0,width=device-width,viewport-fit=cover"><meta name="theme-color" content="{theme_color}"><meta name="application-name" content="Ultros"><meta property="og:type" content="website"><meta property="og:site_name" content="Ultros"><meta property="og:url" content=""#
+        r#""><meta name="twitter:card" content="summary_large_image"><meta name="twitter:site" content="@ultros_app"><meta name="theme-color" content="{theme_color}"><meta name="application-name" content="Ultros"><meta property="og:type" content="website"><meta property="og:site_name" content="Ultros"><meta property="og:url" content=""#
     );
     write_escaped(&mut prefix, &social.page_url);
     let _ = write!(
@@ -384,11 +499,6 @@ async fn build_parts(
     write_escaped(&mut prefix, &canonical);
     prefix.push_str(r#"">"#);
 
-    if !plugin_page && let Some(script) = error_reporting_script_for_ssr() {
-        prefix.push_str("<script>");
-        prefix.push_str(&script);
-        prefix.push_str("</script>");
-    }
     if allow_ads {
         let _ = write!(
             prefix,
@@ -396,9 +506,13 @@ async fn build_parts(
         );
     }
     if !plugin_page {
-        prefix.push_str(
-            r#"<script async src="https://www.googletagmanager.com/gtag/js?id=G-WYVZLM39M3"></script><script>window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}gtag('js', new Date());gtag('config', 'G-WYVZLM39M3');</script>"#,
-        );
+        prefix.push_str(r#"<script async fetchpriority="low" src="https://www.googletagmanager.com/gtag/js?id=G-WYVZLM39M3"></script>"#);
+    }
+
+    // Put the bytes after the resource hints so the font and modules can
+    // download in parallel. This is also the complete no-script stylesheet.
+    if let Some(css) = initial {
+        prefix.push_str(&css);
     }
 
     // Body + AppShell + SideNav
@@ -973,6 +1087,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_paint_uses_only_the_requested_sheets_once_per_version() {
+        let mut headers = HeaderMap::new();
+        let styles = &["item"];
+        assert!(initial_css(&headers, styles).is_none());
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("br, gzip"),
+        );
+        let css = initial_css(&headers, styles).unwrap();
+        let (common, item) = css
+            .split_once(r#"</style><style id="tc-initial-page">"#)
+            .unwrap();
+        assert!(common.contains("@font-face"));
+        assert!(common.contains("--tc-page:"));
+        let item_css = include_str!("../../static/workspace-item.css");
+        assert!(!common.contains(item_css));
+        assert!(item.starts_with(item_css));
+        assert!(
+            !initial_css(&headers, &[])
+                .unwrap()
+                .contains("tc-initial-page")
+        );
+        assert!(!css.contains(".tc-study-head"));
+        assert!(initial_css(&headers, &["missing"]).is_none());
+
+        headers.insert("save-data", HeaderValue::from_static("on"));
+        assert!(initial_css(&headers, styles).is_none());
+        headers.remove("save-data");
+        headers.insert(
+            header::COOKIE,
+            format!("TC_CSS={GIT_HASH}").parse().unwrap(),
+        );
+        assert!(initial_css(&headers, styles).is_none());
+        headers.insert(header::COOKIE, HeaderValue::from_static("TC_CSS=previous"));
+        assert!(initial_css(&headers, styles).is_some());
+    }
+
+    #[test]
     fn only_browse_sections_preload_from_the_sidebar() {
         let sections = &["items", "help"];
         assert_eq!(
@@ -985,9 +1137,12 @@ mod tests {
     #[test]
     fn module_hints_name_real_files_the_page_will_import() {
         let hints = |html: &str, locale, signed_in| {
-            module_hints(&[html, ""], locale, signed_in).collect::<Vec<_>>()
+            module_hints(&[html, ""], None, &[], locale, signed_in).collect::<Vec<_>>()
         };
         assert!(hints("<h1>About</h1>", Locale::en, false).is_empty());
+        // The no-script API catalogue includes an example runner. Only
+        // an active console needs to download its implementation.
+        assert!(hints(r#"<form id="tc-runner">"#, Locale::en, false).is_empty());
         assert_eq!(
             hints(
                 r#"<form class="tc-bar"></form><section id="tc-analysis">"#,
@@ -996,8 +1151,37 @@ mod tests {
             ),
             ["bar", "tables", "analysis", "i18n", "inbox"]
         );
-        let every = r#"class="tc-bar" id="tc-analysis" id="tc-plan" id="tc-shopping""#;
-        for module in hints(every, Locale::de, true) {
+        for section in ["tc-explorer", "tc-exchange"] {
+            assert_eq!(
+                module_hints(
+                    &[r#"data-place="true""#],
+                    Some(section),
+                    &[],
+                    Locale::en,
+                    false
+                )
+                .collect::<Vec<_>>(),
+                ["locations", "tables"]
+            );
+        }
+        let item = |styles: &[&str]| {
+            module_hints(&[""], None, styles, Locale::en, false).collect::<Vec<_>>()
+        };
+        assert_eq!(item(&["item"]), ["item", "market", "plot"]);
+        assert_eq!(item(&["item", "study"]), ["study"]);
+        let every = r#"class="tc-bar" id="tc-analysis" id="tc-plan" id="tc-shopping" id="tc-project" id="tc-history" id="tc-set-owned" id="tc-runner" id="tc-consent" id="tc-wallet-charts" data-place="true""#;
+        assert_eq!(
+            hints(every, Locale::en, false)
+                .iter()
+                .filter(|&&m| m == "lists")
+                .count(),
+            1
+        );
+        for module in hints(every, Locale::de, true)
+            .into_iter()
+            .chain(item(&["item"]))
+            .chain(item(&["item", "study"]))
+        {
             let file = format!(
                 "{}/static/workspace-{module}.js",
                 env!("CARGO_MANIFEST_DIR")

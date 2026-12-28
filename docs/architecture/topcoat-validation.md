@@ -1,5 +1,7 @@
 # Topcoat beta validation · 2026-12-16
 
+The [December 28 performance update](#topcoat-browsing-performance) compares two Topcoat builds and measures early clicks, phone loads and background traffic. The original evaluation below compares Topcoat with Classic.
+
 **Keep the beta opt-in on ultros.app.** The same origin lets a player try the beta, return to classic and keep the same account, cookies and browser data. Enable `ULTROS_TOPCOAT=cookie` on both web replicas after deploying the same image with the gate off. The [rollout guide](topcoat-beta.md) covers the split deployment, testing, monitoring and rollback. No production service was changed during this evaluation.
 
 On a simulated 10 Mbps connection, a cold desktop Iron Ingot visit transferred **108.6 KB in Topcoat and 5.34 MB in classic**, a 98% reduction. The 866-gil NQ price appeared at **340 ms in Topcoat and 404 ms in classic**. A return through a blank page favored classic at 148 ms versus 208 ms. From a settled category search the two were within 4 ms of each other. The [current measurements](#current-release-measurements) separate these cases.
@@ -66,6 +68,44 @@ The [earlier dependency review](../../scripts/DEPENDENCY_AUDIT.md) records a dif
 Use the same dark-first shell, sidebar, market controls, themes, gil and quality cues across the site. Give each task its own working area. An item page prioritizes the next offer and exposes deeper history on demand. An analyzer keeps the ranking, units and applied filters visible while comparing rows. A list keeps progress, shortages and the destination visible across pages. Compact tables are optional and keep headings and item names pinned at phone widths.
 
 Offer pinned comparisons, the compact cross-tool tables, hourly price charts and the split-world basket to testers first. Keep account, sharing, alert and recovery workflows available to everyone through the original client. Avoid redirecting a public bookmark to a different hostname.
+
+## Topcoat browsing performance
+
+On 2026-12-28 the [browser probe](../../integration/topcoat-browser-timing.cjs) compared two optimized Topcoat builds, starting from `5ebe5f65`. They shared a local synthetic market. Each cell shows median milliseconds before → after across seven runs per build, after priming both servers and alternating the run order. Chromium used a 10 Mbps download, a 2 Mbps upload and 75 ms latency. The phone was a 390 × 844 touch viewport on the same desktop CPU as the 1440 × 960 run. These are signed-out measurements on a shared build host with ads hidden and external requests blocked.
+
+| Milestone | Desktop (ms) | Phone (ms) |
+| --- | ---: | ---: |
+| Filtered results to the item price | 304 → 87 | 289 → 87 |
+| Back to the filtered row | 185 → 87 | 186 → 81 |
+| Home first paint | 328 → 200 | 316 → 184 |
+| Home load | 425 → 387 | 424 → 380 |
+| Item price on a direct visit | 380 → 272 | 340 → 224 |
+| Live price controls | 491 → 310 | 454 → 273 |
+| Item load | 440 → 399 | 413 → 318 |
+| Item Explorer load | 489 → 398 | 445 → 379 |
+| First recipe profit | 424 → 292 | 368 → 252 |
+| Recipe Analyzer load | 637 → 516 | 513 → 412 |
+| Full recipe ranking ready | 1003 → 635 | 786 → 447 |
+| Scrip Sources load | 556 → 489 | 452 → 351 |
+| Full scrip ranking ready | 963 → 653 | 827 → 429 |
+
+The first two rows start on a settled page. The click and Back each went from one new page request to zero. Both builds showed 866 gil for the NQ price and the first offer. Preparing pages moved work earlier, so the probe waited about 330 ms longer for network quiet before clicking.
+
+To measure **early clicks**, the probe activated the item link as soon as the toolbar worked and the page had painted. On desktop the median time from click to price fell from 300 to 159 ms. On a slower 1.6 Mbps connection with 150 ms latency, the phone click reached the price in 413 ms, down from 650 ms. Allowing another 200 ms before the tap brought it to 227 ms, down from 534 ms. These tests used five runs per build. In seven runs on the slower connection with Chromium's fourfold CPU throttling, the immediate tap went from 847 to 445 ms.
+
+The remaining rows cover **first visits** with an empty browser cache. Load means the browser's `load` event. Background work can continue after that, including the full ranking download. Across these five pages, the extra first-party transfer through network quiet was 81–135 KB per cold visit, including two or three speculative page reads. With Data Saver on, the browser skips idle page reads and keeps the paged analyzer.
+
+On **repeat visits**, reload times ranged from 53 ms faster to 16 ms slower. After a return through a blank page, the desktop item price appeared 8 ms sooner, but the first recipe profit took 44 ms longer. The [measurement options](topcoat-beta.md#progressive-rendering) describe how to repeat the comparison.
+
+### Beyond the five main pages
+
+We also sampled 39 more signed-out URLs, including seven other analyzers, item tabs, job sets, guides and account entry pages. Each URL had three runs per build and viewport at the same network settings. First contentful paint and largest contentful paint improved on all 39 in both viewports. The median first paint gain across URLs was 124 ms on each. The load event arrived sooner on 36 desktop and 37 phone URLs. The biggest delay was 51 ms on filtered Explorer, which starts preparing the exact result early.
+
+For signed-in visits we used the same [demo account](../../ultros/src/web/demo_account.rs) on both servers and checked the rendered records. Across 11 views of retainers, profile, gil history, lists, groups, alerts and settings, first paint and load improved on both viewports. The median load gain across those views was 107 ms on desktop and 105 ms on phone. Each had five cold runs per build and viewport. None issued a speculative page request.
+
+With fourfold CPU throttling the gains were less consistent. First paint improved on 27 desktop and 33 phone URLs, and load improved on 20 and 22 respectively. All seven additional rankings were ready sooner on both. The median time spent in long tasks beyond their first 50 ms through network quiet rose from 86 to 177 ms on desktop and from 75 to 184 ms on phone. This includes work after the page becomes usable, such as switching from inline to cached styles.
+
+The load event can also move later when chart work starts earlier. In seven paired visits to the desktop item page with fourfold CPU throttling, the price marker appeared in the SVG at 1,479 ms, down from 1,749 ms. The load event moved from 1,329 to 1,661 ms. With no CPU or network throttling, eleven paired visits showed the price at 180 ms on both builds. The chart marker went from 295 to 265 ms and load went from 218 to 318 ms.
 
 ## Current release measurements
 

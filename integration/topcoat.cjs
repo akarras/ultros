@@ -372,6 +372,9 @@ async function test() {
         }
         await visit('/scrip-sources/'+world+'?scrip=PurpleCrafters&job=BSM');
         assert.equal(await tab.$eval('#tc-analysis select[name=scrip]',s=>s.value),'PurpleCrafters');
+        assert.ok(!resources.includes('/static/workspace-board.js'), 'Data Saver should skip the full ranking module');
+        assert.ok(!resources.includes('/market-beta/scrip-sources/board'), 'Data Saver should skip the full ranking');
+        assert.equal(await tab.$('#tc-results[data-board]'),null);
         const detailed = new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
         assert.equal(detailed.searchParams.get('full'),'1');
         assert.equal(detailed.searchParams.get('job'),'Blacksmith');
@@ -515,6 +518,7 @@ async function test() {
         await tab.setCookie({url:base.href,name:'HIDE_ADS',value:'true'});
         await tab.setViewport({width:1440,height:900});
         await require('./topcoat-worlds.cjs')(tab,visit,world);
+        await require('./topcoat-prefetch.cjs')(tab,visit,world);
         await require('./topcoat-navigation.cjs')(tab,visit,world);
         await require('./topcoat-live.cjs')(tab,visit,world);
         await require('./topcoat-item.cjs')(tab,visit,true);

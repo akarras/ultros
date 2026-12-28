@@ -134,6 +134,10 @@ async function main() {
       }
     }
     async function submit(selector) {
+      // A live quote refresh can replace the trip at the same address.
+      if (page.isJavaScriptEnabled()) {
+        return require("./topcoat-follow.cjs").landed(page, () => page.click(selector), selector);
+      }
       const [response] = await Promise.all([
         page.waitForNavigation({ waitUntil: "domcontentloaded" }), page.click(selector),
       ]);

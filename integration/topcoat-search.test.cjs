@@ -247,6 +247,7 @@ test('local search keeps the dropdown open, reuses keyed DOM nodes, preserves va
 
     let fetchCount = 0;
     let remoteMounts = 0;
+    const prefetched = [];
 
     await withGlobals({
         document: doc,
@@ -258,14 +259,15 @@ test('local search keeps the dropdown open, reuses keyed DOM nodes, preserves va
         MutationObserver: class { observe() {} disconnect() {} },
     }, async () => {
         const controller = new AbortController();
+        const download = fetch(find.dataset.searchIndex);
         const api = setup(find, async () => {
             remoteMounts += 1;
             return { mount() {}, send() {} };
-        }, controller.signal);
+        }, controller.signal, download, a => prefetched.push(a.getAttribute('href')));
 
-        // Wait for lazy index load triggered on setup.
+        // The download started on focus, before the module resolved.
         await new Promise(r => setTimeout(r, 10));
-        assert.equal(fetchCount, 1);
+        assert.equal(fetchCount, 1, 'Setup must join the index download');
 
         // Type 'iro' -> 'iron' -> 'iron i' -> 'iron ing' without ever hiding the box.
         api.search('iro');
@@ -277,10 +279,12 @@ test('local search keeps the dropdown open, reuses keyed DOM nodes, preserves va
 
         // ArrowDown selects the first option; type 'iron i' where Iron Ingot is still valid.
         api.search('iron');
+        assert.deepEqual(prefetched, [], 'Typing alone never prefetches a page');
         find.dispatchEvent({ type: 'keydown', key: 'ArrowDown', isComposing: false, preventDefault() {} });
         const selectedBefore = box.querySelectorAll('a[role=option]').find(a => a.getAttribute('aria-selected') === 'true');
         assert.ok(selectedBefore);
         const selectedHref = selectedBefore.getAttribute('href');
+        assert.deepEqual(prefetched, [selectedHref], 'Keyboard intent warms only the selected destination');
 
         // Refining to 'iron i' keeps Iron Ingot DOM node intact and preserves selection if still present.
         api.search('iron i');
@@ -313,6 +317,7 @@ test('local search keeps the dropdown open, reuses keyed DOM nodes, preserves va
         });
         assert.equal(enterPrevented, false, 'Enter must fall through to native search submit when selection is invalidated');
         assert.equal(picked.clicked, 0, 'stale option must never be clicked on Enter');
+        assert.deepEqual(prefetched, [selectedHref, '/item/5057'], 'Stale rows must not be prefetched');
 
         // Typing back to 'iron ingot' + ArrowDown + Enter clicks the active option synchronously.
         api.search('iron ingot');
@@ -385,9 +390,23 @@ test('signed-in viewers preload results and cold index arrival never rug-pulls v
             },
         }), controller.signal);
 
-        // Search while index fetch is still pending -> remote fallback runs after debounce.
-        api.search('iron');
-        await new Promise(r => setTimeout(r, 175));
+        // The index is still pending. Loading the module already used up
+        // some or all of the debounce. Only send the latest input.
+        const schedule = globalThis.setTimeout;
+        let delay;
+        withGlobals({setTimeout(fn, ms) {
+            delay = ms;
+            return schedule(fn, ms);
+        }}, () => {
+            api.search('ir');
+            const full = delay;
+            assert.ok(full > 0);
+            api.search('iro', full / 2);
+            assert.equal(delay, full / 2);
+            api.search('iron', full + 1);
+            assert.equal(delay, 0);
+        });
+        await new Promise(r => setTimeout(r, 10));
         assert.deepEqual(sent, ['iron']);
         assert.equal(box.hidden, false);
         const remotePane = box.children[1];

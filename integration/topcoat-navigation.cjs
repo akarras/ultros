@@ -5,7 +5,9 @@ const follow = require('./topcoat-follow.cjs');
 // A document load and a Topcoat render should produce the same page. Check
 // the actual wire protocol as well as the rendered result and the URL.
 module.exports = async function navigation(tab, visit, world) {
-    const destination = '/help/flip-finder';
+    // Focus a guide outside the three prepared at idle so the request
+    // actually runs while a partial search is in the toolbar.
+    const destination = '/help/recipe-analyzer';
     const guide = '.tc-guide-grid a[href="'+destination+'"][data-topcoat-link=intent]';
     const runtime = request => request.headers()['x-topcoat-runtime'] === 'true';
     const requests = [];
@@ -27,6 +29,7 @@ module.exports = async function navigation(tab, visit, world) {
         await tab.waitForSelector('#tc-suggestions a',{visible:true});
         const initial = await tab.title();
         const shell = await tab.$('#ultros-workspace');
+        assert.ok(!requests.some(r=>new URL(r.url()).pathname===destination));
         const pending = tab.waitForResponse(r => runtime(r.request()) && new URL(r.url()).pathname === destination);
         await tab.focus(guide);
         const preload = await pending;
@@ -145,10 +148,14 @@ module.exports = async function navigation(tab, visit, world) {
         assert.equal(new URL(tab.url()).pathname,destination);
         assert.equal(await tab.$('.tc-toast-item'),null);
         assert.ok(await kept.evaluate(n=>n.isConnected),'A retry keeps the document');
-        // The browser says when the connection is back, so Back needs no press.
+        // Exercise a cache miss. Back can already have a usable copy of
+        // Help when the connection drops. Reconnection retries the read.
         await tab.setOfflineMode(true);
         try {
-            await tab.evaluate(()=>history.back());
+            await tab.evaluate(()=>{
+                dispatchEvent(new Event('topcoat:invalidate-prefetches'));
+                history.back();
+            });
             await tab.waitForSelector(retry,{visible:true});
             assert.ok(await tab.$('.tc-guide'),'The page on screen survives');
         } finally {

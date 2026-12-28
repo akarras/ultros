@@ -49,7 +49,10 @@ export function market({one,all,revision,read,storageSet,signal}) {
         signal.addEventListener('abort',stop,{once:true});
         size?.observe(chart);
         chart.addEventListener('toggle',activate);
-        activate();
+        // A closed chart depends on its container width. The first resize
+        // notification can check it after layout, without forcing a layout
+        // while the price controls and market picker are being inserted.
+        if (chart.open || !size) activate();
     }
     // "3 minutes ago" is only true for a minute. Keep it honest in a tab that
     // stays open beside the game.

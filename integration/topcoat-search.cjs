@@ -28,7 +28,11 @@ module.exports = async function search(tab,visit,world) {
     ]);
     assert.equal(indexRes.status(), 200);
     assert.match(indexRes.headers()['cache-control'], /immutable/);
+    // The index and module now start together. Receiving index headers
+    // no longer implies that the module has installed the combobox.
+    await Promise.all([tab.waitForSelector(list + ' .tc-local-hits'), indexRes.buffer()]);
     assert.equal((await resources(/\/workspace-search\.js/)).length, 1);
+    assert.equal((await resources(/\/static\/search-index\//)).length, 1);
 
     await input('i');
     await input('iron', true);

@@ -440,6 +440,7 @@ pub(crate) async fn create_leptos_app(
     // The filesystem path of the generated JS/WASM bundle from cargo-leptos
     let bundle_filepath = format!("./{site_root}/{pkg_dir}");
     crate::topcoat::configure_device_lists(&bundle_filepath);
+    crate::topcoat::warm_search_index();
     let addr = leptos_options.site_addr;
     tracing::debug!("serving at {addr}");
 

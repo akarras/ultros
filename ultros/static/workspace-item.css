@@ -96,6 +96,7 @@
 .tc-charts .tc-plot { height: 21rem; }
 /* The live plot draws its own dates in the room of the server's date row. */
 .tc-charts .tc-live-plot .tc-plot { height: 22.4rem; }
+.tc-plot-area { position: relative; }
 .tc-charts #tc-market-series { clear: both; }
 .tc-charts .tc-chart-more { font-size: var(--tc-label); line-height: 1.45rem; }
 .tc-charts .tc-compare { margin-block: 0 .25rem; }
@@ -247,7 +248,7 @@
 #tc-chart-fold > summary span { margin-inline-end: auto; }
 #tc-chart-fold > summary small { display: block; font-size: var(--tc-label); color: var(--tc-dim); font-weight: 400; }
 #tc-chart-fold > summary svg { width: min(42%, 12rem); height: 2rem; color: var(--tc-accent); overflow: visible; }
-#tc-chart-fold:not(:has(> .tc-charts > #market-history > #tc-market-series > .tc-plot)) > summary svg { display: none; }
+#tc-chart-fold:not(:has(> .tc-charts > #market-history > #tc-market-series .tc-plot)) > summary svg { display: none; }
 #tc-chart-fold > summary .tc-thumb-alt { color: var(--tc-gold); }
 @supports selector(details::details-content) {
     @container tc-fold (min-width: 54rem) {
@@ -601,7 +602,8 @@
     #overview [data-long-name=false] h1 { font-size: 1.16rem; text-wrap: balance; }
     #overview .tc-market-bar select { font-size: var(--tc-body); padding-inline-start: .25rem; }
     #overview .tc-market-bar .tc-controls button { min-width: 2.1rem; padding-inline: .32rem; }
-    #overview .tc-market-bar > form:not(:has(> label > .tc-place)) + .tc-quality a { padding-inline: .45rem; }
+    /* The scope shortcuts sit between the native picker and quality links. */
+    #overview .tc-market-bar > form:not(:has(> label > .tc-place)) ~ .tc-quality a { padding-inline: .45rem; }
     #overview .tc-actions { gap: .25rem; }
     #overview .tc-actions > * { font-size: var(--tc-label); padding-inline: .5rem; }
 }
