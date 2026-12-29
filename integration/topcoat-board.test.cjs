@@ -36,6 +36,9 @@ test('prints exactly what the server prints', () => {
     assert.equal(FORMATS.change(4), '+4.0%');
     assert.equal(FORMATS.change(-0), '-0.0%');
     assert.equal(FORMATS.dec2(1234.5), '1234.50');
+    // The same amounts as `durations_read_the_same_in_the_browser` in board.rs.
+    for (const [seconds, text] of [[0,'0m'],[59,'59s'],[3600,'1h'],[90061,'1d 1h 1m 1s'],[187506,'2d 4h 5m 6s'],[8640000,'100d']])
+        assert.equal(FORMATS.time(seconds), text);
     const p = pack();
     assert.equal(board.cell(p.cols[0], 4), '—');
     assert.equal(board.cell(p.cols[2], 1), '2d');

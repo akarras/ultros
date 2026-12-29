@@ -5,6 +5,9 @@
 //! Every cell carries the text the server would have printed. A number is
 //! sent as a number only when its column's format reproduces that text
 //! exactly, so the two renderers can never disagree about a price.
+//!
+//! A browser that holds a ranking can ask for a column it came without. While
+//! that ranking is still in memory the answer is the column alone.
 use super::*;
 use crate::web::encoded_body::EncodedBody;
 use axum::{
@@ -18,14 +21,10 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use ultros_app::i18n::{Locale, td_string};
 
-static BOARDS: LazyLock<Shelf<Arc<EncodedBody>>> = LazyLock::new(|| {
-    Shelf::new(
-        Duration::from_secs(45),
-        Duration::from_secs(300),
-        96 * 1024 * 1024,
-    )
-});
-static SCANS: Semaphore = Semaphore::const_new(3);
+static BOARDS: LazyLock<Shelf<Arc<EncodedBody>>> =
+    LazyLock::new(|| ranked::prints(48 * 1024 * 1024));
+/// Printing every cell of a market keeps a core busy for a moment.
+static PRINTS: Semaphore = Semaphore::const_new(3);
 
 pub(super) type Order = Vec<Option<f64>>;
 
@@ -38,9 +37,11 @@ enum Format {
     Change,
     Tenth,
     Hundredth,
+    Duration,
 }
 
 impl Format {
+    /// Formats that a number can be read back from.
     const ALL: [Self; 6] = [
         Self::Whole,
         Self::Percent,
@@ -58,6 +59,7 @@ impl Format {
             Self::Change => "change",
             Self::Tenth => "dec1",
             Self::Hundredth => "dec2",
+            Self::Duration => "time",
         }
     }
 
@@ -69,6 +71,10 @@ impl Format {
             Self::Change => format!("{n:+.1}%"),
             Self::Tenth => format!("{n:.1}"),
             Self::Hundredth => format!("{n:.2}"),
+            Self::Duration => ultros_grid_core::units::format_input(
+                ultros_grid_core::units::Unit::Seconds,
+                &n.to_string(),
+            ),
         }
     }
 
@@ -157,6 +163,20 @@ struct Traces {
 
 #[derive(Serialize)]
 struct Pack {
+    /// The ranking these rows belong to. See `Ranked::id`.
+    snapshot: String,
+    /// Left out when the browser already has these rows.
+    #[serde(flatten)]
+    rows: Option<Rows>,
+    /// Depends on the columns in view.
+    warning: Coded,
+    cols: Vec<Cells>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace: Option<Traces>,
+}
+
+#[derive(Serialize)]
+struct Rows {
     rank: String,
     asc: bool,
     /// Top-level URL param that mirrors a single clicked world/DC filter (e.g. Flip Finder's `source`).
@@ -169,14 +189,10 @@ struct Pack {
     alt: Option<Coded>,
     quality: Coded,
     meta: Coded,
-    warning: Coded,
     href: Coded,
     action: Coded,
     verb: Coded,
     note: Vec<String>,
-    cols: Vec<Cells>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    trace: Option<Traces>,
 }
 
 fn unit(column: Column) -> &'static str {
@@ -211,16 +227,35 @@ fn numbers<'a>(texts: impl Iterator<Item = &'a str> + Clone) -> Option<(Format, 
     })
 }
 
+/// Durations as whole seconds, which is as much as their text says.
+fn seconds<'a>(cells: impl Iterator<Item = (&'a str, Option<f64>)>) -> Option<(Format, Vec<Num>)> {
+    let mut known = false;
+    let n = cells
+        .map(|(text, n)| {
+            let n = n.map(|n| n.max(0.).round());
+            known |= n.is_some();
+            let same = match n {
+                Some(n) => Format::Duration.print(n) == text,
+                None => text == "—",
+            };
+            same.then_some(Num(n))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    known.then_some((Format::Duration, n))
+}
+
 fn cells(index: usize, column: Column, table: &Table, locale: Locale) -> Cells {
     let texts = table.rows.iter().map(|row| row.values[index].as_str());
-    let numeric = (unit(column) != "text")
-        .then(|| numbers(texts.clone()))
-        .flatten();
+    let numeric = match unit(column) {
+        "text" => None,
+        "time" => seconds(texts.clone().zip(table.order.iter().map(|row| row[index]))),
+        _ => numbers(texts.clone()),
+    };
     let (format, n, text) = match numeric {
         Some((format, n)) => (Some(format.key()), Some(n), None),
         None => {
-            // Durations and mixed columns print words. Keep the amount
-            // beside them so that 2 days still sorts above 5 hours.
+            // Dates and mixed columns print words. Keep the amount beside
+            // them so that 10 January still sorts above 9 January.
             let order = table.order.iter().map(|row| row[index]);
             let n = order
                 .clone()
@@ -243,12 +278,41 @@ fn cells(index: usize, column: Column, table: &Table, locale: Locale) -> Cells {
 }
 
 impl Pack {
-    #[cfg(test)]
-    fn new(table: &Table, tool: &str, world: &str, q: &Query) -> Self {
-        Self::new_in(table, tool, world, q, Locale::en)
+    /// The columns of `table`, without the rows they belong to.
+    fn columns(snapshot: &str, table: &Table, locale: Locale) -> Self {
+        let rows = &table.rows;
+        Self {
+            snapshot: snapshot.to_owned(),
+            rows: None,
+            warning: Coded::new(rows.iter().map(|r| r.warning.as_str())),
+            cols: table
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(i, column)| cells(i, *column, table, locale))
+                .collect(),
+            trace: rows.iter().any(|r| r.trace.is_some()).then(|| {
+                let (path, label, prices) = rows
+                    .iter()
+                    .map(|r| {
+                        r.trace
+                            .as_ref()
+                            .map(|t| (t.path.clone(), t.label.clone(), t.prices.clone()))
+                            .unwrap_or_default()
+                    })
+                    .collect::<(_, _, _)>();
+                Traces {
+                    path,
+                    label,
+                    prices,
+                }
+            }),
+        }
     }
+}
 
-    fn new_in(table: &Table, tool: &str, world: &str, q: &Query, locale: Locale) -> Self {
+impl Rows {
+    fn new(table: &Table, tool: &str, world: &str, q: &Query, locale: Locale) -> Self {
         let data = i18n::data_for_locale(locale);
         let default_verb = if locale == Locale::en {
             "Market"
@@ -282,7 +346,6 @@ impl Pack {
                 Some(source) => format!("{} · {source}", r.meta),
                 None => r.meta.clone(),
             })),
-            warning: Coded::new(rows.iter().map(|r| r.warning.as_str())),
             href: Coded::new(rows.iter().map(|r| shared(&r.market_path(world), r.item))),
             action: Coded::new(rows.iter().map(|r| match &r.action {
                 Some((href, _)) => shared(href, r.item),
@@ -293,28 +356,6 @@ impl Pack {
                     .map(|r| r.action.as_ref().map_or(default_verb, |a| a.1)),
             ),
             note: rows.iter().map(|r| r.detail.clone()).collect(),
-            cols: table
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(i, column)| cells(i, *column, table, locale))
-                .collect(),
-            trace: rows.iter().any(|r| r.trace.is_some()).then(|| {
-                let (path, label, prices) = rows
-                    .iter()
-                    .map(|r| {
-                        r.trace
-                            .as_ref()
-                            .map(|t| (t.path.clone(), t.label.clone(), t.prices.clone()))
-                            .unwrap_or_default()
-                    })
-                    .collect::<(_, _, _)>();
-                Traces {
-                    path,
-                    label,
-                    prices,
-                }
-            }),
         }
     }
 }
@@ -341,13 +382,28 @@ pub(super) fn address(table: &Table, tool: &str, world: &str, q: &Query) -> Opti
         })
 }
 
+/// The named columns that this view shows. Anything else is ignored, so an
+/// address cannot fill the shelf with copies of one board.
+fn lacking(q: &Query, named: &str) -> Vec<String> {
+    let named = named.split(',').collect::<Vec<_>>();
+    q.get("metrics")
+        .split(',')
+        .filter(|key| !key.is_empty() && named.contains(key))
+        .map(str::to_owned)
+        .collect()
+}
+
 pub(crate) async fn download(
     State(state): State<WebState>,
     Path(tool): Path<String>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let request = match export::request(&state, &tool, &uri, &headers, false) {
+    let mut q = Query::parse(&uri);
+    // The ranking this browser holds, and the columns it came without.
+    let held = q.0.remove("snapshot").unwrap_or_default();
+    let missing = q.0.remove("only").unwrap_or_default();
+    let request = match export::request(&state, &tool, q, &headers, false) {
         Ok(request) => request,
         Err(response) => return response,
     };
@@ -357,37 +413,33 @@ pub(crate) async fn download(
         world,
         locale,
     } = request;
-    let key = format!(
-        "{tool}|{world}|{}|{}|{levels:?}",
-        locale.as_str(),
-        q.url(&[])
-    );
-    let board = BOARDS
-        .get(key, move || async move {
-            let _permit = SCANS.acquire().await.ok()?;
-            let table = calculate(
-                &state,
-                &q,
-                &tool,
-                &world,
-                ResultWindow::Board,
-                super::Pricing {
-                    levels,
-                    stock: None,
-                },
-                locale,
-            )
-            .await?;
-            let body = tokio::task::spawn_blocking(move || {
-                serde_json::to_vec(&Pack::new_in(&table, &tool, &world, &q, locale)).ok()
+    let board = async {
+        let ranked = ranked::shared(&state, &q, &tool, &world, levels, locale).await?;
+        let only = if held == ranked.id {
+            lacking(&q, &missing)
+        } else {
+            Vec::new()
+        };
+        let key = format!("{}|{}|{}", ranked.id, q.url(&[]), only.join(","));
+        BOARDS
+            .get(key, move || async move {
+                let _permit = PRINTS.acquire().await.ok()?;
+                let body = tokio::task::spawn_blocking(move || {
+                    let table = ranked.board(&q, &only)?;
+                    let mut pack = Pack::columns(&ranked.id, &table, locale);
+                    if only.is_empty() {
+                        pack.rows = Some(Rows::new(&table, &tool, &world, &q, locale));
+                    }
+                    serde_json::to_vec(&pack).ok()
+                })
+                .await
+                .ok()??;
+                let cost = body.len() + body.len() / 4;
+                Some((EncodedBody::new(body), cost))
             })
             .await
-            .ok()??;
-            let cost = body.len() + body.len() / 4;
-            Some((EncodedBody::new(body), cost))
-        })
-        .await;
-    let Some(board) = board else {
+    };
+    let Some(board) = board.await else {
         let unavailable_msg = if locale == Locale::en {
             "This ranking is unavailable. Try again shortly."
         } else {
@@ -419,6 +471,55 @@ pub(crate) async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    fn pack(table: &Table, tool: &str, world: &str, q: &Query) -> Value {
+        let mut pack = Pack::columns("a1", table, Locale::en);
+        pack.rows = Some(Rows::new(table, tool, world, q, Locale::en));
+        serde_json::to_value(pack).unwrap()
+    }
+
+    #[test]
+    fn durations_are_whole_seconds_when_their_text_agrees() {
+        let read = |cells: &[(&'static str, Option<f64>)]| {
+            seconds(cells.iter().copied())
+                .map(|(format, n)| (format.key(), n.into_iter().map(|n| n.0).collect::<Vec<_>>()))
+        };
+        assert_eq!(
+            read(&[
+                ("2d 4h 5m 6s", Some(187_505.8)),
+                ("0m", Some(0.2)),
+                ("—", None)
+            ]),
+            Some(("time", vec![Some(187_506.), Some(0.), None]))
+        );
+        // Another column's own wording stays text.
+        assert_eq!(read(&[("2d 4h", Some(187_505.8))]), None);
+        assert_eq!(read(&[("—", None)]), None);
+    }
+
+    /// The same amounts as in integration/topcoat-board.test.cjs.
+    #[test]
+    fn durations_read_the_same_in_the_browser() {
+        for (seconds, text) in [
+            (0., "0m"),
+            (59., "59s"),
+            (3600., "1h"),
+            (90_061., "1d 1h 1m 1s"),
+            (187_506., "2d 4h 5m 6s"),
+            (8_640_000., "100d"),
+        ] {
+            assert_eq!(Format::Duration.print(seconds), text);
+        }
+    }
+
+    #[test]
+    fn a_browser_can_only_ask_for_columns_in_view() {
+        let q = Query([("metrics".into(), "cost,profit,roi".into())].into());
+        assert_eq!(lacking(&q, "roi,cost,tax"), ["cost", "roi"]);
+        assert!(lacking(&q, "").is_empty());
+        assert!(lacking(&Query::default(), "cost").is_empty());
+    }
 
     #[test]
     fn numbers_only_replace_text_they_can_reproduce() {
@@ -496,23 +597,28 @@ mod tests {
             total: 2,
         };
         let q = Query([("scan".into(), "all".into())].into());
-        let pack = serde_json::to_value(Pack::new(&table, "flip-finder", "Cactuar", &q)).unwrap();
+        let pack = pack(&table, "flip-finder", "Cactuar", &q);
         assert_eq!(pack["rank"], "profit_per_day");
         assert_eq!(pack["asc"], false);
-        assert_eq!(pack["item"], serde_json::json!([5057, 5058]));
+        assert_eq!(pack["item"], json!([5057, 5058]));
         assert_eq!(
             pack["action"]["d"],
-            serde_json::json!(["/item/Cactuar/{}?compare-buy-from=Siren#tc-trade"])
+            json!(["/item/Cactuar/{}?compare-buy-from=Siren#tc-trade"])
         );
-        assert_eq!(
-            pack["href"]["d"],
-            serde_json::json!(["/item/Cactuar/{}?quality=nq"])
-        );
-        assert_eq!(pack["cols"][0]["n"], serde_json::json!([1000, 1000]));
+        assert_eq!(pack["href"]["d"], json!(["/item/Cactuar/{}?quality=nq"]));
+        assert_eq!(pack["cols"][0]["n"], json!([1000, 1000]));
         assert_eq!(pack["cols"][0]["format"], "whole");
         assert_eq!(pack["cols"][1]["unit"], "time");
-        assert_eq!(pack["cols"][1]["n"], serde_json::json!([7200, null]));
-        assert_eq!(pack["cols"][1]["text"]["d"], serde_json::json!(["2h", "—"]));
+        assert_eq!(pack["cols"][1]["n"], json!([7200, null]));
+        assert_eq!(pack["cols"][1]["format"], "time");
+        assert!(pack["cols"][1].get("text").is_none());
+
+        // The same columns without the rows, for a browser that has them.
+        let part = serde_json::to_value(Pack::columns("a1", &table, Locale::en)).unwrap();
+        assert_eq!(part["snapshot"], pack["snapshot"]);
+        assert_eq!(part["cols"], pack["cols"]);
+        assert_eq!(part["warning"], pack["warning"]);
+        assert!(part.get("item").is_none() && part.get("rank").is_none());
     }
 
     #[test]
@@ -592,20 +698,13 @@ mod tests {
             }],
             total: 1,
         };
-        let all_pack =
-            serde_json::to_value(Pack::new(&table, "flip-finder", "Gilgamesh", &q_all)).unwrap();
+        let all_pack = pack(&table, "flip-finder", "Gilgamesh", &q_all);
         assert_eq!(all_pack["source_param"], "source");
         assert!(all_pack["cols"][0].get("pair").is_none());
         assert_eq!(all_pack["cols"][1]["pair"], "dc");
         assert_eq!(all_pack["cols"][2]["pair"], "source");
 
-        let quick_pack = serde_json::to_value(Pack::new(
-            &table,
-            "flip-finder",
-            "Gilgamesh",
-            &Query::default(),
-        ))
-        .unwrap();
+        let quick_pack = pack(&table, "flip-finder", "Gilgamesh", &Query::default());
         assert!(quick_pack.get("source_param").is_none());
     }
 }

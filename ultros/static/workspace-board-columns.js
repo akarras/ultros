@@ -150,6 +150,18 @@ function replace(grid, pack) {
     }
 }
 
+// The server still had this ranking, so only the missing columns came back.
+function merge(grid, part) {
+    const {pack, rows, build} = grid, cols = [...pack.cols, ...part.cols];
+    const moved = JSON.stringify(part.warning) !== JSON.stringify(pack.warning);
+    const byKey = new Map([['item', pack.byKey.get('item')], ...cols.map(col => [col.key, col])]);
+    // Leave the first pack as it is. Back and forward may open it again.
+    grid.use({pack:{...pack, cols, byKey, warning:part.warning, trace:part.trace ?? pack.trace}});
+    show(grid, grid.cols.map(col => col.key));
+    // A score adds its own cautions beside the names.
+    if (moved) for (const [row, tr] of rows) build(row, tr);
+}
+
 async function supply(grid) {
     const frame = frameOf(grid), {lifetime} = grid;
     if (frame.loading) return;
@@ -162,10 +174,13 @@ async function supply(grid) {
             // stays free.
             const url = new URL(grid.url);
             url.searchParams.set('metrics', [...grid.pack.cols.map(col => col.key), ...missing].join(','));
+            url.searchParams.set('snapshot', grid.pack.snapshot);
+            url.searchParams.set('only', missing.join(','));
             const pack = await grid.load(url.href);
             if (lifetime.aborted) return;
-            if (!pack.item.length || missing.some(key => !pack.byKey.has(key))) throw Error('Incomplete ranking');
-            replace(grid, pack);
+            const whole = Boolean(pack.item), usable = whole ? pack.item.length : pack.snapshot === grid.pack.snapshot;
+            if (!usable || missing.some(key => !pack.byKey.has(key))) throw Error('Incomplete ranking');
+            if (whole) replace(grid, pack); else merge(grid, pack);
             settle(grid);
         }
     } catch {

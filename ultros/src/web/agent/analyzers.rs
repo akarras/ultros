@@ -52,10 +52,9 @@ fn clamp_limit(limit: Option<usize>) -> usize {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ResultWindow {
     Api,
-    Page(usize),
-    Reveal(i32),
+    /// Every row, for a download that cannot carry a notice.
     Export,
-    /// Every row, with the evidence shown beside an ordinary page.
+    /// Every row, with the evidence shown beside them on a page.
     Board,
 }
 
@@ -72,17 +71,10 @@ impl ResultWindow {
 
     pub(crate) fn bounds(self, requested: Option<usize>) -> (usize, usize) {
         match self {
-            Self::Api | Self::Reveal(_) => (0, clamp_limit(requested)),
-            Self::Page(offset) => (offset, clamp_limit(requested)),
+            Self::Api => (0, clamp_limit(requested)),
             Self::Export | Self::Board => (0, usize::MAX),
         }
     }
-}
-
-/// Position is a zero-based index in the filtered ranking, never a row ID.
-pub(crate) struct LocatedRows<T> {
-    pub response: AgentEnvelope<Vec<T>>,
-    pub position: Option<usize>,
 }
 
 /// Browser controls sit outside the deserialized API queries. Apply these
@@ -2108,9 +2100,7 @@ pub(crate) async fn query_ventures(
     world_arg: &str,
     q: PublicVenturesQuery,
 ) -> Result<AgentEnvelope<Vec<PublicVentureRow>>, WebError> {
-    query_ventures_page(state, world_arg, q, TableRequest::api())
-        .await
-        .map(|page| page.response)
+    query_ventures_page(state, world_arg, q, TableRequest::api()).await
 }
 
 pub(crate) async fn query_ventures_page(
@@ -2118,7 +2108,7 @@ pub(crate) async fn query_ventures_page(
     world_arg: &str,
     q: PublicVenturesQuery,
     request: TableRequest<PublicVentureRow>,
-) -> Result<LocatedRows<PublicVentureRow>, WebError> {
+) -> Result<AgentEnvelope<Vec<PublicVentureRow>>, WebError> {
     let TableRequest {
         window,
         filters,
@@ -2154,7 +2144,7 @@ pub(crate) async fn query_ventures_page(
     let min_profit = q.min_profit;
     let sort_for_task = sort_mode.clone();
 
-    let (rows, total, position) = tokio::task::spawn_blocking(move || {
+    let (rows, total) = tokio::task::spawn_blocking(move || {
         let data = xiv_gen_db::data();
         let mut rows = Vec::new();
         for reward in venture_rewards(data) {
@@ -2252,10 +2242,6 @@ pub(crate) async fn query_ventures_page(
             });
         }
 
-        let target = match window {
-            ResultWindow::Reveal(id) => Some(move |row: &PublicVentureRow| row.item_id == id),
-            _ => None,
-        };
         let api = matches!(window, ResultWindow::Api);
         let samples_first = !api
             && grid.rank.is_none()
@@ -2264,7 +2250,6 @@ pub(crate) async fn query_ventures_page(
             rows,
             offset,
             limit,
-            target,
             |row| u8::from(samples_first && row.recent_sales_count == 0),
             |a, b| {
                 let order = match sort_for_task.as_str() {
@@ -2307,9 +2292,8 @@ pub(crate) async fn query_ventures_page(
     }
 
     let view_url = tool_url("venture-analyzer", &resolved.world_name, &params);
-    Ok(LocatedRows {
-        position,
-        response: AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
+    Ok(
+        AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
             .with_filters(json!({
                 "min_level": q.min_level,
                 "max_level": q.max_level,
@@ -2318,7 +2302,7 @@ pub(crate) async fn query_ventures_page(
                 "limit": limit,
             }))
             .with_total_matches(total),
-    })
+    )
 }
 
 // ============================================================================
@@ -2469,7 +2453,6 @@ pub(crate) async fn query_scrips(
         ScripOptions::default(),
     )
     .await
-    .map(|page| page.response)
 }
 
 pub(crate) async fn query_scrips_page(
@@ -2478,7 +2461,7 @@ pub(crate) async fn query_scrips_page(
     q: PublicScripsQuery,
     request: TableRequest<PublicScripRow>,
     options: ScripOptions,
-) -> Result<LocatedRows<PublicScripRow>, WebError> {
+) -> Result<AgentEnvelope<Vec<PublicScripRow>>, WebError> {
     let TableRequest {
         window,
         filters,
@@ -2515,7 +2498,7 @@ pub(crate) async fn query_scrips_page(
     };
     let world_name = resolved.world_name.clone();
 
-    let (rows, total, position) = tokio::task::spawn_blocking(move || {
+    let (rows, total) = tokio::task::spawn_blocking(move || {
         let data = xiv_gen_db::data();
         let recipes_map = recipes_by_output();
         let on_hand = EmptyOnHand;
@@ -2649,16 +2632,11 @@ pub(crate) async fn query_scrips_page(
             }
         }
 
-        let target = match window {
-            ResultWindow::Reveal(id) => Some(move |row: &PublicScripRow| row.item_id == id),
-            _ => None,
-        };
         let api = matches!(window, ResultWindow::Api);
         grid.page_for(
             rows,
             offset,
             limit,
-            target,
             |row| if api { 0 } else { options.rank.coverage(row) },
             |a, b| {
                 if api {
@@ -2680,9 +2658,8 @@ pub(crate) async fn query_scrips_page(
         params.push(("job", code.into()));
     }
     let view_url = tool_url("scrip-sources", &resolved.world_name, &params);
-    Ok(LocatedRows {
-        position,
-        response: AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
+    Ok(
+        AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
             .with_filters(json!({
                 "scrip": scrip_filter.and_then(ScripType::filter_key),
                 "job": job_filter.map(|(c, _)| c),
@@ -2691,7 +2668,7 @@ pub(crate) async fn query_scrips_page(
                 "limit": limit,
             }))
             .with_total_matches(total),
-    })
+    )
 }
 
 // ============================================================================
@@ -2848,7 +2825,7 @@ pub(crate) async fn query_trends_page(
                 hq: t.hq,
                 current_price: t.price,
                 sales_in_window: t.sales_in_window,
-                sparkline_24h: if matches!(window, ResultWindow::Page(_) | ResultWindow::Board) {
+                sparkline_24h: if matches!(window, ResultWindow::Board) {
                     t.sparkline_24h
                 } else {
                     Vec::new()
@@ -3524,11 +3501,7 @@ mod tests {
     fn report_filters_keep_fractional_rates_until_display() {
         let rate = 13.0 / 30.0;
         assert_eq!(ResultWindow::Api.round_for_api(rate, 100.0), 0.43);
-        for window in [
-            ResultWindow::Page(0),
-            ResultWindow::Reveal(5057),
-            ResultWindow::Export,
-        ] {
+        for window in [ResultWindow::Board, ResultWindow::Export] {
             let observed = window.round_for_api(rate, 100.0);
             assert_eq!(observed, rate);
             assert!(observed >= 0.432);
@@ -3563,11 +3536,7 @@ mod tests {
     }
 
     #[test]
-    fn only_exports_can_request_all_filtered_results() {
-        assert_eq!(
-            ResultWindow::Page(3).bounds(Some(usize::MAX)),
-            (3, MAX_LIMIT)
-        );
+    fn only_the_site_can_request_all_filtered_results() {
         assert_eq!(ResultWindow::Api.bounds(None), (0, DEFAULT_LIMIT));
         assert_eq!(ResultWindow::Api.bounds(Some(usize::MAX)), (0, MAX_LIMIT));
         let (offset, limit) = ResultWindow::Export.bounds(Some(40));

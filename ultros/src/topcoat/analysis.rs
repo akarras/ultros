@@ -27,10 +27,12 @@ use flips::{
 mod legacy;
 mod market;
 mod quotes;
+mod ranked;
 mod recipe_feeds;
 mod signals;
 pub(super) mod visible;
 use quotes::Quote;
+use ranked::Ranked;
 use signals::{category_control, controls as price_controls};
 use traces::chart_cell;
 pub(super) mod recipes;
@@ -545,36 +547,14 @@ impl Table {
     }
 }
 
-fn table<T: market::Reference>(
-    data: AgentEnvelope<Vec<T>>,
-    q: &market::Scan,
-    tool: &str,
-    fields: &'static [Field<T>],
-    map: impl Fn(T, Vec<String>) -> Row,
-) -> Option<Table> {
-    let total = data.total_matches.unwrap_or(data.data.len());
-    render_rows(data.data, total, q, tool, fields, map)
-}
-
-fn located_table<T: market::Reference>(
-    data: LocatedRows<T>,
-    q: &market::Scan,
-    tool: &str,
-    fields: &'static [Field<T>],
-    map: impl Fn(T, Vec<String>) -> Row,
-) -> Option<Table> {
-    let mut table = table(data.response, q, tool, fields, map)?;
-    table.revealed = data.position;
-    Some(table)
-}
-
+/// Print some rows of a ranking in the columns `q` shows.
 fn render_rows<T: market::Reference>(
-    data: Vec<T>,
+    data: &[T],
     total: usize,
     q: &market::Scan,
     tool: &str,
     fields: &'static [Field<T>],
-    map: impl Fn(T, Vec<String>) -> Row,
+    map: impl Fn(&T, Vec<String>, &market::Scan) -> Row,
 ) -> Option<Table> {
     let locale = q.locale;
     let loc_data = q.data;
@@ -583,6 +563,9 @@ fn render_rows<T: market::Reference>(
     // all and only the selected scalar fields, in the same order.
     if q.export {
         selected.retain(|c| !c.is_chart());
+    }
+    if !q.only.is_empty() {
+        selected.retain(|c| q.only.iter().any(|key| key == c.key));
     }
     let native = selected
         .iter()
@@ -599,9 +582,9 @@ fn render_rows<T: market::Reference>(
     let mut order = Vec::new();
     let need_traces = selected.iter().any(|c| traces::is_chart(c.key));
     let rows = data
-        .into_iter()
+        .iter()
         .map(|r| {
-            let subject = q.subject(&r);
+            let subject = q.subject(r);
             if need_traces {
                 subjects.push(subject);
             }
@@ -611,7 +594,7 @@ fn render_rows<T: market::Reference>(
                         .iter()
                         .zip(&native)
                         .map(|(c, field)| match (field, &q.snapshot, subject) {
-                            (Some(field), _, _) => field.number(&r, locale, loc_data),
+                            (Some(field), _, _) => field.number(r, locale, loc_data),
                             (None, Some(snapshot), Some(subject)) => {
                                 match snapshot.measure(subject, c.key) {
                                     GridValue::Number(n) => Some(n),
@@ -631,7 +614,7 @@ fn render_rows<T: market::Reference>(
                         return String::new();
                     }
                     if let Some(field) = field {
-                        return field.format_in(locale, loc_data, &r);
+                        return field.format_in(locale, loc_data, r);
                     }
                     match (&q.snapshot, subject) {
                         (Some(snapshot), Some(subject)) => snapshot.format(subject, c.key).0,
@@ -639,7 +622,7 @@ fn render_rows<T: market::Reference>(
                     }
                 })
                 .collect();
-            map(r, cells)
+            map(r, cells, q)
         })
         .collect();
     Some(Table {
@@ -1101,7 +1084,12 @@ fn table_filter(tool: &str, q: &Query) -> TableFilter {
     }
 }
 
-async fn calculate(
+/// Price, filter and order a whole market once. See `ranked` for how the
+/// result is shared between columns, pages and boards.
+///
+/// The market service marks warming or unverified snapshots no-store. `None`
+/// keeps an outage from reading as zero matches or as unfiltered trades.
+async fn rank(
     state: &WebState,
     q: &Query,
     tool: &str,
@@ -1109,7 +1097,7 @@ async fn calculate(
     window: ResultWindow,
     pricing: Pricing,
     locale: Locale,
-) -> Option<Table> {
+) -> Option<Ranked> {
     let scan = market::Scan::load(state, q, tool, world, window, locale).await?;
     let q = &scan;
     let is_en = locale == Locale::en;
@@ -1119,12 +1107,13 @@ async fn calculate(
     signals::prepare(state, world, q, tool, &mut filters).await?;
     // Market links and CSV exports should open the actual listing, including
     // when the scan covers a whole data center or region. Home is the default.
-    let listing_world = |id| {
-        state
-            .world_helper
+    let home = world.to_owned();
+    let worlds = state.world_helper.clone();
+    let listing_world = move |id| {
+        worlds
             .lookup_selector(ultros_api_types::world_helper::AnySelector::World(id))
             .map(|place| place.get_name().to_owned())
-            .filter(|name| name != world)
+            .filter(|name| *name != home)
     };
     let tax_note = if filters.skip_tax {
         if is_en {
@@ -1137,7 +1126,8 @@ async fn calculate(
     } else {
         td_string!(locale, analyzer_tax_enabled)
     };
-    let limit = Some(SIZE);
+    // Rank everything. A page is read from the result.
+    let limit = None;
     let min_profit = q.get("profit").parse::<i32>().ok();
     let job = (!q.get("job").is_empty()).then(|| q.get("job").to_owned());
     let sort = sorts(tool)
@@ -1158,10 +1148,7 @@ async fn calculate(
     let use_subcrafts = Some(q.get("subcrafts") == "1");
     let scrip_planner =
         (tool == "scrip-sources" && !q.export).then(|| recipes::plan_options(q, world, false));
-    let hourly = tool == "trends"
-        && !q.export
-        && (q.get("metrics").is_empty() || q.get("metrics").split(',').any(|key| key == "trend"));
-    let mut table = match tool {
+    let mut ranked = match tool {
         "vendor-sell" | "fc-crafting-analyzer" => {
             quotes::quotes(
                 state,
@@ -1169,14 +1156,13 @@ async fn calculate(
                 world,
                 tool == "vendor-sell",
                 pricing.stock,
-                window,
                 filters,
             )
             .await
         }
-        "flip-finder" if flips::full(q) => flips::calculate(state, q, world, window, filters).await,
-        "flip-finder" => table(
-            query_flips_page(
+        "flip-finder" if flips::full(q) => flips::calculate(state, q, world, filters).await,
+        "flip-finder" => {
+            let deals = query_flips_page(
                 state,
                 world,
                 PublicFlipsQuery {
@@ -1191,75 +1177,80 @@ async fn calculate(
                 columns::request(columns::FLIPS, q, tool, window, filters, |r| r.item_id)?,
             )
             .await
-            .ok()?,
-            q,
-            tool,
-            columns::FLIPS,
-            |r, values| Row {
-                item: r.item_id,
-                hq: Some(r.hq),
-                warning: String::new(),
-                meta: format!("{} · {}", quality_in(locale, r.hq), r.buy_world),
-                values,
-                detail: if is_en {
-                    format!(
-                        "Buy on {} and list on {}. {:.1}% return after 5% tax · {} recent sales · {}",
-                        r.buy_world,
-                        r.sell_world,
-                        r.roi_pct,
-                        r.recent_sales_count,
-                        if r.vwap_30d > 0 {
-                            format!("30-day VWAP {} gil", gil(r.vwap_30d))
+            .ok()?;
+            let world = world.to_owned();
+            Some(Ranked::from_service(
+                deals,
+                q,
+                tool,
+                columns::FLIPS,
+                move |r, values, _| Row {
+                    item: r.item_id,
+                    hq: Some(r.hq),
+                    warning: String::new(),
+                    meta: format!("{} · {}", quality_in(locale, r.hq), r.buy_world),
+                    values,
+                    detail: if is_en {
+                        format!(
+                            "Buy on {} and list on {}. {:.1}% return after 5% tax · {} recent sales · {}",
+                            r.buy_world,
+                            r.sell_world,
+                            r.roi_pct,
+                            r.recent_sales_count,
+                            if r.vwap_30d > 0 {
+                                format!("30-day VWAP {} gil", gil(r.vwap_30d))
+                            } else {
+                                "30-day VWAP unavailable".to_owned()
+                            }
+                        )
+                    } else {
+                        let route = td_string!(
+                            locale,
+                            top_opportunities_route,
+                            source = r.buy_world.as_str(),
+                            home = r.sell_world.as_str()
+                        );
+                        let sales =
+                            td_string!(locale, analyzer_n_sales, count = r.recent_sales_count);
+                        let vwap = if r.vwap_30d > 0 {
+                            let price = i18n::gil_in(locale, r.vwap_30d);
+                            format!(
+                                "{}: {}",
+                                td_string!(locale, analyzer_col_vwap_30d),
+                                td_string!(locale, lists_workspace_gil, price = price.as_str())
+                            )
                         } else {
-                            "30-day VWAP unavailable".to_owned()
-                        }
-                    )
-                } else {
-                    let route = td_string!(
-                        locale,
-                        top_opportunities_route,
-                        source = r.buy_world.as_str(),
-                        home = r.sell_world.as_str()
-                    );
-                    let sales = td_string!(locale, analyzer_n_sales, count = r.recent_sales_count);
-                    let vwap = if r.vwap_30d > 0 {
-                        let price = i18n::gil_in(locale, r.vwap_30d);
+                            format!(
+                                "{}: {}",
+                                td_string!(locale, analyzer_col_vwap_30d),
+                                td_string!(locale, market_unknown)
+                            )
+                        };
                         format!(
-                            "{}: {}",
-                            td_string!(locale, analyzer_col_vwap_30d),
-                            td_string!(locale, lists_workspace_gil, price = price.as_str())
+                            "{route} · {:.1}% {} · {sales} · {vwap}",
+                            r.roi_pct,
+                            td_string!(locale, roi)
                         )
-                    } else {
-                        format!(
-                            "{}: {}",
-                            td_string!(locale, analyzer_col_vwap_30d),
-                            td_string!(locale, market_unknown)
-                        )
-                    };
-                    format!(
-                        "{route} · {:.1}% {} · {sales} · {vwap}",
-                        r.roi_pct,
-                        td_string!(locale, roi)
-                    )
-                },
-                trace: None,
-                listing_world: None,
-                action: Some((
-                    format!(
-                        "/item/{world}/{}?compare-buy-from={}&quality={}#tc-trade",
-                        r.item_id,
-                        r.buy_world,
-                        if r.hq { "hq" } else { "nq" }
-                    ),
-                    if is_en {
-                        "Verify trade"
-                    } else {
-                        td_string!(locale, item_compare_action)
                     },
-                )),
-            },
-        ),
-        "vendor-resale" => table(
+                    trace: None,
+                    listing_world: None,
+                    action: Some((
+                        format!(
+                            "/item/{world}/{}?compare-buy-from={}&quality={}#tc-trade",
+                            r.item_id,
+                            r.buy_world,
+                            if r.hq { "hq" } else { "nq" }
+                        ),
+                        if is_en {
+                            "Verify trade"
+                        } else {
+                            td_string!(locale, item_compare_action)
+                        },
+                    )),
+                },
+            ))
+        }
+        "vendor-resale" => Some(Ranked::from_service(
             query_vendor_resale_page(
                 state,
                 world,
@@ -1283,11 +1274,11 @@ async fn calculate(
             q,
             tool,
             columns::RESALE,
-            |r, values| Row {
+            move |r, values, _| Row {
                 item: r.item_id,
                 hq: None,
                 warning: String::new(),
-                meta: item_category_in(loc_data, r.item_id, r.category),
+                meta: item_category_in(loc_data, r.item_id, r.category.clone()),
                 values,
                 detail: if is_en {
                     format!(
@@ -1309,9 +1300,9 @@ async fn calculate(
                 listing_world: None,
                 action: None,
             },
-        ),
-        "recipe-analyzer" => recipes::calculate(state, world, q, window, pricing, filters).await,
-        "leve-analyzer" => table(
+        )),
+        "recipe-analyzer" => recipes::calculate(state, world, q, pricing, filters).await,
+        "leve-analyzer" => Some(Ranked::from_service(
             query_leves_page(
                 state,
                 world,
@@ -1332,7 +1323,7 @@ async fn calculate(
             q,
             tool,
             columns::LEVES,
-            |r, values| {
+            move |r, values, _| {
                 let job_label = leve_job_in(loc_data, r.leve_id, &r.job);
                 let leve_label = leve_name_in(loc_data, r.leve_id, &r.leve_name);
                 Row {
@@ -1381,8 +1372,8 @@ async fn calculate(
                     action: None,
                 }
             },
-        ),
-        "venture-analyzer" => located_table(
+        )),
+        "venture-analyzer" => Some(Ranked::searchable(
             query_ventures_page(
                 state,
                 world,
@@ -1400,7 +1391,8 @@ async fn calculate(
             q,
             tool,
             columns::VENTURES,
-            |r, values| Row {
+            |r| r.item_id,
+            move |r, values, _| Row {
                 item: r.item_id,
                 hq: Some(r.hq),
                 warning: String::new(),
@@ -1430,11 +1422,11 @@ async fn calculate(
                     )
                 },
                 trace: None,
-                listing_world: r.listing_world.and_then(listing_world),
+                listing_world: r.listing_world.and_then(&listing_world),
                 action: None,
             },
-        ),
-        "scrip-sources" => located_table(
+        )),
+        "scrip-sources" => Some(Ranked::searchable(
             query_scrips_page(
                 state,
                 world,
@@ -1461,7 +1453,8 @@ async fn calculate(
             q,
             tool,
             columns::SCRIPS,
-            |r, values| Row {
+            |r| r.item_id,
+            move |r, values, q| Row {
                 item: r.item_id,
                 hq: None,
                 warning: partial_warning_in(locale, r.missing as usize),
@@ -1548,8 +1541,8 @@ async fn calculate(
                         )
                     }),
             },
-        ),
-        "trends" => table(
+        )),
+        "trends" => Some(Ranked::from_service(
             query_trends_page(
                 state,
                 world,
@@ -1566,14 +1559,14 @@ async fn calculate(
             q,
             tool,
             columns::TRENDS,
-            |r, values| Row {
+            move |r, values, q| Row {
                 item: r.item_id,
                 hq: Some(r.hq),
                 warning: String::new(),
                 meta: format!(
                     "{} · {}",
                     quality_in(locale, r.hq),
-                    item_category_in(loc_data, r.item_id, r.category)
+                    item_category_in(loc_data, r.item_id, r.category.clone())
                 ),
                 values,
                 detail: if is_en {
@@ -1592,22 +1585,21 @@ async fn calculate(
                         td_string!(locale, lists_workspace_gil, price = gil_vol.as_str()),
                     )
                 },
-                trace: if hourly {
-                    price_trace_in(locale, &r.sparkline_24h)
-                } else {
-                    None
-                },
+                trace: q
+                    .prints("trend")
+                    .then(|| price_trace_in(locale, &r.sparkline_24h))
+                    .flatten(),
                 listing_world: None,
                 action: None,
             },
-        ),
+        )),
         _ => None,
     }?;
     if let Some(snapshot) = &q.snapshot {
         let missing = snapshot.warnings();
         if !missing.is_empty() {
-            let existing = table.notice.take().unwrap_or_default();
-            table.notice = Some(
+            let existing = ranked.notice.take().unwrap_or_default();
+            ranked.notice = Some(
                 if is_en {
                     format!(
                         "{existing} Market data unavailable for {}. A dash means no observation.",
@@ -1625,7 +1617,7 @@ async fn calculate(
             );
         }
     }
-    Some(table)
+    Some(ranked)
 }
 
 #[cfg(test)]
@@ -2891,24 +2883,20 @@ pub(super) async fn render(
     let api = site.api.clone();
     page.deferred = Some(
         async move {
-            let key = format!(
-                "{tool}|{market}|{}|{}|{levels:?}",
-                locale.as_str(),
-                query.url(&[])
-            );
             let view = query.clone();
-            let ready = VIEWS
-                .get(key, move || async move {
-                    let pricing = Pricing {
-                        levels,
-                        stock: None,
-                    };
-                    let html = results(&state, &api, &view, tool, &market, pricing, locale).await?;
-                    let cost = html.len();
-                    Some((html, cost))
-                })
-                .await;
-            match ready {
+            let ready = async {
+                let ranked = ranked::shared(&state, &view, tool, &market, levels, locale).await?;
+                let key = format!("{}|{}", ranked.id, view.url(&[]));
+                VIEWS
+                    .get(key, move || async move {
+                        let html =
+                            results(&state, &api, &view, tool, &market, &ranked, locale).await?;
+                        let cost = html.len();
+                        Some((html, cost))
+                    })
+                    .await
+            };
+            match ready.await {
                 Some(html) => html.as_ref().clone(),
                 None => unavailable_in(locale, tool, &query, &full).await,
             }
@@ -2946,21 +2934,19 @@ pub(super) async fn with_stock(
         levels,
         stock: Some(stock),
     };
-    match results(state, api, &q, tool, &name.name, pricing, locale).await {
+    let window = ResultWindow::Board;
+    let html = async {
+        let ranked = rank(state, &q, tool, &name.name, window, pricing, locale).await?;
+        results(state, api, &q, tool, &name.name, &ranked, locale).await
+    };
+    match html.await {
         Some(html) => Some(html),
         None => Some(unavailable_in(locale, tool, &q, &advanced::url(tool, &name.name, &q)).await),
     }
 }
 
-/// The first page of a view. Everyone asking for the same market, filters
-/// and columns shares one ranking. On-hand quantities never enter it.
-static VIEWS: LazyLock<Shelf<String>> = LazyLock::new(|| {
-    Shelf::new(
-        Duration::from_secs(45),
-        Duration::from_secs(300),
-        48 * 1024 * 1024,
-    )
-});
+/// One page of a ranking in one layout. On-hand quantities never enter it.
+static VIEWS: LazyLock<Shelf<String>> = LazyLock::new(|| ranked::prints(16 * 1024 * 1024));
 
 /// Never stored, so Retry asks again.
 async fn unavailable_in(locale: Locale, tool: &str, q: &Query, full: &str) -> String {
@@ -3156,7 +3142,7 @@ async fn results(
     q: &Query,
     tool: &str,
     name: &str,
-    pricing: Pricing,
+    ranked: &Ranked,
     locale: Locale,
 ) -> Option<String> {
     let is_en = locale == Locale::en;
@@ -3171,23 +3157,12 @@ async fn results(
         .and_then(|raw| raw.parse::<i32>().ok());
     let q = &view;
     let requested = q.get("page").parse::<usize>().unwrap_or(1).clamp(1, 10000);
-    let window = target.map_or(
-        ResultWindow::Page((requested - 1) * SIZE),
-        ResultWindow::Reveal,
-    );
-    // The market service marks warming or unverified snapshots no-store.
-    // Don't publish unfiltered trades or present an outage as zero matches.
-    let (dataset, heat_html) = tokio::join!(
-        calculate(state, q, tool, name, window, pricing, locale),
-        async {
-            if tool == "trends" {
-                super::home::heat_band_html(api, name).await
-            } else {
-                String::new()
-            }
-        }
-    );
-    let t = dataset?;
+    let t = ranked.page(q, requested, target)?;
+    let heat_html = if tool == "trends" {
+        super::home::heat_band_html(api, name).await
+    } else {
+        String::new()
+    };
     let position = t.revealed;
     let number = position.map_or(requested, |index| index / SIZE + 1);
     let prices_in = signals::market_name(state, name, signals::market_scope(q, tool))?;

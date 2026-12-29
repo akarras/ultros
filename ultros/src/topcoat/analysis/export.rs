@@ -1,6 +1,6 @@
 //! A fresh, single ranking for a browser download. Keep the visible-page
 //! export entirely local for users who want the exact earlier snapshot.
-use super::{ResultWindow, Row, Table, calculate, supports};
+use super::{ResultWindow, Row, Table, rank, supports};
 use crate::{
     topcoat::{Query, Rollout, i18n},
     web::{WebState, agent::item_url, country_code_decoder::Region},
@@ -60,7 +60,7 @@ pub(super) struct Request {
 pub(super) fn request(
     state: &WebState,
     tool: &str,
-    uri: &Uri,
+    mut q: Query,
     headers: &HeaderMap,
     stocked: bool,
 ) -> Result<Request, Response> {
@@ -68,7 +68,6 @@ pub(super) fn request(
     if !Rollout::configured().selected(headers) {
         return Err(StatusCode::NOT_FOUND.into_response());
     }
-    let mut q = Query::parse(uri);
     let region = Region::from_headers(headers).unwrap_or(Region::NorthAmerica);
     let locale = i18n::resolve_locale(&q, headers, region.as_ref());
     let is_en = locale == Locale::en;
@@ -125,7 +124,7 @@ async fn export(
         levels,
         world,
         locale,
-    } = match request(state, tool, uri, headers, stock.is_some()) {
+    } = match request(state, tool, Query::parse(uri), headers, stock.is_some()) {
         Ok(request) => request,
         Err(response) => return response,
     };
@@ -142,7 +141,7 @@ async fn export(
         )
             .into_response();
     };
-    let Some(table) = calculate(
+    let Some(table) = rank(
         state,
         &q,
         tool,
@@ -152,6 +151,7 @@ async fn export(
         locale,
     )
     .await
+    .and_then(|ranked| ranked.all())
     .filter(|table| table.rows.len() == table.total) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,

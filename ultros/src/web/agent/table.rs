@@ -49,65 +49,35 @@ impl<T> GridQuery<T> {
         limit: usize,
         compare: impl Fn(&T, &T) -> Ordering,
     ) -> (Vec<T>, usize) {
-        let (rows, total, _) =
-            self.page_for(rows, offset, limit, None::<fn(&T) -> bool>, |_| 0, compare);
-        (rows, total)
+        self.page_for(rows, offset, limit, |_| 0, compare)
     }
 
-    /// Search links select the first matching row in the final ranking.
-    /// Find its position in two linear passes, then partition the same
-    /// window as an ordinary page. Never sort or transmit the whole grid.
     pub(crate) fn page_for(
         self,
         mut rows: Vec<T>,
         offset: usize,
         limit: usize,
-        target: Option<impl Fn(&T) -> bool>,
         // Coverage must win even when an extra column supplies the sort key.
         tier: impl Fn(&T) -> u8,
         compare: impl Fn(&T, &T) -> Ordering,
-    ) -> (Vec<T>, usize, Option<usize>) {
-        fn select<R>(
-            rows: Vec<R>,
-            offset: usize,
-            limit: usize,
-            target: Option<impl Fn(&R) -> bool>,
-            cmp: impl Fn(&R, &R) -> Ordering,
-        ) -> (Vec<R>, usize, Option<usize>) {
-            let position = target.and_then(|matches| {
-                let first = rows
-                    .iter()
-                    .filter(|row| matches(row))
-                    .min_by(|a, b| cmp(a, b))?;
-                Some(rows.iter().filter(|row| cmp(row, first).is_lt()).count())
-            });
-            let offset = position.map_or(offset, |pos| pos - pos % limit.max(1));
-            let (page, total) = ranked_page(rows, offset, limit, cmp);
-            (page, total, position)
-        }
+    ) -> (Vec<T>, usize) {
         if !self.predicates.is_empty() {
             rows.retain(|row| self.matches(row));
         }
         let Some((extract, ascending)) = self.rank else {
-            return select(rows, offset, limit, target, |a, b| {
+            return ranked_page(rows, offset, limit, |a, b| {
                 tier(a).cmp(&tier(b)).then_with(|| compare(a, b))
             });
         };
         // Text and computed cells can be expensive. Evaluate each only once.
         let keyed = rows.into_iter().map(|row| (extract(&row), row)).collect();
-        let target = target.map(|matches| move |row: &(_, T)| matches(&row.1));
-        let (page, total, position) =
-            select(keyed, offset, limit, target, |(left, a), (right, b)| {
-                tier(a)
-                    .cmp(&tier(b))
-                    .then_with(|| compare_values(left, right, ascending))
-                    .then_with(|| compare(a, b))
-            });
-        (
-            page.into_iter().map(|(_, row)| row).collect(),
-            total,
-            position,
-        )
+        let (page, total) = ranked_page(keyed, offset, limit, |(left, a), (right, b)| {
+            tier(a)
+                .cmp(&tier(b))
+                .then_with(|| compare_values(left, right, ascending))
+                .then_with(|| compare(a, b))
+        });
+        (page.into_iter().map(|(_, row)| row).collect(), total)
     }
 
     /// Flip Finder and Trends project the fields only after the service's
@@ -155,36 +125,7 @@ mod tests {
     use ultros_grid_core::metrics::GridValue;
 
     #[test]
-    fn search_lands_on_the_first_ranked_match_after_filtering() {
-        let grid = |rank: bool| GridQuery {
-            predicates: vec![(
-                Arc::new(|i: &i32| GridValue::Number(f64::from(*i))) as ValueExtractor<i32>,
-                MetricFilter::range(Some("8".into()), None),
-            )],
-            rank: rank.then(|| {
-                (
-                    Arc::new(|i: &i32| GridValue::Number(f64::from(i / 4))) as ValueExtractor<i32>,
-                    false,
-                )
-            }),
-        };
-        for rank in [false, true] {
-            let input = || (0..135).rev().collect();
-            let (ordered, total) = grid(rank).page(input(), 0, usize::MAX, Ord::cmp);
-            for target in [1, 8, 47, 48, 112, 133, 135] {
-                let matches = |x: &i32| *x == target || *x == target + 1;
-                let expected = ordered.iter().position(matches);
-                let (page, count, position) =
-                    grid(rank).page_for(input(), 0, 40, Some(matches), |_| 0, Ord::cmp);
-                assert_eq!((position, count), (expected, total));
-                let start = expected.unwrap_or(0) / 40 * 40;
-                assert_eq!(page, ordered[start..(start + 40).min(total)]);
-            }
-        }
-    }
-
-    #[test]
-    fn coverage_precedes_an_extra_sort_and_reveal_in_either_direction() {
+    fn coverage_precedes_an_extra_sort_in_either_direction() {
         for ascending in [true, false] {
             let grid = GridQuery {
                 predicates: vec![],
@@ -193,16 +134,14 @@ mod tests {
                     ascending,
                 )),
             };
-            let (page, total, position) = grid.page_for(
+            let (page, total) = grid.page_for(
                 vec![0, 3, 2, 1],
                 0,
                 2,
-                Some(|v: &i32| *v == 0),
                 |v| u8::from(*v == 0 || *v == 3),
                 Ord::cmp,
             );
             assert_eq!(total, 4);
-            assert_eq!(position, Some(if ascending { 2 } else { 3 }));
             assert_eq!(page, if ascending { vec![0, 3] } else { vec![3, 0] });
         }
     }

@@ -105,6 +105,25 @@ fn comparison_cost(key: &str) -> Option<PriceSignal> {
     }
 }
 
+/// Columns whose own prices, sales or routes are only worked out on request.
+pub(super) fn priced(key: &str) -> bool {
+    comparison_cost(key).is_some()
+        || matches!(
+            key,
+            "travel"
+                | "trip_worlds"
+                | "trip_stops"
+                | "scope_delta"
+                | "cost_gil"
+                | "rev_gil"
+                | "min_price"
+                | "median_price"
+                | "avg_price"
+                | "listing_world"
+                | "listing_dc"
+        )
+}
+
 /// Cost comparisons in the order they claim the sub-craft cap. A filter
 /// needs a value on every row, so its comparisons come before ones that
 /// are only displayed, where a blank cell and a hint are enough.
@@ -227,10 +246,9 @@ pub(super) async fn calculate(
     state: &WebState,
     world: &str,
     q: &market::Scan,
-    window: ResultWindow,
     pricing: Pricing,
     filters: TableFilter,
-) -> Option<Table> {
+) -> Option<Ranked> {
     let _permit = shared_heavy_semaphore()
         .clone()
         .acquire_owned()
@@ -251,7 +269,8 @@ pub(super) async fn calculate(
     let loc_data = q.data;
     let is_en = locale == Locale::en;
     let mut cols = columns::select_in(locale, "recipe-analyzer", columns::RECIPES, q)?;
-    // Hidden predicates and the active sort need the same price sources.
+    // Hidden predicates and the active sort need the same price sources. A
+    // column that asks for one here belongs in `priced` above.
     for column in columns::RECIPES {
         let key = column.column.key;
         if (q.rules.contains_key(key) || q.get("rank") == key) && !cols.iter().any(|c| c.key == key)
@@ -431,9 +450,8 @@ pub(super) async fn calculate(
             }
             matches
         });
-        let (offset, limit) = window.bounds(Some(SIZE));
         let rank = q.get("rank");
-        let (rows, total) = grid.page(rows, offset, limit, |a, b| {
+        let (rows, total) = grid.page(rows, 0, usize::MAX, |a, b| {
             // Match the native grid's two groups even when sorting by cost or
             // reversing the ranking. The second group has no output sale.
             let missing = a.line.is_none().cmp(&b.line.is_none());
@@ -459,13 +477,13 @@ pub(super) async fn calculate(
             };
             filters.direction(by).then(a.recipe_id.cmp(&b.recipe_id))
         });
-        let mut table = render_rows(
+        let mut ranked = Ranked::new(
             rows,
             total,
             &q,
             "recipe-analyzer",
             columns::RECIPES,
-            |r: RecipeQuote, values| {
+            move |r: &RecipeQuote, values, q| {
                 let job_abbr = crafter_job_abbr_in(loc_data, r.job);
                 let source = if r.line.is_none() {
                     if is_en {
@@ -638,9 +656,9 @@ pub(super) async fn calculate(
                     }),
                 }
             },
-        )?;
-        table.hidden_estimates = hidden_estimates;
-        table.hidden_flagged = hidden_flagged;
+        );
+        ranked.hidden_estimates = hidden_estimates;
+        ranked.hidden_flagged = hidden_flagged;
         let mut notes = Vec::<String>::new();
         if let Some(note) = &history_note {
             notes.push(note.clone());
@@ -689,9 +707,9 @@ pub(super) async fn calculate(
             });
         }
         if !notes.is_empty() {
-            table.notice = Some(notes.join(" "));
+            ranked.notice = Some(notes.join(" "));
         }
-        Some(table)
+        Some(ranked)
     };
     tokio::task::spawn_blocking(rank_recipes).await.ok()?
 }
