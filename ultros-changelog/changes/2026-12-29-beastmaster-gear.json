@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Beastmaster gear shows up",
+  "blurb": "The Beastmaster page in the Item Explorer was empty. It now lists the gear Beastmasters can equip.",
+  "link": "/items/jobset/BST"
+}

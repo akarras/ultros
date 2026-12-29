@@ -65,10 +65,6 @@ use xiv_gen::{
 /// against the shipped English pack, so a game-data bump that renumbers or
 /// adds a job fails the test rather than silently emptying a route.
 pub(crate) fn canonical_job_acronym(id: ClassJobId) -> Option<&'static str> {
-    // Ids 0..=42 line up with `ClassJobCategory`'s columns. "BST" (43) has a
-    // `ClassJob` row but no category column in the shipped pack — it still
-    // belongs here so role grouping and display resolve, even though nothing
-    // can select its gear (see `only_beastmaster_lacks_a_category_column`).
     const ACRONYMS: [&str; 44] = [
         "ADV", "GLA", "PGL", "MRD", "LNC", "ARC", "CNJ", "THM", "CRP", "BSM", "ARM", "GSM", "LTW",
         "WVR", "ALC", "CUL", "MIN", "BTN", "FSH", "PLD", "MNK", "WAR", "DRG", "BRD", "WHM", "BLM",
@@ -181,7 +177,7 @@ pub(crate) fn job_category_lookup(
         sge,
         vpr,
         pct,
-        ..
+        bst,
     } = class_job_category;
     match lower_case.as_str() {
         "adv" => *adv,
@@ -227,6 +223,7 @@ pub(crate) fn job_category_lookup(
         "sge" => *sge,
         "vpr" => *vpr,
         "pct" => *pct,
+        "bst" => *bst,
         _ => {
             tracing::warn!(job_acronym, "Unknown job acronym");
             false
@@ -1724,14 +1721,12 @@ mod tests {
         );
     }
 
-    /// Jobs that no `ClassJobCategory` row can select, because the sheet has
-    /// no column for them. These render an empty `/items/jobset/*` page in
-    /// *every* locale, English included — a gap in the shipped game-data pack
-    /// (`ClassJobCategory` predates Beastmaster), not something the acronym
-    /// table can repair. Pinned so a data bump that widens or closes the gap
-    /// surfaces in review instead of quietly changing which pages are dead.
+    /// A job that no `ClassJobCategory` row can select renders an empty
+    /// `/items/jobset/*` page in *every* locale, English included. That was
+    /// Beastmaster until the pack read its column, so a data bump that adds a
+    /// job must add its column to `ClassJobCategory` too.
     #[test]
-    fn only_beastmaster_lacks_a_category_column() {
+    fn every_job_has_a_category_column() {
         let en = xiv_gen_db::data_for(Language::En);
         let unselectable: Vec<&str> = job_chips_sorted_in(en)
             .into_iter()
@@ -1742,7 +1737,7 @@ mod tests {
                     .any(|c| super::job_category_lookup(c, acronym))
             })
             .collect();
-        assert_eq!(unselectable, vec!["BST"]);
+        assert_eq!(unselectable, Vec::<&str>::new());
     }
 
     /// The fix, end to end: the href the job nav actually mints resolves to a
@@ -1754,12 +1749,6 @@ mod tests {
         for lang in ALL_LOCALES {
             let data = xiv_gen_db::data_for(lang);
             for job in job_chips_sorted_in(data) {
-                // Dead for everyone regardless of locale keying — covered by
-                // `only_beastmaster_lacks_a_category_column`. Keyed on the id
-                // so the exclusion is itself locale-independent.
-                if canonical_job_acronym(job.key_id) == Some("BST") {
-                    continue;
-                }
                 let slug = job_chip_slug(job);
                 let resolved = resolve_jobset_param(data, &slug).unwrap_or_else(|| {
                     panic!("{lang:?}: chip link /items/jobset/{slug} resolves to no job")

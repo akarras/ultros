@@ -352,6 +352,8 @@ pub struct ClassJobCategory {
     pub vpr: bool,
     #[xiv_gen(column = "PCT")]
     pub pct: bool,
+    #[xiv_gen(column = "BST")]
+    pub bst: bool,
 }
 
 #[derive(
