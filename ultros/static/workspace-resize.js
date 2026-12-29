@@ -92,7 +92,8 @@ export function resize(form, wrap, {one,all,el}) {
             }
         }
         if(save)form.requestSubmit();
-        else {
+        // A live board takes the widths in place, so stay where we were.
+        if(!save || one('#tc-results[data-live]')) {
             wrap.scrollLeft=offset;
             // On a phone the picker is inside the closed table options.
             if(focus)(picker?.offsetParent ? picker : one('.tc-view-options'))?.focus();

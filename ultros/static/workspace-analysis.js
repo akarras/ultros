@@ -123,6 +123,9 @@ export function inspector(helpers, runtime) {
     exportButton({one, el, lifetime, source});
     const selected = signal(null);
     const anchor = signal(null);
+    // Rows keep their place when columns change, but not all of their figures.
+    const drawn = signal(0);
+    source.redraw = () => drawn.set(drawn() + 1);
     let opener;
     const name = row => one('th span', row).firstChild.textContent;
     const context = row => one('th small', row)?.textContent;
@@ -241,16 +244,19 @@ export function inspector(helpers, runtime) {
         pin.setAttribute('aria-label', pin.title);
         pin.setAttribute('aria-pressed', String(Boolean(pinned)));
     }, lifetime);
+    let latest;
     effect(() => {
-        const row = selected();
+        const row = selected(), pinned = anchor(), figured = drawn();
+        const before = latest;
+        latest = {row, figured};
         if (!row) return;
-        const pinned = anchor();
         body.replaceChildren();
         if (pinned === row) body.append(el('strong','Pinned · Select another result to compare.'));
         else if (pinned) compare(row, pinned);
         // Wide tables already show these in the row itself.
         else body.append(figures(row));
         body.append(el('p', row.dataset.note));
+        if (before.row === row && before.figured !== figured) return;
         body.scrollTop = 0;
         source.reveal(row);
         // Keep the selected row above the inspector on small screens. Avoid

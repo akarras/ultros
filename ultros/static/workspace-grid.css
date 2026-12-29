@@ -294,6 +294,14 @@
 @media (min-width: 721px) and (prefers-reduced-transparency: no-preference) {
     #tc-columns::backdrop { backdrop-filter: blur(3px); }
 }
+/* A live board shows each change as it is made. Leave it in view. */
+#tc-results[data-live] #tc-columns[data-enhanced] {
+    & button[type=submit] { display: none; }
+    @media (min-width: 721px) {
+        margin: auto 1rem auto auto;
+        &::backdrop { background: none; backdrop-filter: none; }
+    }
+}
 #tc-columns h3 { font-size: 1.05rem; font-weight: 600; }
 #tc-columns #tc-size-toggle { margin-left: auto; }
 #tc-size-toggle[aria-pressed=true] { color: var(--tc-link); border-color: currentColor; background: var(--tc-tint); }

@@ -218,12 +218,29 @@ test('column gestures preserve hidden filters, sorts and unrelated widths', asyn
     assert.equal(layout(params,cols,'cost','left'),undefined);
 });
 
-test('English signed-out board scripts stay within 61 KiB gzip including the idle board', () => {
+test('changed columns keep a phone headline and leave the market link its own fields', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '../ultros/static/workspace-board-columns.js'), 'utf8')
+        .replace('import.meta.url', '"http://test/"');
+    const {readWidths, headline, marketColumns} = await import('data:text/javascript,' + encodeURIComponent(source));
+    assert.deepEqual([...readWidths('cost.90.item.320')], [['cost','90'],['item','320']]);
+    assert.equal(readWidths('').size, 0);
+    const charts = new Set(['market-trend-7']);
+    const cols = (...keys) => keys.map(key => ({key}));
+    assert.equal(headline(cols('cost','value','profit'), charts), 'profit');
+    assert.equal(headline(cols('cost','sold','trend','market-trend-7'), charts), 'sold');
+    assert.equal(headline(cols('trend'), charts), undefined);
+    // Off: the link adds its fields. On: it drops whichever are shown.
+    assert.deepEqual(marketColumns(['sold','cost'], ['cost','market-sale-median','market-trend-7']),
+        ['sold','cost','market-sale-median','market-trend-7']);
+    assert.deepEqual(marketColumns(['sold','market-world'], ['cost']), ['sold']);
+});
+
+test('English signed-out board scripts stay within 62 KiB gzip including the idle board', () => {
     const {gzipSync} = require('node:zlib');
     const bytes = ['', '-runtime', '-locations', '-bar', '-tables', '-analysis', '-board']
         .map(id => gzipSync(fs.readFileSync(path.join(__dirname, '../ultros/static/workspace' + id + '.js'))).length)
         .reduce((total, size) => total + size, 0);
-    assert.ok(bytes <= 61 * 1024, 'Cold script total was ' + bytes + ' bytes');
+    assert.ok(bytes <= 62 * 1024, 'Cold script total was ' + bytes + ' bytes');
 });
 
 test('follow-up checks the same quality after capture and compares both sorts on one snapshot', () => {

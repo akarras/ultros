@@ -127,6 +127,43 @@ module.exports = async function board(browser, base, world, artifacts) {
         assert.equal(await count(), total);
         assert.equal(new URL(tab.url()).searchParams.has('gf'), false);
 
+        // Columns belong to the same view. Only one the ranking came without
+        // needs a request, and the server draws the same table from the address.
+        const tick = key => tab.click('#tc-columns [name=metrics][value="' + key + '"]');
+        const shown = keys => tab.waitForFunction(keys => !document.querySelector('#tc-trades[aria-busy]') &&
+            [...document.querySelectorAll('#tc-trades thead tr:first-child th[data-width-key]')].slice(1).map(th => th.dataset.widthKey).join() === keys, {}, keys.join());
+        const opened = await tab.evaluate(() => performance.timeOrigin);
+        requests.length = 0;
+        await tab.click('.tc-pick');
+        await tab.waitForSelector('#tc-columns[data-enhanced]');
+        assert.equal(await tab.$('#tc-columns button[type=submit]').then(b => b.isVisible()), false, 'Each choice applies at once');
+        await tick('profit');
+        await shown(['listing','quality']);
+        await tab.click('.tc-col:has([value=quality]) [data-move=up]');
+        await shown(['quality','listing']);
+        await tick('profit');
+        await shown(['profit','quality','listing']);
+        quiet('hiding, moving and showing columns');
+        await agrees('columns moved');
+        await tab.$eval('#tc-table-page', n => { n.scrollTop = n.scrollHeight / 2; });
+        await settle();
+        const middle = await tab.$eval('#tc-table-page', n => n.scrollTop);
+        await tick('roi');
+        await shown(['profit','quality','listing','roi']);
+        assert.deepEqual(requests.filter(path => !path.startsWith('/static/') && !path.startsWith('/api/')), ['/market-beta/vendor-sell/board'], 'One ranking for a new column');
+        assert.ok(Math.abs(await tab.$eval('#tc-table-page', n => n.scrollTop) - middle) < 60, 'A new column must keep the scroll position');
+        await tab.$eval('#tc-table-page', n => { n.scrollTop = 0; });
+        await settle();
+        await agrees('column added');
+        await tab.keyboard.press('Escape');
+        await tab.click(heading('roi'));
+        await settle();
+        await agrees('sorted by an added column');
+        assert.equal(await tab.evaluate(() => performance.timeOrigin), opened);
+        const layout = await (await fetch(await tab.$eval('.tc-export-all', a => a.href), {headers:{cookie:'TOPCOAT=1'}})).text();
+        assert.equal(layout.split('\r\n')[0], 'Item,Context,Profit,Quality,Listed,Return,Details,Market URL', 'The export has the visible columns');
+        await open(shifts);
+
         // Every row is one scroll away, and the inspector can walk past the edge.
         await tab.$eval('#tc-table-page', n => { n.scrollTop = n.scrollHeight; });
         await settle();
@@ -177,7 +214,7 @@ module.exports = async function board(browser, base, world, artifacts) {
         // Start without any measured row heights, then cross the breakpoint
         // in the same document. The table needs spacers and the cards do not.
         const mobile = tab.viewport();
-        const opened = await tab.evaluate(() => performance.timeOrigin);
+        const origins = await tab.evaluate(() => performance.timeOrigin);
         await tab.setViewport({...mobile, width:1100});
         await tab.waitForFunction(() => {
             const grid = document.querySelector('#tc-table-page');
@@ -186,7 +223,7 @@ module.exports = async function board(browser, base, world, artifacts) {
         assert.ok((await visible()).length < cards.length);
         await tab.setViewport(mobile);
         await tab.waitForFunction(() => document.querySelectorAll('#tc-trades tbody tr').length === 80);
-        assert.equal(await tab.evaluate(() => performance.timeOrigin), opened);
+        assert.equal(await tab.evaluate(() => performance.timeOrigin), origins);
         assert.deepEqual(await visible(), cards);
         assert.ok(await tab.$eval('#tc-trades', table => !table.querySelector('.tc-space:not([hidden])')));
         await tab.select('.tc-board-bar select', 'profit');
@@ -222,7 +259,7 @@ module.exports = async function board(browser, base, world, artifacts) {
             'The first trades should not fetch item pages or optional features');
         await cold.close();
         assert.deepEqual(errors, []);
-        console.log('Board sorting, filters, reload, scrolling, Back, phone cards and fallback passed for', total, 'rows');
+        console.log('Board sorting, filters, columns, reload, scrolling, Back, phone cards and fallback passed for', total, 'rows');
     } finally { await context.close(); }
 };
 
