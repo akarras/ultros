@@ -15,7 +15,6 @@ use axum::{
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use leptos_i18n::Locale as _;
 use serde::{Serialize, Serializer};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
