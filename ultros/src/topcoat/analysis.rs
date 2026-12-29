@@ -29,6 +29,7 @@ mod market;
 mod quotes;
 mod recipe_feeds;
 mod signals;
+pub(super) mod visible;
 use quotes::Quote;
 use signals::{category_control, controls as price_controls};
 use traces::chart_cell;
@@ -1032,6 +1033,9 @@ fn ascending(rank: &str, q: &Query) -> bool {
         _ => matches!(
             rank,
             "cost"
+                | "stack_cost"
+                | "competing"
+                | "checked"
                 | "efficiency"
                 | "item"
                 | "quality"
@@ -2098,7 +2102,11 @@ pub(super) async fn render(
         return choose::market(site, tool, title, q, zone).await;
     }
     let name = site.worlds().find(|w| w.eq_ignore_ascii_case(world))?;
-    let presets = legacy::starting_views_in(tool, locale);
+    let native = (tool == "flip-finder").then(|| flips::ranking::presets(locale));
+    let presets = native
+        .iter()
+        .flatten()
+        .chain(legacy::starting_views_in(tool, locale));
     let job_filter = matches!(tool, "recipe-analyzer" | "scrip-sources" | "leve-analyzer");
     let partners = signals::travel_options(site.state, name, tool, q)?;
     let selected_job = crate::web::agent::normalize_crafter_job(q.get("job"));
@@ -3353,6 +3361,12 @@ async fn results(
                                                 <a class="tc-view-button tc-market-fields" data-active=(research.to_string()) (crate::topcoat::intent(cx, market::toggle(q,&t.columns))) aria-label=(market_toggle_aria) title=(market_toggle_title)>
                             (&market_toggle_label)
                         </a>
+                        if tool=="flip-finder" {
+                            <button type="button" id="tc-live-flips" class="tc-view-button" hidden="hidden" aria-pressed="false" data-world=(name)
+                                title=(["Follow buy and home prices for visible rows. Ranking and exports keep their original prices.","表示中の購入価格とホームの価格を追跡します。順位と出力は変わりません。","Live-Preise für sichtbare Zeilen. Rangfolge und Export bleiben unverändert.","Prix en direct pour les lignes visibles. Classement et export inchangés.","보이는 행의 실시간 가격입니다. 순위와 내보내기는 유지됩니다.","实时查看可见行的价格，排名和导出保持不变。","即時查看可見列的價格，排名和匯出維持不變。"][i18n::locale_index(locale)])>
+                                (["Live prices","リアルタイム価格","Live-Preise","Prix en direct","실시간 가격","实时价格","即時價格"][i18n::locale_index(locale)])
+                            </button>
+                        }
                         table_tools_in(locale:locale)
                         <a class="tc-export-all tc-view-button" rel="nofollow" download=(format!("ultros-{tool}.csv"))
                            aria-label=(export_all_aria)
@@ -3362,6 +3376,30 @@ async fn results(
                 }
                 <span class="tc-dim">(results_note_in(locale,tool,q))</span>
             </div>
+            if tool=="flip-finder" && t.total>0 {
+                <div id="tc-flip-status" hidden="hidden" class="tc-dim">
+                    <span role="status"></span>" · "
+                    (["Buy × quantity → home floor. Ranking and exports use the original snapshot.","購入単価 × 数量 → ホーム最安値。順位・出力は更新前の価格です。","Kauf × Menge → Heimatpreis. Rangfolge und Export bleiben unverändert.","Achat × quantité → prix local. Classement et export inchangés.","구매가 × 수량 → 홈 최저가. 순위와 내보내기는 원래 가격 기준입니다.","买价 × 数量 → 本服底价。排名和导出使用原始价格。","買價 × 數量 → 本服底價。排名和匯出使用原始價格。"][i18n::locale_index(locale)])
+                </div>
+                <div id="tc-flip-menu" popover="auto" role="group">
+                    <button type="button" value="fit">(td_string!(locale, grid_auto_fit))</button>
+                    <button type="button" value="left">(td_string!(locale, grid_move_left))</button>
+                    <button type="button" value="right">(td_string!(locale, grid_move_right))</button>
+                    <button type="button" value="hide">(td_string!(locale, grid_hide_column))</button>
+                </div>
+            }
+            if tool=="flip-finder" && (rank=="best" || t.columns.iter().any(|c|c.key=="best")) {
+                <details class="tc-market-scope">
+                    <summary>(["How Best flips ranks trades","おすすめの転売の評価方法","So bewerten wir Geschäfte","Calcul du score","추천 거래 평가 기준","最佳转卖评分方式","最佳轉賣評分方式"][i18n::locale_index(locale)])</summary>
+                    <p class="tc-dim">(["Score starts with profit after 5% tax at the lower of the conservative price and the 30-day volume-weighted price, multiplied by sales per day up to one. Low confidence, missing history, falling prices, competing listings, older checks and stacks larger than a typical sale lower it. A dash means the buy price could not be confirmed. Stack cost is the cheapest whole stack at that price. Profit and ROI use your selected pricing settings.",
+                    "保守的な価格と30日間の出来高加重平均の低い方から税引後利益を計算し、1日1件を上限に販売数を掛けます。信頼度の低さ、履歴不足、値下がり、競合、古い情報や大きすぎる出品数で減点します。— は購入価格未確認です。",
+                    "Der Gewinn nach 5 % Steuer zum niedrigeren Schätzwert oder 30-Tage-VWAP zählt für bis zu einen Verkauf pro Tag. Unsicherheit, fehlende Daten, Preisverfall, Konkurrenz, alte Angebote und große Stapel senken die Punkte. — bedeutet ungeprüfter Kaufpreis.",
+                    "Bénéfice après taxe de 5 % au plus bas de l’estimation prudente et du prix pondéré sur 30 jours, pour une vente par jour maximum. Incertitude, historique incomplet, baisse, concurrence, ancienneté et lots trop gros réduisent le score. — indique un achat non confirmé.",
+                    "보수적 가격과 30일 거래량 가중평균 중 낮은 가격의 세후 이익에 일일 판매량을 최대 1까지 곱합니다. 신뢰도 부족, 기록 부족, 하락세, 경쟁, 오래된 매물과 큰 묶음은 감점합니다. — 표시는 구매가 미확인입니다.",
+                    "保守估价与30天成交量加权均价取低值，扣税后利润乘以每日销量（上限1）。低置信度、缺失记录、跌价、竞争、过时数据和过大的整组数量会降低评分。— 表示买价未确认。",
+                    "保守估價與30天成交量加權均價取低值，稅後利潤乘以每日銷量（上限1）。低可信度、缺失紀錄、跌價、競爭、過時資料和過大的整組數量會降低評分。— 表示買價未確認。"][i18n::locale_index(locale)])</p>
+                </details>
+            }
             if research {
                 <details class="tc-market-scope">
                     <summary>(if is_en {"Market data"} else {td_string!(locale, analyzer_picker_group_market)})" · "(prices_in)" · "(&scope_window)</summary>
@@ -3377,7 +3415,7 @@ async fn results(
                             "venture-analyzer" => "Listing is the unit price in your selected reward market. Recent sales use the home world.",
                             _ => "Use Columns for sales, listings and history."
                         })
-                        if t.columns.iter().any(|c|c.is_chart()){ " Charts only cover this page and are omitted from the full CSV." }
+                        if t.columns.iter().any(|c|c.is_chart()){ " Charts load for visible rows and are omitted from the full CSV." }
                         </p>
                     } else {
                         <p class="tc-dim">(td_string!(locale, market_fallback_note))</p>
@@ -3497,7 +3535,7 @@ async fn results(
                 }
                     for col in &t.columns {
                         if col.is_chart() {
-                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><span title=(if is_en {"Charts cover this page only"} else {col.label})>(col.label)</span></th>
+                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><span title=(if is_en {"History for visible rows"} else {col.label})>(col.label)</span></th>
                         } else if rank == col.key {
                             <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) aria-sort=(if asc {"ascending"}else{"descending"}) data-rank-label=(col.label)>
                                 <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))) title=(if is_en {"Reverse ranking"} else if asc {td_string!(locale, grid_query_descending)} else {td_string!(locale, grid_query_ascending)})>(col.label)</a>

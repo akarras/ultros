@@ -762,7 +762,10 @@ function nextPages(signal, prefetch) {
     // when crossing a private page, even if it also has public links.
     const back = previousBrowse;
     previousBrowse = prefetch && location.href;
-    if (!prefetch) return;
+    // Ranking flips doesn't imply opening the first three items. Those
+    // snapshots preload the item, market and plot modules. The existing
+    // intent links still warm an item on hover, focus or touch.
+    if (!prefetch || location.pathname.split('/')[1] === 'flip-finder') return;
     const listing = one('#tc-search-results, #tc-explorer, #tc-exchange-results, #tc-trades');
     const query = listing?.id === 'tc-explorer' && new URLSearchParams(location.search).get('q')?.trim().toLowerCase();
     const root = listing || one('#history, .tc-shortcuts, .tc-guide-grid');

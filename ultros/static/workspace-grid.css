@@ -541,7 +541,7 @@
     }
     @media (max-width: 720px) {
         & :is(#tc-trades,.tc-compact) tr > th:first-child { padding-inline: .4rem .05rem; }
-        & :is(#tc-trades,.tc-compact) tr > :not(:first-child) { padding-inline: .35rem; }
+        & :is(#tc-trades,.tc-compact) tr > :not(:first-child) { padding-inline: .25rem; }
         & th img { display: none; }
         & :is(.tc-extra,.tc-exchange-shops) { margin-inline-start: 0; }
         & th small { display: block; }
@@ -629,7 +629,7 @@
 @media(max-width: 480px) {
     .tc-grid-pager a span { display: none; }
     .tc-grid-pager :is(form, label), .tc-grid-pager { gap: .25rem; }
-    .tc-grid-pager input[type="number"] { width: 4.2rem; }
+    .tc-grid-pager input[type="number"] { width: 4rem; }
 }
 
 /* The full ranking in one table (workspace-board.js). Its size, header and
@@ -848,3 +848,17 @@
         & .tc-csv .tc-dock-body { position: static; width: 100%; border: 0; box-shadow: none; }
     }
 }
+
+#tc-flip-menu {
+    position: fixed; margin: 0; padding: .3rem; background: var(--tc-page); color: var(--tc-ink);
+    border: 1px solid var(--tc-line); border-radius: .55rem; box-shadow: 0 .5rem 2rem #0002;
+    & button { display: block; width: 100%; text-align: start; padding: .5rem .8rem; }
+    & button:enabled:is(:hover,:focus-visible) { background: var(--tc-tint); }
+    & button:disabled { opacity: .45; }
+}
+#tc-trades th.tc-drop { box-shadow: inset 0 -3px var(--tc-accent); }
+#tc-trades tbody [tabindex="-1"]:focus-visible { outline: 2px solid var(--tc-accent); outline-offset: -2px; }
+#tc-live-flips[hidden] { display: none; }
+#tc-live-flips[aria-pressed=true] { background: var(--tc-tint); border-color: var(--tc-accent); }
+#tc-flip-status { margin-block: .4rem; font-size: var(--tc-label); }
+#tc-trades .tc-live-quote { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; }

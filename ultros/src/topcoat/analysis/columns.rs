@@ -124,6 +124,7 @@ enum Cell {
     Integer(i128),
     Decimal(f64),
     Label(String),
+    Confidence(u8, &'static str),
     Scrip(String),
     Places(Vec<std::sync::Arc<(String, String)>>),
     Required,
@@ -142,6 +143,7 @@ impl Cell {
     fn filter_value_in(self, locale: Locale) -> GridValue {
         match self {
             Self::Required => GridValue::Text("needed".into()),
+            Self::Confidence(_, label) => GridValue::Text(label.into()),
             other => other.grid_in(locale),
         }
     }
@@ -154,6 +156,7 @@ impl Cell {
     fn grid_in(self, locale: Locale) -> GridValue {
         match self {
             Self::Integer(n) => GridValue::Number(n as f64),
+            Self::Confidence(rank, _) => GridValue::Number(rank.into()),
             Self::Decimal(n) => GridValue::Number(n),
             Self::Label(label) => GridValue::Text(label),
             // Saved filters can contain the full game name or the stable
@@ -200,6 +203,7 @@ impl<T> Field<T> {
     pub fn number(&self, row: &T, locale: Locale, data: &'static xiv_gen::Data) -> Option<f64> {
         match (self.read)(row, locale, data) {
             Cell::Integer(n) => Some(n as f64),
+            Cell::Confidence(rank, _) => Some(rank.into()),
             Cell::Decimal(n) => Some(n).filter(|n| n.is_finite()),
             _ => None,
         }
@@ -231,6 +235,7 @@ impl<T> Field<T> {
             (Rate, Cell::Decimal(n)) => format!("{n:.1}"),
             (_, Cell::Decimal(n)) => format!("{n:.2}"),
             (_, Cell::Label(label)) => label,
+            (_, Cell::Confidence(_, label)) => label.into(),
             (_, Cell::Scrip(key)) => scrip_label_in(locale, &key).unwrap_or(&key).to_owned(),
             (_, Cell::Places(places)) if places.is_empty() => if is_en {
                 "No travel"
@@ -285,6 +290,44 @@ pub(super) fn localize_column(locale: Locale, tool: &str, mut col: Column) -> Co
         return col;
     }
     col.label = match (tool, col.key) {
+        ("flip-finder", "best") => ["Score", "スコア", "Punkte", "Score", "점수", "评分", "評分"]
+            [i18n::locale_index(locale)],
+        ("flip-finder", "safe") => [
+            "Capped price",
+            "上限適用価格",
+            "Gedeckelter Preis",
+            "Prix plafonné",
+            "상한 적용 가격",
+            "封顶价格",
+            "封頂價格",
+        ][i18n::locale_index(locale)],
+        ("flip-finder", "stack_cost") => [
+            "Stack cost",
+            "まとめ買い価格",
+            "Stapelpreis",
+            "Prix du lot",
+            "묶음 가격",
+            "整组价格",
+            "整組價格",
+        ][i18n::locale_index(locale)],
+        ("flip-finder", "competing") => [
+            "Competing listings",
+            "競合出品",
+            "Konkurrenz",
+            "Offres concurrentes",
+            "경쟁 매물",
+            "竞争挂单",
+            "競爭掛單",
+        ][i18n::locale_index(locale)],
+        ("flip-finder", "checked") => [
+            "Checked ago",
+            "最終確認",
+            "Zuletzt geprüft",
+            "Dernier relevé",
+            "마지막 확인",
+            "上次检查",
+            "上次檢查",
+        ][i18n::locale_index(locale)],
         (_, "item") => td_string!(locale, item),
         ("flip-finder", "cost") => td_string!(locale, buy_price),
         ("vendor-resale", "cost") => td_string!(locale, vendor_resale_vendor_price),
@@ -405,7 +448,15 @@ pub(super) const FLIPS: &[Field<PublicFlipRow>] = &[
         Cell::Label(sold_bucket_in(locale, &r.sold_within))
     }),
     field("confidence", "Confidence", Text, |r, locale, _| {
-        Cell::Label(confidence_band_in(locale, r.confidence_band).to_owned())
+        Cell::Confidence(
+            match r.confidence_band {
+                ConfidenceBand::High => 3,
+                ConfidenceBand::Medium => 2,
+                ConfidenceBand::Low => 1,
+                ConfidenceBand::Unusable | ConfidenceBand::Unknown => 0,
+            },
+            confidence_band_in(locale, r.confidence_band),
+        )
     }),
     field("quality", "Quality", Text, |r, locale, _| {
         Cell::Label(quality_in(locale, r.hq).to_owned())
@@ -413,6 +464,23 @@ pub(super) const FLIPS: &[Field<PublicFlipRow>] = &[
 ];
 
 pub(super) const DEALS: &[Field<flips::Deal>] = &[
+    field("best", "Score", Number, |r, _, _| {
+        optional(r.recommendation.best)
+    }),
+    field("safe", "Capped price", Gil, |r, _, _| {
+        number(r.recommendation.safe)
+    }),
+    field("stack_cost", "Stack cost", Gil, |r, _, _| {
+        optional(r.recommendation.stack_cost)
+    }),
+    field("competing", "Competing listings", Number, |r, _, _| {
+        optional(r.recommendation.competing)
+    }),
+    field("checked", "Checked ago", Seconds, |r, _, _| {
+        r.recommendation
+            .age
+            .map_or(Cell::Missing, |n| decimal(n as f64))
+    }),
     shown("cost", "Buy", Gil, |r, _, _| {
         number(r.data.inner.cheapest_price)
     }),
@@ -430,7 +498,7 @@ pub(super) const DEALS: &[Field<flips::Deal>] = &[
         r.daily_sales.map_or(Cell::Missing, decimal)
     }),
     shown("confidence", "Confidence", Text, |r, locale, _| {
-        Cell::Label(confidence_str_in(locale, r.confidence).to_owned())
+        Cell::Confidence(r.rank, confidence_str_in(locale, r.confidence))
     }),
     shown("source", "Buy on", Place("dc"), |r, _, _| {
         Cell::Label(r.source.0.clone())

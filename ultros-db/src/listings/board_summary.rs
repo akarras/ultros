@@ -16,7 +16,80 @@ pub struct BoardSummary {
     pub last_sale: Option<chrono::NaiveDateTime>,
 }
 
+/// One quality on a specific route. The cheapest stack breaks price ties
+/// by quantity so its total is the smallest outlay at that unit price.
+#[derive(Debug, FromQueryResult, serde::Serialize)]
+pub struct FlipQuote {
+    pub item_id: i32,
+    pub hq: bool,
+    pub world_id: i32,
+    pub price: Option<i32>,
+    pub quantity: Option<i32>,
+    pub age_seconds: Option<i64>,
+    pub home_floor: Option<i32>,
+    pub competing: i64,
+}
+
 impl UltrosDb {
+    /// Batched indexed lookups for (item, quality, buy world, target price).
+    /// Read both sides in the same statement, including empty boards.
+    pub async fn flip_quotes(
+        &self,
+        home: i32,
+        offers: &[(i32, bool, i32, i32)],
+    ) -> anyhow::Result<Vec<FlipQuote>> {
+        let mut quotes = Vec::with_capacity(offers.len());
+        for batch in offers.chunks(512) {
+            let mut bindings = vec![home.into()];
+            let tuples = batch
+                .iter()
+                .enumerate()
+                .map(|(i, &(item, hq, world, target))| {
+                    bindings.extend([item.into(), hq.into(), world.into(), target.into()]);
+                    let n = 4 * i + 2;
+                    format!(
+                        "(${n}::int, ${}::boolean, ${}::int, ${}::int)",
+                        n + 1,
+                        n + 2,
+                        n + 3
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT o.item_id, o.hq, o.world_id, buy.price, buy.quantity,
+                        EXTRACT(EPOCH FROM (now() AT TIME ZONE 'UTC' - u.date_time))::bigint AS age_seconds,
+                        sell.home_floor, sell.competing
+                 FROM (VALUES {tuples}) AS o(item_id, hq, world_id, target)
+                 LEFT JOIN listing_last_updated u USING (world_id, item_id)
+                 LEFT JOIN LATERAL (
+                    SELECT price_per_unit AS price, quantity FROM active_listing
+                    WHERE world_id=o.world_id AND item_id=o.item_id AND hq=o.hq
+                      AND price_per_unit>0 AND quantity>0
+                    ORDER BY price_per_unit, quantity LIMIT 1
+                 ) buy ON true
+                 CROSS JOIN LATERAL (
+                    SELECT min(price_per_unit) AS home_floor,
+                           count(*) FILTER (WHERE price_per_unit<=o.target) AS competing
+                    FROM active_listing
+                    WHERE world_id=$1 AND item_id=o.item_id AND hq=o.hq
+                      AND price_per_unit>0 AND quantity>0
+                 ) sell"
+            );
+            let _budget = self.ingest_budget.acquire().await?;
+            quotes.extend(
+                FlipQuote::find_by_statement(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    sql,
+                    bindings,
+                ))
+                .all(&self.db)
+                .await?,
+            );
+        }
+        Ok(quotes)
+    }
+
     /// One read-only statement per batch. Keep the lookup keys paired across
     /// worlds and use the sale history index rather than joining every sale
     /// to every listing. No board locks or freshness markers are needed.
@@ -90,6 +163,31 @@ mod tests {
              VALUES(30001,9001,1,120,30001,true,'2026-12-15 01:02:03'),
                    (30001,9001,1,150,30001,false,'2026-12-14 01:02:03');"
         ).await.unwrap();
+        let quotes = db
+            .flip_quotes(
+                30001,
+                &[
+                    (9001, true, 30001, 120),
+                    (9001, false, 30001, 149),
+                    (9002, true, 30002, 150),
+                ],
+            )
+            .await
+            .unwrap();
+        let hq = quotes.iter().find(|q| q.item_id == 9001 && q.hq).unwrap();
+        assert_eq!(
+            (hq.price, hq.quantity, hq.home_floor, hq.competing),
+            (Some(120), Some(5), Some(120), 1)
+        );
+        assert_eq!(quotes.iter().find(|q| !q.hq).unwrap().competing, 0);
+        assert!(
+            quotes
+                .iter()
+                .find(|q| q.item_id == 9002)
+                .unwrap()
+                .price
+                .is_none()
+        );
         let marker = db
             .get_listing_last_updated_for_worlds(item, &[world.0])
             .await

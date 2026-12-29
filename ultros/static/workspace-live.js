@@ -52,7 +52,7 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
             if (result === 'stop') {
                 stopped = true;
                 disconnect();
-                toggle.hidden = true;
+                if (toggle) toggle.hidden = true;
                 return;
             }
             if (result === 'changed') {
@@ -101,7 +101,7 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
     function connect() {
         if (!active() || socket) return;
         if (!subscriptions.length) {
-            toggle.hidden = true;
+            if (toggle) toggle.hidden = true;
             state('Market snapshot');
             return;
         }
@@ -134,7 +134,7 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
                 if (!rejected) { reconnect(); return; }
                 stopped=true;
                 disconnect();
-                toggle.hidden=true;
+                if (toggle) toggle.hidden=true;
                 rejected();
                 return;
             }
@@ -155,10 +155,10 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
     signal?.addEventListener('abort',()=>{
         stopped=true;
         disconnect();
-        toggle.hidden=true;
+        if (toggle) toggle.hidden=true;
     },{once:true});
-    toggle.hidden = false;
-    toggle.addEventListener('click',()=>{
+    if (toggle) toggle.hidden = false;
+    toggle?.addEventListener('click',()=>{
         paused = !paused;
         onToggle?.(!paused);
         toggle.textContent = paused ? t('resume','Resume') : t('pause','Pause');

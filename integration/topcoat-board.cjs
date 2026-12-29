@@ -210,6 +210,17 @@ module.exports = async function board(browser, base, world, artifacts) {
 
         const bare = await (await fetch(new URL('/flip-finder/' + world, base), {headers:{cookie:'TOPCOAT=1'}})).text();
         assert.match(bare, /data-limit="roi"/, 'A bare address opens the practical scan');
+        const cold = await context.newPage();
+        const boot = [];
+        cold.on('request', request => boot.push(new URL(request.url()).pathname));
+        await cold.goto(new URL('/flip-finder/' + world, base).href, {waitUntil:'load'});
+        await cold.waitForSelector('#tc-results');
+        assert.equal(await cold.$eval('#tc-analysis [name=rank]', el => el.value), 'best');
+        await cold.evaluate(() => new Promise(resolve => requestIdleCallback(() => requestAnimationFrame(resolve))));
+        assert.deepEqual(boot.filter(path => path.startsWith('/item/') ||
+            /^\/static\/workspace-(item|market|plot|flip-grid|flip-rows|live)\.js$/.test(path)), [],
+            'The first trades should not fetch item pages or optional features');
+        await cold.close();
         assert.deepEqual(errors, []);
         console.log('Board sorting, filters, reload, scrolling, Back, phone cards and fallback passed for', total, 'rows');
     } finally { await context.close(); }

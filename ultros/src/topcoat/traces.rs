@@ -22,6 +22,7 @@ pub(super) fn is_chart(key: &str) -> bool {
     matches!(key, FLOOR | TREND | DRIFT)
 }
 
+#[derive(serde::Serialize)]
 pub(super) struct Trace {
     pub points: String,
     pub prices: String,

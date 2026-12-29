@@ -19,6 +19,7 @@
     "test:native-store": "node ./native-store.cjs",
     "build:topcoat-runtime": "node ./build-topcoat-runtime.cjs",
     "test:topcoat": "node ./topcoat.cjs",
+    "test:topcoat-flip-board": "node ./topcoat-flip-board.cjs",
     "test:topcoat-board": "node ./topcoat-board.cjs",
     "test:topcoat-price": "node ./topcoat-price.cjs",
     "test:topcoat-console": "node ./topcoat-console.cjs",

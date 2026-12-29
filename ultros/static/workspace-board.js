@@ -296,6 +296,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
 
     // --- Rows. Clone the server's own row so both look and behave alike.
     const pattern = body.rows[0].cloneNode(true);
+    one('.tc-live-quote', pattern)?.remove();
     one('#tc-search-match', pattern)?.remove();
     pattern.classList.remove('tc-selected', 'tc-pinned');
     pattern.removeAttribute('aria-current');
@@ -377,6 +378,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     }
     // Take over the rows already on screen when they show the same trade at
     // the same price. The market can move between the two requests.
+    const charts = new Set(['market-trend-7','market-drift-7','market-floor-30']);
     function claim() {
         [...body.rows].forEach((tr, i) => {
             const index = order[first * PAGE + i];
@@ -384,7 +386,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const [head, ...cells] = tr.cells;
             if (Number(head.dataset.listItem) !== pack.item[index] ||
                 head.dataset.listQuality !== at(pack.quality, index) || tr.dataset.note !== pack.note[index] ||
-                pack.cols.some((col, c) => col.key !== 'trend' && cells[c].textContent.trim() !== cell(col, index).trim())) return;
+                pack.cols.some((col, c) => col.key !== 'trend' && !charts.has(col.key) && cells[c].textContent.trim() !== cell(col, index).trim())) return;
             rows.set(index, tr);
             numbers.set(tr, index);
         });
@@ -802,6 +804,10 @@ export async function openBoard({one, all, el}, source, lifetime) {
         [...body.rows].find(tr => pack.item[numbers.get(tr)] === place.item)?.querySelector('th a')?.focus({preventScroll:true});
     }
 
+    if (pack.cols.some(c => charts.has(c.key))) {
+        import('./workspace-flip-rows.js' + new URL(import.meta.url).search)
+            .then(m => m.historyRows(table, url, lifetime)).catch(() => {});
+    }
     const options = {signal:lifetime};
     search?.addEventListener('input', () => {
         view.find = search.value.trim();

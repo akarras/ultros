@@ -2,6 +2,7 @@
 //! opt-in report ranks the whole board with the same model as the classic
 //! analyzer, including connected markets and per-quality sale estimates.
 use super::*;
+pub(super) mod ranking;
 use crate::web::agent::{decode_market_json, shared_heavy_semaphore, vendor_price_map};
 use ::topcoat::context::Cx;
 use ::topcoat::view::{View, component, view};
@@ -53,20 +54,11 @@ pub(super) fn full(q: &Query) -> bool {
     q.get("scan") == "all"
 }
 
-/// A bare address opens a scan worth acting on: something that sells, at a
-/// price that clears the fees. Ranking every verified trade by raw profit
-/// leads with housing walls that sell once a season. Same view as Classic.
-/// Recipes open by profit per day for the same reason: raw profit leads with
-/// crafts that sell once a week. Any other parameter is a deliberate choice
-/// and stays as it is.
+/// Only a bare address opts into the current recommendation. Explicit
+/// queries, including older saved views, keep their original sort.
 pub(super) fn open_view(tool: &str, q: &mut Query) {
     let view: &[(&str, &str)] = match tool {
-        "flip-finder" => &[
-            ("scan", "all"),
-            ("roi", "30"),
-            ("min-buy", "5000"),
-            ("last-sold", "1d"),
-        ],
+        "flip-finder" => ranking::DEFAULT,
         "recipe-analyzer" => &[("rank", "profit_per_day")],
         _ => return,
     };
@@ -113,6 +105,8 @@ pub(super) struct Deal {
     pub daily_sales: Option<f32>,
     pub vwap: Option<u32>,
     pub volume: Option<u32>,
+    pub rank: u8,
+    pub recommendation: ranking::Recommendation,
     pub confidence: &'static str,
     pub drift: Option<f32>,
     pub flagged: bool,
@@ -259,7 +253,8 @@ pub(super) async fn calculate(
     } else {
         seven.clone()
     };
-    let notes = Degraded {
+    let mut notes = Degraded {
+        listings: false,
         partners: missing_partners,
         quality: quality.is_none(),
         seven: seven.is_none(),
@@ -272,8 +267,7 @@ pub(super) async fn calculate(
     let quality = quality.unwrap_or_default();
     let q = q.clone();
     let world = world.to_owned();
-    let rank_trades = move || {
-        let _permit = permit;
+    let candidates = move || {
         let deep = quality
             .into_iter()
             .map(|s| ((s.item_id, s.hq != 0), s))
@@ -303,7 +297,6 @@ pub(super) async fn calculate(
             });
         // Discard cheap constraints before building the more expensive summary,
         // pricing and quality data for each trade.
-        let locale = q.locale;
         let mut sales = sales;
         let db = xiv_gen_db::data();
         sales.sales.retain(|sale| {
@@ -327,7 +320,7 @@ pub(super) async fn calculate(
         );
         let mut rows = Vec::with_capacity(all.0.len());
         let mut lacking_data = 0usize;
-        let mut hidden_flagged = 0usize;
+
         let grid = columns::grid(columns::DEALS, &q, "flip-finder", Deal::item)?;
         for line in all.0 {
             let summary = &line.sale_summary;
@@ -388,13 +381,24 @@ pub(super) async fn calculate(
                 continue;
             }
             let unscored = matches!(band, None | Some(ConfidenceBand::Unknown));
+            let vwap = score.map(|s| s.vwap).filter(|n| *n > 0);
             let deal = Deal {
+                rank,
+                recommendation: ranking::Recommendation {
+                    safe: ranking::capped_price(line.estimated_sale_price, vwap),
+                    typical_quantity: seven
+                        .as_ref()
+                        .and_then(|stats| stats.get(&(item, summary.hq)))
+                        .filter(|stats| stats.num_sold > 0 && stats.units_sold > 0)
+                        .map(|stats| stats.units_sold as f64 / stats.num_sold as f64),
+                    ..Default::default()
+                },
                 data,
                 source: source.clone(),
                 daily_sales: rate,
                 drift,
                 flagged,
-                vwap: score.map(|s| s.vwap).filter(|n| *n > 0),
+                vwap,
                 volume: score.map(|s| s.sample_size),
                 confidence: match rank {
                     3 => "High",
@@ -404,17 +408,47 @@ pub(super) async fn calculate(
                 },
                 estimated: unscored,
             };
-            if flagged && !filters.show_suspicious {
-                hidden_flagged += usize::from(grid.matches(&deal));
-                continue;
-            }
-            if unscored && (min_volume.is_some() || min_confidence > 0) {
+            if (!flagged || filters.show_suspicious)
+                && unscored
+                && (min_volume.is_some() || min_confidence > 0)
+            {
                 lacking_data += 1;
             }
             rows.push(deal);
         }
+        Some((rows, grid, q, filters, lacking_data))
+    };
+    let (mut rows, grid, q, filters, lacking_data) =
+        tokio::task::spawn_blocking(candidates).await.ok()??;
+    if ["best", "stack_cost", "competing", "checked"]
+        .iter()
+        .any(|key| q.needs(key))
+        && !ranking::enrich(state, id, &mut rows).await
+    {
+        notes.listings = true;
+        if q.export
+            || ["stack_cost", "competing", "checked"]
+                .iter()
+                .any(|key| q.rules.contains_key(*key) || q.get("rank") == *key)
+        {
+            return None;
+        }
+    }
+    let rank_trades = move || {
+        let _permit = permit;
+        let locale = q.locale;
+        let mut hidden_flagged = 0usize;
+        if !filters.show_suspicious {
+            rows.retain(|deal| {
+                if deal.flagged {
+                    hidden_flagged += usize::from(grid.matches(deal));
+                }
+                !deal.flagged
+            });
+        }
         let (offset, limit) = window.bounds(Some(SIZE));
         let (page, total) = grid.page(rows, offset, limit, |a, b| a.order().cmp(&b.order()));
+        let explain_score = q.needs("best");
         let mut table = render_rows(
             page,
             total,
@@ -428,6 +462,20 @@ pub(super) async fn calculate(
                 let source = &r.source.0;
                 let meta = format!("{} · {source}", quality_in(locale, hq));
                 let mut warning = String::new();
+                if explain_score && (r.estimated || r.vwap.is_none()) {
+                    warning.push_str(" · ");
+                    warning.push_str(
+                        [
+                            "Limited history",
+                            "履歴不足",
+                            "Wenig Daten",
+                            "Historique limité",
+                            "기록 부족",
+                            "历史数据不足",
+                            "歷史資料不足",
+                        ][i18n::locale_index(locale)],
+                    );
+                }
                 if r.data.price_fallback {
                     warning.push_str(" · ");
                     warning.push_str(if is_en {
@@ -527,6 +575,7 @@ fn below_volume(min: Option<u32>, volume: Option<u32>) -> bool {
 /// Inputs the classic analyzer can rank without. Each one changes what
 /// the table can show, so the notice names it rather than failing the scan.
 struct Degraded {
+    listings: bool,
     partners: Vec<&'static str>,
     quality: bool,
     seven: bool,
@@ -535,7 +584,7 @@ struct Degraded {
 
 impl Degraded {
     fn any(&self) -> bool {
-        !self.partners.is_empty() || self.quality || self.seven || self.window
+        self.listings || !self.partners.is_empty() || self.quality || self.seven || self.window
     }
 
     #[cfg(test)]
@@ -546,6 +595,20 @@ impl Degraded {
     fn message_in(&self, locale: Locale, lacking_data: usize) -> Option<String> {
         let is_en = locale == Locale::en;
         let mut notes = Vec::new();
+        if self.listings {
+            notes.push(
+                [
+                    "Listing checks unavailable. Scores use sales history alone.",
+                    "出品を確認できないため、販売履歴のみで評価しています。",
+                    "Angebote nicht verfügbar. Bewertung nur nach Verkäufen.",
+                    "Offres indisponibles. Score basé sur les ventes seules.",
+                    "매물 확인이 불가하여 판매 기록으로만 평가합니다.",
+                    "无法检查在售情况，仅根据销售记录评分。",
+                    "無法檢查在售情況，僅根據銷售紀錄評分。",
+                ][i18n::locale_index(locale)]
+                .to_owned(),
+            );
+        }
         if !self.partners.is_empty() {
             let joined = self.partners.join(", ");
             notes.push(if is_en {
@@ -1080,6 +1143,7 @@ mod tests {
     #[test]
     fn degraded_inputs_are_named_instead_of_failing_the_scan() {
         let none = Degraded {
+            listings: false,
             partners: Vec::new(),
             quality: false,
             seven: false,
@@ -1091,6 +1155,7 @@ mod tests {
         assert!(one.starts_with("1 trade lacks"), "{one}");
         assert!(one.contains("It is kept"), "{one}");
         let all = Degraded {
+            listings: false,
             partners: vec!["Japan", "Oceania"],
             quality: true,
             seven: true,

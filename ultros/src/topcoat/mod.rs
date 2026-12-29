@@ -102,6 +102,7 @@ pub(crate) use world_picker::picker_template_for_locale;
 
 pub(crate) use analysis::board::download as whole_board;
 pub(crate) use analysis::export::download;
+pub(crate) use analysis::visible::visible as visible_flips;
 pub(crate) use market::stream as live_market;
 pub(crate) use retainers::dashboard::refresh as retainer_report;
 pub(crate) use retainers::editor::update as edit_retainers;

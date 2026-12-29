@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Watch prices while comparing flips",
+  "blurb": "Turn on Live prices in the market beta to check the buy stack and home price without losing your place. Keep scrolling with market history charts, drag columns into place or right-click a header to fit it.",
+  "link": "/flip-finder",
+  "labs": true
+}

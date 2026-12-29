@@ -190,3 +190,57 @@ test('adoptSource and toggleRule switch cleanly between world and data center', 
     assert.equal(board.toggleRule(p, rules, 'source', ''), false);
     assert.deepEqual([...rules.keys()], ['profit']);
 });
+
+test('confidence sorts by evidence strength and still filters by its localized text', () => {
+    const data = pack();
+    Object.assign(data.byKey.get('confidence'), {
+        n:[3,1,2,0,1], text:{d:['Hoch','Niedrig','Mittel','Unbrauchbar'], i:[0,1,2,3,1]},
+    });
+    assert.deepEqual(board.arrange(data, view({rank:'confidence'})), [0,2,1,4,3]);
+    assert.deepEqual(board.arrange(data, view({rank:'confidence',asc:true})), [3,1,4,2,0]);
+    assert.deepEqual(board.arrange(data, view({rules:new Map([['confidence',{has:'niedrig'}]])})), [1,4]);
+});
+
+test('column gestures preserve hidden filters, sorts and unrelated widths', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '../ultros/static/workspace-flip-grid.js'), 'utf8');
+    const {layout} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const cols = ['item','cost','profit','best'];
+    const params = 'scan=all&rank=best&col-widths=cost.90.best.170&source=Siren&gf=filter';
+    const move = layout(params,cols,'best','cost');
+    assert.equal(move.get('metrics'),'best,cost,profit');
+    assert.equal(move.get('gf'),'filter');
+    assert.equal(move.get('rank'),'best');
+    assert.equal(move.get('source'),'Siren');
+    assert.equal(layout(params,cols,'cost','right').get('metrics'),'profit,cost,best');
+    assert.equal(layout(params,cols,'cost','fit',900).get('col-widths'),'cost.800.best.170');
+    assert.equal(layout(params,cols,'profit','hide').get('metrics'),'cost,best');
+    assert.equal(layout(params,['item','cost'],'cost','hide'),undefined);
+    assert.equal(layout(params,cols,'cost','left'),undefined);
+});
+
+test('English signed-out board scripts stay within 61 KiB gzip including the idle board', () => {
+    const {gzipSync} = require('node:zlib');
+    const bytes = ['', '-runtime', '-locations', '-bar', '-tables', '-analysis', '-board']
+        .map(id => gzipSync(fs.readFileSync(path.join(__dirname, '../ultros/static/workspace' + id + '.js'))).length)
+        .reduce((total, size) => total + size, 0);
+    assert.ok(bytes <= 61 * 1024, 'Cold script total was ' + bytes + ' bytes');
+});
+
+test('follow-up checks the same quality after capture and compares both sorts on one snapshot', () => {
+    const {picks,check} = require('../scripts/flip_followup.cjs');
+    const groups = picks({
+        item:[1,2],quality:{d:['hq','nq-only'],i:[0,1]},cols:[
+            {key:'source',text:{d:['Siren']}},number('cost',[5000,6000]),number('safe',[9500,7000]),
+            number('best',[3000,200]),number('profit_per_day',[10000,20000]),
+        ],
+    });
+    assert.equal(groups.best[0].id,1);
+    assert.equal(groups.profit_per_day[0].id,2);
+    const since = Date.parse('2026-12-28T00:00:00Z');
+    const source = {listings:[[{hq:true,quantity:2,price_per_unit:5000}]]};
+    const sale = {hq:true,price_per_item:10000,sold_date:'2026-12-28T12:00:00'};
+    const home = {sales:[{...sale,hq:false},{...sale,sold_date:'2026-12-27T23:00:00'}]};
+    assert.deepEqual(check(groups.best[0],since,source,home),{available:true,supported:false,profitable:false});
+    home.sales.push(sale);
+    assert.deepEqual(check(groups.best[0],since,source,home),{available:true,supported:true,profitable:true});
+});

@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Find flips with a better chance of selling",
+  "blurb": "The market beta’s Flip Finder now weighs recent sales, price stability, competition and listing age when ranking trades. Try Fast movers, Big wins or Small budget, which limits the whole stack to 100,000 gil.",
+  "link": "/flip-finder",
+  "labs": true
+}
