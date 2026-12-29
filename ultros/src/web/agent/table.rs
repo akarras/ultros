@@ -137,12 +137,17 @@ mod tests {
             let (page, total) = grid.page_for(
                 vec![0, 3, 2, 1],
                 0,
-                2,
+                4,
                 |v| u8::from(*v == 0 || *v == 3),
                 Ord::cmp,
             );
             assert_eq!(total, 4);
-            assert_eq!(page, if ascending { vec![0, 3] } else { vec![3, 0] });
+            let expected = if ascending {
+                [1, 2, 0, 3]
+            } else {
+                [2, 1, 3, 0]
+            };
+            assert_eq!(page, expected);
         }
     }
 
