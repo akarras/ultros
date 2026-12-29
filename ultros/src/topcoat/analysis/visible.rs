@@ -81,7 +81,7 @@ pub(crate) async fn visible(
             .into_response()
         }
         Batch::Quotes(items) if (1..=LIMIT).contains(&items.len()) => {
-            let mut offers = Vec::with_capacity(items.len());
+            let mut offers = Vec::with_capacity(LIMIT);
             for (item, hq, source) in items {
                 if item <= 0 {
                     return Err(invalid());
