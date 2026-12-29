@@ -33,7 +33,6 @@
     white-space: normal; text-align: start; overflow-wrap: anywhere;
     min-width: 12rem; max-width: 24rem;
 }
-#tc-exchange-results th[aria-sort=none] a { color: var(--tc-dim); }
 #tc-exchange-results .tc-price { font-weight: 700; }
 #tc-exchange-results .tc-extra, #tc-exchange-results .tc-exchange-shops {
     margin-inline-start: 2.2rem; font-size: var(--tc-label); font-weight: 450; color: var(--tc-dim);

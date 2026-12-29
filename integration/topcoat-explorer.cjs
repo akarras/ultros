@@ -70,13 +70,12 @@ module.exports=async function explorer(tab,visit,world) {
     await tab.keyboard.press('Enter');
     await tab.click(box('vendor'));
     await tab.click(box('world'));
-    await submit(apply);
-    await tab.waitForSelector(choose,{visible:true});
+    await followPage.drawn(tab);
     assert.deepEqual(await state(),['HQ','NQ','Best world']);
     let params=new URL(tab.url()).searchParams;
     assert.equal(params.get('q'),'iron');
     assert.equal(params.has('cols'),false);
-    assert.deepEqual(params.getAll('metrics'),['hq','price','world']);
+    assert.deepEqual(params.getAll('metrics'),['hq,price,world']);
     await submit('#tc-explorer thead th:nth-child(2) a');
     assert.ok(await tab.$('#tc-table-page [aria-sort=ascending] a[data-topcoat-link]'));
     assert.deepEqual(await state(),['HQ','NQ','Best world']);
@@ -246,7 +245,7 @@ module.exports=async function explorer(tab,visit,world) {
     await tab.type('#tc-col-find','Median sale');
     assert.equal(await tab.$$eval('#tc-columns .tc-col:not([hidden])',rows=>rows.length),5);
     await tab.click(box('market-sale-median-7'));
-    await submit(apply);
+    await followPage.drawn(tab);
     assert.ok((await state()).includes('Median sale · 7d'));
     await tab.setJavaScriptEnabled(false);
     try{await check();}finally{await tab.setJavaScriptEnabled(true);}

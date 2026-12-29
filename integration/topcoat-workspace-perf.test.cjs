@@ -782,6 +782,7 @@ test('workspace-tables avoids rule.checkVisibility forced reflows during setupTa
 
     await withGlobals({
         location: new URL('https://ultros.invalid/flip-finder/Gilgamesh'),
+        document: new EventTarget(),
         CSS: { supports: () => true },
         matchMedia: () => ({ matches: true }),
     }, () => {
@@ -813,6 +814,7 @@ test('workspace-tables avoids rule.checkVisibility forced reflows during setupTa
 
     await withGlobals({
         location: new URL('https://ultros.invalid/items'),
+        document: new EventTarget(),
         CSS: { supports: () => true },
         matchMedia: () => ({ matches: true }),
     }, () => {

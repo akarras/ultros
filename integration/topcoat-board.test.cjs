@@ -205,7 +205,8 @@ test('confidence sorts by evidence strength and still filters by its localized t
 });
 
 test('column gestures preserve hidden filters, sorts and unrelated widths', async () => {
-    const source = fs.readFileSync(path.join(__dirname, '../ultros/static/workspace-flip-grid.js'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '../ultros/static/workspace-headings.js'), 'utf8')
+        .replace('import.meta.url', '"http://test/"');
     const {layout} = await import('data:text/javascript,' + encodeURIComponent(source));
     const cols = ['item','cost','profit','best'];
     const params = 'scan=all&rank=best&col-widths=cost.90.best.170&source=Siren&gf=filter';
@@ -219,6 +220,9 @@ test('column gestures preserve hidden filters, sorts and unrelated widths', asyn
     assert.equal(layout(params,cols,'profit','hide').get('metrics'),'cost,best');
     assert.equal(layout(params,['item','cost'],'cost','hide'),undefined);
     assert.equal(layout(params,cols,'cost','left'),undefined);
+    // An older address names its columns another way. One list replaces both.
+    const old = layout('cols=cost,profit&col-order=cost.profit&q=ore',['item','cost','profit'],'profit','left');
+    assert.equal(old.toString(),'q=ore&metrics=profit%2Ccost');
 });
 
 test('changed columns keep a phone headline and leave the market link its own fields', async () => {

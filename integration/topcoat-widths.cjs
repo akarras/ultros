@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { mkdirSync } = require('node:fs');
 const { showTable } = require('./topcoat-phone-controls.cjs');
+const follow = require('./topcoat-follow.cjs');
 
 // Imported layouts, native GET forms and the optional width editor must all
 // agree about the key of a column even after moving it to a new position.
@@ -15,12 +16,16 @@ module.exports = async function columnWidths(tab, visit, world) {
         await showTable(tab);
         await tab.click(picker);
         await tab.waitForSelector(size, {visible:true});
-        await tab.focus(size);
-        await tab.keyboard.press('Space');
+        // A table that changes in place leaves the picker as it was.
+        if (await tab.$eval(size, button => button.getAttribute('aria-pressed') !== 'true')) {
+            await tab.focus(size);
+            await tab.keyboard.press('Space');
+        }
         await tab.waitForSelector('#tc-size-item', {visible:true});
     };
     const commit = async () => {
-        await require('./topcoat-follow.cjs')(tab,apply,tab.isJavaScriptEnabled());
+        if (tab.isJavaScriptEnabled() && await tab.$('#tc-grid')) await follow.drawn(tab);
+        else await follow(tab,apply,tab.isJavaScriptEnabled());
         assert.equal(await tab.$('#tc-columns:popover-open'), null);
         await tab.waitForSelector('#tc-table-page thead');
     };
@@ -85,7 +90,10 @@ module.exports = async function columnWidths(tab, visit, world) {
             assert.deepEqual(issues,[]);
             await tab.screenshot({path:join(artifacts,'resize-desktop.png')});
         }
-        await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('.tc-size-bar .tc-button')]);
+        if (await tab.$('#tc-grid')) {
+            await tab.click('.tc-size-bar .tc-button');
+            await follow.drawn(tab);
+        } else await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('.tc-size-bar .tc-button')]);
         assert.equal((await rendered())[1],expected+'px');
         assert.equal((await rendered())[0],'320px');
         await open();

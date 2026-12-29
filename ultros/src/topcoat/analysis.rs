@@ -38,6 +38,7 @@ use traces::chart_cell;
 pub(super) mod recipes;
 use column_controls::{column_picker_in, table_pager_in, table_tools_in};
 use fields::{panel_actions, rule_form_in};
+use grid::{Heading, headings};
 use inventory::Stock;
 use leptos_i18n::Locale as _;
 use std::{
@@ -3183,12 +3184,6 @@ async fn results(
     let widths = legacy::widths(q, &t.columns);
     let form_widths = column_controls::packed_widths(&widths);
     let pinned = column_controls::pinned_width(&widths);
-    let width = |key: &str| {
-        widths
-            .get(key)
-            .map(|px| format!("min-width:{px:.0}px"))
-            .unwrap_or_default()
-    };
     let research = market::expanded(q);
     let total_fmt = i18n::gil_in(locale, t.total as u64);
     let matches_heading = if is_en {
@@ -3315,6 +3310,54 @@ async fn results(
         ]
     };
 
+    let reverse = q.url(&[("dir", if asc { "desc" } else { "asc" }), ("page", "")]);
+    let mut heads = vec![Heading {
+        key: "item",
+        label: item_col_label,
+        link: Some(if rank == "item" {
+            reverse.clone()
+        } else {
+            q.url(&[("rank", "item"), ("dir", "asc"), ("page", "")])
+        }),
+        ascending: (rank == "item").then_some(asc),
+        title: None,
+    }];
+    heads.extend(t.columns.iter().map(|col| {
+        let ranked = !col.is_chart() && rank == col.key;
+        let (link, title) = if col.is_chart() {
+            let title = if is_en {
+                "History for visible rows"
+            } else {
+                col.label
+            };
+            (None, title.to_owned())
+        } else if ranked {
+            let title = if is_en {
+                "Reverse ranking"
+            } else if asc {
+                td_string!(locale, grid_query_descending)
+            } else {
+                td_string!(locale, grid_query_ascending)
+            };
+            (Some(reverse.clone()), title.to_owned())
+        } else {
+            let title = if is_en {
+                format!("Rank all matches by {}", col.label)
+            } else {
+                td_string!(locale, cart_sort_column, column = col.label)
+            };
+            let link = q.url(&[("rank", col.key), ("dir", ""), ("page", "")]);
+            (Some(link), title)
+        };
+        Heading {
+            key: col.key,
+            label: col.label,
+            link,
+            ascending: ranked.then_some(asc),
+            title: Some(title),
+        }
+    }));
+
     let headline = headline(&t.columns);
     let lead = t
         .columns
@@ -3355,12 +3398,6 @@ async fn results(
                 <div id="tc-flip-status" hidden="hidden" class="tc-dim">
                     <span role="status"></span>" · "
                     (["Buy × quantity → home floor. Ranking and exports use the original snapshot.","購入単価 × 数量 → ホーム最安値。順位・出力は更新前の価格です。","Kauf × Menge → Heimatpreis. Rangfolge und Export bleiben unverändert.","Achat × quantité → prix local. Classement et export inchangés.","구매가 × 수량 → 홈 최저가. 순위와 내보내기는 원래 가격 기준입니다.","买价 × 数量 → 本服底价。排名和导出使用原始价格。","買價 × 數量 → 本服底價。排名和匯出使用原始價格。"][i18n::locale_index(locale)])
-                </div>
-                <div id="tc-flip-menu" popover="auto" role="group">
-                    <button type="button" value="fit">(td_string!(locale, grid_auto_fit))</button>
-                    <button type="button" value="left">(td_string!(locale, grid_move_left))</button>
-                    <button type="button" value="right">(td_string!(locale, grid_move_right))</button>
-                    <button type="button" value="hide">(td_string!(locale, grid_hide_column))</button>
                 </div>
             }
             if tool=="flip-finder" && (rank=="best" || t.columns.iter().any(|c|c.key=="best")) {
@@ -3498,34 +3535,9 @@ async fn results(
                 })</p>
             }
             else {
-                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label=(if is_en {"Analyzer results"} else {tool_title_in(locale, tool)})><table id="tc-trades" role="table" data-headline=(headline) data-own=(own_columns.then_some("true"))><thead role="rowgroup"><tr role="row">
-                if rank=="item" {
-                    <th role="columnheader" data-rank-label=(item_col_label) data-width-key="item" style=(width("item")) aria-sort=(if asc{"ascending"}else{"descending"})>
-                        <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")])))>(item_col_label)</a>
-                    </th>
-                } else {
-                    <th role="columnheader" data-rank-label=(item_col_label) data-width-key="item" style=(width("item"))>
-                        <a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank","item"),("dir","asc"),("page","")])))>(item_col_label)</a>
-                    </th>
-                }
-                    for col in &t.columns {
-                        if col.is_chart() {
-                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><span title=(if is_en {"History for visible rows"} else {col.label})>(col.label)</span></th>
-                        } else if rank == col.key {
-                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) aria-sort=(if asc {"ascending"}else{"descending"}) data-rank-label=(col.label)>
-                                <a (crate::topcoat::intent(cx, q.url(&[("dir",if asc {"desc"}else{"asc"}),("page","")]))) title=(if is_en {"Reverse ranking"} else if asc {td_string!(locale, grid_query_descending)} else {td_string!(locale, grid_query_ascending)})>(col.label)</a>
-                            </th>
-                        } else {
-                            let sort_title = if is_en {
-                                format!("Rank all matches by {}", col.label)
-                            } else {
-                                td_string!(locale, cart_sort_column, column = col.label)
-                            };
-                            <th role="columnheader" data-width-key=(col.key) style=(width(col.key)) data-rank-label=(col.label)><a class="tc-rank" (crate::topcoat::intent(cx, q.url(&[("rank",col.key),("dir",""),("page","")]))) title=(sort_title)>(col.label)</a></th>
-                        }
-                    }
-                    <th role="columnheader">(details_col_label)</th>
-                </tr></thead><tbody role="rowgroup">
+                <div id="tc-table-page" class="tc-scroll" style=(pinned) tabindex="0" role="region" aria-label=(if is_en {"Analyzer results"} else {tool_title_in(locale, tool)})><table id="tc-trades" role="table" data-headline=(headline) data-own=(own_columns.then_some("true"))>
+                headings(columns: heads, widths: &widths, live: None, details: Some(details_col_label))
+                <tbody role="rowgroup">
                 for (index,row) in t.rows.iter().enumerate() {
                     let row_item_label = row.item_label_in(data);
                     let inspect_row_aria = format!("{inspect_label} {row_item_label}");

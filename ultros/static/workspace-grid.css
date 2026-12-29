@@ -75,8 +75,8 @@
 @media (pointer: coarse), (max-width: 720px) {
     .tc-estimates a { min-height: 44px; }
 }
-#tc-trades thead [aria-sort] { color: var(--tc-ink); }
-#tc-trades thead [aria-sort]::after {
+#tc-table-page thead [aria-sort] { color: var(--tc-ink); }
+#tc-table-page thead [aria-sort]::after {
     content: "";
     display: inline-block;
     width: .47rem;
@@ -86,8 +86,8 @@
     border-width: 0 1.5px 1.5px 0;
     transform: rotate(45deg);
 }
-#tc-trades thead [aria-sort=ascending]::after { transform: rotate(225deg); margin-bottom: -.06rem; }
-.tc-rank::after {
+#tc-table-page thead [aria-sort=ascending]::after { transform: rotate(225deg); margin-bottom: -.06rem; }
+#tc-trades .tc-rank::after {
     content: "";
     display: inline-block;
     vertical-align: -.12em;
@@ -98,7 +98,7 @@
     opacity: .38;
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6l3-3 3 3M3 10l3 3 3-3'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.tc-rank:hover::after { opacity: .95; }
+#tc-trades .tc-rank:hover::after { opacity: .95; }
 @media(min-width:721px) {
     #tc-trades tr > th:first-child {
         position: sticky;
@@ -258,7 +258,7 @@
 }
 .tc-catalog-links { display: flex; flex-wrap: wrap; column-gap: 1rem; font-size: var(--tc-body); }
 .tc-catalog-links details[open] { width: 100%; }
-#tc-explorer th[aria-sort=none] a { color: var(--tc-dim); }
+:is(#tc-explorer,#tc-exchange) thead th:not([aria-sort]) a { color: var(--tc-dim); }
 #tc-explorer .tc-scroll th[scope=row] { white-space: normal; min-width: 12rem; }
 .tc-exports { order: 2; display: flex; flex-wrap: wrap; gap: .35rem; }
 .tc-exports .tc-view-button { display: inline-flex; align-items: center; line-height: 1.25; min-height: 2.25rem; }
@@ -294,14 +294,16 @@
 @media (min-width: 721px) and (prefers-reduced-transparency: no-preference) {
     #tc-columns::backdrop { backdrop-filter: blur(3px); }
 }
-/* A live board shows each change as it is made. Leave it in view. */
-#tc-results[data-live] #tc-columns[data-enhanced] {
+/* A live table shows each change as it is made. Leave it in view. */
+:is(#tc-results[data-live] #tc-columns, #tc-columns[data-live])[data-enhanced] {
     & button[type=submit] { display: none; }
     @media (min-width: 721px) {
         margin: auto 1rem auto auto;
         &::backdrop { background: none; backdrop-filter: none; }
     }
 }
+/* The server draws this table again. Most answers beat the delay. */
+#tc-grid[aria-busy=true] #tc-table-page { opacity: .6; transition: opacity .15s .3s; }
 #tc-columns h3 { font-size: 1.05rem; font-weight: 600; }
 #tc-columns #tc-size-toggle { margin-left: auto; }
 #tc-size-toggle[aria-pressed=true] { color: var(--tc-link); border-color: currentColor; background: var(--tc-tint); }
@@ -857,14 +859,14 @@
     }
 }
 
-#tc-flip-menu {
+#tc-column-menu {
     position: fixed; margin: 0; padding: .3rem; background: var(--tc-page); color: var(--tc-ink);
     border: 1px solid var(--tc-line); border-radius: .55rem; box-shadow: 0 .5rem 2rem #0002;
     & button { display: block; width: 100%; text-align: start; padding: .5rem .8rem; }
     & button:enabled:is(:hover,:focus-visible) { background: var(--tc-tint); }
     & button:disabled { opacity: .45; }
 }
-#tc-trades th.tc-drop { box-shadow: inset 0 -3px var(--tc-accent); }
+#tc-table-page th.tc-drop { box-shadow: inset 0 -3px var(--tc-accent); }
 #tc-trades tbody [tabindex="-1"]:focus-visible { outline: 2px solid var(--tc-accent); outline-offset: -2px; }
 #tc-live-flips[hidden] { display: none; }
 #tc-live-flips[aria-pressed=true] { background: var(--tc-tint); border-color: var(--tc-accent); }

@@ -49,6 +49,7 @@ use discovery::world_options;
 mod exchange;
 mod explorer;
 mod fields;
+mod grid;
 mod home;
 pub(crate) mod i18n;
 mod shopping_controls;
@@ -248,6 +249,9 @@ struct Site<'a> {
     pub(super) locale: ultros_app::i18n::Locale,
     #[allow(dead_code)]
     pub(super) data: &'static xiv_gen::Data,
+    /// Set when the browser wants only the table of a page it already shows.
+    /// Holds the ID of that page's signals. See `grid.rs`.
+    redraw: Option<String>,
 }
 
 impl Site<'_> {
@@ -527,6 +531,7 @@ impl<'a> Site<'a> {
             path: uri.path(),
             locale,
             data,
+            redraw: None,
         }
     }
 
@@ -564,6 +569,7 @@ impl<'a> Site<'a> {
             path,
             locale,
             data,
+            redraw: None,
         }
     }
 

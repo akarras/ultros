@@ -1,7 +1,7 @@
 //! Native Topcoat POST endpoints. They have no document renderer or page
 //! reruns. Authentication and context are fresh for every invocation.
 use super::{
-    HeaderMap, Query, Rollout, SsrApi, Uri, UserData, WebState, i18n, preferences, updates,
+    HeaderMap, Query, Rollout, SsrApi, Uri, UserData, WebState, grid, i18n, preferences, updates,
 };
 use crate::web::country_code_decoder::Region;
 use crate::web::{error::ApiError, oauth::AuthDiscordUser};
@@ -35,7 +35,7 @@ static CONTROLS: LazyLock<Router> = LazyLock::new(|| {
         .build()
 });
 
-// Only these shards take a shopping plan or a long query. Keep the
+// Only these shards take a shopping plan, filters or a long query. Keep the
 // small limit on the shared search, account and preference endpoints.
 static QUOTES: LazyLock<Router> = LazyLock::new(|| {
     Router::builder()
@@ -44,6 +44,7 @@ static QUOTES: LazyLock<Router> = LazyLock::new(|| {
         .route(updates::book)
         .route(updates::shopping)
         .route(updates::sellers)
+        .route(grid::live_table)
         .build()
 });
 
@@ -830,6 +831,14 @@ mod tests {
         }
         for raw in ["-1", "/list/1", "device:abc", "001", "4294967296"] {
             assert!(account_id(raw).is_none());
+        }
+        for address in ["items", "//example.com/items", ""] {
+            let json = serde_json::json!({"args":["a",address],"signals":{}});
+            let table = post("/market-beta/table", &json.to_string(), None).await;
+            assert!(
+                table.contains(&format!("data-drawn=\"{address}\"></div>")),
+                "{table}"
+            );
         }
         for term in ["a".to_owned(), "z".repeat(161)] {
             let json = serde_json::json!({"args":[term],"signals":{}});
