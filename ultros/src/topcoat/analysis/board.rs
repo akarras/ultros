@@ -326,7 +326,7 @@ pub(super) fn address(table: &Table, tool: &str, world: &str, q: &Query) -> Opti
         || !q.get("q").is_empty()
         || (tool == "flip-finder" && flips::full(q) && !q.get("source").is_empty());
     ((table.total > 1 || (table.total == 1 && narrowed))
-        && table.subjects.is_empty()
+        && (table.subjects.is_empty() || tool == "flip-finder")
         && q.get("on-hand") != "1")
         .then(|| {
             format!(
@@ -538,6 +538,10 @@ mod tests {
             address(&table, "flip-finder", "Siren", &q).as_deref(),
             Some("/market-beta/flip-finder/board?roi=30&scan=all&world=Siren")
         );
+        table.subjects.push(None);
+        assert!(address(&table, "flip-finder", "Siren", &q).is_some());
+        assert!(address(&table, "recipe-analyzer", "Siren", &q).is_none());
+        table.subjects.clear();
         table.total = 1;
         assert!(address(&table, "flip-finder", "Siren", &q).is_none());
         // A single remaining row still loads the full board when narrowed by

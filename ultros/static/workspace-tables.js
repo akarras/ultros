@@ -157,6 +157,34 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
         }
         if (inspect && one('#tc-results')) {
             const ready = inspect({one,all,el,link,attach});
+            const live = one('#tc-live-flips');
+            if (ready && live) {
+                const {lifetime:signal} = ready, table = one('#tc-trades');
+                if (window.WebSocket && window.IntersectionObserver) {
+                    live.hidden = false;
+                    live.addEventListener('click', async () => {
+                        live.disabled = true;
+                        try {
+                            const rows = await import('./workspace-flip-rows.js' + revision);
+                            await rows.live(live, table, signal);
+                        } catch { live.textContent = t('retry','Retry') + ' · ' + live.textContent; }
+                        finally { live.disabled = false; }
+                    }, {signal});
+                }
+                for (const th of all('thead th[data-width-key]', table)) {
+                    if (th.cellIndex) th.draggable = true;
+                    if (!one('a', th)) th.tabIndex = 0;
+                }
+                const grid = event => {
+                    const key = event.type === 'keydown';
+                    if (key && !['ArrowLeft','ArrowRight','ContextMenu','F10'].includes(event.key)) return;
+                    if (key && (event.target.matches('input') || event.altKey || event.metaKey || event.ctrlKey || event.key === 'F10' && !event.shiftKey)) return;
+                    if (!key && !event.target.closest('thead th[data-width-key]')) return;
+                    if (event.type !== 'dragstart') event.preventDefault();
+                    import('./workspace-flip-grid.js' + revision).then(m => m.handle(event, table, ready)).catch(() => {});
+                };
+                for (const type of ['contextmenu','dragstart','keydown']) table.addEventListener(type, grid, {signal});
+            }
             // Let the first page paint and settle before fetching the rest.
             if (ready && one('#tc-results').dataset.board) whenIdle(async () => {
                 if (ready.lifetime.aborted) return;

@@ -4837,6 +4837,12 @@ pub(crate) async fn start_web(
             get(crate::topcoat::download),
         )
         .route(
+            "/market-beta/flip-finder/visible",
+            axum::routing::post(crate::topcoat::visible_flips)
+                .layer::<_, std::convert::Infallible>(axum::Extension(ssr_api.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/market-beta/{tool}/board",
             get(crate::topcoat::whole_board),
         )
