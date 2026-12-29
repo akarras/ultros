@@ -744,7 +744,7 @@ fn read_csv_vec<T: FromCsv>(path: &str) -> Vec<T> {
         let _ = records.next();
     }
 
-    let header: Vec<String> = header_row
+    let mut header: Vec<String> = header_row
         .iter()
         .map(|s| {
             let mut s = s
@@ -766,10 +766,23 @@ fn read_csv_vec<T: FromCsv>(path: &str) -> Vec<T> {
             s
         })
         .collect();
+    name_beastmaster_column(&mut header);
 
     records
         .map(|r| T::from_csv_row(&header, &r.unwrap()))
         .collect()
+}
+
+/// The CN and TC forks ship `ClassJobCategory`'s Beastmaster flags without a
+/// column name. Job columns are in `ClassJob` id order, so the unnamed column
+/// right after Pictomancer's is Beastmaster's.
+fn name_beastmaster_column(header: &mut [String]) {
+    if let Some(pct) = header.iter().position(|h| h == "PCT")
+        && let Some(next) = header.get_mut(pct + 1)
+        && next.is_empty()
+    {
+        *next = "BST".to_string();
+    }
 }
 
 fn split_multi_indexed_column<'a>(column: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
@@ -1202,6 +1215,27 @@ mod tests {
             classify(Some(&shop(0, 0)), &row([i32::MAX, 0], 0)),
             VendorAvailability::Unlockable
         );
+    }
+
+    #[test]
+    fn beastmaster_flags_are_found_without_a_column_name() {
+        let named = |columns: &[&str]| {
+            let mut header: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
+            name_beastmaster_column(&mut header);
+            header
+        };
+        // The CN/TC layout: three trailing columns, none of them named.
+        assert_eq!(
+            named(&["VPR", "PCT", "", "", ""]),
+            ["VPR", "PCT", "BST", "", ""]
+        );
+        // The upstream layout already names it.
+        assert_eq!(
+            named(&["PCT", "BST", "Unknown1"]),
+            ["PCT", "BST", "Unknown1"]
+        );
+        // Other sheets keep their unnamed columns.
+        assert_eq!(named(&["#", "Name", ""]), ["#", "Name", ""]);
     }
 
     #[test]

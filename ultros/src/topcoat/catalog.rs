@@ -772,7 +772,7 @@ mod tests {
             }
         }
         let (bst_groups, bst_ungrouped) = job_catalog(data, "BST", true);
-        assert!(bst_groups.is_empty() && bst_ungrouped.is_empty());
+        assert!(!bst_groups.is_empty() || !bst_ungrouped.is_empty());
 
         let (market_groups, market_ungrouped) = job_catalog(data, "SAM", false);
         assert!(!market_groups.is_empty());
