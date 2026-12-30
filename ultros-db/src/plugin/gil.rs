@@ -672,7 +672,7 @@ async fn ledger_events_in_txn(
 ) -> Result<(Vec<GilLedgerEvent>, bool)> {
     // Keep every filter combination on the same owner-bound join. strpos
     // treats % and _ as literal name text.
-    let rows = query(
+    let mut rows = query(
         txn,
         "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
                 e.observed_at, e.category, e.pocket_delta,
@@ -715,8 +715,9 @@ async fn ledger_events_in_txn(
     .await?;
     let limit = filter.limit as usize;
     let has_more = rows.len() > limit;
-    let mut events = Vec::with_capacity(rows.len().min(limit));
-    for row in rows.into_iter().take(limit) {
+    rows.truncate(limit);
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
         let cat_str: String = row.try_get("", "category")?;
         let category = GilCategory::from_db_str(&cat_str).unwrap_or(GilCategory::Other);
         let id = row.try_get::<i64>("", "id")?.to_string();
