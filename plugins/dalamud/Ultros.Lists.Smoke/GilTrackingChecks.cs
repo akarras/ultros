@@ -24,9 +24,15 @@ internal static class GilTrackingChecks
     {
         SaleDetails();
         TrackerCategorizationAndTransfers();
+        SharedTracker();
+        BellSummaries();
+        LedgerDays();
+        ServerFieldNames();
         OutboxDurabilityAndFencing();
+        OfflineOutbox();
         await WorkerGilSyncAndConsent();
-        Console.WriteLine("PASS: gil tracking categorization, retainer transfer collapsing, local store, outbox durability, and worker sync/consent.");
+        await OfflineQueueAndLedger();
+        Console.WriteLine("PASS: gil tracking categorization, retainer transfer collapsing, local store shared by two clients, bell summaries, ledger paging, outbox durability, offline queueing, and worker sync/consent.");
     }
 
     private static void SaleDetails()
@@ -167,6 +173,135 @@ internal static class GilTrackingChecks
         }
     }
 
+    private static void SharedTracker()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ultros-gil-shared-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "gil-local.json");
+            var now = DateTimeOffset.UtcNow;
+            var first = new GilTracker(file);
+            var second = new GilTracker(file);
+            first.Observe("char-1", "Main", 63, 100, null, new GilUiContext(), [], now);
+            second.Observe("char-2", "Alt", 63, 200, null, new GilUiContext(), [], now);
+            first.Observe("char-1", "Main", 63, 150, null, new GilUiContext(), [], now.AddSeconds(1));
+            second.Observe("char-2", "Alt", 63, 260, null, new GilUiContext(), [], now.AddSeconds(2));
+            var stored = new GilTracker(file).Snapshot();
+            Require(stored.LocalTotalGil == 410 && stored.RecentEvents.Length == 2 && stored.RecentEvents[0].CharacterName == "Alt",
+                "Two game clients overwrote each other's gil history.");
+            Require(second.Snapshot().Characters.Single(c => c.ContentId == "char-1").PocketGil == 150,
+                "A client did not pick up the other's character.");
+            Require(second.MarkBell("char-2", now) is null && second.MarkBell("char-2", now.AddHours(1)) == now
+                && new GilTracker(file).MarkBell("char-2", now.AddHours(2)) == now.AddHours(1),
+                "The previous summoning-bell visit was not remembered.");
+            second.Observe("char-2", "Alt", 63, 300, null, new GilUiContext(), [], now.AddHours(3));
+            Require(second.Snapshot().Characters.Single(c => c.ContentId == "char-2").LastBellAt is not null, "A later change forgot the bell visit.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void BellSummaries()
+    {
+        var now = DateTimeOffset.UtcNow;
+        static GilEventUpload Event(string category, long gil, string? retainer) => new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, category, 0, gil, retainer);
+        var visit = new BellVisit();
+        visit.Observe([Event(GilCategory.RetainerSale, 5, "Early")]);
+        Require(visit.Current is null && visit.End(now) is null, "Sales were counted away from a bell.");
+        visit.Begin("1", now.AddHours(-3), now);
+        visit.Observe([Event(GilCategory.RetainerTransfer, -100, "Alpha"), Event(GilCategory.Other, -20, "Alpha")]);
+        Require(visit.Current is null, "A transfer was reported as a sale.");
+        visit.Observe([Event(GilCategory.RetainerSale, 100, "Alpha"), Event(GilCategory.RetainerSale, 700, "Beta")]);
+        visit.Observe([Event(GilCategory.RetainerSale, 50, "Alpha")]);
+        Require(visit.Current is { Total: 850 } open && open.Since == now.AddHours(-3)
+            && open.Sales.SequenceEqual([new("Beta", 700), new("Alpha", 150)]), "The bell summary was wrong.");
+        Require(visit.End(now)?.Total == 850 && visit.Current is null, "Leaving the bell lost the summary.");
+        visit.Begin("1", now, now.AddMinutes(1));
+        Require(visit.Current?.Total == 850 && visit.Current.Since == now.AddHours(-3), "Reopening the bell cleared the summary.");
+        Require(visit.End(now.AddMinutes(2)) is null, "The same sales were announced twice.");
+        visit.Begin("1", now, now.AddMinutes(8));
+        Require(visit.Current is null, "A new visit repeated old sales.");
+        visit.Observe([Event(GilCategory.RetainerSale, 9, "Alpha")]);
+        visit.Begin("2", null, now.AddMinutes(9));
+        Require(visit.Current is null && visit.End(now.AddMinutes(9)) is null, "Sales crossed to another character.");
+    }
+
+    private static void LedgerDays()
+    {
+        var noon = new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero);
+        static GilLedgerEvent Row(string id, DateTimeOffset at, string category, long net) => new(id, "1", "Main", 63, at, category, net, 0, net);
+        GilLedgerEvent[] rows =
+        [
+            Row("4", noon, GilCategory.RetainerSale, 500), Row("3", noon.AddHours(-1), GilCategory.FcChest, -90),
+            Row("2", noon.AddHours(-2), GilCategory.Teleport, -30), Row("1", noon.AddDays(-1), GilCategory.QuestDuty, 10),
+        ];
+        var all = new GilLedgerView(new(), rows, true, false);
+        var days = GilLedger.ByDay(all, TimeZoneInfo.Utc);
+        Require(days.Length == 2 && days[0] is { Earned: 500, Spent: 30 } && days[0].Events.Length == 3, "A day's total was wrong or counted transfers.");
+        Require(days[1].Earned is null, "A day that continues on the next page got a total.");
+        Require(GilLedger.ByDay(all with { HasMore = false }, TimeZoneInfo.Utc)[1].Earned == 10, "The last day never got its total.");
+        Require(GilLedger.ByDay(all with { Filter = new(Kind: GilLedgerKind.Sales) }, TimeZoneInfo.Utc).All(d => d.Earned is null), "Filtered rows were shown as the day's total.");
+        var ahead = TimeZoneInfo.CreateCustomTimeZone("ahead", TimeSpan.FromHours(13), "ahead", "ahead");
+        Require(GilLedger.ByDay(all, ahead)[0].Day == new DateTime(2026, 12, 29), "Days did not follow the player's time zone.");
+        var more = GilLedger.Append(rows, [rows[3], Row("0", noon.AddDays(-2), GilCategory.Mail, 1)]);
+        Require(more.Length == 5 && more[4].Id == "0", "Loading more repeated or lost rows.");
+
+        GilLocalEvent[] local =
+        [
+            new("b", noon, "7", "Main", 63, GilCategory.RetainerTransfer, 5, -5),
+            new("a", noon, "7", "Main", 63, GilCategory.VendorSell, 40, 0, ItemId: 8, Hq: true, Quantity: 2),
+        ];
+        Require(GilLedger.FromLocal(new(), local).Events.Single() is { Id: "a", NetDelta: 40, ItemId: 8, Quantity: 2 }
+            && GilLedger.FromLocal(new(Transfers: true), local).Events.Length == 2
+            && GilLedger.FromLocal(new("8"), local).Events.Length == 0
+            && GilLedger.FromLocal(new(Kind: GilLedgerKind.Purchases), local).Events.Length == 0,
+            "The local log ignored the ledger filter.");
+        Require(Enum.GetValues<GilLedgerKind>().SelectMany(kind => GilCategory.For(kind, true)).Order()
+            .SequenceEqual(new[] { "retainer_sale", "market_purchase", "vendor_buy", "vendor_sell", "teleport", "repair", "meld", "quest_duty", "trade", "mail", "retainer_transfer", "fc_chest", "other" }.Order()),
+            "A gil category cannot be reached from any ledger filter.");
+    }
+
+    // Written by hand from the server's contract. Serializing the C# record here would
+    // hide a naming difference, which is how the account totals were 0 in game for months.
+    private static void ServerFieldNames()
+    {
+        var overview = JsonSerializer.Deserialize<GilOverview>(
+            "{\"has_data\":true,\"total_gil\":9,\"pocket_gil\":4,\"retainer_gil\":5,\"net_24h\":1,\"net_7d\":2,\"net_30d\":3,\"characters\":[]}", Protocol.Json)!;
+        Require(overview is { HasData: true, TotalGil: 9, Net24h: 1, Net7d: 2, Net30d: 3 }, "Account net gil was not read from the server.");
+        var reply = JsonSerializer.Deserialize<GilLedgerReply>(
+            "{\"events\":[{\"sale_source\":\"history\",\"sold_at\":\"2026-12-28T10:00:00Z\",\"id\":\"12-1\",\"character_id\":\"3\",\"character_name\":\"Main\",\"home_world\":63,\"observed_at\":\"2026-12-28T12:00:00Z\",\"category\":\"retainer_sale\",\"pocket_delta\":0,\"retainer_delta\":1900,\"net_delta\":1900,\"retainer_name\":\"Alpha\",\"item_id\":5057,\"hq\":true,\"quantity\":10}],\"has_more\":true}", Protocol.Json)!;
+        Require(reply is { HasMore: true, Events: [{ Id: "12-1", CharacterId: "3", NetDelta: 1900, RetainerName: "Alpha", ItemId: 5057, Hq: true, Quantity: 10, SaleSource: "history", SoldAt: not null }] },
+            "A ledger row was not read from the server.");
+        var query = JsonSerializer.Serialize(new GilLedgerQuery(50, 0, null, ["retainer_sale"], false), Protocol.Json);
+        Require(query == "{\"limit\":50,\"offset\":0,\"categories\":[\"retainer_sale\"],\"include_transfers\":false}", "The ledger request does not match the server's contract.");
+    }
+
+    private static void OfflineOutbox()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ultros-gil-offline-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "gil-outbox.json");
+            File.WriteAllText(path, "{\"characters\":[]}");
+            var outbox = new GilOutbox(path);
+            var now = DateTimeOffset.UtcNow;
+            GilObservationOutput Seen(string id) => new("char-1", "Main", 63, new GilSnapshotUpload("snap" + id, now, 1), [new GilEventUpload("event" + id, now, GilCategory.Other, 1, 0)]);
+            Require(outbox.Synced("Main", 63) is null, "A character was known before it ever synced.");
+            outbox.Remember([new("Main", 63, 2)]);
+            outbox.Enqueue(Seen("a"), 2);
+            Require(new GilOutbox(path).Synced("Main", 63)?.GilEpoch == 2 && new GilOutbox(path).PendingEventIds.Single() == "eventa",
+                "A restart forgot which characters may be queued offline.");
+            outbox.Enqueue(Seen("b"), 3);
+            Require(outbox.PeekNextBatch() is { GilEpoch: 3, Events: [{ EventId: "eventb" }] }, "Observations from before a pause were sent under the new consent.");
+            outbox.Acknowledge(outbox.PeekNextBatch()!, 4);
+            Require(outbox.PendingCount == 0 && outbox.Synced("Main", 63)?.GilEpoch == 4, "Syncing did not update the remembered consent.");
+            outbox.Forget("Main", 63);
+            Require(outbox.Synced("Main", 63) is null && new GilOutbox(path).Synced("Main", 63) is null, "A paused character could still be queued offline.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private static void OutboxDurabilityAndFencing()
     {
         var dir = Path.Combine(Path.GetTempPath(), "ultros-gil-outbox-" + Guid.NewGuid().ToString("N"));
@@ -216,12 +351,24 @@ internal static class GilTrackingChecks
         internal HttpStatusCode SyncStatus = HttpStatusCode.OK;
         internal string SyncError = "gil_consent_paused";
         internal GilOverview Summary = new(false, 0, 0, 0, 0, 0, 0, []);
+        internal string[] Features = ["gil-tracking"];
+        internal readonly List<JsonElement> LedgerCalls = [];
+        internal GilLedgerEvent[] Ledger = [];
+        internal bool LedgerDown;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
         {
             var route = request.RequestUri!.AbsolutePath;
             if (route == "/api/v1/plugin/capabilities")
-                return JsonOk(new { protocol = 1, features = new[] { "gil-tracking" } });
+                return JsonOk(new { protocol = 1, features = Features });
+            if (route == "/api/v1/plugin/gil/ledger")
+            {
+                using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellation));
+                LedgerCalls.Add(doc.RootElement.Clone());
+                if (LedgerDown) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
+                var (offset, limit) = (doc.RootElement.GetProperty("offset").GetInt32(), doc.RootElement.GetProperty("limit").GetInt32());
+                return JsonOk(new { events = Ledger.Skip(offset).Take(limit), has_more = Ledger.Length > offset + limit });
+            }
             if (route == "/api/v1/plugin/lists")
                 return JsonOk(Array.Empty<ListAccess>());
             if (route == "/api/v1/plugin/gil/summary")
@@ -293,13 +440,13 @@ internal static class GilTrackingChecks
                 new GilSnapshotUpload("snap0123456789abcdef", now, 4_500_000), []);
             Require(!worker.EnqueueGilObservation(obs), "Unauthorized connection accepted a gil upload.");
 
-            // AuthorizeGil preserves existing scopes and adds gil:read + gil:write.
-            Require(worker.AuthorizeGil(), "AuthorizeGil did not queue.");
+            // Asking for gil keeps the scopes that were already approved.
+            Require(worker.Authorize(["gil:read", "gil:write"]), "Gil permission request did not queue.");
             await Until(() => worker.View.HumanCode == "BBBB-BBBB");
             Require(handler.ReauthScopes.Single().Contains("lists:read")
                 && handler.ReauthScopes.Single().Contains("gil:read")
                 && handler.ReauthScopes.Single().Contains("gil:write"),
-                "AuthorizeGil dropped existing scopes or missed gil scopes.");
+                "The gil permission request dropped existing scopes or missed gil scopes.");
             worker.CancelPairing();
             await Until(() => worker.View.HumanCode is null);
 
@@ -335,6 +482,87 @@ internal static class GilTrackingChecks
             Require(worker.EnqueueGilObservation(obs3), "Second character observation was not queued.");
             await Until(() => handler.SyncBatches.Count == 2 && worker.View.PendingGilUploads == 0
                 && worker.View.GilStatus.Contains("invalid_gil_timestamp", StringComparison.Ordinal));
+        }
+        finally
+        {
+            worker.Dispose();
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static async Task OfflineQueueAndLedger()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ultros-gil-offline-worker-" + Guid.NewGuid().ToString("N"));
+        var handler = new GilHandler { Features = ["gil-tracking", "gil-ledger", "gil-sale-details"] };
+        using var worker = new ClientWorker(root, new UltrosEndpoint(false), "gilworker");
+        try
+        {
+            await Until(() => worker.View.Status == "Disconnected");
+            var queue = (Channel<Func<Task>>)typeof(ClientWorker).GetField("commands", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(worker)!;
+            async Task OnWorker(Action action)
+            {
+                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Require(queue.Writer.TryWrite(() => { action(); done.SetResult(); return Task.CompletedTask; }), "Queue full.");
+                await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            var now = DateTimeOffset.UtcNow;
+            var session = new DeviceSession("dev-1", "Desktop", "777", "Player", ["gil:read", "gil:write"], now, now, now.AddDays(1), null);
+            Connection conn = null!;
+            void Online(DeviceSession next)
+            {
+                Set(conn, "access", "synthetic-token");
+                Set(conn, "accessExpires", now.AddMinutes(10));
+                Set(conn, "<Session>k__BackingField", next);
+            }
+            await OnWorker(() =>
+            {
+                ((Connection)typeof(ClientWorker).GetField("connection", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(worker)!).Dispose();
+                conn = new Connection(root, new UltrosEndpoint(false), "connected", handler);
+                Online(session);
+                Set(worker, "connection", conn);
+            });
+            GilObservationOutput Seen(string id, string content, string name, long gil) => new(content, name, 63,
+                new GilSnapshotUpload("snapshot-" + id, now, gil), [new GilEventUpload("event-" + id, now, GilCategory.RetainerSale, 0, 5, "Alpha")]);
+            await Until(() => worker.View.GilLedgerSupported);
+            Require(worker.EnqueueGilObservation(Seen("a", "1", "Main", 10)), "Online observation was refused.");
+            await Until(() => handler.SyncBatches.Count == 1 && worker.View.PendingGilUploads == 0 && worker.SyncedGilEpoch("Main", 63) == 0);
+
+            // The sign-in is lost, but the account and its approval are still known.
+            await OnWorker(() => conn.GetType().GetField("access", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(conn, null));
+            await Until(() => worker.View.State == ConnectionState.NeedsReconnect);
+            Require(worker.EnqueueGilObservation(Seen("b", "1", "Main", 20)) && worker.EnqueueGilObservation(Seen("c", "2", "Never synced", 30)), "Offline observations were refused.");
+            await Until(() => worker.View.PendingGilUploads == 2);
+            await OnWorker(() => { });
+            Require(worker.View.PendingGilEventIds!.Single() == "event-b", "An offline character without known consent was queued.");
+            Require(handler.SyncBatches.Count == 1, "An offline client sent something.");
+
+            // Reconnecting makes a new device for the same account. What was found meanwhile follows.
+            await OnWorker(() => Online(session with { Id = "dev-2" }));
+            await Until(() => handler.SyncBatches.Count == 2 && worker.View.PendingGilUploads == 0);
+            Require(handler.SyncBatches[1] is { GilEpoch: 0, Events: [{ EventId: "event-b" }], Snapshots: [{ PocketGil: 20 }] }, "Offline sales were not synced after reconnecting.");
+
+            // Nothing is requested until the ledger is on screen.
+            handler.Ledger = [.. Enumerable.Range(0, 120).Select(i => new GilLedgerEvent($"{i}", "10", "Main", 63, now.AddMinutes(-i), GilCategory.RetainerSale, 0, 5, 5))];
+            await OnWorker(() => { });
+            Require(handler.LedgerCalls.Count == 0 && worker.View.GilLedger is null, "The ledger was loaded without anyone looking.");
+            async Task Watch(GilLedgerFilter filter, Func<GilLedgerView?, bool> ready) => await Until(() => { worker.WatchGilLedger(filter); return ready(worker.View.GilLedger); });
+            var sales = new GilLedgerFilter("10", GilLedgerKind.Sales);
+            await Watch(sales, l => l is { Loading: false, HasMore: true, Events.Length: 50 });
+            var first = handler.LedgerCalls.Single();
+            Require(first.GetProperty("character_id").GetString() == "10" && first.GetProperty("categories").EnumerateArray().Select(c => c.GetString()).SequenceEqual(["retainer_sale", "vendor_sell"]), "The ledger filter was not sent.");
+            handler.Ledger = [new("new", "10", "Main", 63, now, GilCategory.RetainerSale, 0, 1, 1), .. handler.Ledger];
+            worker.MoreGilLedger();
+            await Watch(sales, l => l is { Loading: false, Events.Length: 99 });
+            Require(worker.View.GilLedger!.Events.Select(e => e.Id).Distinct().Count() == 99 && handler.LedgerCalls[1].GetProperty("offset").GetInt32() == 50, "Loading more repeated a row or asked for the wrong page.");
+            // A sync brings new rows, without shrinking the list the player scrolled through.
+            Require(worker.EnqueueGilObservation(Seen("d", "1", "Main", 25)), "Observation was refused.");
+            await Watch(sales, l => l is { Loading: false } && l.Events[0].Id == "new");
+            Require(worker.View.GilLedger!.Events.Length == 99, "Refreshing the ledger dropped loaded rows.");
+            handler.LedgerDown = true;
+            await Watch(new(), l => l is { Error: not null, Loading: false, Events.Length: 0 });
+            var calls = handler.LedgerCalls.Count;
+            for (var i = 0; i < 30; i++) { worker.WatchGilLedger(new()); await Task.Delay(20); }
+            Require(handler.LedgerCalls.Count == calls, "A failing ledger was requested again immediately.");
         }
         finally
         {

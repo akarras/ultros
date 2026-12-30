@@ -4,6 +4,8 @@ using Ultros.Lists;
 
 await Ultros.Lists.Smoke.ClientChecks.Run();
 await Ultros.Lists.Smoke.ConnectionChecks.Run();
+await Ultros.Lists.Smoke.ReconnectChecks.Run();
+await Ultros.Lists.Smoke.InGameChecks.Run();
 if(args is ["--client-only"])return;
 if(args is ["--wasm-runtime" or "--native-shadow",var shadowNative,var shadowDirectory]){Ultros.Lists.Smoke.NativeShadowChecks.Run(shadowNative,shadowDirectory);return;}
 if(args is ["--http",var origin,var nativeDirectory]){Native.Configure(nativeDirectory);await Ultros.Lists.Smoke.HttpChecks.Run(origin);return;}

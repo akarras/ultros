@@ -9,27 +9,46 @@ using System.Text.Json;
 
 namespace Ultros.Client;
 
-/// <summary>Refresh credentials only. Windows DPAPI; Wine and unverified hosts stay in memory.</summary>
+/// <summary>
+/// Refresh credentials only. Windows uses DPAPI. Wine (Linux, Steam Deck and Mac) has no
+/// protected storage, so the credential stays in memory unless the player opts in to an
+/// ordinary file that only their user account can open.
+/// </summary>
 internal sealed class ProtectedCredentials
 {
+    private readonly string directory;
     private readonly string path;
+    private readonly string plainPath;
     private readonly string origin;
     private readonly byte[] entropy;
-    internal bool CanPersist { get; }
-    internal string Mode { get; }
+    private readonly bool protectedStorage;
+    private readonly string unavailable = "Sign-in not saved. Reconnect after restarting the game.";
+    private bool plainStorage;
+    /// <summary>True only where Windows protection does not exist, never as a fallback when it fails.</summary>
+    internal bool CanUsePlainFile { get; }
+    internal bool CanPersist => protectedStorage || plainStorage;
+    internal string Mode => protectedStorage ? "Sign-in saved, protected by your Windows account."
+        : plainStorage ? "Sign-in saved in a file on this computer."
+        : unavailable;
     private sealed record Envelope(int Version, string Origin, string Ciphertext);
+    private sealed record PlainFile(int Version, string Origin, string RefreshToken);
 
-    internal ProtectedCredentials(string directory, UltrosEndpoint endpoint, string profile)
+    internal ProtectedCredentials(string directory, UltrosEndpoint endpoint, string profile, bool allowPlainFile = false)
     {
         Directory.CreateDirectory(directory);
+        this.directory = directory;
         path = Path.Combine(directory, "refresh.protected.json");
+        plainPath = Path.Combine(directory, "refresh.saved.json");
         origin = endpoint.Origin.AbsoluteUri;
         entropy = SHA256.HashData(Encoding.UTF8.GetBytes(origin + "/" + profile));
         if (!OperatingSystem.IsWindows() || IsWine())
         {
-            Mode = "Memory only — reconnect after restarting the game.";
+            CanUsePlainFile = true;
+            plainStorage = allowPlainFile;
+            if (!plainStorage) DeletePlainFile();
             return;
         }
+        DeletePlainFile();
         try
         {
             ProtectDirectory(directory);
@@ -40,20 +59,20 @@ internal sealed class ProtectedCredentials
             {
                 if (!CryptographicOperations.FixedTimeEquals(probe, unprotected))
                     throw new CryptographicException("Credential backend verification failed.");
-                CanPersist = true;
-                Mode = "Windows user-protected refresh credential.";
+                protectedStorage = true;
             }
             finally { CryptographicOperations.ZeroMemory(probe); CryptographicOperations.ZeroMemory(unprotected); }
         }
         catch
         {
-            Mode = "Memory only — protected storage is unavailable.";
+            unavailable = "Sign-in not saved: Windows protected storage is unavailable. Reconnect after restarting the game.";
         }
     }
 
     internal string? Load()
     {
-        if (!CanPersist || !File.Exists(path)) return null;
+        if (plainStorage) return LoadPlainFile();
+        if (!protectedStorage || !File.Exists(path)) return null;
         var info = new FileInfo(path);
         if (info.Length > 16 * 1024) throw new IOException("The protected credential file is invalid.");
         var envelope = JsonSerializer.Deserialize<Envelope>(File.ReadAllBytes(path), Protocol.Json)
@@ -66,7 +85,8 @@ internal sealed class ProtectedCredentials
 
     internal void Save(string refresh)
     {
-        if (!CanPersist) return;
+        if (plainStorage) { SavePlainFile(refresh); return; }
+        if (!protectedStorage) return;
         var plain = Encoding.UTF8.GetBytes(refresh);
         try
         {
@@ -78,6 +98,52 @@ internal sealed class ProtectedCredentials
     internal void Clear()
     {
         if (File.Exists(path)) File.Delete(path);
+        DeletePlainFile();
+    }
+
+    /// <summary>Turn the unprotected file on or off. Turning it off deletes it immediately.</summary>
+    internal void SetPlainFile(bool allowed, string? refresh)
+    {
+        if (!CanUsePlainFile) return;
+        plainStorage = allowed;
+        if (!allowed) DeletePlainFile();
+        else if (refresh is not null) SavePlainFile(refresh);
+    }
+
+    private string? LoadPlainFile()
+    {
+        if (!File.Exists(plainPath)) return null;
+        if (new FileInfo(plainPath).Length > 16 * 1024) throw new IOException("The saved credential file is invalid.");
+        var file = JsonSerializer.Deserialize<PlainFile>(File.ReadAllBytes(plainPath), Protocol.Json)
+            ?? throw new IOException("The saved credential file is invalid.");
+        if (file.Version != 1 || file.Origin != origin) throw new CryptographicException("Credential origin mismatch.");
+        return file.RefreshToken;
+    }
+
+    private void SavePlainFile(string refresh)
+    {
+        // Close the folder to other users first, so the file is never readable by them.
+        RestrictToOwner();
+        AtomicFile.Write(plainPath, JsonSerializer.SerializeToUtf8Bytes(new PlainFile(1, origin, refresh), Protocol.Json));
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(plainPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    private void RestrictToOwner()
+    {
+        // Wine maps these access rules to Unix permissions. This is best effort: the player
+        // is told that other programs running as the same user can read the file.
+        try
+        {
+            if (OperatingSystem.IsWindows()) ProtectDirectory(directory);
+            else File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        catch (SystemException) { }
+    }
+
+    private void DeletePlainFile()
+    {
+        if (File.Exists(plainPath)) File.Delete(plainPath);
     }
 
     private static bool IsWine() => OperatingSystem.IsWindows()

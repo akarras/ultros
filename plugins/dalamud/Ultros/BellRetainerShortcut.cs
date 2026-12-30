@@ -10,25 +10,27 @@ internal sealed class BellRetainerShortcut : IDisposable
 {
     private readonly ClientWorker worker;
     private readonly RetainerCapture capture;
+    private readonly GilCapture gil;
     private readonly Configuration config;
     private readonly BellRetainerPanel panel;
-    internal BellRetainerShortcut(ClientWorker worker,RetainerCapture capture,MainWindow window,Configuration config)
+    internal BellRetainerShortcut(ClientWorker worker,RetainerCapture capture,GilCapture gil,MainWindow window,Configuration config)
     {
-        this.worker=worker;this.capture=capture;this.config=config;
-        panel=new(){Refresh=character=>worker.Register(character),UseGameOrder=character=>worker.UseGameRetainerOrder(character),Manage=window.ShowRetainers};
+        this.worker=worker;this.capture=capture;this.gil=gil;this.config=config;
+        panel=new(){Refresh=character=>worker.Register(character),UseGameOrder=character=>worker.UseGameRetainerOrder(character),Manage=window.ShowRetainers,OpenLedger=window.ShowGil};
         Plugin.Interface.UiBuilder.Draw+=Draw;
     }
     private void Draw()
     {
         if(!config.BellShortcutEnabled)return;
         var view=worker.View;
-        if(!view.Connected||capture.Bell is not { } bell)return;
+        var sales=gil.BellSales;
+        if(capture.Bell is not { } bell||!view.Connected&&sales is null)return;
         ImGui.SetNextWindowPos(ImGui.GetMainViewport().Pos+bell.Position);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding,Vector2.Zero);
         try {
             var visible=ImGui.Begin("###UltrosBellShortcut",ImGuiWindowFlags.NoDecoration|ImGuiWindowFlags.NoBackground|ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoSavedSettings|ImGuiWindowFlags.NoMove|ImGuiWindowFlags.NoNav|ImGuiWindowFlags.NoFocusOnAppearing);
             try {
-                if(visible){ImGui.SetWindowFontScale(bell.Scale);panel.Draw(view,bell.Character);}
+                if(visible){ImGui.SetWindowFontScale(bell.Scale);panel.Draw(view,bell.Character,sales);}
             }finally{ImGui.End();}
         }finally{ImGui.PopStyleVar();}
     }

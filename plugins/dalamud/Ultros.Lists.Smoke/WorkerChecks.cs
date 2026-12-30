@@ -21,6 +21,7 @@ internal static class WorkerChecks
         internal readonly List<string> Bodies=[];
         internal readonly List<string> NotificationReads=[];
         internal readonly List<string[]> PairingScopes=[];
+        internal readonly List<string> PairingLabels=[];
         internal readonly List<ObservedCharacter> Registrations=[];
         internal readonly List<ObservedCharacter> Observations=[];
         internal UnverifiedCharacter[] RegisteredCharacters=[];
@@ -56,9 +57,10 @@ internal static class WorkerChecks
                 };
                 return new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(payload),Encoding.UTF8,"application/json")};
             }
-            if(route=="/api/v1/plugin/session/reauthorize") {
+            if(route is "/api/v1/plugin/session/reauthorize" or "/api/v1/plugin/pairings") {
                 using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellation));
                 PairingScopes.Add(body.RootElement.GetProperty("scopes").EnumerateArray().Select(value=>value.GetString()!).ToArray());
+                PairingLabels.Add(body.RootElement.GetProperty("label").GetString()!);
                 return new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new {
                     device_code=new string('A',43),user_code="AAAA-AAAA",verification_uri="https://ultros.app/plugin/verify",expires_in=300,interval=5
                 }))};
@@ -130,26 +132,33 @@ internal static class WorkerChecks
     {
         using var fixture=new Fixture();await fixture.Connect();
         var worker=fixture.Worker;
-        Require(worker.Pair("Default setup"),"Default pairing was not queued.");
-        await Until(()=>worker.View.HumanCode is not null);
+        var opened=new List<string>();
+        Require(worker.ReviewPermissions(opened.Add),"Permission review was not queued.");
+        await Until(()=>worker.View.HumanCode is not null&&opened.Count==1);
         string[] expected=["notifications:read","notifications:ack","notifications:mark-read","lists:read","lists:write","retainers:read","retainers:register","retainers:upload","gil:read","gil:write"];
-        Require(fixture.Handler.PairingScopes.Single().Order().SequenceEqual(expected.Order()),"A default connection still needs extra feature opt-ins.");
+        Require(fixture.Handler.PairingScopes.Single().Order().SequenceEqual(expected.Order()),"The approval page did not offer every feature.");
+        Require(opened.Single()==worker.View.VerificationUrl,"The approval page was not opened with the request.");
+        Require(worker.View.State==ConnectionState.Approving&&worker.View.Connected,"Reviewing permissions looked like a lost connection.");
         Require(worker.CancelPairing(),"Pairing cancellation was not queued.");
         await Until(()=>worker.View.HumanCode is null);
-        Require(worker.Pair("Read-only setup",false,false,false,false,false,false),"Custom pairing was not queued.");
+        Require(worker.Connect(),"Reconnecting was not queued.");
         await Until(()=>worker.View.HumanCode is not null);
-        Require(fixture.Handler.PairingScopes.Last().Order().SequenceEqual(new[]{"notifications:read","notifications:ack","notifications:mark-read","lists:read"}.Order()),"Customized permissions silently restored optional scopes.");
+        Require(fixture.Handler.PairingScopes.Last().Order().SequenceEqual(fixture.Session.Scopes.Order())&&fixture.Handler.PairingLabels.Last()==fixture.Session.Label,"Reconnecting changed the permissions or name the player chose.");
         worker.CancelPairing();await Until(()=>worker.View.HumanCode is null);
-        Require(worker.Pair("Upload only",false,false,true,false,false,false),"Upload-only pairing was not queued.");
+        Require(worker.Authorize(["gil:read","gil:write"]),"A permission request was not queued.");
         await Until(()=>worker.View.HumanCode is not null);
-        var uploadScopes=fixture.Handler.PairingScopes.Last();
-        Require(uploadScopes.Contains("retainers:read")&&uploadScopes.Contains("retainers:upload")&&!uploadScopes.Contains("retainers:register")&&!uploadScopes.Contains("gil:read"),"Upload permissions lost their read dependency or added registration.");
+        Require(fixture.Handler.PairingScopes.Last().Order().SequenceEqual(fixture.Session.Scopes.Union(["gil:read","gil:write"]).Order()),"Asking for one permission changed the others.");
         worker.CancelPairing();await Until(()=>worker.View.HumanCode is null);
-        Require(worker.Pair("Gil sync only",false,false,false,false,false,true),"Gil-write pairing was not queued.");
+        // A first connection has nothing to keep, so it asks for every feature.
+        await fixture.OnWorker(()=>fixture.Disconnected());
+        await Until(()=>worker.View.State==ConnectionState.NotConnected);
+        Require(worker.Connect("  "),"A first connection was not queued.");
         await Until(()=>worker.View.HumanCode is not null);
-        var gilScopes=fixture.Handler.PairingScopes.Last();
-        Require(gilScopes.Contains("gil:read")&&gilScopes.Contains("gil:write")&&!gilScopes.Contains("retainers:read"),"Gil sync lost its gil:read dependency or pulled in unrelated scopes.");
+        Require(fixture.Handler.PairingScopes.Last().Order().SequenceEqual(expected.Order())&&fixture.Handler.PairingLabels.Last()==ClientWorker.DefaultLabel,"A first connection still needs extra feature opt-ins or a name.");
         worker.CancelPairing();await Until(()=>worker.View.HumanCode is null);
+        await fixture.OnWorker(()=>fixture.SetSession(fixture.Session));
+        await fixture.OnWorker(()=>Set(worker,"loadedDevice",fixture.Session.Id));
+        await Until(()=>worker.View.Connected);
 
         var observation=new ObservedCharacter("111","Fixture",63,[new("222","Retainer",1)]);
         Require(!worker.Register(observation)&&fixture.Handler.Registrations.Count==0,"Automatic registration bypassed its approved scope.");
@@ -186,7 +195,7 @@ internal static class WorkerChecks
         });
         await fixture.OnWorker(()=>{});
         Require(fixture.Handler.Registrations.Count==1&&fixture.Handler.Observations.Count==2,"A queued game observation crossed to a different account.");
-        Console.WriteLine("PASS: default connection permissions, customized grants, automatic retainer registration decisions, saved pauses and account-bound registration.");
+        Console.WriteLine("PASS: default connection permissions, kept and extended permissions, automatic retainer registration decisions, saved pauses and account-bound registration.");
     }
     private sealed class Fixture : IDisposable
     {
@@ -224,6 +233,11 @@ internal static class WorkerChecks
         {
             Set(Connection,"access","synthetic-worker-fixture");Set(Connection,"accessExpires",DateTimeOffset.UtcNow.AddMinutes(10));
             Set(Connection,"<Session>k__BackingField",session);
+        }
+        internal void Disconnected()
+        {
+            Connection.GetType().GetField("access",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(Connection,null);
+            Connection.GetType().GetField("<Session>k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(Connection,null);
         }
         public void Dispose()
         {

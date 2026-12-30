@@ -66,12 +66,10 @@ internal sealed class ListsPanel
         previewPinned = true;
     }
 
-    internal void Draw(ClientView view, (string Title, string Message, string ActionLabel, Action OnAction)? buildBanner = null)
+    internal void Draw(ClientView view)
     {
         UiKit.Heading("Lists", "Plan purchases, step through crafting checklists, and track acquired quantities live.");
 
-        if (buildBanner is { } banner)
-            UiKit.Banner("lists-build", banner.Title, banner.Message, banner.ActionLabel, banner.OnAction, warning: true);
 
         var cartTarget = CartCommandTarget.Capture(view);
         var recoveryTarget = RecoveryChoiceTarget.Capture(view);
@@ -102,7 +100,7 @@ internal sealed class ListsPanel
 
         if (!view.Connected)
         {
-            UiKit.Empty("Connect to sync lists", "Open Account to connect this game client to Ultros.");
+            UiKit.Empty("Connect to sync lists", "Use Connect at the top of this window.");
             return;
         }
         if (view.Cart is not { } cart)
@@ -143,7 +141,7 @@ internal sealed class ListsPanel
         }
         else if (!cart.RecoveryReview)
         {
-            UiKit.Hint("Read-only view. Choose a writable list and enable list editing in Account to make changes.");
+            UiKit.Hint("View only. Choose a list you can edit, or Change permissions in Settings.");
         }
 
         if (cart.RecoveryReview)

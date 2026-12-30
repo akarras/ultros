@@ -437,7 +437,7 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
                     <div><dt>(retainers_label)</dt><dd class="tc-gil">(site.gil(data.retainer_gil))</dd></div>
                 </dl>
                 if transaction_net != data.period_net {
-                    <p class="tc-chart-hint">"Earned minus spent is "<span class=(money_style(transaction_net))>(signed_in(locale, transaction_net))</span>". The rest of the change happened between uploads."</p>
+                    <p class="tc-chart-hint">(td_string!(locale, gil_unexplained_change, net = signed_in(locale, transaction_net)))</p>
                 }
             }
         </section>

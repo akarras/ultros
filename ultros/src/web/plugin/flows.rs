@@ -6,7 +6,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::sync::Arc;
-use ultros_api_types::gil::{GilConsentUpdate, GilOverview, GilSyncBatch, GilSyncReceipt};
+use ultros_api_types::gil::{
+    GilConsentUpdate, GilLedgerRequest, GilLedgerResponse, GilOverview, GilSyncBatch,
+    GilSyncReceipt,
+};
 use ultros_api_types::list::{List, ListPermission, ListWithPermission};
 use ultros_api_types::plugin::*;
 use ultros_db::UltrosDb;
@@ -28,6 +31,7 @@ pub(super) fn router() -> Router<super::WebState> {
         .layer(DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES));
     let gil = Router::new()
         .route("/api/v1/plugin/gil/summary", get(gil_summary))
+        .route("/api/v1/plugin/gil/ledger", post(gil_ledger))
         .route("/api/v1/plugin/gil/sync", post(gil_sync))
         .route(
             "/api/v1/plugin/gil/characters/{id}/consent",
@@ -302,6 +306,15 @@ async fn gil_summary(
     PluginUser(user): PluginUser,
 ) -> Result<Json<GilOverview>, PluginApiError> {
     Ok(Json(db.plugin_gil_overview(&user).await?))
+}
+async fn gil_ledger(
+    State(db): State<UltrosDb>,
+    PluginUser(user): PluginUser,
+    Json(request): Json<GilLedgerRequest>,
+) -> Result<Json<GilLedgerResponse>, PluginApiError> {
+    db.plugin_rate_limit(&format!("gil-ledger:{}", user.session.id), 60, 60)
+        .await?;
+    Ok(Json(db.plugin_gil_ledger(&user, &request).await?))
 }
 async fn gil_sync(
     State(db): State<UltrosDb>,

@@ -181,14 +181,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setup_and_approval_require_the_default_off_labs_opt_in() {
-        for verify in [false, true] {
-            let html = render_with_labs(Some(released()), false, verify).await;
-            assert!(html.contains("plugin-labs-required"), "{html}");
-            assert!(html.contains("/settings#labs"), "{html}");
-            assert!(!html.contains("plugin-install-guide"), "{html}");
-            assert!(!html.contains("/login?next=/plugin"), "{html}");
-            assert!(!html.contains("plugin-select"), "{html}");
+    async fn setup_requires_the_default_off_labs_opt_in() {
+        let html = render_with_labs(Some(released()), false, false).await;
+        assert!(html.contains("plugin-labs-required"), "{html}");
+        assert!(html.contains("/settings#labs"), "{html}");
+        assert!(!html.contains("plugin-install-guide"), "{html}");
+        assert!(!html.contains("/login?next=/plugin"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn approval_does_not_need_the_labs_opt_in() {
+        for labs in [false, true] {
+            let html = render_with_labs(Some(released()), labs, true).await;
+            assert!(!html.contains("plugin-labs-required"), "{html}");
+            assert!(html.contains("Connect your game to Ultros"), "{html}");
+            assert!(html.contains("Loading connection controls"), "{html}");
         }
     }
 

@@ -62,7 +62,7 @@ internal sealed unsafe class InventoryAcquisition : IDisposable
     {
         if(!config.InventoryProgressEnabled){Reset("Automatic inventory progress is off.");return;}
         if(!reader.Compatible||reader.GameBuild is null){Reset("Inventory reader compatibility could not be verified. Install a matching package.");return;}
-        if(config.InventoryProgressGameBuild!=reader.GameBuild){Reset("Re-enable inventory progress for the current game build in Settings.");return;}
+        if(!reader.Confirmed){Reset(RetainerCapture.ConfirmHint);return;}
         var view=worker.View;
         var destination=ListEditTarget.CaptureInventory(view);
         if(destination is null||!Plugin.Player.IsLoaded||Plugin.Player.ContentId==0||Plugin.Condition[ConditionFlag.BetweenAreas]){

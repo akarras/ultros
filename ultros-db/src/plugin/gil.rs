@@ -19,6 +19,7 @@ const MAX_DELTA_MAGNITUDE: i64 = 1_000_000_000;
 const MAX_FUTURE_SKEW_MINUTES: i64 = 5;
 const MAX_OUTBOX_AGE_DAYS: i64 = 30;
 const MAX_LEDGER_LIMIT: i64 = 200;
+const MAX_LEDGER_OFFSET: i64 = 100_000;
 
 /// A ledger search is independent of the balance and category charts.
 /// The server resolves translated item names, and Postgres matches owners'
@@ -650,6 +651,104 @@ async fn update_gil_consent_in_txn(
     load_overview_in_txn(txn, owner).await
 }
 
+struct LedgerFilter {
+    character: Option<i64>,
+    since: Option<DateTime<Utc>>,
+    include_transfers: bool,
+    /// Empty means every category.
+    categories: Vec<GilCategory>,
+    search: String,
+    item_ids: Vec<i32>,
+    limit: i64,
+    offset: i64,
+}
+
+/// Newest first, with one row per matched sale. The website and the plugin
+/// read the same ledger through this query.
+async fn ledger_events_in_txn(
+    txn: &DatabaseTransaction,
+    owner: i64,
+    filter: LedgerFilter,
+) -> Result<(Vec<GilLedgerEvent>, bool)> {
+    // Keep every filter combination on the same owner-bound join. strpos
+    // treats % and _ as literal name text.
+    let rows = query(
+        txn,
+        "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
+                e.observed_at, e.category, e.pocket_delta,
+                coalesce(line.amount, e.retainer_delta) AS retainer_delta,
+                coalesce(line.amount, e.net_delta) AS net_delta, e.retainer_name,
+                coalesce(line.item_id, e.item_id) AS item_id, coalesce(line.hq, e.hq) AS hq,
+                coalesce(line.quantity, e.quantity) AS quantity, line.source, line.sold_at, line.ordinality
+         FROM plugin_gil_event e
+         LEFT JOIN LATERAL ROWS FROM (jsonb_to_recordset(e.sale_lines) AS
+             (amount bigint, item_id integer, hq boolean, quantity integer, source text, sold_at timestamptz))
+             WITH ORDINALITY AS line ON true
+         JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
+         WHERE e.owner=$1
+           AND ($2::bigint IS NULL OR e.character_id=$2)
+           AND ($3::timestamptz IS NULL OR e.observed_at >= $3)
+           AND ($4 OR e.category NOT IN ('retainer_transfer', 'fc_chest'))
+           AND (cardinality($5::text[])=0 OR e.category=ANY($5))
+           AND ($6::text='' OR strpos(lower(c.name), lower($6))>0
+                OR strpos(lower(e.retainer_name), lower($6))>0
+                OR coalesce(line.item_id, e.item_id)=ANY($7::integer[]))
+         ORDER BY e.observed_at DESC, e.id DESC, line.ordinality
+         LIMIT $8 OFFSET $9",
+        vec![
+            owner.into(),
+            filter.character.into(),
+            filter.since.into(),
+            filter.include_transfers.into(),
+            filter
+                .categories
+                .iter()
+                .map(|c| c.as_str().to_owned())
+                .collect::<Vec<_>>()
+                .into(),
+            filter.search.into(),
+            filter.item_ids.into(),
+            (filter.limit + 1).into(),
+            filter.offset.into(),
+        ],
+    )
+    .await?;
+    let limit = filter.limit as usize;
+    let has_more = rows.len() > limit;
+    let mut events = Vec::with_capacity(rows.len().min(limit));
+    for row in rows.into_iter().take(limit) {
+        let cat_str: String = row.try_get("", "category")?;
+        let category = GilCategory::from_db_str(&cat_str).unwrap_or(GilCategory::Other);
+        let id = row.try_get::<i64>("", "id")?.to_string();
+        events.push(GilLedgerEvent {
+            id: match row.try_get::<Option<i64>>("", "ordinality")? {
+                Some(index) => format!("{id}-{index}"),
+                None => id,
+            },
+            sale_source: match row.try_get::<Option<String>>("", "source")?.as_deref() {
+                Some("history") => Some(GilSaleSource::History),
+                Some("notification") => Some(GilSaleSource::Notification),
+                Some("inferred") => Some(GilSaleSource::Inferred),
+                _ => None,
+            },
+            sold_at: row.try_get("", "sold_at")?,
+            character_id: row.try_get::<i64>("", "character_id")?.to_string(),
+            character_name: row.try_get("", "character_name")?,
+            home_world: row.try_get("", "home_world")?,
+            observed_at: row.try_get("", "observed_at")?,
+            category,
+            pocket_delta: row.try_get("", "pocket_delta")?,
+            retainer_delta: row.try_get("", "retainer_delta")?,
+            net_delta: row.try_get("", "net_delta")?,
+            retainer_name: row.try_get("", "retainer_name")?,
+            item_id: row.try_get("", "item_id")?,
+            hq: row.try_get("", "hq")?,
+            quantity: row.try_get("", "quantity")?,
+        });
+    }
+    Ok((events, has_more))
+}
+
 impl UltrosDb {
     /// Plugin bearer ingest: auto-enrolls logged-in character (bounded at 32
     /// characters/account), enforces `gil_enabled` and `gil_epoch`, deduplicates
@@ -1005,6 +1104,48 @@ impl UltrosDb {
         let result = load_overview_in_txn(&txn, principal.owner).await?;
         txn.commit().await?;
         Ok(result)
+    }
+
+    /// A page of the ledger the website shows, for the in-game Gil tab.
+    pub async fn plugin_gil_ledger(
+        &self,
+        principal: &PluginPrincipal,
+        request: &GilLedgerRequest,
+    ) -> Result<GilLedgerResponse> {
+        let invalid = || PluginError::Invalid("invalid_gil_ledger_request");
+        let limit = request.limit.unwrap_or(50);
+        if !(1..=MAX_LEDGER_LIMIT).contains(&limit)
+            || !(0..=MAX_LEDGER_OFFSET).contains(&request.offset)
+            || request.categories.len() > GilCategory::ALL.len()
+        {
+            return Err(invalid());
+        }
+        let character = request
+            .character_id
+            .as_ref()
+            .map(|id| id.parse::<i64>())
+            .transpose()
+            .map_err(|_| invalid())?;
+        let txn = self.db.begin().await?;
+        authorize(&txn, principal, Some("gil:read")).await?;
+        let (events, has_more) = ledger_events_in_txn(
+            &txn,
+            principal.owner,
+            LedgerFilter {
+                character,
+                since: None,
+                include_transfers: request.include_transfers
+                    || request.categories.iter().any(|c| c.is_transfer()),
+                categories: request.categories.clone(),
+                search: String::new(),
+                item_ids: Vec::new(),
+                limit,
+                offset: request.offset,
+            },
+        )
+        .await?;
+        txn.commit().await?;
+        Ok(GilLedgerResponse { events, has_more })
     }
 
     pub async fn set_plugin_gil_consent(
@@ -1442,78 +1583,21 @@ impl UltrosDb {
             .iter()
             .fold(0_i64, |acc, c| acc.saturating_add(c.spent));
 
-        // Ledger events (paginated).
-        let fetch_limit = limit + 1;
-        // Keep all eight range / character / transfer combinations on the
-        // same owner-bound join. strpos treats % and _ as literal name text.
-        let event_rows = query(
+        let (events, has_more_events) = ledger_events_in_txn(
             &txn,
-            "SELECT e.id, e.character_id, c.name AS character_name, c.home_world,
-                    e.observed_at, e.category, e.pocket_delta,
-                    coalesce(line.amount, e.retainer_delta) AS retainer_delta,
-                    coalesce(line.amount, e.net_delta) AS net_delta, e.retainer_name,
-                    coalesce(line.item_id, e.item_id) AS item_id, coalesce(line.hq, e.hq) AS hq,
-                    coalesce(line.quantity, e.quantity) AS quantity, line.source, line.sold_at, line.ordinality
-             FROM plugin_gil_event e
-             LEFT JOIN LATERAL ROWS FROM (jsonb_to_recordset(e.sale_lines) AS
-                 (amount bigint, item_id integer, hq boolean, quantity integer, source text, sold_at timestamptz))
-                 WITH ORDINALITY AS line ON true
-             JOIN plugin_character c ON c.owner = e.owner AND c.id = e.character_id
-             WHERE e.owner=$1
-               AND ($2::bigint IS NULL OR e.character_id=$2)
-               AND ($3::timestamptz IS NULL OR e.observed_at >= $3)
-               AND ($4 OR e.category NOT IN ('retainer_transfer', 'fc_chest'))
-               AND ($5::text IS NULL OR e.category=$5)
-               AND ($6::text='' OR strpos(lower(c.name), lower($6))>0
-                    OR strpos(lower(e.retainer_name), lower($6))>0
-                    OR coalesce(line.item_id, e.item_id)=ANY($7::integer[]))
-             ORDER BY e.observed_at DESC, e.id DESC, line.ordinality
-             LIMIT $8 OFFSET $9",
-            vec![
-                owner.into(),
-                character_filter.into(),
-                cutoff.into(),
-                include_transfers.into(),
-                ledger.category.map(|c| c.as_str().to_owned()).into(),
-                ledger.search.into(),
-                ledger.item_ids.into(),
-                fetch_limit.into(),
-                offset.into(),
-            ],
+            owner,
+            LedgerFilter {
+                character: character_filter,
+                since: cutoff,
+                include_transfers,
+                categories: ledger.category.into_iter().collect(),
+                search: ledger.search,
+                item_ids: ledger.item_ids,
+                limit,
+                offset,
+            },
         )
         .await?;
-        let has_more_events = event_rows.len() as i64 > limit;
-        let mut events = Vec::with_capacity(event_rows.len().min(limit as usize));
-        for row in event_rows.into_iter().take(limit as usize) {
-            let cat_str: String = row.try_get("", "category")?;
-            let category = GilCategory::from_db_str(&cat_str).unwrap_or(GilCategory::Other);
-            let id = row.try_get::<i64>("", "id")?.to_string();
-            events.push(GilLedgerEvent {
-                id: match row.try_get::<Option<i64>>("", "ordinality")? {
-                    Some(index) => format!("{id}-{index}"),
-                    None => id,
-                },
-                sale_source: match row.try_get::<Option<String>>("", "source")?.as_deref() {
-                    Some("history") => Some(GilSaleSource::History),
-                    Some("notification") => Some(GilSaleSource::Notification),
-                    Some("inferred") => Some(GilSaleSource::Inferred),
-                    _ => None,
-                },
-                sold_at: row.try_get("", "sold_at")?,
-                character_id: row.try_get::<i64>("", "character_id")?.to_string(),
-                character_name: row.try_get("", "character_name")?,
-                home_world: row.try_get("", "home_world")?,
-                observed_at: row.try_get("", "observed_at")?,
-                category,
-                pocket_delta: row.try_get("", "pocket_delta")?,
-                retainer_delta: row.try_get("", "retainer_delta")?,
-                net_delta: row.try_get("", "net_delta")?,
-                retainer_name: row.try_get("", "retainer_name")?,
-                item_id: row.try_get("", "item_id")?,
-                hq: row.try_get("", "hq")?,
-                quantity: row.try_get("", "quantity")?,
-            });
-        }
 
         let mut total_pocket = 0_i64;
         let mut total_retainer = 0_i64;

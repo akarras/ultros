@@ -46,6 +46,14 @@ internal sealed class MarketPanel
         }
     }
 
+    /// <summary>Search from chat. An exact name or a single match opens right away, anything else lists the matches.</summary>
+    internal void Search(string text)
+    {
+        search = lastSearch = text;
+        matches = text.Length >= 2 ? SearchItems(text) : [];
+        if (ChatCommand.Pick(text, matches) is { } id) SelectItem(id);
+    }
+
     internal void SyncScope(ClientView view)
     {
         if (automaticScope && view.PriceRegion.Length > 0) scope = view.PriceRegion;

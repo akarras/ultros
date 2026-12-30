@@ -19,6 +19,8 @@ async function api(method, route, body, token, extra = {}) {
 async function localPage(context) {
   const page=await context.newPage();
   await enableLabs(page,base);
+  // In a smaller window the fixed navigation bar can cover a button.
+  await page.setViewport({width:1280,height:1000});
   page.setDefaultTimeout(45000);
   page.setDefaultNavigationTimeout(120000);
   await page.evaluateOnNewDocument(()=>{window.__pluginPolicyViolations=[];document.addEventListener("securitypolicyviolation",event=>window.__pluginPolicyViolations.push(event.violatedDirective+": "+event.blockedURI));});
@@ -217,8 +219,13 @@ async function main() {
     assert.equal(listings.status,200);
     const rotated=await api("POST","/api/v1/plugin/session/refresh",{refresh_token:credential});
     assert.equal(rotated.status,200);
+    // A lost response can be retried, but only until its replacement is used.
+    const retried=await api("POST","/api/v1/plugin/session/refresh",{refresh_token:credential});
+    assert.equal(retried.status,200);
+    assert.equal((await api("GET","/api/v1/plugin/session",undefined,rotated.data.access_token)).status,401,"a retry must retire the pair that was lost");
+    assert.equal((await api("GET","/api/v1/plugin/session",undefined,retried.data.access_token)).status,200);
     assert.equal((await api("POST","/api/v1/plugin/session/refresh",{refresh_token:credential})).status,401);
-    assert.equal((await api("GET","/api/v1/plugin/session",undefined,rotated.data.access_token)).status,401,"old refresh reuse must revoke its successor");
+    assert.equal((await api("GET","/api/v1/plugin/session",undefined,retried.data.access_token)).status,401,"old refresh reuse must revoke its successor");
     // The same permission-protected management UI supports empty, connected and revoked states.
     await page.goto(new URL("/plugin/devices",base).href,{waitUntil:"domcontentloaded"});
     await page.waitForSelector('[data-testid="plugin-devices"]');
@@ -258,7 +265,7 @@ async function main() {
     assert.equal(await page.$("#ultros-plugin-document"),null);
     await Promise.all([page.waitForNavigation({waitUntil:"networkidle0"}),page.click('.side-nav-info a[href="/plugin"]')]);
     assert(await page.$("#ultros-plugin-document"));
-    assert(await page.$('[data-testid="plugin-account"]'));
+    await page.waitForSelector('[data-testid="plugin-install-guide"],[data-testid="plugin-unavailable"]');
     assert.deepEqual(pageErrors,[],"the integrated routes must hydrate and navigate without exceptions");
     console.log("PASS: integrated Leptos setup/install/download, desktop/mobile layout, consent/decline/CSRF/CSP, escaped labels, permission dependencies, protected document navigation, device disconnect, bearer-cookie isolation, single redemption, website retainer registration, private uploads, game notifications, refresh reuse revocation.");
   } finally {

@@ -3,7 +3,7 @@ using Dalamud.Bindings.ImGui;
 
 namespace UltrosPlugin.Ui;
 
-internal enum Page { Market, Lists, Retainers, Gil, Notifications, Account, Settings }
+internal enum Page { Market, Lists, Retainers, Gil, Notifications, Settings }
 
 internal readonly record struct KpiCard(string Label, string Value, string? Subtext = null, Vector4? Accent = null);
 
@@ -113,11 +113,14 @@ internal static class UiKit
         finally { ImGui.PopStyleColor(); }
     }
 
-    internal static void KpiRow(params KpiCard[] cards)
+    internal static void KpiRow(params KpiCard[] cards) => KpiRow(148, cards);
+
+    /// <param name="minWidth">Narrower cards wrap to another row, so give cards with long details more room.</param>
+    internal static void KpiRow(float minWidth, params KpiCard[] cards)
     {
         if (cards.Length == 0) return;
         var avail = ImGui.GetContentRegionAvail().X;
-        var minCardWidth = 148 * Scale;
+        var minCardWidth = minWidth * Scale;
         var columns = Math.Max(1, Math.Min(cards.Length, (int)Math.Floor((avail + 8 * Scale) / (minCardWidth + 8 * Scale))));
         if (!ImGui.BeginTable("##kpi-row", columns, ImGuiTableFlags.SizingStretchSame)) return;
         try
@@ -162,8 +165,11 @@ internal static class UiKit
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 5) * Scale);
         try
         {
-            var height = (actionLabel is not null ? 96 : 64) * Scale;
-            ImGui.BeginChild($"##banner-{id}", new Vector2(-1, height), true, ImGuiWindowFlags.NoScrollbar);
+            // Long messages wrap on narrow windows and with large fonts, so measure them.
+            var width = ImGui.GetContentRegionAvail().X - 24 * Scale;
+            var height = ImGui.GetTextLineHeight() + ImGui.CalcTextSize(message, false, width).Y + 5 * Scale + 20 * Scale
+                + (actionLabel is not null ? ImGui.GetFrameHeight() + 5 * Scale : 0);
+            ImGui.BeginChild($"##banner-{id}", new Vector2(-1, height), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
             try
             {
                 ImGui.TextColored(warning ? Warning : Accent, title);
@@ -183,32 +189,54 @@ internal static class UiKit
         ImGui.Spacing();
     }
 
-    internal static void BeginContent()
+    /// <summary>The scrolling page, with room below it for a message. No message leaves the whole window to the page.</summary>
+    internal static void BeginContent(string footer, bool dismissible = false)
     {
         ImGui.BeginChild("page", Vector2.Zero, false);
-        ImGui.BeginChild("content", new Vector2(0, -3 * ImGui.GetTextLineHeightWithSpacing()), false);
+        var height = 0f;
+        if (footer.Length > 0)
+        {
+            var spacing = ImGui.GetStyle().ItemSpacing.Y;
+            height = ImGui.CalcTextSize(footer, false, ImGui.GetContentRegionAvail().X).Y + 3 * spacing + (dismissible ? ImGui.GetFrameHeight() + spacing : 0);
+        }
+        ImGui.BeginChild("content", new Vector2(0, -height), false);
     }
 
-    internal static void EndContent(string status)
+    internal static void EndContent(string footer, Action? dismiss = null)
     {
         ImGui.EndChild();
-        ImGui.Separator();
-        Hint(status);
+        if (footer.Length > 0)
+        {
+            ImGui.Separator();
+            if (dismiss is null) Hint(footer);
+            else
+            {
+                ImGui.TextWrapped(footer);
+                if (ImGui.SmallButton("Dismiss")) dismiss();
+            }
+        }
         ImGui.EndChild();
     }
 
-    internal static Page Navigation(Page current, bool connected, int unreadNotifications, bool activate = false)
+    /// <summary>A filled dot the height of the text beside it.</summary>
+    internal static void Dot(Vector4 color)
+    {
+        var radius = 4 * Scale;
+        var at = ImGui.GetCursorScreenPos();
+        ImGui.GetWindowDrawList().AddCircleFilled(new Vector2(at.X + radius, at.Y + ImGui.GetFrameHeight() / 2), radius, ImGui.GetColorU32(color));
+        ImGui.Dummy(new Vector2(2 * radius, ImGui.GetFrameHeight()));
+    }
+
+    internal static Page Navigation(Page current, int unreadNotifications, bool activate = false)
     {
         if (ImGui.BeginTabBar("ultros-pages", ImGuiTabBarFlags.FittingPolicyScroll))
         {
             try
             {
                 var requested = current;
-                var accountLabel = connected ? "Account###tab-account" : "Account (Offline)###tab-account";
                 var notifLabel = unreadNotifications > 0 ? $"Notifications ({unreadNotifications})###tab-notifications" : "Notifications###tab-notifications";
                 foreach (var (page, label) in new[]
                 {
-                    (Page.Account, accountLabel),
                     (Page.Market, "Market###tab-market"),
                     (Page.Lists, "Lists###tab-lists"),
                     (Page.Retainers, "Retainers###tab-retainers"),

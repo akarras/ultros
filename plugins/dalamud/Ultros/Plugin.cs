@@ -27,6 +27,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static ICondition Condition { get; private set; } = null!;
     [PluginService] internal static IGameInventory Inventory { get; private set; } = null!;
     [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
+    [PluginService] internal static IDtrBar ServerBar { get; private set; } = null!;
     private readonly ClientWorker worker;
     private readonly GameRecipeCatalog recipeCatalog;
     private readonly RetainerCapture capture;
@@ -36,6 +37,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GameNotifications gameNotifications;
     private readonly ItemShortcuts itemShortcuts;
     private readonly BellRetainerShortcut bellShortcut;
+    private readonly GilServerBar serverBar;
     private MergeLabWindow? lab;
     private static Action? openLab;
 
@@ -48,25 +50,26 @@ public sealed class Plugin : IDalamudPlugin
         if(!UltrosEndpoint.LocalhostAvailable&&config.Localhost){config.Localhost=false;Interface.SavePluginConfig(config);}
         var endpoint=new UltrosEndpoint(config.Localhost,config.LocalOrigin);
         recipeCatalog=new GameRecipeCatalog();
-        worker=new ClientWorker(Path.Combine(Interface.GetPluginConfigDirectory(),"connected"),endpoint,config.Profile,recipeCatalog);
+        worker=new ClientWorker(Path.Combine(Interface.GetPluginConfigDirectory(),"connected"),endpoint,config.Profile,recipeCatalog,config.StaySignedIn,config.SeparateConnections);
         capture=new RetainerCapture(worker,config);
         inventoryProgress=new InventoryAcquisition(worker,capture,config);
         gilCapture=new GilCapture(worker,capture,config);
         window=new MainWindow(worker,capture,inventoryProgress,gilCapture,config,recipeCatalog);
-        gameNotifications=new GameNotifications(worker,config,capture);
+        gameNotifications=new GameNotifications(worker,config,capture,gilCapture,window.ShowGil);
         itemShortcuts=new ItemShortcuts(worker,window,endpoint,config,recipeCatalog);
-        bellShortcut=new BellRetainerShortcut(worker,capture,window,config);
+        bellShortcut=new BellRetainerShortcut(worker,capture,gilCapture,window,config);
+        serverBar=new GilServerBar(gilCapture,config,window.ShowGil);
         testNotifications=gameNotifications.Test;
         windows.AddWindow(window);
         openLab=ShowLab;
-        Commands.AddHandler("/ultros", new CommandInfo(OnCommand) { HelpMessage = "Open Ultros: connect, shop, register retainers and receive alerts." });
+        Commands.AddHandler("/ultros", new CommandInfo(OnCommand) { HelpMessage = ChatCommand.Help });
         if(UltrosEndpoint.LocalhostAvailable)Commands.AddHandler("/ultroslab",new CommandInfo((_,_)=>ShowLab()){HelpMessage="Open the local CRDT merge experiment."});
         Interface.UiBuilder.Draw += windows.Draw;
         Interface.UiBuilder.OpenMainUi += Toggle;
-        Interface.UiBuilder.OpenConfigUi += Toggle;
+        Interface.UiBuilder.OpenConfigUi += window.ShowSettings;
     }
 
-    private void OnCommand(string command, string arguments) => Toggle();
+    private void OnCommand(string command, string arguments) => window.Run(ChatCommand.Parse(arguments));
     private void Toggle() => window.Toggle();
     internal static void OpenLab()=>openLab?.Invoke();
     private void ShowLab()
@@ -87,9 +90,9 @@ public sealed class Plugin : IDalamudPlugin
     {
         Interface.UiBuilder.Draw -= windows.Draw;
         Interface.UiBuilder.OpenMainUi -= Toggle;
-        Interface.UiBuilder.OpenConfigUi -= Toggle;
+        Interface.UiBuilder.OpenConfigUi -= window.ShowSettings;
         Commands.RemoveHandler("/ultros");if(UltrosEndpoint.LocalhostAvailable)Commands.RemoveHandler("/ultroslab");
-        bellShortcut.Dispose();itemShortcuts.Dispose();gameNotifications.Dispose();gilCapture.Dispose();inventoryProgress.Dispose();capture.Dispose();worker.Dispose();openLab=null;testNotifications=null;
+        serverBar.Dispose();bellShortcut.Dispose();itemShortcuts.Dispose();gameNotifications.Dispose();gilCapture.Dispose();inventoryProgress.Dispose();capture.Dispose();worker.Dispose();openLab=null;testNotifications=null;
         windows.RemoveAllWindows();
         lab?.Dispose();
         Native.Shutdown();

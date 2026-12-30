@@ -340,6 +340,32 @@ pub struct GilLedgerEvent {
     pub quantity: Option<i32>,
 }
 
+/// One page of the account ledger, requested by the plugin. This is a body
+/// because plugin routes reject query strings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GilLedgerRequest {
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: i64,
+    #[serde(default)]
+    pub character_id: Option<String>,
+    /// Empty means every category.
+    #[serde(default)]
+    pub categories: Vec<GilCategory>,
+    /// Transfers are not income or spending, so they are left out by default.
+    #[serde(default)]
+    pub include_transfers: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GilLedgerResponse {
+    /// Newest first.
+    pub events: Vec<GilLedgerEvent>,
+    pub has_more: bool,
+}
+
 /// Compact summary for `/profile`, sidebar visibility, and the plugin Gil tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GilOverview {

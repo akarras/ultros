@@ -79,6 +79,7 @@ mod m20261225_000001_sale_retention;
 mod m20261226_000001_drop_listing_last_updated_time_index;
 mod m20261226_000002_gil_sale_details;
 mod m20261227_000001_fewer_sale_reads;
+mod m20261229_000001_plugin_reconnect;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
@@ -159,6 +160,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261226_000001_drop_listing_last_updated_time_index::Migration),
             Box::new(m20261226_000002_gil_sale_details::Migration),
             Box::new(m20261227_000001_fewer_sale_reads::Migration),
+            Box::new(m20261229_000001_plugin_reconnect::Migration),
         ]
     }
 }

@@ -47,6 +47,10 @@ pub fn valid_scopes(scopes: &[String]) -> bool {
 pub struct CreatePairing {
     pub label: String,
     pub scopes: Vec<String>,
+    /// The device this client was before it lost its session. If the approving
+    /// account owns it, the new device keeps its alert destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_device: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

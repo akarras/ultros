@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "See who undercut you in game",
+  "blurb": "The plugin’s Retainers tab shows the cheapest other listing next to your price. Type /ultros and an item name to search the market, or /ultros gil to open your ledger. After a game update, one Resume button turns everything back on.",
+  "link": "/plugin",
+  "labs": true
+}

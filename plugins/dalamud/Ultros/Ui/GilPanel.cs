@@ -1,12 +1,25 @@
+using System.Globalization;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Ultros.Client;
 
 namespace UltrosPlugin.Ui;
 
+/// <summary>The gil ledger: the synced account history, or this PC's own log without a connection.</summary>
 internal sealed class GilPanel
 {
+    private static readonly (GilLedgerKind Kind, string Label)[] Kinds =
+    [
+        (GilLedgerKind.All, "Everything"), (GilLedgerKind.Sales, "Sales"), (GilLedgerKind.Purchases, "Purchases"),
+        (GilLedgerKind.Upkeep, "Travel & repairs"), (GilLedgerKind.Other, "Other"),
+    ];
+    private GilLedgerKind kind;
     private bool showTransfers;
+    private bool showCharacters;
+    private (string Id, string Name, int HomeWorld)? character;
+    private bool characterSynced;
+    private (GilLedgerView Ledger, GilLedgerDay[] Days)? grouped;
+    private (string? Newest, int Count, GilLedgerView Ledger)? localLedger;
     private bool openDeleteModal;
     private string? pendingDeleteCharId;
     private string? pendingDeleteCharName;
@@ -19,128 +32,238 @@ internal sealed class GilPanel
     internal Action AuthorizeGil { get; init; } = () => { };
     internal Action<string, bool, bool> SetConsent { get; init; } = (_, _, _) => { };
     internal Action<string> OpenUrl { get; init; } = _ => { };
+    /// <summary>Called every frame the ledger is visible, with what the player wants to see.</summary>
+    internal Action<GilLedgerFilter> Watch { get; init; } = _ => { };
+    internal Action More { get; init; } = () => { };
 
-    internal void Draw(
-        ClientView view,
-        GilLocalView local,
-        string captureStatus,
-        (string Title, string Message, string ActionLabel, Action OnAction)? buildBanner)
+    internal void Draw(ClientView view, GilLocalView local, string captureStatus)
     {
-        UiKit.Heading("Gil", "Private pocket and retainer gil tracking across your characters.");
-
-        if (buildBanner is { } banner)
-            UiKit.Banner("gil-build", banner.Title, banner.Message, banner.ActionLabel, banner.OnAction, warning: true);
+        UiKit.Heading("Gil ledger", "Where your gil comes from and goes. Only you can see this.");
 
         var hasRead = view.Connected && view.Scopes.Contains("gil:read");
         var hasWrite = view.Connected && view.Scopes.Contains("gil:write");
-
         if (view.Connected && !hasWrite)
-        {
-            UiKit.Banner(
-                "gil-auth",
-                "Share gil tracking with your Ultros profile",
-                "Local tracking is active. Authorize gil syncing in your browser to view cross-character earnings and charts on your Ultros profile.",
-                "Authorize gil sync in browser",
-                AuthorizeGil,
-                warning: false);
-        }
-        else if (!view.Connected)
-        {
-            UiKit.Hint("Tracking locally on this PC. Connect your Ultros account in Account to sync gil across characters to your profile.");
-            ImGui.Spacing();
-        }
+            UiKit.Banner("gil-auth", "Gil sync is off",
+                "This PC keeps its own log. Allow gil sync to keep a full history across characters and PCs, with charts on the website.",
+                "Allow gil sync…", AuthorizeGil, warning: false);
 
-        // Top KPI cards
         var synced = hasRead ? view.GilSummary : null;
-        var accountTotal = synced is { HasData: true } ? synced.TotalGil : local.LocalTotalGil;
-        var accountSub = synced is { HasData: true }
-            ? $"{ShortGil(synced.PocketGil)} pocket · {ShortGil(synced.RetainerGil)} ret"
-            : $"{local.Characters.Length} local character(s)";
-        var currentChar = local.CurrentCharacter;
-        var currentVal = currentChar is not null ? $"{currentChar.TotalGil:N0}" : "—";
-        var currentSub = currentChar is not null
-            ? $"{ShortGil(currentChar.PocketGil)} pocket · {ShortGil(currentChar.RetainerGil)} ret"
-            : "Log in to observe gil";
-
-        UiKit.KpiRow(
-            new KpiCard(synced is { HasData: true } ? "Account Total" : "Local Total", $"{accountTotal:N0}", accountSub, UiKit.HqGold),
-            new KpiCard(currentChar?.Name ?? "Current Character", currentVal, currentSub),
-            new KpiCard("Session Net", SignedGil(local.SessionNet), "Since plugin load", DeltaColor(local.SessionNet)),
-            new KpiCard(synced is { HasData: true } ? "24h Account Net" : "Today Net",
-                SignedGil(synced is { HasData: true } ? synced.Net24h : local.TodayNet),
-                synced is { HasData: true } ? $"7d {SignedShortGil(synced.Net7d)} · 30d {SignedShortGil(synced.Net30d)}" : "UTC day",
-                DeltaColor(synced is { HasData: true } ? synced.Net24h : local.TodayNet)));
+        Totals(synced, local);
 
         ImGui.Spacing();
-        ImGui.BeginDisabled(!hasRead || view.RefreshingGil);
-        if (ImGui.Button(view.RefreshingGil ? "Refreshing…" : "Refresh totals")) Refresh();
-        ImGui.EndDisabled();
-        UiKit.Inline(220);
-        if (ImGui.Button("Open Gil Tracker on Ultros"))
+        if (ImGui.Button("Open charts on Ultros"))
             OpenUrl(new Uri(new Uri(view.VerificationUrl), "/profile/gil").AbsoluteUri);
-        if (view.PendingGilUploads > 0)
-        {
-            UiKit.Inline(180);
-            UiKit.Pill($"{view.PendingGilUploads} queued", UiKit.Warning);
-        }
-        UiKit.Hint(captureStatus);
-        if (view.GilStatus.Length > 0) UiKit.Hint(view.GilStatus);
+        UiKit.Inline(120);
+        ImGui.BeginDisabled(!hasRead || view.RefreshingGil);
+        if (ImGui.Button(view.RefreshingGil ? "Refreshing…" : "Refresh")) Refresh();
+        ImGui.EndDisabled();
+        UiKit.Inline(180);
+        if (ImGui.Button(showCharacters ? "Hide characters" : "Characters and sync")) showCharacters = !showCharacters;
+        var sync = view.PendingGilUploads == 0 ? view.GilStatus : view.Connected ? "Syncing recent changes…" : "Recent changes sync when you reconnect.";
+        UiKit.Hint($"{captureStatus} {sync}".Trim());
 
-        // Synced characters table
-        if (synced is { Characters.Length: > 0 })
+        if (showCharacters)
         {
-            UiKit.Section("Synced Characters");
-            DrawSyncedCharactersTable(synced.Characters, hasWrite);
-        }
-        else if (local.Characters.Length > 0)
-        {
-            UiKit.Section("Local Characters");
-            DrawLocalCharactersTable(local.Characters);
+            if (synced is { Characters.Length: > 0 }) DrawSyncedCharactersTable(synced.Characters, hasWrite);
+            else if (local.Characters.Length > 0) DrawLocalCharactersTable(local.Characters);
+            else UiKit.Hint("Log in to a character to start.");
         }
 
-        // Recent local categorized transactions
-        UiKit.Section("Recent Activity");
-        ImGui.Checkbox("Show neutral transfers (retainer & FC chest)", ref showTransfers);
-        var filteredEvents = local.RecentEvents
-            .Where(e => showTransfers || !GilCategory.IsTransfer(e.Category))
-            .Take(80)
-            .ToArray();
-        if (filteredEvents.Length == 0)
+        Ledger(view, local, hasRead && view.GilLedgerSupported ? synced : null);
+        DrawDeleteCharacterModal();
+    }
+
+    private static void Totals(GilOverview? synced, GilLocalView local)
+    {
+        var account = synced is { HasData: true };
+        var current = local.CurrentCharacter;
+        UiKit.KpiRow(200,
+            account
+                ? new KpiCard("All characters", $"{synced!.TotalGil:N0}", $"{ShortGil(synced.PocketGil)} carried · {ShortGil(synced.RetainerGil)} on retainers", UiKit.HqGold)
+                : new KpiCard("Characters on this PC", $"{local.LocalTotalGil:N0}", $"{local.Characters.Length} character{(local.Characters.Length == 1 ? "" : "s")}", UiKit.HqGold),
+            new KpiCard(current?.Name ?? "Current character", current is null ? "—" : $"{current.TotalGil:N0}",
+                current is null ? "Log in to see its gil" : $"{ShortGil(current.PocketGil)} carried · {ShortGil(current.RetainerGil)} on retainers"),
+            new KpiCard("This session", SignedGil(local.SessionNet), "Since you logged in", DeltaColor(local.SessionNet)),
+            account
+                ? new KpiCard("Last 24 hours", SignedGil(synced!.Net24h), $"7 days {SignedShortGil(synced.Net7d)} · 30 days {SignedShortGil(synced.Net30d)}", DeltaColor(synced.Net24h))
+                : new KpiCard("Today", SignedGil(local.TodayNet), "Since 00:00 server time", DeltaColor(local.TodayNet)));
+    }
+
+    /// <param name="synced">The account whose ledger the server can send, or null to show this PC's log.</param>
+    private void Ledger(ClientView view, GilLocalView local, GilOverview? synced)
+    {
+        ImGui.Separator();
+        // The server and this PC name characters differently, so a choice does not carry over.
+        if (characterSynced != synced is not null) { character = null; characterSynced = synced is not null; }
+        var choices = synced is not null
+            ? synced.Characters.Select(c => (c.Id, c.Name, c.HomeWorld)).ToArray()
+            : local.Characters.Select(c => (Id: c.ContentId, c.Name, c.HomeWorld)).ToArray();
+        if (character is { } selected && choices.All(c => c.Id != selected.Id)) character = null;
+        Filters(choices);
+
+        var filter = new GilLedgerFilter(character?.Id, kind, showTransfers && kind is GilLedgerKind.All or GilLedgerKind.Other);
+        GilLedgerView? ledger;
+        if (synced is not null)
         {
-            UiKit.Empty("No transactions recorded yet", "Buy or sell items, visit a summoning bell after retainer sales, or complete duties to see categorized activity here.");
+            Watch(filter);
+            ledger = view.GilLedger?.Filter == filter ? view.GilLedger : null;
+            Waiting(view, local, filter);
         }
-        else if (ImGui.BeginTable("gil-events", 4, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.Resizable))
+        else
         {
-            try
+            ledger = LocalLedger(filter, local.RecentEvents);
+            UiKit.Hint(view.Connected && view.Scopes.Contains("gil:read") ? "Showing this PC’s latest 200 changes. The full history is on the website." : "Showing this PC’s latest 200 changes.");
+        }
+
+        if (ledger?.Error is { } error) UiKit.Hint($"{error} Trying again shortly.");
+        if (ledger is null || ledger is { Loading: true, Events.Length: 0 }) { UiKit.Hint("Loading…"); return; }
+        if (ledger.Events.Length == 0)
+        {
+            if (ledger.Error is null)
+                UiKit.Empty(filter == new GilLedgerFilter() ? "Nothing here yet" : "Nothing matches this filter",
+                    "Buy or sell something, or visit a summoning bell after your retainers make a sale.");
+            return;
+        }
+
+        if (!ReferenceEquals(grouped?.Ledger, ledger)) grouped = (ledger, GilLedger.ByDay(ledger, TimeZoneInfo.Local));
+        var showCharacter = character is null && choices.Length > 1;
+        foreach (var day in grouped!.Value.Days) Day(day, showCharacter);
+        if (!ledger.HasMore) return;
+        ImGui.Spacing();
+        if (ledger.Events.Length >= GilLedger.MaxLoaded) { UiKit.Hint("Older entries are on the website."); return; }
+        ImGui.BeginDisabled(ledger.Loading);
+        if (ImGui.Button(ledger.Loading ? "Loading…" : "Load more")) More();
+        ImGui.EndDisabled();
+    }
+
+    private GilLedgerView LocalLedger(GilLedgerFilter filter, GilLocalEvent[] events)
+    {
+        var newest = events.FirstOrDefault()?.EventId;
+        if (localLedger is not { } cached || cached.Ledger.Filter != filter || cached.Newest != newest || cached.Count != events.Length)
+            localLedger = cached = (newest, events.Length, GilLedger.FromLocal(filter, events));
+        return cached.Ledger;
+    }
+
+    private void Filters((string Id, string Name, int HomeWorld)[] choices)
+    {
+        if (choices.Length > 1)
+        {
+            ImGui.SetNextItemWidth(200 * UiKit.Scale);
+            if (ImGui.BeginCombo("##ledger-character", character?.Name ?? "All characters"))
             {
-                ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 76 * UiKit.Scale);
-                ImGui.TableSetupColumn("Category", ImGuiTableColumnFlags.WidthFixed, 125 * UiKit.Scale);
-                ImGui.TableSetupColumn("Details", ImGuiTableColumnFlags.WidthStretch, 1f);
-                ImGui.TableSetupColumn("Change", ImGuiTableColumnFlags.WidthFixed, 120 * UiKit.Scale);
-                ImGui.TableHeadersRow();
-                foreach (var ev in filteredEvents)
+                if (ImGui.Selectable("All characters", character is null)) character = null;
+                foreach (var choice in choices)
+                    if (ImGui.Selectable($"{choice.Name} ({WorldName(choice.HomeWorld)})##{choice.Id}", character?.Id == choice.Id)) character = choice;
+                ImGui.EndCombo();
+            }
+            UiKit.Inline(170);
+        }
+        ImGui.SetNextItemWidth(160 * UiKit.Scale);
+        if (ImGui.BeginCombo("##ledger-kind", Kinds.First(k => k.Kind == kind).Label))
+        {
+            foreach (var (value, label) in Kinds)
+                if (ImGui.Selectable(label, kind == value)) kind = value;
+            ImGui.EndCombo();
+        }
+        if (kind is not (GilLedgerKind.All or GilLedgerKind.Other)) return;
+        UiKit.Inline(170);
+        ImGui.Checkbox("Show transfers", ref showTransfers);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Gil moved to or from retainers and the free company chest. It never counts as earned or spent.");
+    }
+
+    /// <summary>What just happened is on this PC first. Show it until the synced ledger has it.</summary>
+    private void Waiting(ClientView view, GilLocalView local, GilLedgerFilter filter)
+    {
+        if (view.PendingGilEventIds is not { Length: > 0 } pending) return;
+        var rows = GilLedger.FromLocal(filter with { CharacterId = null }, local.RecentEvents
+            .Where(e => pending.Contains(e.EventId) && (character is not { } only || e.CharacterName == only.Name && e.HomeWorld == only.HomeWorld))).Events;
+        if (rows.Length == 0) return;
+        ImGui.Spacing();
+        UiKit.Muted("Waiting to sync");
+        Rows("ledger-waiting", rows, character is null);
+    }
+
+    private void Day(GilLedgerDay day, bool showCharacter)
+    {
+        ImGui.Spacing();
+        ImGui.TextUnformatted(DayLabel(day.Day));
+        if (day.Earned is { } earned && day.Spent is { } spent && (earned > 0 || spent > 0))
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(UiKit.Success, $"+{earned:N0}");
+            ImGui.SameLine();
+            ImGui.TextColored(UiKit.Danger, $"-{spent:N0}");
+        }
+        Rows($"ledger-{day.Day:yyyyMMdd}", day.Events, showCharacter);
+    }
+
+    private static string DayLabel(DateTime day)
+    {
+        var age = (DateTime.Now.Date - day).Days;
+        return age == 0 ? "Today" : age == 1 ? "Yesterday"
+            : day.ToString(day.Year == DateTime.Now.Year ? "dddd, d MMMM" : "d MMMM yyyy", CultureInfo.InvariantCulture);
+    }
+
+    private void Rows(string id, GilLedgerEvent[] events, bool showCharacter)
+    {
+        if (!ImGui.BeginTable(id, 4, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp)) return;
+        try
+        {
+            // The same widths in every day keep the columns in line without repeating a header.
+            ImGui.TableSetupColumn("Time", ImGuiTableColumnFlags.WidthFixed, 52 * UiKit.Scale);
+            ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed, 128 * UiKit.Scale);
+            ImGui.TableSetupColumn("Details", ImGuiTableColumnFlags.WidthStretch, 1f);
+            ImGui.TableSetupColumn("Change", ImGuiTableColumnFlags.WidthFixed, 112 * UiKit.Scale);
+            foreach (var ev in events)
+            {
+                ImGui.PushID(ev.Id);
+                try
                 {
                     ImGui.TableNextRow();
                     ImGui.TableNextColumn();
-                    UiKit.Muted(ev.ObservedAt.ToLocalTime().ToString("HH:mm:ss"));
-
+                    UiKit.Muted(ev.ObservedAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture));
                     ImGui.TableNextColumn();
                     ImGui.TextUnformatted(GilCategory.Label(ev.Category));
-
                     ImGui.TableNextColumn();
-                    DrawEventDetails(ev);
-
+                    Details(ev, showCharacter);
                     ImGui.TableNextColumn();
-                    if (ev.Category == GilCategory.RetainerTransfer && ev.NetDelta == 0)
-                        UiKit.Muted($"<-> {Math.Abs(ev.PocketDelta):N0}");
-                    else
-                        ImGui.TextColored(DeltaColor(ev.NetDelta), SignedGil(ev.NetDelta));
+                    if (ev.NetDelta == 0) UiKit.Muted($"{Math.Abs(ev.PocketDelta):N0}");
+                    else ImGui.TextColored(DeltaColor(ev.NetDelta), SignedGil(ev.NetDelta));
                 }
+                finally { ImGui.PopID(); }
             }
-            finally { ImGui.EndTable(); }
         }
+        finally { ImGui.EndTable(); }
+    }
 
-        DrawDeleteCharacterModal();
+    private void Details(GilLedgerEvent ev, bool showCharacter)
+    {
+        var who = ev.RetainerName is { Length: > 0 } retainer
+            ? showCharacter ? $"{retainer} · {ev.CharacterName}" : retainer
+            : showCharacter ? ev.CharacterName : "";
+        if (ev.ItemId is { } item and > 0)
+        {
+            var hq = ev.Hq == true;
+            UiKit.ItemIcon(ItemIcon, item, hq, 18f);
+            var name = ItemName(item).Replace('#', '＃');
+            if (ImGui.Selectable($"{name}{(hq ? " HQ" : "")}{(ev.Quantity is { } quantity and > 1 ? $" x{quantity}" : "")}##item")) OpenItem(item);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(SaleTooltip(ev));
+            if (who.Length > 0) UiKit.Muted(who);
+            return;
+        }
+        if (ev.Category == GilCategory.RetainerTransfer && ev.NetDelta == 0)
+        {
+            var direction = ev.PocketDelta > 0 ? "Taken from a retainer" : "Given to a retainer";
+            UiKit.Muted(who.Length > 0 ? $"{direction} · {who}" : direction);
+        }
+        else if (who.Length > 0) UiKit.Muted(who);
+    }
+
+    private static string SaleTooltip(GilLedgerEvent ev)
+    {
+        var sold = ev.SoldAt is { } at ? $"Sold {TimestampFormat.FormatRelativeOrLocal(at)}." : "";
+        var source = ev.SaleSource == "inferred" ? "Item worked out from your last uploaded listings." : "";
+        return string.Join("\n", new[] { sold, source, "Click for market prices." }.Where(line => line.Length > 0));
     }
 
     private void DrawSyncedCharactersTable(GilCharacterSummary[] characters, bool canManage)
@@ -243,33 +366,6 @@ internal sealed class GilPanel
             }
         }
         finally { ImGui.EndTable(); }
-    }
-
-    private void DrawEventDetails(GilLocalEvent ev)
-    {
-        if (ev.ItemId is { } itemId and > 0)
-        {
-            var hq = ev.Hq == true;
-            UiKit.ItemIcon(ItemIcon, itemId, hq, 18f);
-            var label = ev.Quantity is { } qty and > 1
-                ? $"{ItemName(itemId)} x{qty}"
-                : ItemName(itemId);
-            if (ImGui.Selectable($"{label}##gil-ev-{ev.EventId}"))
-                OpenItem(itemId);
-            if (hq) { ImGui.SameLine(); UiKit.QualityBadge(true); }
-            return;
-        }
-        if (ev.RetainerName is { Length: > 0 } retName)
-        {
-            ImGui.TextUnformatted(retName);
-            return;
-        }
-        if (ev.Category == GilCategory.RetainerTransfer && ev.NetDelta == 0)
-        {
-            UiKit.Muted(ev.PocketDelta > 0 ? "Retainer -> Pocket" : "Pocket -> Retainer");
-            return;
-        }
-        UiKit.Muted(ev.CharacterName);
     }
 
     private void DrawDeleteCharacterModal()

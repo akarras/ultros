@@ -16,9 +16,29 @@ public sealed record ClientView(bool Connected, string Status, string StorageMod
     Guid? CartInstance = null, long RecoveryRevision = 0, string[]? ReadNotificationIds = null,
     RetainerSnapshot[]? RetainerSnapshots = null, bool RefreshingRetainers = false, string ListTransport = "Periodic refresh", bool RetainerPreferences = false,
     bool Estimating = false, IReadOnlyDictionary<string, DateTimeOffset>? NotificationReceivedAt = null,
-    GilOverview? GilSummary = null, bool GilTrackingSupported = false, bool RefreshingGil = false, string GilStatus = "", int PendingGilUploads = 0)
+    GilOverview? GilSummary = null, bool GilTrackingSupported = false, bool RefreshingGil = false, string GilStatus = "", int PendingGilUploads = 0,
+    ConnectionState State = ConnectionState.Starting, bool CanStaySignedIn = false, bool StaySignedIn = false, bool SeparateConnection = false,
+    GilLedgerView? GilLedger = null, bool GilLedgerSupported = false, string[]? PendingGilEventIds = null,
+    IReadOnlyDictionary<string, RetainerPriceLookup>? RetainerPrices = null)
 {
     public override string ToString() => $"ClientView {{ Connected = {Connected}, pairing credentials redacted }}";
+}
+
+/// <summary>What the player can do about the connection right now.</summary>
+public enum ConnectionState
+{
+    Starting,
+    /// <summary>Another running game client holds this connection.</summary>
+    InUse,
+    NotConnected,
+    /// <summary>Waiting for the player to approve in the browser.</summary>
+    Approving,
+    /// <summary>Signed in, but the server cannot be reached. Retries on its own.</summary>
+    Retrying,
+    /// <summary>The account is remembered, but only the player can sign in again.</summary>
+    NeedsReconnect,
+    UpdateRequired,
+    Connected,
 }
 
 /// <summary>One background owner of HTTP, disk and native documents. UI submits bounded commands.</summary>
@@ -41,7 +61,23 @@ public sealed class ClientWorker : IDisposable
     private bool retainerPreferences;
     private GilOverview? gilSummary;
     private GilOutbox? gilOutbox;
+    private string? gilOutboxAccount;
     private bool gilTrackingSupported;
+    private GilLedgerView? gilLedger;
+    private GilLedgerFilter? wantedLedger;
+    private long ledgerWatchedAt;
+    private int moreLedger;
+    private bool gilLedgerSupported, ledgerStale;
+    private DateTimeOffset nextLedger;
+    private readonly Dictionary<string,(long Revision,DateTimeOffset At)> pricesRead=[];
+    private IReadOnlyDictionary<string,RetainerPriceLookup>? retainerPrices;
+    private long pricesWatchedAt;
+    private DateTimeOffset nextPrices;
+    private bool staySignedIn;
+    private volatile bool separateConnection;
+    private volatile bool inUse;
+    private string? usedProfile;
+    private ConnectionState lastState;
     private bool refreshingGil;
     private string gilStatus = "";
     private DateTimeOffset nextGilFlush;
@@ -79,39 +115,56 @@ public sealed class ClientWorker : IDisposable
     public void CancelQueuedInventory()=>Interlocked.Increment(ref inventoryGeneration);
     private ClientView view;
     public ClientView View => Volatile.Read(ref view);
-    public ClientWorker(string root, UltrosEndpoint endpoint, string profile, ICraftRecipeSource? recipeSource = null)
+    public ClientWorker(string root, UltrosEndpoint endpoint, string profile, ICraftRecipeSource? recipeSource = null,
+        bool staySignedIn = false, bool separateConnection = false)
     {
         this.root=root;this.endpoint=endpoint;this.profile=profile;this.recipeSource=recipeSource;
+        this.staySignedIn=staySignedIn;this.separateConnection=separateConnection;
         view=new(false,status,"",null,endpoint.At("/plugin/verify").AbsoluteUri,null,[],null,null,false,[],[],null,[],null,[]);
         running=Task.Run(Run);
     }
-    private bool Offer(Func<Task> action) => commands.Writer.TryWrite(action);
-    public bool Pair(string label, bool editLists=true, bool register=true, bool upload=true, bool readRetainers=true, bool readGil=true, bool writeGil=true)
+    // Nothing can run until this client has a connection of its own. Refusing now is
+    // better than doing old clicks when the other game client closes, hours later.
+    private bool Offer(Func<Task> action) => !inUse && commands.Writer.TryWrite(action);
+    /// <summary>
+    /// Ask the server for an approval request and open it in the browser. Reconnecting keeps
+    /// the name and permissions the player already chose. A first connection asks for every
+    /// feature, and the approval page is where anything can be left out.
+    /// </summary>
+    public bool Connect(string? label = null, Action<string>? open = null) => RequestApproval(label, [], false, open);
+
+    /// <summary>Ask for more permissions on the current connection, keeping the ones it has.</summary>
+    public bool Authorize(string[] scopes, Action<string>? open = null) => RequestApproval(null, scopes, false, open);
+
+    /// <summary>Open the approval page with every feature available to choose from.</summary>
+    public bool ReviewPermissions(Action<string>? open = null) => RequestApproval(null, [], true, open);
+
+    private bool RequestApproval(string? label, string[] additional, bool all, Action<string>? open)
     {
         CancelQueuedInventory();
         return Offer(async () => {
-        var scopes=new List<string>(Protocol.DefaultScopes);
-        if(!editLists)scopes.Remove("lists:write");
-        if(!readRetainers&&!register&&!upload)scopes.Remove("retainers:read");
-        if(!register)scopes.Remove("retainers:register");
-        if(!upload)scopes.Remove("retainers:upload");
-        if(!readGil&&!writeGil)scopes.Remove("gil:read");
-        if(!writeGil)scopes.Remove("gil:write");
-        await connection!.BeginPairing(label,scopes.ToArray(),stop.Token);
+            var session=connection!.Session;
+            var name=!string.IsNullOrWhiteSpace(label)?label.Trim():session?.Label is { Length: > 0 } existing?existing:DefaultLabel;
+            var scopes=all||session?.Scopes is not { Length: > 0 } current?Protocol.DefaultScopes:[..current.Union(additional)];
+            await connection.BeginPairing(name,scopes,stop.Token);
+            // The server can offer a link that fills in the code. Show progress first: opening
+            // a browser can take the focus away from the game.
+            status=connection.Status;Publish();
+            open?.Invoke(connection.ApprovalUrl);
         });
     }
-    public bool AuthorizeGil()
-    {
-        CancelQueuedInventory();
-        return Offer(async () => {
-            var session=connection?.Session;
-            var label=session?.Label is { Length: > 0 } existing ? existing : "My game client";
-            var scopes=new List<string>(session?.Scopes is { Length: > 0 } current ? current : Protocol.DefaultScopes);
-            if(!scopes.Contains("gil:read"))scopes.Add("gil:read");
-            if(!scopes.Contains("gil:write"))scopes.Add("gil:write");
-            await connection!.BeginPairing(label,scopes.ToArray(),stop.Token);
-        });
-    }
+    public const string DefaultLabel="My game client";
+
+    /// <summary>Keep or stop keeping this sign-in in an ordinary file, where Windows protection does not exist.</summary>
+    public bool SetStaySignedIn(bool allowed)=>Offer(()=>{
+        staySignedIn=allowed;
+        connection!.SetStaySignedIn(allowed);
+        status=allowed?"You’ll stay signed in after restarting the game.":"The saved sign-in file was deleted. You’ll need to reconnect after restarting the game.";
+        return Task.CompletedTask;
+    });
+
+    /// <summary>Stop waiting for the other game client and use a second connection on this one.</summary>
+    public void UseSeparateConnection()=>separateConnection=true;
     public bool CancelPairing()=>Offer(()=>{connection!.CancelPairing();return Task.CompletedTask;});
     public bool Disconnect(){CancelQueuedInventory();return Offer(async()=>{
         try{CloseCart();}
@@ -120,7 +173,7 @@ public sealed class ClientWorker : IDisposable
         await StopListFeed();
         await connection!.Disconnect();lists=[];characters=[];history=null;loadedDevice=null;estimate=null;nextEstimate=DateTimeOffset.MaxValue;rosterStatus="";
         ClearRetainerState();
-        ClearGilState();
+        ClearGilState();gilOutbox=null;gilOutboxAccount=null;
         while(toasts.TryDequeue(out _)){}queuedToasts.Clear();CancelQueuedCaptures();
         status="Disconnected. Saved cart work remains bound to its original account and server.";
     });}
@@ -491,22 +544,46 @@ public sealed class ClientWorker : IDisposable
             if(Volatile.Read(ref history) is { } current&&!current.IsDeleted(delivery.Id))return true;
         delivery=null;return false;
     }
-    private void ClearRetainerState(){retainerSnapshots=null;}
-    private void ClearGilState(){gilSummary=null;gilOutbox=null;gilTrackingSupported=false;refreshingGil=false;gilStatus="";nextGilFlush=DateTimeOffset.MinValue;}
+    private void ClearRetainerState(){retainerSnapshots=null;retainerPrices=null;pricesRead.Clear();}
+    private void ClearGilState(){gilSummary=null;gilTrackingSupported=false;refreshingGil=false;gilStatus="";nextGilFlush=DateTimeOffset.MinValue;gilLedger=null;gilLedgerSupported=false;ledgerStale=false;}
+
+    /// <summary>
+    /// The queue belongs to the remembered account, connected or not. Sales found while the
+    /// server is away, or before the player reconnects, are sent afterwards.
+    /// </summary>
+    private void OpenGilOutbox()
+    {
+        var account=connection?.Session?.AccountId;
+        if(account==gilOutboxAccount)return;
+        gilOutbox=null;gilOutboxAccount=account;
+        if(account is null)return;
+        try {
+            var directory=Path.Combine(connection!.Directory,"accounts",account);
+            Directory.CreateDirectory(directory);
+            gilOutbox=new GilOutbox(Path.Combine(directory,"gil-outbox.json"));
+        }
+        catch(Exception){gilStatus="Local gil sync queue could not be read. The original file has been preserved.";}
+    }
+
+    /// <summary>The consent period this character last synced under, or null when it does not sync.</summary>
+    public long? SyncedGilEpoch(string name,int homeWorld)=>Volatile.Read(ref gilOutbox)?.Synced(name,homeWorld)?.GilEpoch;
+
     public bool EnqueueGilObservation(GilObservationOutput output)
     {
         var expected=View.Session;
-        if(!View.Connected||expected is null||!expected.Scopes.Contains("gil:write"))return false;
+        if(expected is null||!expected.Scopes.Contains("gil:write"))return false;
         return Offer(()=>{
-            if(!SameNotificationSession(expected)||!connection!.HasScope("gil:write")||gilOutbox is null)return Task.CompletedTask;
-            var known=gilSummary?.Characters.FirstOrDefault(c=>c.Name==output.CharacterName&&c.HomeWorld==output.HomeWorld);
+            var session=connection!.Session;
+            if(session?.AccountId!=expected.AccountId||!connection.HasScope("gil:write")||gilOutbox is null||gilOutboxAccount!=session.AccountId)return Task.CompletedTask;
+            var known=SessionReady()?gilSummary?.Characters.FirstOrDefault(c=>c.Name==output.CharacterName&&c.HomeWorld==output.HomeWorld):null;
             if(known is { GilEnabled: false }) {
                 gilStatus="Gil sync is paused for this character.";
                 return Task.CompletedTask;
             }
-            if (!connection.GilSaleDetails && output.Snapshot.Sales is not null)
-                output = output with { Snapshot = output.Snapshot with { Sales = null } };
-            gilOutbox.Enqueue(output,known?.GilEpoch);
+            var epoch=known?.GilEpoch??gilOutbox.Synced(output.CharacterName,output.HomeWorld)?.GilEpoch;
+            // Offline, a character this account never synced has given no consent we can name.
+            if(!SessionReady()&&epoch is null)return Task.CompletedTask;
+            gilOutbox.Enqueue(output,epoch);
             nextGilFlush=DateTimeOffset.MinValue;
             return Task.CompletedTask;
         });
@@ -534,6 +611,9 @@ public sealed class ClientWorker : IDisposable
                 new{enabled,delete_history=deleteHistory},stop.Token);
             if((!enabled||deleteHistory)&&target is not null&&gilOutbox is not null)
                 gilOutbox.DropByNameAndWorld(target.Name,target.HomeWorld);
+            RememberSynced();
+            if(deleteHistory)gilLedger=null;
+            ledgerStale=true;
             status=gilStatus=deleteHistory
                 ? "Deleted synced gil history and paused gil sync for this character."
                 : enabled?"Gil sync enabled for this character.":"Gil sync paused for this character.";
@@ -541,22 +621,94 @@ public sealed class ClientWorker : IDisposable
     }
     private async Task ReadGilSummary()
     {
-        gilTrackingSupported=await connection!.GilTracking(stop.Token);
+        gilTrackingSupported=await connection!.Supports("gil-tracking",stop.Token);
+        gilLedgerSupported=gilTrackingSupported&&await connection.Supports("gil-ledger",stop.Token);
         if(!gilTrackingSupported)return;
         gilSummary=await connection.Send<GilOverview>(HttpMethod.Get,"/api/v1/plugin/gil/summary",null,stop.Token);
+        RememberSynced();
+    }
+    private void RememberSynced()
+    {
+        if(gilSummary is null||gilOutbox is null||gilOutboxAccount!=connection?.Session?.AccountId||!connection!.HasScope("gil:write"))return;
+        gilOutbox.Remember(gilSummary.Characters.Where(c=>c.GilEnabled&&c.LastObservedAt is not null).Select(c=>new GilOutbox.SyncedCharacter(c.Name,c.HomeWorld,c.GilEpoch)));
+    }
+
+    private static bool Watched(ref long at)=>Environment.TickCount64-Volatile.Read(ref at)<3000;
+    /// <summary>Call while the ledger is on screen. It loads and stays current without a refresh button.</summary>
+    public void WatchGilLedger(GilLedgerFilter filter)
+    {
+        Volatile.Write(ref wantedLedger,filter);Volatile.Write(ref ledgerWatchedAt,Environment.TickCount64);
+    }
+    public void MoreGilLedger()=>Interlocked.Exchange(ref moreLedger,1);
+    private async Task UpdateGilLedger()
+    {
+        if(!connection!.HasScope("gil:read")){gilLedger=null;return;}
+        if(!gilLedgerSupported||!Watched(ref ledgerWatchedAt)||Volatile.Read(ref wantedLedger) is not { } filter)return;
+        var now=DateTimeOffset.UtcNow;
+        var changed=gilLedger?.Filter!=filter;
+        var more=Interlocked.Exchange(ref moreLedger,0)!=0&&!changed&&gilLedger is { HasMore: true, Events.Length: < GilLedger.MaxLoaded };
+        if(changed)nextLedger=DateTimeOffset.MinValue;
+        if(now<nextLedger&&!more&&!(ledgerStale&&gilLedger?.Error is null))return;
+        var loaded=changed?[]:gilLedger!.Events;
+        // Replacing a long list would throw away what the player scrolled to. Leave it
+        // alone until something actually changed.
+        if(!changed&&!more&&!ledgerStale&&loaded.Length>GilLedger.MaxPage){nextLedger=now.AddSeconds(60);return;}
+        if(changed||more){gilLedger=new(filter,loaded,!changed&&gilLedger!.HasMore,true,gilLedger?.FetchedAt);Publish();}
+        try {
+            var limit=more?GilLedger.PageSize:Math.Clamp(loaded.Length,GilLedger.PageSize,GilLedger.MaxPage);
+            var reply=await connection.Send<GilLedgerReply>(HttpMethod.Post,"/api/v1/plugin/gil/ledger",
+                new GilLedgerQuery(limit,more?loaded.Length:0,filter.CharacterId,GilCategory.For(filter.Kind,filter.Transfers),filter.Transfers),stop.Token);
+            gilLedger=new(filter,more?GilLedger.Append(loaded,reply.Events):reply.Events,reply.HasMore,false,DateTimeOffset.UtcNow);
+            if(!more){ledgerStale=false;nextLedger=DateTimeOffset.UtcNow.AddSeconds(60);}
+        }
+        catch(OperationCanceledException)when(stop.IsCancellationRequested){throw;}
+        catch(ApiFailure e)when(e.Status is 401 or 426){throw;}
+        catch(Exception e) {
+            gilLedger=gilLedger! with{Loading=false,Error=e is ApiFailure api?api.Message:SafeError(e)};
+            nextLedger=DateTimeOffset.UtcNow.AddSeconds(Math.Max(15,(e as ApiFailure)?.RetryAfter??0));
+        }
+    }
+
+    /// <summary>Call while uploaded listings are on screen, to compare them with other sellers.</summary>
+    public void WatchRetainerPrices()=>Volatile.Write(ref pricesWatchedAt,Environment.TickCount64);
+    private async Task UpdateRetainerPrices()
+    {
+        var now=DateTimeOffset.UtcNow;
+        if(!connection!.HasScope("retainers:read")||!Watched(ref pricesWatchedAt)||now<nextPrices)return;
+        // One retainer at a time, so the rest of the client stays responsive.
+        var due=retainerSnapshots?.Where(s=>s.Listings.Length>0&&characters.SelectMany(c=>c.Retainers).Any(r=>r.Id==s.RetainerId&&r.Registered&&!r.Disabled&&!r.GroupingConflict)
+            &&(!pricesRead.TryGetValue(s.RetainerId,out var read)||read.Revision!=s.Revision||now-read.At>TimeSpan.FromMinutes(10)))
+            .OrderBy(s=>pricesRead.TryGetValue(s.RetainerId,out var read)?read.At:DateTimeOffset.MinValue).FirstOrDefault();
+        if(due is null)return;
+        // A failure also counts as a read: one retainer the server cannot price must not
+        // hold up the others or be asked for again every second.
+        pricesRead[due.RetainerId]=(due.Revision,now);
+        nextPrices=now.AddSeconds(2.5);
+        try {
+            var lookup=await connection.Send<RetainerPriceLookup>(HttpMethod.Get,$"/api/v1/plugin/retainers/{PositiveId(due.RetainerId)}/prices",null,stop.Token);
+            retainerPrices=new Dictionary<string,RetainerPriceLookup>(retainerPrices??new Dictionary<string,RetainerPriceLookup>()){[due.RetainerId]=lookup};
+        }
+        catch(OperationCanceledException)when(stop.IsCancellationRequested){throw;}
+        catch(ApiFailure e)when(e.Status is 401 or 426){throw;}
+        catch(Exception e){nextPrices=now.AddSeconds(Math.Max(30,(e as ApiFailure)?.RetryAfter??0));}
     }
     private async Task FlushGilOutbox()
     {
         if(!SessionReady()||!connection!.HasScope("gil:write")||gilOutbox is not { PendingCount: > 0 }||DateTimeOffset.UtcNow<nextGilFlush)return;
         if(!gilTrackingSupported) {
-            gilTrackingSupported=await connection.GilTracking(stop.Token);
+            gilTrackingSupported=await connection.Supports("gil-tracking",stop.Token);
             if(!gilTrackingSupported){nextGilFlush=DateTimeOffset.UtcNow.AddSeconds(60);return;}
         }
         var batch=gilOutbox.PeekNextBatch();
         if(batch is null)return;
         try {
-            var receipt=await connection.Send<GilSyncReceipt>(HttpMethod.Post,"/api/v1/plugin/gil/sync",batch,stop.Token);
+            // Receipts stay in the queue file, so an older server only loses them if it
+            // is still old when they are sent.
+            var sent=await connection.Supports("gil-sale-details",stop.Token)?batch
+                :batch with{Snapshots=[..batch.Snapshots.Select(s=>s with{Sales=null})]};
+            var receipt=await connection.Send<GilSyncReceipt>(HttpMethod.Post,"/api/v1/plugin/gil/sync",sent,stop.Token);
             gilOutbox.Acknowledge(batch,receipt.GilEpoch);
+            ledgerStale=true;
             gilStatus=$"Gil synced ({DateTimeOffset.Now:t}).";
             if(connection.HasScope("gil:read")) {
                 try{await ReadGilSummary();}catch(Exception)when(!stop.IsCancellationRequested){}
@@ -567,6 +719,7 @@ public sealed class ClientWorker : IDisposable
         catch(ApiFailure e)when(e.Status is 401 or 426){throw;}
         catch(ApiFailure e)when(e.Status==409) {
             gilOutbox.DropCharacter(batch.CharacterContentId);
+            gilOutbox.Forget(batch.CharacterName,batch.HomeWorld);
             gilStatus=e.Code=="gil_consent_paused"?"Gil sync is paused for this character.":"Gil sync consent changed; cleared stale queued events.";
             if(connection.HasScope("gil:read")) {
                 try{await ReadGilSummary();}catch(Exception)when(!stop.IsCancellationRequested){}
@@ -607,7 +760,7 @@ public sealed class ClientWorker : IDisposable
     }
     private async Task ReadRetainers()
     {
-        retainerPreferences=await connection!.RetainerPreferences(stop.Token);
+        retainerPreferences=await connection!.Supports("retainer-preferences",stop.Token);
         characters=await connection!.Send<UnverifiedCharacter[]>(HttpMethod.Get,"/api/v1/plugin/characters",null,stop.Token);
         // Preserve the existing rows while refreshing; the table never clears
         // or changes columns as each retainer loads.
@@ -672,10 +825,6 @@ public sealed class ClientWorker : IDisposable
         var path=Path.Combine(dir,session.Id+".json");
         try{history=new NotificationHistory(path);}
         catch(JsonException){status="Local notification history could not be read. The original file has been preserved.";return;}
-        var gilDir=Path.Combine(connection.Directory,"accounts",session.AccountId);
-        Directory.CreateDirectory(gilDir);
-        try{gilOutbox=new GilOutbox(Path.Combine(gilDir,"gil-outbox.json"));}
-        catch(Exception){gilOutbox=null;gilStatus="Local gil sync queue could not be read. The original file has been preserved.";}
         foreach(var item in history.Entries.Where(d=>d.ExpiresAt>DateTimeOffset.UtcNow&&!history.WasShown(d.Id))){toasts.Enqueue(item);queuedToasts.Add(item.Id);}
     }
     private async Task PollNotifications()
@@ -778,27 +927,52 @@ public sealed class ClientWorker : IDisposable
             visibleCart?.InstanceId,visibleCart?.RecoveryRevision??0,ready?history?.ReadIds:[],
             ready&&connection!.HasScope("retainers:read")?retainerSnapshots:null,ready&&refreshingRetainers,
             liveLists?"Live updates":"Periodic refresh",ready&&retainerPreferences,ready&&estimating,ready?history?.ReceivedTimes:null,
-            ready&&connection!.HasScope("gil:read")?gilSummary:null,ready&&gilTrackingSupported,ready&&refreshingGil,ready?gilStatus:"",ready?gilOutbox?.PendingCount??0:0));
+            ready&&connection!.HasScope("gil:read")?gilSummary:null,ready&&gilTrackingSupported,ready&&refreshingGil,ready?gilStatus:"",
+            connection?.HasScope("gil:write")==true?gilOutbox?.PendingCount??0:0,
+            State(),connection?.CanStaySignedIn==true,staySignedIn,usedProfile is not null&&usedProfile!=profile,
+            ready&&connection!.HasScope("gil:read")?gilLedger:null,ready&&gilLedgerSupported,
+            connection?.HasScope("gil:write")==true?gilOutbox?.PendingEventIds:null,ready&&connection!.HasScope("retainers:read")?retainerPrices:null));
     }
+    private ConnectionState State()=>connection is not { } current?(inUse?ConnectionState.InUse:ConnectionState.Starting)
+        :current.HumanCode is not null?ConnectionState.Approving
+        :current.Connected?ConnectionState.Connected
+        :current.UpdateRequired?ConnectionState.UpdateRequired
+        :current.CanRestore?ConnectionState.Retrying
+        :current.NeedsReconnect?ConnectionState.NeedsReconnect
+        :ConnectionState.NotConnected;
     private async Task<Connection> AcquireConnection()
     {
         for(var attempt=0;;attempt++) {
             stop.Token.ThrowIfCancellationRequested();
-            try{return new Connection(root,endpoint,profile);}
-            catch(IOException) when(attempt<20) {
-                status="Waiting for the previous Ultros instance to finish closing...";Publish();
-                await Task.Delay(500,stop.Token);
+            if(TryOpen(profile) is { } main)return main;
+            // A reloaded plugin releases the profile within seconds. After that it belongs
+            // to another game client, which can keep it for hours.
+            if(attempt>=20) {
+                for(var client=2;separateConnection&&client<=8;client++)
+                    if(TryOpen($"{profile[..Math.Min(profile.Length,30)]}-{client}") is { } second)return second;
+                inUse=true;
+                status="Another game client on this PC is using this Ultros connection.";
             }
+            else status="Waiting for the previous Ultros instance to finish closing...";
+            Publish();
+            await Task.Delay(500,stop.Token);
         }
+    }
+    private Connection? TryOpen(string name)
+    {
+        try{var opened=new Connection(root,endpoint,name,null,staySignedIn);usedProfile=name;return opened;}
+        catch(ProfileBusyException){return null;}
     }
     private async Task Run()
     {
         try
         {
             connection=await AcquireConnection();
+            inUse=false;
             await connection.Initialize(stop.Token);status=connection.Status;Publish();
             while(!stop.IsCancellationRequested)
             {
+                OpenGilOutbox();
                 while(commands.Reader.TryRead(out var command))
                 {
                     try{await command();}
@@ -824,6 +998,8 @@ public sealed class ClientWorker : IDisposable
                         }
                         if(DateTimeOffset.UtcNow>=nextLists)await RefreshAccount();
                         if(connection.HasScope("gil:write"))await FlushGilOutbox();
+                        await UpdateGilLedger();
+                        await UpdateRetainerPrices();
                         if(connection.HasScope("notifications:read"))await UpdateFeed();
                         await UpdateListFeed();
                         if(DateTimeOffset.UtcNow>=nextNotifications&&connection.HasScope("notifications:read"))await PollNotifications();
@@ -845,6 +1021,11 @@ public sealed class ClientWorker : IDisposable
                 }
                 catch(OperationCanceledException)when(stop.IsCancellationRequested){throw;}
                 catch(Exception e){status=e is ApiFailure a?a.Message:SafeError(e);nextLists=nextNotifications=nextCart=DateTimeOffset.UtcNow.AddSeconds(15);}
+                if(State() is var state&&state!=lastState) {
+                    lastState=state;
+                    // Say why once. After that, the result of the player's own clicks matters more.
+                    if(state==ConnectionState.NeedsReconnect)status=connection.Status;
+                }
                 Publish();await Task.Delay(250,stop.Token);
             }
         }

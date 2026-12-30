@@ -87,16 +87,21 @@
 #tc-plugin .tc-plugin-prompt { color: var(--tc-ink); font-size: 1rem; }
 #tc-plugin fieldset { min-width: 0; border: 0; padding: 0; }
 #tc-plugin legend { margin-bottom: .55rem; }
-#tc-plugin [data-scope] {
+#tc-plugin .tc-plugin-group { border-top: 1px solid var(--tc-line); padding-block-end: .5rem; }
+#tc-plugin .tc-plugin-group:has(> [data-scope]) { padding-block-end: 0; }
+#tc-plugin .tc-plugin-group > [data-scope] { border-top: 0; }
+#tc-plugin .tc-plugin-group > details { margin: 0 0 0 2.45rem; }
+#tc-plugin .tc-plugin-group summary { font-size: var(--tc-body); font-weight: 400; color: var(--tc-dim); }
+#tc-plugin :is([data-scope], .tc-plugin-group > label) {
     display: flex;
     align-items: start;
     padding: .6rem;
     gap: .75rem;
-    border-top: 1px solid var(--tc-line);
     cursor: pointer;
 }
-#tc-plugin [data-scope]:is(:hover,:focus-within) { background: var(--tc-tint); }
-#tc-plugin [data-scope] :is(strong,span) { display: block; }
+#tc-plugin [data-scope] { border-top: 1px solid var(--tc-line); }
+#tc-plugin :is([data-scope], .tc-plugin-group > label):is(:hover,:focus-within) { background: var(--tc-tint); }
+#tc-plugin :is([data-scope], .tc-plugin-group > label) :is(strong,span) { display: block; }
 #tc-plugin input[type=checkbox] {
     width: 1.1rem;
     min-height: 1.1rem;

@@ -161,21 +161,33 @@ export async function enable({one, all}) {
         // The selection returns the normalized code. Match the grouping shown in game.
         one('code', panel).textContent = code.replace(/^([A-Z0-9]{4})([A-Z0-9]{4})$/, '$1-$2');
         const requested = grouped(scopes);
-        for (const row of all('[data-scope]', one('#tc-plugin-scopes').content)) {
-            if (!requested.has(row.dataset.scope)) continue;
-            const option = row.cloneNode(true);
-            one('input', option).checked = true;
-            fieldset.append(option);
+        const groups = [];
+        for (const source of all('[data-group]', one('#tc-plugin-scopes').content)) {
+            const group = source.cloneNode(true), rows = all('[data-scope]', group);
+            const wanted = rows.filter(row => requested.has(row.dataset.scope));
+            wanted.forEach(row => { one('input', row).checked = true; });
+            // A group describes all of its permissions. For fewer, name only what is asked for.
+            if (wanted.length < rows.length) { fieldset.append(...wanted); continue; }
+            fieldset.append(group);
+            const whole = one('[data-all]', group);
+            if (whole) groups.push({whole, options: rows.map(row => one('input', row))});
         }
-        const options = all('input', fieldset);
+        const options = all('[name=scope]', fieldset);
         const selected = () => options.filter(o => o.checked).map(o => o.value);
         const update = () => {
             const enabled = selected();
+            for (const {whole, options} of groups) {
+                const on = options.filter(o => o.checked).length;
+                whole.checked = on > 0;
+                whole.indeterminate = on > 0 && on < options.length;
+            }
             approve.disabled = !enabled.length || fieldset.disabled;
             one('.tc-plugin-upload', panel).hidden = !enabled.includes('retainers:upload');
         };
         fieldset.addEventListener('change', ({target}) => {
-            for (const option of options) {
+            const group = groups.find(g => g.whole === target);
+            if (group) group.options.forEach(option => { option.checked = target.checked; });
+            else for (const option of options) {
                 if (target.checked && option.value === reads.get(target.value)) option.checked = true;
                 if (!target.checked && reads.get(option.value) === target.value) option.checked = false;
             }
@@ -215,8 +227,19 @@ export async function enable({one, all}) {
 
     async function devices() {
         const panel = one('[data-testid=plugin-devices]'), list = one('#tc-plugin-sessions');
-        const names = new Map(all('[data-scope]', one('#tc-plugin-scopes').content)
-            .map(row => [row.dataset.scope, one('strong', row).textContent]));
+        const groups = all('[data-group]', one('#tc-plugin-scopes').content).map(group => ({
+            name: one('strong', group).textContent,
+            scopes: all('[data-scope]', group).map(row => [row.dataset.scope, one('strong', row).textContent]),
+        }));
+        const known = new Set(groups.flatMap(({scopes}) => scopes.map(([scope]) => scope)));
+        // A whole group reads as one word. Part of a group lists exactly what is allowed.
+        const access = granted => [
+            ...groups.flatMap(({name, scopes}) => {
+                const on = scopes.filter(([scope]) => granted.has(scope));
+                return on.length && on.length === scopes.length ? [name] : on.map(([, label]) => label);
+            }),
+            ...[...granted].filter(scope => !known.has(scope)).map(() => t('plugin_scope_unknown_label', 'Unknown permission')),
+        ].join(' · ');
         const date = (iso, time) => fmtDate(iso, {
             timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric',
             ...(time && {hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short'}),
@@ -237,8 +260,7 @@ export async function enable({one, all}) {
                     const item = clone('device');
                     item.dataset.device = session.id;
                     one('h3', item).textContent = session.label;
-                    one('.tc-plugin-access', item).textContent = [...grouped(session.scopes)]
-                        .map(scope => names.get(scope) || t('plugin_scope_unknown_label', 'Unknown permission')).join(' · ');
+                    one('.tc-plugin-access', item).textContent = access(grouped(session.scopes));
                     const created = date(session.created_at), last_seen = date(session.last_seen_at, true);
                     translated(one('.tc-plugin-dates', item), 'plugin_devices_meta', 'Connected ' + created + ' · Last used ' + last_seen, {created, last_seen});
                     const disconnect = one('button', item);

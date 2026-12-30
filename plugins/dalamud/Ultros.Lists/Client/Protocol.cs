@@ -90,6 +90,18 @@ public static class GilCategory
 
     public static bool IsTransfer(string category) => category is RetainerTransfer or FcChest;
 
+    /// <summary>The ledger filters players think in, rather than thirteen separate categories.</summary>
+    public static string[] For(GilLedgerKind kind, bool transfers) => kind switch
+    {
+        GilLedgerKind.Sales => [RetainerSale, VendorSell],
+        GilLedgerKind.Purchases => [MarketPurchase, VendorBuy],
+        GilLedgerKind.Upkeep => [Teleport, Repair, Meld],
+        GilLedgerKind.Other => transfers
+            ? [QuestDuty, Trade, Mail, Other, RetainerTransfer, FcChest]
+            : [QuestDuty, Trade, Mail, Other],
+        _ => [],
+    };
+
     public static string Label(string category) => category switch
     {
         RetainerSale => "Retainer Sale",
@@ -126,5 +138,19 @@ public sealed record GilRetainerSummary(string Id, string Name, long Gil, DateTi
 public sealed record GilCharacterSummary(string Id, string Name, int HomeWorld, int? ClaimedCharacterId,
     bool GilEnabled, long GilEpoch, long PocketGil, long RetainerGil, long TotalGil,
     GilRetainerSummary[] Retainers, long PeriodNet, long PeriodEarned, long PeriodSpent, DateTimeOffset? LastObservedAt);
+// The snake_case policy does not separate digits ("net24h"), but the server does.
 public sealed record GilOverview(bool HasData, long TotalGil, long PocketGil, long RetainerGil,
-    long Net24h, long Net7d, long Net30d, GilCharacterSummary[] Characters);
+    [property: JsonPropertyName("net_24h")] long Net24h,
+    [property: JsonPropertyName("net_7d")] long Net7d,
+    [property: JsonPropertyName("net_30d")] long Net30d,
+    GilCharacterSummary[] Characters);
+
+/// <summary>One row of the synced account ledger. SoldAt is the actual sale time, when a sale receipt had one.</summary>
+public sealed record GilLedgerEvent(string Id, string CharacterId, string CharacterName, int HomeWorld,
+    DateTimeOffset ObservedAt, string Category, long PocketDelta, long RetainerDelta, long NetDelta,
+    string? RetainerName = null, int? ItemId = null, bool? Hq = null, int? Quantity = null,
+    DateTimeOffset? SoldAt = null, string? SaleSource = null);
+internal sealed record GilLedgerReply(GilLedgerEvent[] Events, bool HasMore);
+internal sealed record GilLedgerQuery(int Limit, int Offset,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CharacterId,
+    string[] Categories, bool IncludeTransfers);
