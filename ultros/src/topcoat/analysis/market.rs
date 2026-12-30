@@ -15,7 +15,7 @@ pub(super) fn expanded(q: &Query) -> bool {
         || is_market(q.get("field"))
         || q.get("gf").contains("market-")
 }
-fn is_market(id: &str) -> bool {
+pub(super) fn is_market(id: &str) -> bool {
     id.starts_with("market-")
 }
 
@@ -31,7 +31,10 @@ pub(super) struct Scan {
     pub rules: MetricFilters,
     pub snapshot: Option<Arc<Market>>,
     pub export: bool,
+    /// Keep the amounts behind the text, for sorting in the browser.
     pub board: bool,
+    /// Print only these of the columns in view, or all of them when empty.
+    pub only: Vec<String>,
     world: i32,
     pub locale: Locale,
     pub data: &'static xiv_gen::Data,
@@ -45,6 +48,22 @@ impl std::ops::Deref for Scan {
 }
 
 impl Scan {
+    /// A view that needs no market feeds.
+    #[cfg(test)]
+    pub(super) fn plain(query: Query) -> Self {
+        Self {
+            query,
+            rules: MetricFilters::new(),
+            snapshot: None,
+            export: false,
+            board: false,
+            only: Vec::new(),
+            world: 63,
+            locale: Locale::en,
+            data: xiv_gen_db::data(),
+        }
+    }
+
     pub(super) async fn load(
         state: &WebState,
         q: &Query,
@@ -93,7 +112,8 @@ impl Scan {
                 .collect(),
             snapshot,
             export,
-            board: matches!(window, ResultWindow::Board),
+            board: false,
+            only: Vec::new(),
             world: state
                 .world_helper
                 .lookup_world_by_name(world)?
@@ -103,12 +123,31 @@ impl Scan {
             data: i18n::data_for_locale(locale),
         })
     }
+    /// The same ranking read through another layout. Its feeds must cover
+    /// the columns of `q`. See `ranked::inputs`.
+    pub(super) fn view(&self, q: &Query) -> Self {
+        Self {
+            query: q.clone(),
+            ..self.clone()
+        }
+    }
+
     /// Hidden predicates and active ordering need the same inputs as
     /// visible fields. Leave feeds for unrelated fields untouched.
     pub(super) fn needs(&self, key: &str) -> bool {
         self.rules.contains_key(key)
             || self.get("rank") == key
             || self.get("metrics").split(',').any(|k| k == key)
+    }
+
+    /// Whether a column that opens by default is being printed.
+    pub(super) fn prints(&self, key: &str) -> bool {
+        if self.only.is_empty() {
+            let shown = self.get("metrics");
+            !self.export && (shown.is_empty() || shown.split(',').any(|k| k == key))
+        } else {
+            self.only.iter().any(|k| k == key)
+        }
     }
 
     pub(super) fn subject<T: Reference>(&self, row: &T) -> Option<Subject> {

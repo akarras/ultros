@@ -10,6 +10,7 @@ const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.N
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const group = new Intl.NumberFormat('en-US');
 const fixed = (n, digits) => (Object.is(n, -0) ? '-' : '') + n.toFixed(digits);
+const SPANS = [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]];
 // Mirrors `Format` in topcoat/analysis/board.rs, which only sends a number
 // after checking that this text is what the server would have printed.
 export const FORMATS = {
@@ -19,6 +20,16 @@ export const FORMATS = {
     change: n => (n < 0 || Object.is(n, -0) ? '' : '+') + fixed(n, 1) + '%',
     dec1: n => fixed(n, 1),
     dec2: n => fixed(n, 2),
+    time: n => {
+        const parts = [];
+        for (const [suffix, size] of SPANS) if (n >= size) { parts.push(Math.floor(n / size) + suffix); n %= size; }
+        return parts.join(' ') || '0m';
+    },
+};
+/** No duration up to `n` seconds prints wider than this. */
+const longest = n => {
+    const lead = SPANS.findIndex(([, size]) => n >= size);
+    return [FORMATS.time(n).split(' ')[0], ...['23h', '59m', '59s'].slice(lead < 0 ? 3 : lead)].join(' ');
 };
 
 const at = (coded, row) => coded.d[coded.i ? coded.i[row] : 0];
@@ -450,7 +461,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         if (!col.wide) {
             let low = 0, high = 0;
             for (const n of col.text ? [] : col.n) { if (n < low) low = n; if (n > high) high = n; }
-            col.wide = widest(col.text?.d || [low, high].map(FORMATS[col.format]));
+            col.wide = widest(col.text?.d || (col.format === 'time' ? [longest(high)] : [low, high].map(FORMATS[col.format])));
         }
         return el('td', col.wide, at(col.class, 0));
     }

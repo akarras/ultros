@@ -32,9 +32,8 @@ pub(super) async fn quotes(
     world: &str,
     vendor: bool,
     stock: Option<Stock>,
-    window: ResultWindow,
     filters: TableFilter,
-) -> Option<Table> {
+) -> Option<Ranked> {
     use crate::web::agent::{
         analyzers::{include_partners, purchase_board},
         db_selector, vendor_price_map,
@@ -184,7 +183,6 @@ pub(super) async fn quotes(
                 && minimum.is_none_or(|n| r.profit() >= n)
                 && roi.is_none_or(|v| r.roi >= v)
         });
-        let (offset, limit) = window.bounds(Some(SIZE));
         let fields = if vendor { columns::VENDOR } else { columns::FC };
         let tool = if vendor {
             "vendor-sell"
@@ -195,11 +193,10 @@ pub(super) async fn quotes(
         let rank = active_rank(tool, q);
         let asc = ascending(rank, q);
         let secondary = grid.rank.is_some();
-        let (quotes, total, _) = grid.page_for(
+        let (quotes, total) = grid.page_for(
             quotes,
-            offset,
-            limit,
-            None::<fn(&Quote) -> bool>,
+            0,
+            usize::MAX,
             |r| u8::from(r.project.as_ref().is_some_and(|p| p.missing > 0)),
             |a, b| {
                 let metric = if secondary {
@@ -224,7 +221,7 @@ pub(super) async fn quotes(
                 })
             },
         );
-        render_rows(quotes, total, q, tool, fields, |r, values| Row {
+        Some(Ranked::new(quotes, total, q, tool, fields, move |r, values, q| Row {
             item: r.item,
             hq: Some(r.hq),
             warning: partial_warning_in(locale, r.project.as_ref().map_or(0, |p| p.missing)),
@@ -332,7 +329,7 @@ pub(super) async fn quotes(
                     .map(|w| w.get_name().to_owned())
             }),
             action: None,
-        })
+        }))
     })
     .await
     .ok()?

@@ -14,18 +14,18 @@ const COLUMNS = [
     {key:'cost', label:'Buy', unit:'number', format:'whole', asc:true, n:item.map(n => n+5000)},
     {key:'confidence', label:'Confidence', unit:'text', text:coded('Medium','Low','High'), n:item.map(n => [3,2,1][n%3])},
     {key:'profit_per_day', label:'Profit/day', unit:'number', format:'whole', n:item.map(n => n*10)},
-    {key:'sold', label:'Last sold', unit:'time', asc:true, text:coded(...item.map(n => n + 'h ago')), n:item.map(n => n*3600)},
+    {key:'sold', label:'Last sold', unit:'time', asc:true, format:'time', n:item.map(n => n*3600)},
     ...CHARTS.map(key => ({key, label:key, unit:'none', text:coded('')})),
 ];
 const BASE = ['best','cost','confidence'];
+const cells = keys => keys.map(key => ({...COLUMNS.find(col => col.key === key), class:coded('')}));
 // The server sends the columns it was asked for, in that order.
-function ranking(metrics, items = item) {
-    const cols = metrics.map(key => COLUMNS.find(col => col.key === key));
+function ranking(snapshot, metrics, items = item) {
     return {
-        rank:'best', asc:false, item:items, name:coded(...item.map(n => 'Item ' + n)),
+        snapshot, rank:'best', asc:false, item:items, name:coded(...item.map(n => 'Item ' + n)),
         href:coded('/item/Gilgamesh/{}'), action:coded('/item/Gilgamesh/{}?compare-buy-from=Siren&quality=nq'),
         note:item.map(String), warning:coded(''), quality:coded('nq'), meta:coded('NQ · Siren'),
-        verb:coded('Verify trade'), cols:cols.map(col => ({...col, class:coded('')})),
+        verb:coded('Verify trade'), cols:cells(metrics),
     };
 }
 
@@ -89,16 +89,18 @@ async function run() {
         await tab.setViewport({width:1400,height:800});
         tab.on('pageerror', err => errors.push(err.message));
         await tab.setRequestInterception(true);
-        let metrics = BASE, items = item, price = 6000, answer = respond => respond();
+        let metrics = BASE, items = item, price = 6000, snapshot = 'a', answer = respond => respond();
         tab.on('request', req => {
             const {pathname, searchParams} = new URL(req.url());
             requests.push(pathname);
             const json = data => req.respond({contentType:'application/json',body:JSON.stringify(data)});
             if (pathname === '/') return req.respond({contentType:'text/html',body:page(metrics)});
             if (pathname === '/board') {
-                const wanted = searchParams.get('metrics').split(',');
+                const wanted = searchParams.get('metrics').split(','), only = searchParams.get('only')?.split(',') || [];
                 boards.push(wanted);
-                return answer(() => json(ranking(wanted, items)), () => req.respond({status:503}));
+                // While the server still has that ranking it sends the rest.
+                return answer(() => json(only.length && searchParams.get('snapshot') === snapshot
+                    ? {snapshot, warning:coded('',' · Limited history'), cols:cells(only)} : ranking(snapshot, wanted, items)), () => req.respond({status:503}));
             }
             if (pathname === '/workspace-runtime.js') return req.respond({contentType:'text/javascript',body:'export const visit = path => window.visitPath = path;'});
             if (/^\/workspace-[a-z-]+\.js$/.test(pathname)) return req.respond({
@@ -218,16 +220,21 @@ async function run() {
         await tab.waitForFunction(() => !document.querySelector('tbody td[data-field=confidence]'));
         await tick('profit_per_day');
         send();
-        await tab.waitForFunction(() => document.querySelector('tbody td[data-field=sold]').textContent.endsWith('h ago'));
+        await tab.waitForFunction(() => document.querySelector('tbody td[data-field=sold]').textContent.endsWith('h'));
+        assert.equal(await tab.$eval('tbody tr:has(th[data-list-item="150"]) .tc-caution', note => note.textContent),' · Limited history');
+        assert.equal(await tab.$('tbody tr:has(th[data-list-item="151"]) .tc-caution'),null);
         while (boards.length < 3) await new Promise(done => setTimeout(done,10));
+        // By now the server has ranked again, so this answer is a whole one.
+        snapshot = 'b';
         send();
         await tab.waitForFunction(() => !document.querySelector('#tc-trades').hasAttribute('aria-busy'));
+        assert.equal(await tab.$('tbody .tc-caution'),null);
         // Hidden columns stay with the ranking. The next request keeps them.
         assert.deepEqual(boards.slice(1),[['best','cost','confidence','sold'],['best','cost','confidence','sold','profit_per_day']]);
         // As in the form it replaces, the picker's order is the table's.
         const chosen = ['cost','best','profit_per_day','sold'];
         await agrees(chosen);
-        assert.deepEqual(await row(150),{cost:'5,150',best:'251',sold:'150h ago',profit_per_day:'1,500'});
+        assert.deepEqual(await row(150),{cost:'5,150',best:'251',sold:'6d 6h',profit_per_day:'1,500'});
         // The browser may follow a header that grew by a pixel.
         assert.ok(Math.abs(await tab.$eval('#tc-table-page', el => el.scrollTop) - 44*150) < 4);
         assert.ok(await tab.evaluate(() => window.selected.isConnected && window.selected.cells[0].dataset.listItem === '150'));

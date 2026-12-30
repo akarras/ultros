@@ -72,6 +72,16 @@ fn required<'a>(keys: impl Iterator<Item = &'a str>, days: u16) -> HashSet<Feed>
         .collect()
 }
 
+/// Names the feeds behind these columns, in a stable order.
+pub(super) fn feeds<'a>(keys: impl Iterator<Item = &'a str>, days: u16) -> Vec<String> {
+    let mut feeds = required(keys, days)
+        .into_iter()
+        .map(|feed| format!("{feed:?}"))
+        .collect::<Vec<_>>();
+    feeds.sort_unstable();
+    feeds
+}
+
 /// Share the names across rows, including the buying-area locations that
 /// are independent of the market used for the sales report.
 pub(super) type Locations = HashMap<i32, Arc<(String, String)>>;
