@@ -61,7 +61,7 @@ use ultros_api_types::cheapest_listings::{CheapestListingData, PriceSummary};
 use ultros_api_types::price_series::{HqFilter, SeriesGroup};
 use ultros_api_types::websocket::{FilterPredicate, ServerClient, SocketMessageType};
 use ultros_api_types::world_helper::AnySelector;
-use ultros_api_types::world_helper::{AnyResult, OwnedResult};
+use ultros_api_types::world_helper::{AnyResult, OwnedResult, WorldHelper};
 use ultros_api_types::{ActiveListing, CurrentlyShownItem, Retainer};
 use ultros_calc::analysis::recent_sale_summary;
 use ultros_charts::charts::ChartMode;
@@ -1694,20 +1694,38 @@ fn build_breadcrumb_json_ld(
     escape_for_script_tag(&serde_json::to_string(&json_value).unwrap_or_default())
 }
 
-/// Gates the item page on the `:id` route param actually naming a real item.
+/// Whether the `:world` route segment names a place the item page can show.
+///
+/// No segment is fine, the page then uses the visitor's price zone. So is any
+/// segment while the world list is missing, because nothing can be checked then.
+fn world_param_is_known(world: Option<&str>, helper: Option<&WorldHelper>) -> bool {
+    match (world, helper) {
+        (Some(world), Some(helper)) => helper.lookup_world_by_name(&Url::unescape(world)).is_some(),
+        _ => true,
+    }
+}
+
+/// Gates the item page on the `:id` route param actually naming a real item,
+/// and on `:world`, when present, naming a real world, datacenter or region.
 /// A param that fails to parse, or parses to an id with no matching item,
 /// previously fell through to `unwrap_or_default()` and silently rendered an
 /// empty "item 0" page with a 200 status — an indexable junk page for every
-/// garbage `/item/<id>` URL. Render `NotFound` (which sets the 404 status)
-/// instead.
+/// garbage `/item/<id>` URL. An unknown world rendered the same kind of page:
+/// no market data, and recipe links that repeated the bad name for crawlers to
+/// follow. Render `NotFound` (which sets the 404 status) instead.
 #[component]
 pub fn ItemView() -> impl IntoView {
     let params = use_params_map();
-    let item_id_valid =
-        Memo::new(move |_| params.with(|p| resolve_item_id(p.get_str("id"))).is_some());
+    let world_helper = use_world_helper().ok();
+    let page_exists = Memo::new(move |_| {
+        params.with(|p| {
+            resolve_item_id(p.get_str("id")).is_some()
+                && world_param_is_known(p.get_str("world"), world_helper.as_deref())
+        })
+    });
 
     view! {
-        <Show when=move || item_id_valid.get() fallback=|| view! { <NotFound /> }.into_any()>
+        <Show when=move || page_exists.get() fallback=|| view! { <NotFound /> }.into_any()>
             <ItemViewContent />
         </Show>
     }
@@ -1952,6 +1970,41 @@ fn ItemViewContent() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_param_accepts_real_places_and_rejects_the_rest() {
+        use ultros_api_types::world::{Datacenter, Region, World, WorldData};
+        let helper = WorldHelper::from(WorldData {
+            regions: vec![Region {
+                id: 1,
+                name: "中国".to_string(),
+                datacenters: vec![Datacenter {
+                    id: 10,
+                    name: "陆行鸟".to_string(),
+                    region_id: 1,
+                    worlds: vec![World {
+                        id: 100,
+                        name: "Gilgamesh".to_string(),
+                        datacenter_id: 10,
+                    }],
+                }],
+            }],
+        });
+        let known = |world| world_param_is_known(world, Some(&helper));
+
+        assert!(known(None));
+        assert!(known(Some("中国")));
+        assert!(known(Some("陆行鸟")));
+        assert!(known(Some("gilgamesh")));
+        // Some navigations hand over the segment still percent-encoded.
+        assert!(known(Some("%E4%B8%AD%E5%9B%BD")));
+
+        assert!(!known(Some("Nonsense")));
+        // "中国" with its UTF-8 bytes read as Latin-1, as crawlers request it.
+        assert!(!known(Some("ä¸\u{ad}å\u{9b}½")));
+
+        assert!(world_param_is_known(Some("Nonsense"), None));
+    }
 
     #[test]
     fn recent_sale_summary_handles_empty_and_large_prices() {

@@ -374,7 +374,7 @@ function visibleText(html) {
 }
 
 /** Server-rendered pages, checked for the numbers they are there to show. */
-function pageChecks(page, feed) {
+function pageChecks({ page, status }, feed) {
   const money = (value) => value.toLocaleString("en-US");
   const [world] = WORLDS;
   const floor = (item, hq) =>
@@ -391,6 +391,9 @@ function pageChecks(page, feed) {
     ["item page", () => shows("/item/Gilgamesh/5057", "Iron Ingot", money(floor(5057, false)),
       money(floor(5057, true)), money(newest().price), newest().buyer)],
     ["item page for a region", () => shows("/item/North-America/5057", "Iron Ingot", money(floor(5057, false)))],
+    ["item page for an unknown world", async () => {
+      assert.equal(await status("/item/Nonsense/5057"), 404);
+    }],
     ["trends page", () => shows("/trends/Gilgamesh", "Bronze Ingot", money(floor(5057, true)))],
     ["recipe page", () => shows("/recipe-analyzer/Gilgamesh", "Iron Ingot", money(floor(5057, false)))],
     ["flip finder page", () => shows("/flip-finder/Behemoth", "Flip Finder - Behemoth")],

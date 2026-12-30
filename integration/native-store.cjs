@@ -118,7 +118,7 @@ main("native", async (site) => {
   const everything = (api) => [...apiChecks(api, feed), ...newHistoryChecks(api, feed)];
   for (const [name, api] of replicas) {
     for (const [title, test] of everything(api)) await check(`${name}: ${title}`, test);
-    for (const [title, test] of pageChecks(api.page, feed)) await check(`${name}: ${title}`, test);
+    for (const [title, test] of pageChecks(api, feed)) await check(`${name}: ${title}`, test);
   }
 
   // ---------------------------------------------------------------------- live
@@ -239,7 +239,7 @@ main("native", async (site) => {
   await site.boarded(there);
   await site.refreshed([there, web], web);
   const api = through(web);
-  for (const [title, test] of [...everything(api), ...pageChecks(api.page, feed)]) {
+  for (const [title, test] of [...everything(api), ...pageChecks(api, feed)]) {
     await check(`after the move: ${title}`, test);
   }
   await check("a repeated old sale is not stored again, and a new one is", async () => {

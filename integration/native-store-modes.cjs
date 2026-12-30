@@ -155,7 +155,7 @@ main("modes", async (site) => {
     const checks = [
       ...apiChecks(api, feed, backend),
       ...oldHistoryChecks(api, feed, past),
-      ...pageChecks(api.page, feed),
+      ...pageChecks(api, feed),
     ];
     for (const [title, test] of checks) {
       if (!skip?.test(title)) await check(`${mode}: ${title}`, test);
