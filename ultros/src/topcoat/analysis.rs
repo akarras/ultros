@@ -613,7 +613,7 @@ fn render_rows<T: market::Reference>(
         .map(|f| columns::localize_column(locale, tool, f.column))
         .collect::<Vec<_>>();
     if market::expanded(q) {
-        available.extend(columns::market_columns_in(locale));
+        available.extend(columns::market_columns_in(locale).filter(|c| market::shared(q, c.key)));
     }
     let mut subjects = Vec::new();
     let mut order = Vec::new();
@@ -1069,6 +1069,7 @@ fn ascending(rank: &str, q: &Query) -> bool {
             rank,
             "cost"
                 | "stack_cost"
+                | "at_list"
                 | "competing"
                 | "checked"
                 | "efficiency"
@@ -3551,6 +3552,11 @@ async fn results(
         .map(|c| c.key)
         .or(headline);
     let own_columns = !q.get("metrics").is_empty();
+    let explain_flips = tool == "flip-finder"
+        && flips::full(q)
+        && std::iter::once(rank)
+            .chain(t.columns.iter().map(|c| c.key))
+            .any(|key| matches!(key, "best" | "market-alive" | "at_list" | "competing"));
     let cx = &Cx::new();
     let html = view! {
         <section id="tc-results" data-tool=(tool) data-page=(number) data-board=(board)>
@@ -3585,16 +3591,23 @@ async fn results(
                     (["Buy × quantity → home floor. Ranking and exports use the original snapshot.","購入単価 × 数量 → ホーム最安値。順位・出力は更新前の価格です。","Kauf × Menge → Heimatpreis. Rangfolge und Export bleiben unverändert.","Achat × quantité → prix local. Classement et export inchangés.","구매가 × 수량 → 홈 최저가. 순위와 내보내기는 원래 가격 기준입니다.","买价 × 数量 → 本服底价。排名和导出使用原始价格。","買價 × 數量 → 本服底價。排名和匯出使用原始價格。"][i18n::locale_index(locale)])
                 </div>
             }
-            if tool=="flip-finder" && (rank=="best" || t.columns.iter().any(|c|c.key=="best")) {
+            if explain_flips {
                 <details class="tc-market-scope">
-                    <summary>(["How Best flips ranks trades","おすすめの転売の評価方法","So bewerten wir Geschäfte","Calcul du score","추천 거래 평가 기준","最佳转卖评分方式","最佳轉賣評分方式"][i18n::locale_index(locale)])</summary>
-                    <p class="tc-dim">(["Score starts with profit after 5% tax at the lower of the conservative price and the 30-day volume-weighted price, multiplied by sales per day up to one. Low confidence, missing history, falling prices, competing listings, older checks and stacks larger than a typical sale lower it. A dash means the buy price could not be confirmed. Stack cost is the cheapest whole stack at that price. Profit and ROI use your selected pricing settings.",
-                    "保守的な価格と30日間の出来高加重平均の低い方から税引後利益を計算し、1日1件を上限に販売数を掛けます。信頼度の低さ、履歴不足、値下がり、競合、古い情報や大きすぎる出品数で減点します。— は購入価格未確認です。",
-                    "Der Gewinn nach 5 % Steuer zum niedrigeren Schätzwert oder 30-Tage-VWAP zählt für bis zu einen Verkauf pro Tag. Unsicherheit, fehlende Daten, Preisverfall, Konkurrenz, alte Angebote und große Stapel senken die Punkte. — bedeutet ungeprüfter Kaufpreis.",
-                    "Bénéfice après taxe de 5 % au plus bas de l’estimation prudente et du prix pondéré sur 30 jours, pour une vente par jour maximum. Incertitude, historique incomplet, baisse, concurrence, ancienneté et lots trop gros réduisent le score. — indique un achat non confirmé.",
-                    "보수적 가격과 30일 거래량 가중평균 중 낮은 가격의 세후 이익에 일일 판매량을 최대 1까지 곱합니다. 신뢰도 부족, 기록 부족, 하락세, 경쟁, 오래된 매물과 큰 묶음은 감점합니다. — 표시는 구매가 미확인입니다.",
-                    "保守估价与30天成交量加权均价取低值，扣税后利润乘以每日销量（上限1）。低置信度、缺失记录、跌价、竞争、过时数据和过大的整组数量会降低评分。— 表示买价未确认。",
-                    "保守估價與30天成交量加權均價取低值，稅後利潤乘以每日銷量（上限1）。低可信度、缺失紀錄、跌價、競爭、過時資料和過大的整組數量會降低評分。— 表示買價未確認。"][i18n::locale_index(locale)])</p>
+                    <summary>(["How Flip Finder counts listings and scores trades","出品数とスコアの見方","Angebote und Punkte erklärt","Offres et calcul du score","매물 수와 점수 산정 방식","挂单数量与评分说明","掛單數量與評分說明"][i18n::locale_index(locale)])</summary>
+                    <p class="tc-dim">(["Counts include same-quality listings on your selling world. The list price comes from “List at”. The score uses “Capped price”, which can be lower. Zero means no listings at or below that price. Inspect a trade to see both counts and the total.",
+                    "販売先ワールドの同じ品質の出品を数えます。出品予定価格は販売見積額です。スコアには上限適用価格以下の出品だけを使うので、すべての出品がそれより高い場合も0件になります。詳細で両方の価格と件数を確認できます。",
+                    "Gezählt werden Angebote gleicher Qualität auf der Verkaufswelt. Der Verkaufspreis ist der geschätzte Erlös pro Stück. Für die Punkte zählen nur Angebote bis zum gedeckelten Preis. Eine Null kann bedeuten, dass alle teurer sind. Die Details zeigen beide Preise und Anzahlen.",
+                    "Seules les offres de même qualité sur le Monde de vente comptent. Le prix de vente est le prix estimé. Le score ne tient compte que des offres au prix plafonné ou en dessous. Zéro peut donc signifier que toutes les offres sont plus chères. Consultez les détails pour comparer les deux seuils et les offres.",
+                    "판매 월드의 같은 품질 매물만 셉니다. 판매 예정가는 예상 판매가입니다. 점수에는 상한 적용가 이하 매물만 반영하므로 모든 매물이 더 비싸면 0건입니다. 상세 정보에서 두 가격과 매물 수를 확인하세요.",
+                    "只统计出售服中同品质的挂单。售价为预计售价。评分只计入不高于封顶价的挂单，因此所有挂单都更贵时也会显示 0。查看详情可比较两个价格及对应的挂单数量。",
+                    "只統計出售服中同品質的掛單。售價為預計售價。評分只計入不高於封頂價的掛單，因此所有掛單都更貴時也會顯示 0。查看詳情可比較兩個價格及對應的掛單數量。"][i18n::locale_index(locale)])</p>
+                    <p class="tc-dim">(["The score caps the conservative estimate at the 30-day volume-weighted price when available. It starts with profit after 5% tax at that price, or at the cheapest listing on your selling world if that is lower, multiplied by sales per day up to one. Low confidence, missing history, falling prices, listings at or below the cap, older checks and stacks larger than a typical sale lower it. A dash in Score means the buy price could not be confirmed. Stack cost is the cheapest whole stack at that price. Profit and ROI use your selected pricing settings.",
+                    "保守的な価格、30日間の出来高加重平均、販売先の最安出品のうち最も低い価格から税引後利益を計算し、1日1件を上限に販売数を掛けます。信頼度の低さ、履歴不足、値下がり、競合、古い情報や大きすぎる出品数で減点します。— は購入価格未確認です。",
+                    "Der Gewinn nach 5 % Steuer zum niedrigsten Wert aus Schätzwert, 30-Tage-VWAP und günstigstem Angebot am Verkaufsort zählt für bis zu einen Verkauf pro Tag. Unsicherheit, fehlende Daten, Preisverfall, Konkurrenz, alte Angebote und große Stapel senken die Punkte. — bedeutet ungeprüfter Kaufpreis.",
+                    "Bénéfice après taxe de 5 % au plus bas de l’estimation prudente, du prix pondéré sur 30 jours et de l’offre la moins chère sur le Monde de vente, pour une vente par jour maximum. Incertitude, historique incomplet, baisse, concurrence, ancienneté et lots trop gros réduisent le score. — indique un achat non confirmé.",
+                    "보수적 가격, 30일 거래량 가중평균, 판매 월드 최저가 중 가장 낮은 가격의 세후 이익에 일일 판매량을 최대 1까지 곱합니다. 신뢰도 부족, 기록 부족, 하락세, 경쟁, 오래된 매물과 큰 묶음은 감점합니다. — 표시는 구매가 미확인입니다.",
+                    "保守估价、30天成交量加权均价与出售服最低挂单价取最低值，扣税后利润乘以每日销量（上限1）。低置信度、缺失记录、跌价、竞争、过时数据和过大的整组数量会降低评分。— 表示买价未确认。",
+                    "保守估價、30天成交量加權均價與出售服最低掛單價取最低值，稅後利潤乘以每日銷量（上限1）。低可信度、缺失紀錄、跌價、競爭、過時資料和過大的整組數量會降低評分。— 表示買價未確認。"][i18n::locale_index(locale)])</p>
                 </details>
             }
             if research {
@@ -3603,7 +3616,7 @@ async fn results(
                     if is_en {
                         <p class="tc-dim">"Columns with a period keep their own window. "
                         (match tool {
-                            "flip-finder" => "Listing and world refer to the purchase. Sales reflect the destination.",
+                            "flip-finder" => "Lowest listing and Listing world show where to buy. Sales and listing counts are for the selling world.",
                             "fc-crafting-analyzer" if q.get("buy")=="connected" => "Only material listings include travel destinations. Finished projects and sales history use your home region.",
                             "leve-analyzer" | "scrip-sources" | "vendor-sell" if q.get("buy")=="connected" => "Purchase listings include the selected travel destinations. Sale statistics reflect your region.",
                             "scrip-sources" => "The item line names the costliest listed ingredient. Gathered turn-ins have no market reference.",

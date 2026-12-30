@@ -229,8 +229,8 @@ fn inputs(tool: &str, q: &Query) -> Vec<String> {
         }
         _ => {}
     }
-    if shown.iter().any(|key| market::is_market(key)) {
-        let keys = shown.into_iter().filter(|key| market::is_market(key));
+    if shown.iter().any(|key| market::shared(q, key)) {
+        let keys = shown.into_iter().filter(|key| market::shared(q, key));
         inputs.push("market".into());
         inputs.extend(report::feeds(keys, market::days(q, tool)));
     }
@@ -415,8 +415,19 @@ mod tests {
     #[test]
     fn a_column_with_its_own_inputs_gets_its_own_ranking() {
         let all = ("scan", "all");
-        // Listings are checked once for all four columns.
+        // Listings are checked once for every column that reads them.
         let shown = |keys| [all, ("metrics", keys)];
+        for key in flips::CHECKED {
+            assert!(!same("flip-finder", &shown("cost"), &shown(key)), "{key}");
+            assert!(same("flip-finder", &shown("best"), &shown(key)), "{key}");
+        }
+        // Quick picks still read the total from the market feeds.
+        let picks = |keys| [("metrics", keys)];
+        assert!(!same(
+            "flip-finder",
+            &picks("cost"),
+            &picks("cost,market-alive")
+        ));
         assert!(!same("flip-finder", &shown("cost"), &shown("cost,best")));
         assert!(same("flip-finder", &shown("best"), &shown("cost,checked")));
         let ranked = |keys| [all, ("rank", "best"), ("metrics", keys)];

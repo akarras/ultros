@@ -24,7 +24,7 @@ use crate::{
 
 mod board_summary;
 mod board_version;
-pub use board_summary::{BoardSummary, FlipQuote};
+pub use board_summary::{BoardSummary, FlipOffer, FlipQuote};
 pub use board_version::{BoardVersion, StaleBoardSnapshot};
 
 /// Delete the selected rows only if their state still matches the earlier

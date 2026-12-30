@@ -87,7 +87,14 @@ pub(crate) async fn visible(
                 if item <= 0 {
                     return Err(invalid());
                 }
-                offers.push((item, hq, world_id(&source)?, 0));
+                // Live prices only use the two floors. Counts stay with the ranked snapshot.
+                offers.push(ultros_db::listings::FlipOffer {
+                    item_id: item,
+                    hq,
+                    world_id: world_id(&source)?,
+                    list_price: 0,
+                    capped_price: 0,
+                });
             }
             let quotes = state
                 .db

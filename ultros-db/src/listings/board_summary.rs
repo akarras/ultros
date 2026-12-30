@@ -16,6 +16,17 @@ pub struct BoardSummary {
     pub last_sale: Option<chrono::NaiveDateTime>,
 }
 
+/// A purchase route and the two selling prices shown in Flip Finder.
+/// The player's estimate can differ from the price used for scoring.
+#[derive(Debug, Clone, Copy)]
+pub struct FlipOffer {
+    pub item_id: i32,
+    pub hq: bool,
+    pub world_id: i32,
+    pub list_price: i32,
+    pub capped_price: i32,
+}
+
 /// One quality on a specific route. The cheapest stack breaks price ties
 /// by quantity so its total is the smallest outlay at that unit price.
 #[derive(Debug, FromQueryResult, serde::Serialize)]
@@ -27,31 +38,42 @@ pub struct FlipQuote {
     pub quantity: Option<i32>,
     pub age_seconds: Option<i64>,
     pub home_floor: Option<i32>,
+    /// Same-quality stacks on the selling world, at any price.
+    pub home_listings: i64,
+    /// Stacks at or below the player's "List at" price.
+    pub at_list: i64,
+    /// Stacks at or below the capped price used for the score.
     pub competing: i64,
 }
 
 impl UltrosDb {
-    /// Batched indexed lookups for (item, quality, buy world, target price).
-    /// Read both sides in the same statement, including empty boards.
+    /// Read both sides in the same statement, including empty boards. Keep
+    /// both price comparisons and the total on the very same set of stacks.
     pub async fn flip_quotes(
         &self,
         home: i32,
-        offers: &[(i32, bool, i32, i32)],
+        offers: &[FlipOffer],
     ) -> anyhow::Result<Vec<FlipQuote>> {
         let mut quotes = Vec::with_capacity(offers.len());
         for batch in offers.chunks(512) {
             let mut bindings = vec![home.into()];
             let tuples = batch
                 .iter()
-                .enumerate()
-                .map(|(i, &(item, hq, world, target))| {
-                    bindings.extend([item.into(), hq.into(), world.into(), target.into()]);
-                    let n = 4 * i + 2;
+                .map(|offer| {
+                    let n = bindings.len() + 1;
+                    bindings.extend([
+                        offer.item_id.into(),
+                        offer.hq.into(),
+                        offer.world_id.into(),
+                        offer.list_price.into(),
+                        offer.capped_price.into(),
+                    ]);
                     format!(
-                        "(${n}::int, ${}::boolean, ${}::int, ${}::int)",
+                        "(${n}::int, ${}::boolean, ${}::int, ${}::int, ${}::int)",
                         n + 1,
                         n + 2,
-                        n + 3
+                        n + 3,
+                        n + 4
                     )
                 })
                 .collect::<Vec<_>>()
@@ -59,8 +81,8 @@ impl UltrosDb {
             let sql = format!(
                 "SELECT o.item_id, o.hq, o.world_id, buy.price, buy.quantity,
                         EXTRACT(EPOCH FROM (now() AT TIME ZONE 'UTC' - u.date_time))::bigint AS age_seconds,
-                        sell.home_floor, sell.competing
-                 FROM (VALUES {tuples}) AS o(item_id, hq, world_id, target)
+                        sell.home_floor, sell.home_listings, sell.at_list, sell.competing
+                 FROM (VALUES {tuples}) AS o(item_id, hq, world_id, list_price, capped_price)
                  LEFT JOIN listing_last_updated u USING (world_id, item_id)
                  LEFT JOIN LATERAL (
                     SELECT price_per_unit AS price, quantity FROM active_listing
@@ -70,7 +92,9 @@ impl UltrosDb {
                  ) buy ON true
                  CROSS JOIN LATERAL (
                     SELECT min(price_per_unit) AS home_floor,
-                           count(*) FILTER (WHERE price_per_unit<=o.target) AS competing
+                           count(*) AS home_listings,
+                           count(*) FILTER (WHERE price_per_unit<=o.list_price) AS at_list,
+                           count(*) FILTER (WHERE price_per_unit<=o.capped_price) AS competing
                     FROM active_listing
                     WHERE world_id=$1 AND item_id=o.item_id AND hq=o.hq
                       AND price_per_unit>0 AND quantity>0
@@ -156,6 +180,20 @@ mod tests {
         db.add_listings(vec![listing("A", 150), hq], item, world)
             .await
             .unwrap();
+        // Two stacks tie the suggested list price. Every stack is above
+        // the price used for scoring, and the purchase is on another world.
+        let prices = [497_978, 497_978, 497_980, 497_996, 497_997, 545_000];
+        db.add_listings(
+            prices
+                .into_iter()
+                .enumerate()
+                .map(|(i, price)| listing(&format!("Face{i}"), price))
+                .collect(),
+            ItemId(50337),
+            world,
+        )
+        .await
+        .unwrap();
         db.get_connection().execute_unprepared(
             "DELETE FROM sale_history WHERE world_id=30001 AND sold_item_id=9001;
              INSERT INTO unknown_final_fantasy_character(id,name) VALUES(30001,'Observer') ON CONFLICT DO NOTHING;
@@ -163,31 +201,43 @@ mod tests {
              VALUES(30001,9001,1,120,30001,true,'2026-12-15 01:02:03'),
                    (30001,9001,1,150,30001,false,'2026-12-14 01:02:03');"
         ).await.unwrap();
+        let offer = |item_id, hq, world_id, list_price, capped_price| FlipOffer {
+            item_id,
+            hq,
+            world_id,
+            list_price,
+            capped_price,
+        };
         let quotes = db
             .flip_quotes(
                 30001,
                 &[
-                    (9001, true, 30001, 120),
-                    (9001, false, 30001, 149),
-                    (9002, true, 30002, 150),
+                    offer(9001, true, 30001, 119, 120),
+                    offer(9001, false, 30001, 150, 149),
+                    offer(9002, true, 30002, 150, 150),
+                    offer(50337, false, 30002, 497_978, 495_737),
                 ],
             )
             .await
             .unwrap();
         let hq = quotes.iter().find(|q| q.item_id == 9001 && q.hq).unwrap();
         assert_eq!(
-            (hq.price, hq.quantity, hq.home_floor, hq.competing),
-            (Some(120), Some(5), Some(120), 1)
+            (hq.price, hq.quantity, hq.home_floor),
+            (Some(120), Some(5), Some(120))
         );
-        assert_eq!(quotes.iter().find(|q| !q.hq).unwrap().competing, 0);
-        assert!(
-            quotes
-                .iter()
-                .find(|q| q.item_id == 9002)
-                .unwrap()
-                .price
-                .is_none()
+        let counts = |q: &FlipQuote| (q.home_listings, q.at_list, q.competing);
+        // Count stacks, not units. A custom listing estimate can also be below the cap.
+        assert_eq!(counts(hq), (1, 0, 1));
+        assert_eq!(
+            counts(quotes.iter().find(|q| q.item_id == 9001 && !q.hq).unwrap()),
+            (1, 1, 0)
         );
+        let empty = quotes.iter().find(|q| q.item_id == 9002).unwrap();
+        assert_eq!(empty.price, None);
+        assert_eq!(counts(empty), (0, 0, 0));
+        let face = quotes.iter().find(|q| q.item_id == 50337).unwrap();
+        assert_eq!(face.home_floor, Some(497_978));
+        assert_eq!(counts(face), (6, 2, 0));
         let marker = db
             .get_listing_last_updated_for_worlds(item, &[world.0])
             .await

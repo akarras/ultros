@@ -322,14 +322,32 @@ pub(super) fn localize_column(locale: Locale, tool: &str, mut col: Column) -> Co
             "整组价格",
             "整組價格",
         ][i18n::locale_index(locale)],
+        ("flip-finder", "market-alive") => [
+            "Total listings",
+            "販売先の出品数",
+            "Angebote am Verkaufsort",
+            "Offres sur le Monde de vente",
+            "판매 월드 매물",
+            "出售服挂单",
+            "出售服掛單",
+        ][i18n::locale_index(locale)],
+        ("flip-finder", "at_list") => [
+            "Listings ≤ list price",
+            "出品予定価格以下",
+            "Angebote ≤ Verkaufspreis",
+            "Offres ≤ prix de vente",
+            "판매 예정가 이하 매물",
+            "不高于售价的挂单",
+            "不高於售價的掛單",
+        ][i18n::locale_index(locale)],
         ("flip-finder", "competing") => [
-            "Competing listings",
-            "競合出品",
-            "Konkurrenz",
-            "Offres concurrentes",
-            "경쟁 매물",
-            "竞争挂单",
-            "競爭掛單",
+            "Listings ≤ score cap",
+            "上限適用価格以下",
+            "Angebote ≤ Preisgrenze",
+            "Offres ≤ plafond",
+            "상한 적용가 이하 매물",
+            "不高于封顶价的挂单",
+            "不高於封頂價的掛單",
         ][i18n::locale_index(locale)],
         ("flip-finder", "checked") => [
             "Checked ago",
@@ -485,8 +503,14 @@ pub(super) const DEALS: &[Field<flips::Deal>] = &[
     field("stack_cost", "Stack cost", Gil, |r, _, _| {
         optional(r.recommendation.stack_cost)
     }),
-    field("competing", "Competing listings", Number, |r, _, _| {
-        optional(r.recommendation.competing)
+    field("market-alive", "Total listings", Number, |r, _, _| {
+        optional(r.recommendation.listings.map(|n| n.total))
+    }),
+    field("at_list", "Listings ≤ list price", Number, |r, _, _| {
+        optional(r.recommendation.listings.map(|n| n.at_list))
+    }),
+    field("competing", "Listings ≤ score cap", Number, |r, _, _| {
+        optional(r.recommendation.listings.map(|n| n.at_cap))
     }),
     field("checked", "Checked ago", Seconds, |r, _, _| {
         r.recommendation
@@ -1046,7 +1070,9 @@ pub(super) fn menu_in(locale: Locale, tool: &str, q: &Query) -> Vec<Column> {
     };
     schema.retain(|column| !column.is_chart());
     if market::expanded(q) {
-        schema.extend(market_columns_in(locale).filter(|c| !traces::is_chart(c.key)));
+        schema.extend(
+            market_columns_in(locale).filter(|c| market::shared(q, c.key) && !c.is_chart()),
+        );
     }
     schema
 }
@@ -1148,7 +1174,7 @@ pub(super) fn grid<T: market::Reference>(
         if key == "item" {
             return Some(item_extractor(fields, locale, data, id));
         }
-        if key.starts_with("market-") {
+        if market::shared(q, key) {
             return q.extractor(key);
         }
         let field = fields

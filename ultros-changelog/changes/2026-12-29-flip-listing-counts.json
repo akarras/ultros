@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "See how many listings match or beat your price",
+  "blurb": "Inspect a trade in Flip Finder to see how many listings are on your selling world, how many match or beat your list price, and how many count toward the score. You can also add each count as a column.",
+  "link": "/flip-finder",
+  "labs": true
+}
