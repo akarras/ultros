@@ -19,6 +19,7 @@ use crate::{
     UltrosDb,
     common::partial_diff_iterator::PartialDiffIterator,
     entity::{active_listing, retainer},
+    long_read::yielding,
 };
 
 mod board_summary;
@@ -1125,7 +1126,8 @@ impl UltrosDb {
     pub async fn stream_active_listings(
         &self,
     ) -> Result<impl Stream<Item = Result<active_listing::Model, DbErr>> + '_, anyhow::Error> {
-        Ok(active_listing::Entity::find().stream(&self.db).await?)
+        let rows = active_listing::Entity::find().stream(&self.db).await?;
+        Ok(yielding(rows))
     }
 
     /// Only the numeric inputs to the native aggregate. In particular do not
@@ -1140,6 +1142,7 @@ impl UltrosDb {
         ))
         .stream(&self.db)
         .await
+        .map(yielding)
     }
 
     pub async fn cheapest_listings(
@@ -1154,6 +1157,7 @@ impl UltrosDb {
         ))
         .stream(&self.db)
         .await
+        .map(yielding)
     }
 }
 

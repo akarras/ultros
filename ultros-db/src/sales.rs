@@ -7,6 +7,7 @@ use crate::{
     UltrosDb,
     common_type_conversions::SaleHistoryReturn,
     entity::{sale_history, unknown_final_fantasy_character},
+    long_read::yielding,
     sale_retention,
 };
 use anyhow::Result;
@@ -658,6 +659,7 @@ impl UltrosDb {
         AbbreviatedSaleData::find_by_statement(self.recent_sales_statement(n_sales).await?)
             .stream(&self.db)
             .await
+            .map(yielding)
     }
 
     /// Stream up to `n_sales` recent sales per `(world, item, hq)` including
@@ -679,7 +681,7 @@ impl UltrosDb {
         let stream = RecentProjectionSale::find_by_statement(stmt)
             .stream(&self.db)
             .await?;
-        Ok((complete, stream))
+        Ok((complete, yielding(stream)))
     }
 
     #[instrument(skip(self))]
@@ -688,11 +690,12 @@ impl UltrosDb {
         days: i64,
         world_id: i32,
     ) -> Result<impl Stream<Item = Result<sale_history::Model, DbErr>> + '_, anyhow::Error> {
-        Ok(sale_history::Entity::find()
+        let rows = sale_history::Entity::find()
             .filter(sale_history::Column::WorldId.eq(world_id))
             .filter(sale_history::Column::SoldDate.gt(Utc::now() - Duration::days(days)))
             .stream(&self.db)
-            .await?)
+            .await?;
+        Ok(yielding(rows))
     }
 
     /// Stream sales for a single (world, half-open date range). Used by the
@@ -705,12 +708,13 @@ impl UltrosDb {
         start: NaiveDateTime,
         end: NaiveDateTime,
     ) -> Result<impl Stream<Item = Result<sale_history::Model, DbErr>> + '_, anyhow::Error> {
-        Ok(sale_history::Entity::find()
+        let rows = sale_history::Entity::find()
             .filter(sale_history::Column::WorldId.eq(world_id))
             .filter(sale_history::Column::SoldDate.gte(start))
             .filter(sale_history::Column::SoldDate.lt(end))
             .stream(&self.db)
-            .await?)
+            .await?;
+        Ok(yielding(rows))
     }
 }
 

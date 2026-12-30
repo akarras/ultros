@@ -6,12 +6,12 @@ How we get from "merged but switched off" to running Ultros without ClickHouse. 
 
 ## Where we are
 
-Checked against `main` and production on December 29, 2026.
+Checked against `main` and production on December 30, 2026.
 
 - The store has recorded every sale and market event since December 27, 07:37 UTC (stage 2).
-- Players get the listing board from the store since December 29, 20:17 UTC (the first step of stage 5). Everything else still comes from ClickHouse.
-- The event history is loaded: 624 million listing changes, price floors, receipts and anchors from September 7 onwards. Every row was read back and matched the export. The sales history waits until 2026 is a closed year, so until January 1, 2027 UTC.
-- `floors` is in shadow. Its comparison found two defects in what the store recorded, see [stage 5](#5-native-reads).
+- Players get the listing board from the store since December 29, 20:17 UTC, and price floors and undercut pressure since December 30, 04:52 UTC (stage 5). Everything else still comes from ClickHouse.
+- The event history is loaded: 624 million listing changes, price floors, receipts and anchors from September 7 onwards. Every row was read back and matched the export.
+- The sales history is loaded in two parts: 2013 to 2025 on December 30, and 2026 once it is a closed year, so from January 1, 2027 UTC. Certification follows for all years together.
 - The code has a read switch for each of six query families, separate write switches, shadow comparison, backup and rollback scripts. Unsafe combinations refuse to start.
 - Web replicas never contact ClickHouse. They ask the market worker, so only that one process needs the store's volume.
 - The store holds 1.78 billion sales and 554 million events within the memory limits in the runbook.
@@ -42,6 +42,7 @@ These defects turned up on the way, and all are fixed:
 - Market heat put items in the game's own four groups instead of the five on the dashboard, and counted both qualities of an item as two.
 - Top movers with equal values changed places between requests.
 - A worker that was stopped during a ClickHouse refresh waited for it until its 30 seconds were up. A deploy then took that much longer and ended as a failed stop.
+- About a minute after most starts the worker answered nothing for 30 to 60 seconds. It was reading 16 million recent sales, and PostgreSQL sent them faster than it could take them in. The loop never waited, so its thread never went back to watching the network for all the others. Long reads now pause regularly.
 
 ## Stages
 
@@ -113,7 +114,7 @@ The first start takes a short write lock on `sale_history` and `active_listing`.
 
 Take every export **after** capture starts. A sale stored between an export and the start of capture would be in neither. `history-sql` refuses a database without capture.
 
-From January 1, 2026 and every earlier year is closed. All of them load from one export, which reads `sale_history` twice. Exporting a year at a time reads it twice for each. Run the exports in quiet hours and watch latency.
+From January 1, 2026 and every earlier year is closed. All of them can load from one export, which reads `sale_history` twice, and each further part reads it twice more. Run the exports in quiet hours and watch latency, the queues and refused chart requests: the export of December 30 slowed the disk enough to show the defect at the end of [stage 5](#5-native-reads).
 
 The commands below run on the server. Each program is in the image that the worker runs, and nothing is written outside the two new directories. Mount the **parent** of the store, because a hard link cannot cross two mounts.
 
@@ -185,7 +186,9 @@ The price floors were compared on December 29, 2026, with the event history load
 - After a restart the worker compares the whole board with the recorded floors and writes what differs. Reading the board takes about 20 seconds. The result was stamped with the time it was complete, so it undid every floor that had changed meanwhile.
 - A board that sells out and gets a new listing within the same second has two floors with one timestamp. The cheaper one counted, which was the empty board. Now the last one recorded counts. A row from the comparison after a restart never counts more than a change of the same second.
 
-Both are fixed. The order within a second is decided when reading, so that also corrects what is already recorded. The first restart with the fix repairs the floors that are wrong at that moment. What earlier restarts undid stays wrong in the history from December 27 until then. Compare again after a day before `floors` becomes `native`.
+Both are fixed. The order within a second is decided when reading, so that also corrects what is already recorded. The first restart with the fix repairs the floors that are wrong at that moment. What earlier restarts undid stays wrong in the history from December 27 until then. Compared again on December 30 before the switch: none of 1.86 million floors differed from PostgreSQL, and 89 did in ClickHouse.
+
+The first export after the switch found a third defect. The store counted itself as current only after it had found its queue empty. With a slow disk every look found a few new rows, so 76 of 309 chart requests were refused within 12 minutes, although the store was never more than 8 seconds behind. A look that finds less than a full batch now counts too, for sales as well, and charts go on until delivery is 5 minutes behind. That is when the worker reports it as stalled.
 
 For everything else ClickHouse stays current, so undoing a step is one switch and a restart. Go back if errors or p95 latency exceed the stage 0 baseline, or a refresh misses its interval twice in a row.
 
@@ -215,6 +218,6 @@ The store does not shrink PostgreSQL by itself. `sale_history` is 133 GB with 10
 2. Turn on capture (stage 2) before January 1. Done.
 3. Import tool, install, certification from a copy, and alerts (gaps 3 to 6). Done.
 4. Add the modes with ClickHouse to the end-to-end test, and the ignored tests to CI (gaps 1 and 2). Done, except for the remaining faults.
-5. Load, compare and explain (stages 3 and 4, gap 7). Events are loaded, sales follow from January 1.
+5. Load, compare and explain (stages 3 and 4, gap 7). Events are loaded, sales follow in two parts.
 
 Every production step needs the owner's go-ahead when it is due. Before each one, note the current state, the exact change and the command that undoes it.
