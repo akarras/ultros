@@ -1,6 +1,6 @@
 // The form's checked DOM order is also its native GET order. Let Topcoat
 // update the search results and width mode, and keep focus on moved rows.
-// A live board takes each change at once. Other tables submit the form.
+// A live table takes each change at once. Without one the form is submitted.
 const i18n = () => globalThis.__ultrosI18n;
 const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
 const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
@@ -68,10 +68,12 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
     list.addEventListener('change', event => {
         if (event.target.name === 'metrics') update();
     }, {signal:lifetime});
-    const results = form.closest('#tc-results'), packed = form.elements.namedItem('col-widths');
-    const live = () => Boolean(results?.dataset.live);
+    const results = form.closest('#tc-results'), drawn = !results && one('#tc-grid');
+    const packed = form.elements.namedItem('col-widths');
+    const live = () => Boolean(drawn || results?.dataset.live);
+    if (drawn) form.dataset.live = 'true';
     // What the table shows now, so that opening the picker changes nothing.
-    let shown = all('th[data-width-key]', results || form).slice(1).map(th => th.dataset.widthKey) + '|' + packed.value;
+    let shown = all('th[data-width-key]', results || drawn || form).slice(1).map(th => th.dataset.widthKey) + '|' + packed.value;
     let queued = false;
     function offer() {
         if (queued || !live()) return;
@@ -83,7 +85,7 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
             // One column always stays. The status asks for another.
             if (lifetime.aborted || !live() || !metrics.length || metrics + '|' + widths === shown) return;
             shown = metrics + '|' + widths;
-            const href = '?' + new URLSearchParams(new FormData(form)) + '#tc-results';
+            const href = '?' + new URLSearchParams(new FormData(form)) + (drawn ? '#tc-table-page' : '#tc-results');
             form.dispatchEvent(new CustomEvent('ultros:layout', {bubbles:true, cancelable:true, detail:{metrics, widths, href}}));
         });
     }

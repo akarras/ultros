@@ -41,7 +41,7 @@ function page(metrics) {
     <div class="tc-title"><h2>400 matches</h2><button class="tc-pick" popovertarget="tc-columns">Columns</button>
     <button id="tc-live-flips" hidden data-world="Gilgamesh">Live prices</button><a class="tc-export-all" href="/export.csv?${view}"></a></div>
     <div id="tc-flip-status" hidden><span></span></div>
-    <div id="tc-flip-menu" popover><button value="fit">Fit</button><button value="right">Right</button><button value="hide">Hide</button></div>
+    <div id="tc-column-menu" popover><button value="fit">Fit</button><button value="right">Right</button><button value="hide">Hide</button></div>
     <div class="tc-column-panel"><form id="tc-columns" method="get" data-tc-browse="true" popover="auto">
     <input type="hidden" name="world" value="Gilgamesh"><input type="hidden" name="scan" value="all"><input type="hidden" name="rank" value="best">
     <input type="hidden" name="col-widths" value="" disabled>
@@ -128,8 +128,8 @@ async function run() {
         const heads = () => tab.$$eval('thead tr:first-child th[data-width-key]', cells => cells.slice(1).map(th => th.dataset.widthKey));
         const menu = async (key, action) => {
             await tab.click('th[data-width-key="' + key + '"]',{button:'right'});
-            await tab.waitForSelector('#tc-flip-menu:popover-open');
-            await tab.click('#tc-flip-menu button[value=' + action + ']');
+            await tab.waitForSelector('#tc-column-menu:popover-open');
+            await tab.click('#tc-column-menu button[value=' + action + ']');
         };
         // Every line of the table has the same cells in the same places.
         const agrees = async (keys, waiting) => {

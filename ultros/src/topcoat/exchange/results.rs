@@ -5,6 +5,7 @@ use ::topcoat::{
     view::{ViewExt, view},
 };
 use column_controls::table_pager_in;
+use grid::{Heading, headings};
 use quotes::Row;
 use report::Market;
 use traces::chart_cell;
@@ -82,6 +83,7 @@ impl Row {
 }
 
 pub(super) struct Report {
+    pub live: grid::Live,
     pub locale: Locale,
     pub data: &'static xiv_gen::Data,
     pub currency: i32,
@@ -99,6 +101,7 @@ pub(super) struct Report {
 impl Report {
     pub(super) async fn render(self, state: &WebState, api: &SsrApi) -> Option<String> {
         let Self {
+            live,
             locale,
             data,
             currency,
@@ -215,6 +218,18 @@ impl Report {
         };
         let needed_label = td_string!(locale, lists_workspace_needed);
         let vendor_label = td_string!(locale, search_type_npc);
+        let heads = std::iter::once(("item", reward_col))
+            .chain(columns.iter().copied())
+            .map(|column| {
+                let ascending = (column.0 == sort).then_some(asc);
+                Heading::paged(
+                    locale,
+                    column,
+                    || sort_link(q, sort, asc, column.0),
+                    ascending,
+                )
+            })
+            .collect::<Vec<_>>();
         let cx = &Cx::new();
         let html=view!{
             <div id="tc-exchange-results">
@@ -254,18 +269,7 @@ impl Report {
                 } else {
                     <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label=(region_aria)>
                         <table class="tc-compact tc-custom" aria-label=(table_aria)>
-                            <thead><tr>
-                                for (key,title) in std::iter::once(("item", reward_col)).chain(columns.iter().copied()){
-                                    <th scope="col" data-width-key=(key) style=(widths.get(key).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if asc{"ascending"}else{"descending"})>
-                                        if traces::is_chart(key){<span title=(if is_en { "Charts use only the current page" } else { title })>(title)</span>}
-                                        else{
-                                            <a (crate::topcoat::intent(cx, sort_link(q,sort,asc,key)))>(title)
-                                                if key==sort {<span aria-hidden="true">(if asc{" ↑"}else{" ↓"})</span>}
-                                            </a>
-                                        }
-                                    </th>
-                                }
-                            </tr></thead>
+                            headings(columns: heads, widths: &widths, live: Some(&live), details: None)
                             <tbody>
                                 for row in &selected {
                                     let offer=row.offer;

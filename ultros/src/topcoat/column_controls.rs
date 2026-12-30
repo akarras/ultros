@@ -96,8 +96,23 @@ pub(super) async fn column_picker_in(
     Ok(HoistView::new(view! {
         <div class="tc-column-panel">
             column_form(locale: locale, query: query, world: world, options: options, widths: widths)
+            column_menu(locale: locale)
         </div>
     }))
+}
+
+/// The menu on a right-clicked heading. workspace-headings.js places it and
+/// makes the change, which the picker can also make.
+#[component]
+async fn column_menu(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <div id="tc-column-menu" popover="auto" role="group">
+            <button type="button" value="fit">(td_string!(locale, grid_auto_fit))</button>
+            <button type="button" value="left">(td_string!(locale, grid_move_left))</button>
+            <button type="button" value="right">(td_string!(locale, grid_move_right))</button>
+            <button type="button" value="hide">(td_string!(locale, grid_hide_column))</button>
+        </div>
+    })
 }
 
 #[component]

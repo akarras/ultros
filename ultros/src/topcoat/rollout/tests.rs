@@ -342,6 +342,7 @@ fn only_known_tool_urls_are_eligible() {
     assert!(!assignment::auxiliary("/market-beta/profile", "item"));
     for (action, tool) in [
         ("market-book", "item"),
+        ("table", "explorer"),
         ("pricing", "item"),
         ("pricing", "recipe-analyzer"),
         ("inventory/fc-crafting-analyzer.csv", "fc-crafting-analyzer"),

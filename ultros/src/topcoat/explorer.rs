@@ -948,7 +948,10 @@ pub(super) async fn browse(
     } else {
         &["grid", "explorer"]
     };
+    let live = grid::Live::new(site);
+    let shown = columns.clone();
     let report = results::Report {
+        live: live.clone(),
         locale,
         data: site.data,
         catalog,
@@ -976,11 +979,9 @@ pub(super) async fn browse(
         html
     };
     page.section_id = Some("tc-explorer");
-    page.deferred = Some(
-        async move { report.render(&state, &api).await.unwrap_or(fallback_error) }
-            .boxed()
-            .shared(),
-    );
+    page.deferred = Some(grid::stream(live, shown, async move {
+        report.render(&state, &api).await.unwrap_or(fallback_error)
+    }));
     Some(page)
 }
 

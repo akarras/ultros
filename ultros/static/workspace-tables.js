@@ -128,8 +128,7 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 rule.addEventListener('focusin',show, {signal:pageSignal});
             } else enhance();
         }
-        // Keep the same layout when pricing replaces the table, without tying
-        // density to filters, shared URLs or the current account.
+        // Density outlives new prices. It is not tied to filters, URLs or accounts.
         const density=one('#tc-dense');
         if (density && !density.dataset.ready) {
             density.dataset.ready = 'true';
@@ -138,9 +137,9 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             density.addEventListener('change', () => storageSet(key,density.checked), {signal:pageSignal});
             const grid = one('#tc-trades, #tc-explorer table.tc-compact, #tc-exchange table.tc-compact');
             if (grid) rememberRow(grid, pageSignal);
-            // Native focus scrolling accepts a sliver at the right edge and
-            // cannot see the pinned left column. Use the scroller's padding to
-            // reveal the whole target. Never move a link under a pointer press.
+            // Native focus scrolling accepts a sliver and ignores the pinned
+            // column. The scroller's padding reveals the whole target. Never
+            // move a link under a pointer press.
             grid?.addEventListener('focusin',({target})=>{
                 if (density.checked && target.matches(':focus-visible') &&
                     target.closest('td,th')?.cellIndex > 0 && grid.offsetWidth > grid.parentElement.clientWidth) {
@@ -171,19 +170,11 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                         finally { live.disabled = false; }
                     }, {signal});
                 }
-                for (const th of all('thead th[data-width-key]', table)) {
-                    if (th.cellIndex) th.draggable = true;
-                    if (!one('a', th)) th.tabIndex = 0;
-                }
-                const grid = event => {
-                    const key = event.type === 'keydown';
-                    if (key && !['ArrowLeft','ArrowRight','ContextMenu','F10'].includes(event.key)) return;
-                    if (key && (event.target.matches('input') || event.altKey || event.metaKey || event.ctrlKey || event.key === 'F10' && !event.shiftKey)) return;
-                    if (!key && !event.target.closest('thead th[data-width-key]')) return;
-                    if (event.type !== 'dragstart') event.preventDefault();
+                table.addEventListener('keydown', event => {
+                    if (!/^Arrow(Left|Right)$/.test(event.key) || event.target.matches('input') || event.altKey || event.metaKey || event.ctrlKey) return;
+                    event.preventDefault();
                     import('./workspace-flip-grid.js' + revision).then(m => m.handle(event, table, ready)).catch(() => {});
-                };
-                for (const type of ['contextmenu','dragstart','keydown']) table.addEventListener(type, grid, {signal});
+                }, {signal});
             }
             // Let the first page paint and settle before fetching the rest.
             if (ready && one('#tc-results').dataset.board) whenIdle(async () => {
@@ -199,6 +190,23 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             });
         }
     }
+    // Headings open a menu and can be dragged in every table.
+    const gesture = event => {
+        const {type, key} = event, table = event.target.closest?.('thead th[data-width-key]')?.closest('table');
+        if (!table || type === 'keydown' && key !== 'ContextMenu' && !(key === 'F10' && event.shiftKey)) return;
+        if (type !== 'dragstart') event.preventDefault();
+        import('./workspace-headings.js' + revision).then(m => m.gesture(event, table, pageSignal)).catch(() => {});
+    };
+    for (const type of ['contextmenu','dragstart','keydown']) document.addEventListener(type, gesture, {signal:pageSignal});
+    // A board changes its own layout. The server draws the rest.
+    document.addEventListener('ultros:layout', event => {
+        const grid = one('#tc-grid'), {detail} = event;
+        if (!grid) return;
+        event.preventDefault();
+        Promise.all([state(), import('./workspace-live-table.js' + revision)])
+            .then(([runtime, m]) => pageSignal.aborted || m.redraw(grid, detail, {one, all, el, runtime, lifetime:pageSignal}))
+            .catch(() => location.assign(detail.href));
+    }, {signal:pageSignal});
     enhanceRanking();
     savedViews();
     // A private stock quote can arrive before or after the table adapter.

@@ -15,6 +15,7 @@ fn unit_price(row: &ExplorerRow, key: &str) -> Option<i64> {
 }
 
 pub(super) struct Report {
+    pub live: grid::Live,
     pub locale: Locale,
     pub data: &'static xiv_gen::Data,
     pub catalog: &'static Catalog,
@@ -35,6 +36,7 @@ pub(super) struct Report {
 impl Report {
     pub(super) async fn render(self, state: &WebState, api: &SsrApi) -> Option<String> {
         let Self {
+            live,
             locale,
             data,
             catalog,
@@ -186,6 +188,7 @@ impl Report {
             view::{ViewExt, view},
         };
         use column_controls::table_pager_in;
+        use grid::{Heading, headings};
         use traces::chart_cell;
         let other_cat = if is_en {
             "Other"
@@ -243,6 +246,19 @@ impl Report {
         } else {
             td_string!(locale, market_listing_basis)
         };
+        let heads = std::iter::once(("name", item_col))
+            .chain(columns.iter().copied())
+            .map(|(key, label)| {
+                let shown = if key == "name" { "item" } else { key };
+                let ascending = (key == sort).then_some(dir != "desc");
+                Heading::paged(
+                    locale,
+                    (shown, label),
+                    || sort_url(q, key, sort, dir),
+                    ascending,
+                )
+            })
+            .collect::<Vec<_>>();
         let cx = &Cx::new();
         let fragment = view! {
             if listed || !rules.is_empty() { <p class="tc-dim">(result_count)</p> }
@@ -282,19 +298,7 @@ impl Report {
                     </p>
                 } else {
                     <div id="tc-table-page" class="tc-scroll" style=(column_controls::pinned_width(&widths)) tabindex="0" role="region" aria-label=(region_aria)><table class=(if customized {"tc-compact tc-custom"}else{"tc-compact"}) data-one-world=(one_world.to_string()) aria-label=(table_aria)>
-                        <thead><tr>
-                            for (key,title) in std::iter::once(("name", item_col)).chain(columns.iter().copied()) {
-                                <th scope="col" data-width-key=(if key=="name"{"item"}else{key}) style=(widths.get(if key=="name"{"item"}else{key}).map(|px|format!("min-width:{px:.0}px")).unwrap_or_default()) aria-sort=(if key!=sort{"none"}else if dir=="desc"{"descending"}else{"ascending"})>
-                                    if traces::is_chart(key) {
-                                        <span title=(if is_en { "Charts use only the current page" } else { title })>(title)</span>
-                                    } else {
-                                    <a (crate::topcoat::intent(cx, sort_url(q,key,sort,dir)))>(title)
-                                        if key==sort {<span aria-hidden="true">(if dir=="desc"{" ↓"}else{" ↑"})</span>}
-                                    </a>
-                                    }
-                                </th>
-                            }
-                        </tr></thead>
+                        headings(columns: heads, widths: &widths, live: Some(&live), details: None)
                         <tbody>
                             for row in &rows {
                                 let lowest=columns.iter().filter_map(|(key,_)|unit_price(row,key)).min();

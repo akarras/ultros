@@ -52,17 +52,16 @@ function frameOf(grid) {
     return frame;
 }
 
-function heading({el, charts, results}, col) {
+// Mirrors `headings` in topcoat/grid.rs.
+function heading({el, charts}, col) {
     const th = el('th'), plain = col.key === 'trend' || charts.has(col.key);
     th.setAttribute('role', 'columnheader');
+    th.scope = 'col';
+    th.draggable = true;
     th.dataset.widthKey = col.key;
     th.dataset.rankLabel = col.label;
     th.append(plain ? el('span', col.label) : el('a', col.label, 'tc-rank'));
-    // The header menu and dragging are Flip Finder's. See workspace-tables.js.
-    if (results.dataset.tool === 'flip-finder') {
-        th.draggable = true;
-        if (plain) th.tabIndex = 0;
-    }
+    if (plain) th.tabIndex = 0;
     return th;
 }
 
@@ -207,28 +206,6 @@ function settle(grid) {
     }
 }
 
-// The picker lists what the table shows. Its own changes already agree.
-function tick({one, all, cols, results}, widths) {
-    const form = one('#tc-columns', results), list = form && one('.tc-col-choices', form);
-    if (!list) return;
-    const keys = cols.map(col => col.key), packed = form.elements.namedItem('col-widths');
-    const same = all('input:checked', list).map(box => box.value).join() === keys.join();
-    if (same && packed.value === widths) return;
-    if (!same) {
-        const lines = new Map([...list.children].map(line => [one('[name=metrics]', line).value, line]));
-        const chosen = keys.filter(key => lines.has(key));
-        const order = [...new Set([...chosen, ...lines.keys()])];
-        order.forEach((key, i) => {
-            const line = lines.get(key), box = one('[name=metrics]', line);
-            if (list.children[i] !== line) list.insertBefore(line, list.children[i]);
-            box.checked = i < chosen.length;
-        });
-    }
-    packed.value = widths;
-    packed.disabled = !widths;
-    form.dispatchEvent(new Event('ultros:columns'));
-}
-
 /** @param {{metrics:string[], widths:string, focus?:string}} next */
 export async function arrange(grid, next) {
     const {results, scroller, lifetime, cols, charts, heads, one} = grid;
@@ -240,7 +217,6 @@ export async function arrange(grid, next) {
     for (const [key, th] of heads) th.style.minWidth = widths.has(key) ? widths.get(key) + 'px' : '';
     if (widths.has('item')) scroller.style.setProperty('--tc-item-min', widths.get('item') + 'px');
     else scroller.style.removeProperty('--tc-item-min');
-    tick(grid, next.widths);
     settle(grid);
     const target = heads.get(next.focus);
     if (target) (one('a', target) || target).focus({preventScroll:true});
