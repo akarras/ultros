@@ -190,7 +190,7 @@ pub(super) fn load_receipts(
 }
 
 /// Carry the last observation at or before the boundary with its original
-/// timestamp. At a tie the cheaper price wins, including a zero (empty board).
+/// timestamp.
 pub(super) fn load_floors(
     snapshot: &EventSnapshot,
     base: Option<&FloorBase>,
@@ -207,14 +207,13 @@ pub(super) fn load_floors(
             world,
             item,
             hq: quality,
-            price,
             ..
         } = row.event()?
             && hq.is_none_or(|q| q == quality)
         {
             first = Some(first.map_or(at, |t: i64| t.min(at)));
             let key = (item, quality, world, at.max(window.start));
-            let candidate = (at, std::cmp::Reverse(price));
+            let candidate = row.floor_order();
             let current = changes.entry(key).or_insert(candidate);
             *current = (*current).max(candidate);
             if changes.len() > MAX_ROWS {
@@ -226,12 +225,12 @@ pub(super) fn load_floors(
     let rows = changes
         .into_iter()
         .map(
-            |((item_id, quality, world_id, _), (timestamp, std::cmp::Reverse(price)))| {
+            |((item_id, quality, world_id, _), (timestamp, _, std::cmp::Reverse(price)))| {
                 WindowChange {
                     item_id,
                     hq: u8::from(quality),
                     world_id,
-                    timestamp,
+                    timestamp: i64::from(timestamp),
                     price: price as u32,
                 }
             },

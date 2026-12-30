@@ -117,6 +117,8 @@ The two backends differ by design in a few places. Shadow mode will show these, 
 | `top_movers` | The gil total, by a few gil | ClickHouse multiplies the average price of each hour, rounded to whole gil, with the units sold. The store adds up what was paid. |
 | `listing_snapshot` | `cutoff_mismatch` | Each side picks its own moment, so two snapshots with one cutoff are rare. Compare these through the whole-site test instead. |
 | `listing_snapshot` | `native_error` on the first request for a scope | That request only orders the snapshot. |
+| Floor history of "all time" | The start, by about four days | ClickHouse starts at its first recorded change, on September 7, 2026. Boards that had not changed yet were unknown then. The store starts at the first complete check of every board, on September 11 at 18:57 UTC. |
+| Floor history | Two changes within the same second | ClickHouse has no order for them and takes the cheaper one, even if that is an empty board. The store takes the last one recorded. |
 
 - Require exact keys, counts, quantities, floor prices, OHLC values and bucket boundaries. Compare missing versus zero explicitly. Document acceptable quantile error per endpoint and measure changes to ranking, confidence and alerts.
 - Replay hot and cold traffic for worlds, datacenters and regions. Include charts, density, deep scans, listing windows and bot requests. Measure p50, p95, p99, errors and freshness against the same ClickHouse workload.

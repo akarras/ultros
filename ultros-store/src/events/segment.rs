@@ -468,7 +468,13 @@ impl Segment {
                 b,
                 |_| true,
                 |row| {
-                    if (row.delivery_id() == 0) != self.level().is_none() {
+                    let imported = row.delivery_id() == 0;
+                    if match self.origin {
+                        Origin::History { .. } => !imported,
+                        // The last floors come from both kinds of file.
+                        Origin::Floors { .. } => false,
+                        Origin::Delta { .. } | Origin::Merged { .. } => imported,
+                    } {
                         return Err(corrupt());
                     }
                     count += 1;

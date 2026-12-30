@@ -9,7 +9,7 @@ use crate::{
     writer::{self, Writer},
 };
 use futures::future::BoxFuture;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 pub type AnalyticsResult<'a, T> = BoxFuture<'a, Result<T, ClickHouseError>>;
 
@@ -55,6 +55,13 @@ pub trait FloorSink: Send + Sync {
     /// Only sinks relying on the analyzer bus need live notifications.
     /// Transactional sinks already captured the effective change on commit.
     fn observe(&self, _row: &FloorChangeRow) {}
+    /// World, item and quality of every floor that this sink recorded with the
+    /// board change itself since `since`, in Unix seconds. Such a record is
+    /// right, and may be newer than a board that was read around that time. A
+    /// sink that depends on the bus cannot promise that, and returns none.
+    fn recorded_since(&self, _since: i64) -> AnalyticsResult<'_, HashSet<(i32, i32, bool)>> {
+        Box::pin(async { Ok(HashSet::new()) })
+    }
     fn resync(
         &self,
         rows: Vec<FloorChangeRow>,
