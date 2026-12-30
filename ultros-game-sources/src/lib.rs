@@ -172,6 +172,7 @@ pub fn exchange_currencies(data: &'static Data) -> Vec<ItemId> {
     cached_slice_for_data(&EXCHANGE_CURRENCIES, data, compute_exchange_currencies).to_vec()
 }
 
+pub mod exchange;
 mod scrip;
 
 pub use scrip::{ScripTurnIn, ScripType, scrip_turn_ins};
@@ -249,6 +250,50 @@ pub fn shop_npcs(data: &Data) -> Vec<ENpcResidentId> {
     ids.sort_by_key(|id| id.0);
     ids.dedup();
     ids
+}
+
+// Sort by NPC, then by item. A vendor can list the same item in several
+// shops, including both a gil shop and a special shop.
+static NPC_CATALOGS: CachedSliceByData<(i32, i32)> = LazyLock::new(|| RwLock::new(Vec::new()));
+
+fn compute_npc_catalogs(data: &Data) -> Vec<(i32, i32)> {
+    let mut catalog = Vec::new();
+    let mut add = |npcs: &[ENpcResidentId], item: i32| {
+        if item > 0 {
+            catalog.extend(npcs.iter().map(|npc| (npc.0, item)));
+        }
+    };
+    for (shop, npcs) in &data.gil_shop_npcs {
+        if let Some(rows) = data.gil_shop_items.get(shop) {
+            for row in rows {
+                add(npcs, row.item);
+            }
+        }
+    }
+    for (shop, npcs) in &data.special_shop_npcs {
+        if let Some(shop) = data.special_shops.get(shop) {
+            for (item, _) in shop.entries().flat_map(|entry| entry.receive) {
+                add(npcs, item.0);
+            }
+        }
+    }
+    catalog.sort_unstable();
+    catalog.dedup();
+    catalog
+}
+
+/// Distinct other items the NPC sells or gives in exchange. Look up the
+/// vendor's range in the shared pack index even when several offers repeat it.
+pub fn other_catalog_item_count(
+    data: &'static Data,
+    npc: ENpcResidentId,
+    current: ItemId,
+) -> usize {
+    let catalog = cached_slice_for_data(&NPC_CATALOGS, data, compute_npc_catalogs);
+    let start = catalog.partition_point(|&(id, _)| id < npc.0);
+    let end = catalog.partition_point(|&(id, _)| id <= npc.0);
+    let items = &catalog[start..end];
+    items.len() - usize::from(items.binary_search(&(npc.0, current.0)).is_ok())
 }
 
 /// Zone label for a placement in the current locale: the territory's place
@@ -394,6 +439,43 @@ mod tests {
         sorted.dedup();
         assert_eq!(npcs, sorted);
         assert!(npcs.iter().any(|id| !npc_zone(data(), *id).is_empty()));
+    }
+
+    #[test]
+    fn vendor_catalog_deduplicates_both_shop_types_before_excluding_the_current_item() {
+        use xiv_gen::{
+            GilShopId, GilShopItem, SpecialShopId, VendorAvailability, subrow_key::SubrowKey,
+        };
+
+        let npc = ENpcResidentId(1001617);
+        let shop = SpecialShopId(1770488);
+        let mut exchange = data().special_shops[&shop].clone();
+        exchange.item_receive_0 = vec![39595, 39595, 0];
+        exchange.item_receive_1 = vec![5057, 0, 0];
+        let mut pack = Data::default();
+        pack.special_shops.insert(shop, exchange);
+        pack.special_shop_npcs.insert(shop, vec![npc]);
+        let gil = GilShopId(1);
+        let row = |item| GilShopItem {
+            key_id: SubrowKey(gil, item),
+            item,
+            availability: VendorAvailability::Open,
+        };
+        pack.gil_shop_items
+            .insert(gil, vec![row(5057), row(5111), row(0)]);
+        pack.gil_shop_npcs.insert(gil, vec![npc, ENpcResidentId(2)]);
+        let pack = Box::leak(Box::new(pack));
+        assert_eq!(other_catalog_item_count(pack, npc, ItemId(39595)), 2);
+        assert_eq!(other_catalog_item_count(pack, npc, ItemId(5057)), 2);
+        assert_eq!(other_catalog_item_count(pack, npc, ItemId(1)), 3);
+        assert_eq!(
+            other_catalog_item_count(pack, ENpcResidentId(2), ItemId(5057)),
+            1
+        );
+        assert_eq!(
+            other_catalog_item_count(pack, ENpcResidentId(3), ItemId(5057)),
+            0
+        );
     }
 
     #[test]

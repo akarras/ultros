@@ -16,6 +16,48 @@ pub(super) use sharing::share;
 
 pub(super) const ACTION: &str = "/market-beta/access";
 
+// The same check drives the redirect and subsequent polls. Keep accepting a
+// plain timestamp from previously rendered pages. An import must wait for
+// its own role even if a snapshot of the older roles finishes in the meantime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SyncTarget {
+    Since(i64),
+    Import(i32),
+}
+
+impl SyncTarget {
+    fn parse_status(status: &str) -> Option<Self> {
+        let (kind, raw) = status.split_once('.')?;
+        match kind {
+            "import" => raw.parse().ok().filter(|id| *id > 0).map(Self::Import),
+            "sync" => raw.parse().ok().filter(|at| *at >= 0).map(Self::Since),
+            _ => None,
+        }
+    }
+
+    pub(super) fn parse_poll(token: &str) -> Option<Self> {
+        Self::parse_status(token)
+            .or_else(|| token.parse().ok().filter(|at| *at >= 0).map(Self::Since))
+    }
+
+    fn tracks(self, role: &GroupRole) -> bool {
+        role.source == GroupRoleSource::DiscordRole
+            && role.sync_state == GroupRoleSyncState::Synced
+            && match self {
+                Self::Since(_) => true,
+                Self::Import(id) => role.id == id,
+            }
+    }
+
+    pub(super) fn completed_by(self, role: &GroupRole) -> bool {
+        self.tracks(role)
+            && role.last_synced_at.is_some_and(|at| match self {
+                Self::Since(since) => at.timestamp_micros() > since,
+                Self::Import(_) => true,
+            })
+    }
+}
+
 pub(super) fn moment_in(
     locale: Locale,
     at: chrono::DateTime<chrono::Utc>,
@@ -73,6 +115,14 @@ fn permission_in(locale: Locale, value: ListPermission) -> &'static str {
 }
 
 fn message_in(locale: Locale, q: &Query) -> &'static str {
+    match q.get("status") {
+        "invite" => return td_string!(locale, groups_invite_ready),
+        "member-removed" => return td_string!(locale, groups_member_removed),
+        "role-member-added" => return td_string!(locale, groups_role_member_added),
+        "role-member-removed" => return td_string!(locale, groups_role_member_removed),
+        "role-deleted" => return td_string!(locale, groups_role_deleted),
+        _ => {}
+    }
     if locale == Locale::en {
         return match q.get("status") {
             "changed" => "The signed-in account changed. Review the account and try again.",
@@ -86,9 +136,8 @@ fn message_in(locale: Locale, q: &Query) -> &'static str {
             "removed" => "Group deleted.",
             "member" => "Membership updated.",
             "role" => "Role updated.",
-            "sync" => "Sync requested. Discord changes can take a moment to appear.",
+            "renamed" => "Role renamed.",
             "recent" => "Discord recently synced this group. Try again later.",
-            "invite" => "Your new invitation is ready to copy.",
             "revoked" => "Invite revoked. People who already joined keep their access.",
             "access" => "Sharing updated.",
             _ => "",
@@ -104,9 +153,8 @@ fn message_in(locale: Locale, q: &Query) -> &'static str {
         "removed" => td_string!(locale, groups_group_deleted),
         "member" => td_string!(locale, groups_member_added),
         "role" => td_string!(locale, groups_role_created),
-        "sync" => td_string!(locale, groups_sync_started),
+        "renamed" => td_string!(locale, groups_role_renamed),
         "recent" => td_string!(locale, groups_sync_recently),
-        "invite" => td_string!(locale, groups_invite_copied),
         "revoked" => td_string!(locale, groups_invite_deleted),
         "access" => td_string!(locale, save),
         _ => "",
@@ -116,9 +164,7 @@ fn message_in(locale: Locale, q: &Query) -> &'static str {
 async fn sign_in(site: &Site<'_>, title: &str, description: &str) -> Option<Page> {
     let locale = site.locale;
     let is_en = locale == Locale::en;
-    let next = form_urlencoded::Serializer::new(String::from("/login?"))
-        .append_pair("next", site.path)
-        .finish();
+    let next = site.query.login_to(site.path);
     let blank_title = if is_en {
         "Trade together"
     } else {
@@ -250,16 +296,17 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
             <div class="tc-title">
                 <h1>(title)</h1>
                 <nav class="tc-controls" aria-label="Group tools">
-                    <a href="/list">(shopping_lists_label)</a>
+                    <a href=(site.query.nav("/list"))>(shopping_lists_label)</a>
                     <a href="#tc-new-group" class="tc-button">(new_group_label)</a>
                 </nav>
             </div>
             if !status.is_empty(){<p class="tc-notice" role="status">(status)</p>}
             if total>0{
                 <form class="tc-controls tc-lookup" method="get">
+                    (q.lang_field())
                     <label>(find_group_label)<input type="search" name="filter" maxlength="100" value=(needle) placeholder=(group_placeholder)></label>
                     <button>(filter_btn)</button>
-                    if !needle.is_empty(){<a href="/groups">(clear_label)</a>}
+                    if !needle.is_empty(){<a href=(site.query.nav("/groups"))>(clear_label)</a>}
                     <span class="tc-dim">(if is_en { format!("{} of {} groups", rows.len(), total) } else { format!("{} / {}", rows.len(), total) })</span>
                 </form>
                 <ul class="tc-cards tc-group-list">
@@ -267,7 +314,7 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
                         <li>
                             <span class="tc-initial" aria-hidden="true">(initial(&row.group.name))</span>
                             <div>
-                                <a href=(format!("/groups/{}",row.group.id))>(&row.group.name)</a>
+                                <a href=(site.query.nav(format!("/groups/{}",row.group.id)))>(&row.group.name)</a>
                                 <small>(member_count_label(locale, row.member_count)) if row.role_count>0{" · "(role_count_label(locale, row.role_count))}</small>
                                 if let Some(source)=source_in(locale, &row.group){<small class=(if row.group.frozen_reason.is_some(){"tc-loss"}else{""})>(source)</small>}
                             </div>
@@ -275,7 +322,7 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
                         </li>
                     }
                 </ul>
-                if rows.is_empty(){<p class="tc-note">(if is_en { "No groups match this name. " } else { td_string!(locale, search_no_results) })" "<a href="/groups">(if is_en { "Clear filter" } else { clear_label })</a></p>}
+                if rows.is_empty(){<p class="tc-note">(if is_en { "No groups match this name. " } else { td_string!(locale, search_no_results) })" "<a href=(site.query.nav("/groups"))>(if is_en { "Clear filter" } else { clear_label })</a></p>}
                 access_pages(locale:locale, query:q, page:page, count:rows.len())
             }else{
                 (blank(
@@ -289,17 +336,18 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
             <section class="tc-preference" id="tc-new-group">
                 <h2>(new_group_label)</h2>
                 <form class="tc-controls" action=(ACTION) method="post">
+                    (site.query.lang_field())
                     <input type="hidden" name="viewer" value=(user.id)>
                     <label>(if is_en { "Group name" } else { td_string!(locale, endpoints_name_label) })<input name="name" placeholder=(if is_en { "Free company or static" } else { td_string!(locale, groups_new_group_placeholder) }) required="required" maxlength="100"></label>
                     <button name="action" value="create">(create_group_btn)</button>
-                    if !discord{<a href="?discord=1#tc-new-group">(link_discord_label)</a>}
+                    if !discord{<a href=(site.query.nav("?discord=1#tc-new-group"))>(link_discord_label)</a>}
                 </form>
                 if discord{
                     <h3>(if is_en { "Discord servers you manage" } else { td_string!(locale, groups_create_from_discord) })</h3>
                     if is_en {
-                        <p>"The Ultros bot must be in the server. "<a href="/bot">"Bot setup"</a></p>
+                        <p>"The Ultros bot must be in the server. "<a href=(site.query.nav("/bot"))>"Bot setup"</a></p>
                     } else {
-                        <p>(td_string!(locale, groups_discord_picker_desc))" "<a href="/bot">(td_string!(locale, discord_bot))</a></p>
+                        <p>(td_string!(locale, groups_discord_picker_desc))" "<a href=(site.query.nav("/bot"))>(td_string!(locale, discord_bot))</a></p>
                     }
                     if let Some(available)=guilds{
                         if available.is_empty(){<p>(if is_en { "No eligible Discord servers were found." } else { td_string!(locale, groups_discord_no_guilds) })</p>}
@@ -307,9 +355,10 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
                             for guild in available {
                                 <li><strong>(&guild.name)</strong>
                                     if let Some(id)=guild.existing_group_id{
-                                        <a href=(format!("/groups/{id}"))>(open_linked_label)</a>
+                                        <a href=(site.query.nav(format!("/groups/{id}")))>(open_linked_label)</a>
                                     }else{
                                         <form class="tc-controls" action=(ACTION) method="post">
+                                            (site.query.lang_field())
                                             <input type="hidden" name="viewer" value=(user.id)>
                                             <input type="hidden" name="person" value=(guild.id)>
                                             <button name="action" value="link">(create_from_server_btn)</button>
@@ -318,7 +367,7 @@ pub(super) async fn index(site: &Site<'_>, user: Option<&UserData>) -> Option<Pa
                                 </li>
                             }
                         </ul>
-                    }else{<p role="status">"Can’t reach Discord. "<a href="?discord=1#tc-new-group">(retry_label)</a></p>}
+                    }else{<p role="status">"Can’t reach Discord. "<a href=(site.query.nav("?discord=1#tc-new-group"))>(retry_label)</a></p>}
                 }
             </section>
         </section>
@@ -463,10 +512,11 @@ pub(super) async fn invite(
                     <p>(td_string!(locale, plugin_guide_signed_in, name = &user.username))</p>
                 }
                 <form class="tc-controls" action=(ACTION) method="post">
+                    (site.query.lang_field())
                     <input type="hidden" name="viewer" value=(user.id)>
                     <input type="hidden" name="token" value=(token)>
                     <button name="action" value=(action)>(label)</button>
-                    <a href=(back)>(cancel_label)</a>
+                    <a href=(site.query.nav(back))>(cancel_label)</a>
                 </form>
             }
         </section>
@@ -484,6 +534,7 @@ struct Invitation {
 #[component]
 async fn invite_controls(
     cx: &Cx,
+    q: &Query,
     locale: Locale,
     viewer: u64,
     id: i32,
@@ -533,6 +584,7 @@ async fn invite_controls(
             <h2>(heading)</h2>
             <p>(help)</p>
             <form method="post" action=(ACTION) class="tc-controls">
+                (q.lang_field())
                 <input type="hidden" name="viewer" value=(viewer)>
                 <input type="hidden" name="id" value=(id)>
                 if list{ access_options(locale: locale) }
@@ -562,6 +614,7 @@ async fn invite_controls(
                                 <details class="tc-menu" name="row-menu">
                                     <summary aria-label="More for this link"></summary>
                                     <div><form method="post" action=(ACTION)>
+                                        (q.lang_field())
                                         <input type="hidden" name="viewer" value=(viewer)>
                                         <input type="hidden" name="id" value=(id)>
                                         <input type="hidden" name="token" value=(&link.token)>
@@ -591,6 +644,41 @@ async fn access_options(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creating_an_invite_does_not_claim_the_link_was_copied() {
+        for path in [
+            "/groups/7?tab=invites&status=invite",
+            "/list/7?share=1&status=invite",
+        ] {
+            let query = Query::parse(&path.parse().unwrap());
+            for locale in i18n::ALL_LOCALES {
+                let status = message_in(locale, &query);
+                assert_eq!(status, td_string!(locale, groups_invite_ready));
+                assert_ne!(status, td_string!(locale, groups_invite_copied));
+            }
+        }
+    }
+
+    #[test]
+    fn role_and_member_statuses_describe_the_change_in_the_viewers_language() {
+        let locale = Locale::fr;
+        for (status, expected) in [
+            ("member-removed", td_string!(locale, groups_member_removed)),
+            (
+                "role-member-added",
+                td_string!(locale, groups_role_member_added),
+            ),
+            (
+                "role-member-removed",
+                td_string!(locale, groups_role_member_removed),
+            ),
+            ("role-deleted", td_string!(locale, groups_role_deleted)),
+        ] {
+            let query = Query::parse(&format!("/groups/7?status={status}").parse().unwrap());
+            assert_eq!(message_in(locale, &query), expected);
+        }
+    }
 
     #[test]
     fn invite_identifiers_are_one_plain_path_segment() {

@@ -42,7 +42,7 @@ pub(super) fn login_path(q: &Query) -> String {
             draft.0.insert(key.into(), value.into());
         }
     }
-    let next = format!("/alerts{}", draft.url(&[("tab", "new")]));
+    let next = q.nav(format!("/alerts{}", draft.url(&[("tab", "new")])));
     format!("/login{}", Query::default().url(&[("next", &next)]))
 }
 
@@ -292,6 +292,7 @@ async fn destinations(
     cx: &Cx,
     locale: Locale,
     targets: &[Endpoint],
+    q: &Query,
     selected: Option<&[i32]>,
 ) -> ::topcoat::Result<impl View> {
     let is_en = locale == Locale::en;
@@ -320,7 +321,7 @@ async fn destinations(
                     <span>(destination_name_in(locale, endpoint)) if endpoint.disabled_reason.is_some(){" · "(disabled_suffix)}</span>
                 </label>
             }
-            <a href="/alerts?tab=destinations">(manage_dests)</a>
+            <a href=(q.nav("/alerts?tab=destinations"))>(manage_dests)</a>
         </fieldset>
     })
 }
@@ -419,7 +420,7 @@ pub(super) async fn rule_table(
                     "BsBell",
                     empty_title,
                     empty_body,
-                    "/alerts?tab=new",
+                    &site.query.nav("/alerts?tab=new"),
                     empty_cta,
                 ))
             }
@@ -429,20 +430,21 @@ pub(super) async fn rule_table(
                         if let Some(id)=summary.item{<img width="36" height="36" loading="lazy" alt="" src=(icon(id))>}
                         else{<span class="tc-initial" aria-hidden="true">(community::initial(&summary.title))</span>}
                         <div>
-                            <strong><a href=(&summary.path)>(&summary.title)</a></strong>
+                            <strong><a href=(site.query.nav(summary.path))>(&summary.title)</a></strong>
                             <p>(&summary.check) if let Some(price)=summary.price{" "<span class="tc-gil">(site.gil(price))</span>}</p>
                             <small>(&summary.market)" · "(pace_in(locale, rule.cooldown_seconds))
                                 if !selected.is_empty(){" · "(if is_en { "to " } else { "" })(selected.iter().map(|ep|destination_name_in(locale, ep)).collect::<Vec<_>>().join(", "))}
                             </small>
                             if let Some(at)=rule.last_fired_at{<small>(if is_en { "Last alert " } else { "" })(moment_in(locale, at.to_utc()))</small>}
                             if rule.enabled{
-                                if selected.is_empty(){<small class="tc-loss">"Nowhere to send it. Edit this rule to choose a destination."</small>}
+                                if selected.is_empty(){<small class="tc-loss">(td_string!(locale, topcoat_alert_no_destination))</small>}
                                 else if selected.iter().all(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">(td_string!(locale, endpoints_disabled_notice))</small>}
                                 else if selected.iter().any(|ep|ep.disabled_reason.is_some()){<small class="tc-loss">(td_string!(locale, endpoints_delivery_failed))</small>}
                             }
                         </div>
                         <div class="tc-controls">
                             <form method="post" action=(ACTION)>
+                                (site.query.lang_field())
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <input type="hidden" name="id" value=(rule.id)>
                                 <button class="tc-switch" role="switch" aria-checked=(rule.enabled.to_string()) aria-label=(format!("{}, {}",summary.title,summary.check)) name="action" value=(if rule.enabled{"pause"}else{"resume"})>(if rule.enabled{switch_on}else{switch_paused})</button>
@@ -450,10 +452,11 @@ pub(super) async fn rule_table(
                             <details class="tc-menu" name="row-menu">
                                 <summary aria-label=(format!("More for {}",summary.title))></summary>
                                 <div>
-                                    <a href=(format!("?tab=rules&edit={}#rule-{}",rule.id,rule.id))>(edit_link)</a>
+                                    <a href=(site.query.nav(format!("?tab=rules&edit={}#rule-{}",rule.id,rule.id)))>(edit_link)</a>
                                     <details>
                                         <summary>(delete_label)</summary>
                                         <form method="post" action=(ACTION)>
+                                            (site.query.lang_field())
                                             <input type="hidden" name="viewer" value=(viewer)>
                                             <input type="hidden" name="id" value=(rule.id)>
                                             <button name="action" value="delete" class="tc-revoke">(confirm_delete)</button>
@@ -464,15 +467,16 @@ pub(super) async fn rule_table(
                         </div>
                         if edit==Some(rule.id){
                             <form class="tc-controls tc-rule-form" method="post" action=(ACTION)>
+                                (site.query.lang_field())
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <input type="hidden" name="id" value=(rule.id)>
                                 if let Some(price)=summary.price{
                                     <label>(unit_price_label)<input type="number" name="price" min="1" max="2147483647" value=(price) required="required"></label>
                                 }
-                                <label>"Wait between alerts · seconds"<input type="number" name="cooldown" min="60" max="86400" value=(rule.cooldown_seconds) required="required"></label>
-                                destinations(locale:locale,targets:targets,selected:Some(&rule.endpoint_ids[..]))
+                                <label>(td_string!(locale, topcoat_alert_cooldown_seconds))<input type="number" name="cooldown" min="60" max="86400" value=(rule.cooldown_seconds) required="required"></label>
+                                destinations(locale:locale,targets:targets,q:&site.query,selected:Some(&rule.endpoint_ids[..]))
                                 <button name="action" value="update">(save_changes)</button>
-                                <a href="?tab=rules">(cancel_label)</a>
+                                <a href=(site.query.nav("?tab=rules"))>(cancel_label)</a>
                             </form>
                         }
                     </li>
@@ -491,6 +495,7 @@ pub(super) async fn create_rule(
     targets: &[Endpoint],
     lists: &[ListWithPermission],
     zone: &str,
+    existing: Option<&ExistingSubscription>,
 ) -> ::topcoat::Result<impl View> {
     let locale = site.locale;
     let is_en = locale == Locale::en;
@@ -508,7 +513,10 @@ pub(super) async fn create_rule(
         .lookup_world_by_name(q.get("market"))
         .map(|w| w.get_name().to_owned())
         .unwrap_or_else(|| zone.to_owned());
-    let selected_list = q.get("list").parse::<i32>().ok();
+    let list_kind = matches!(kind, "list" | "update");
+    let prefill = list_kind && !q.get("list").is_empty();
+    let selected_list = ListSubscription::parse(kind, q.get("list"))
+        .and_then(|target| lists.iter().find(|entry| entry.list.id == target.list_id));
     let goal = q.get("price").parse::<i32>().ok().filter(|n| *n > 0);
     let interval = q
         .get("cooldown")
@@ -543,7 +551,8 @@ pub(super) async fn create_rule(
     };
     let worlds = site.state.world_helper.world_data();
     let ready = (!item_kind || item_id.is_some())
-        && (!matches!(kind, "list" | "update") || !lists.is_empty());
+        && (!list_kind || !lists.is_empty())
+        && (!prefill || selected_list.is_some());
     let change_item = if is_en {
         "Change item"
     } else {
@@ -594,7 +603,14 @@ pub(super) async fn create_rule(
     } else {
         td_string!(locale, undercut_alert_margin_label)
     };
-    let submit_btn = if guest {
+    let submit_btn = if let Some(subscription) = existing {
+        match (is_en, subscription.rule.enabled) {
+            (true, true) => "Save changes",
+            (true, false) => "Save and resume alert",
+            (false, true) => td_string!(locale, save),
+            (false, false) => td_string!(locale, gil_action_resume),
+        }
+    } else if guest {
         if is_en {
             "Save in this browser"
         } else {
@@ -633,7 +649,7 @@ pub(super) async fn create_rule(
             if let Some(id)=chosen{
                 <div class="tc-alert-item">
                     <h2><img src=(icon(id)) width="32" height="32" alt="">
-                        <a id="tc-alert-item" href=(item_path(id,&market,hq))>(site.item_name(id))</a>
+                        <a id="tc-alert-item" href=(q.nav(item_path(id,&market,hq)))>(site.item_name(id))</a>
                     </h2>
                     <a id="tc-alert-change" href=(q.url(&[("item",""),("find",""),("price",""),("status","")]))>(change_item)</a>
                 </div>
@@ -649,6 +665,7 @@ pub(super) async fn create_rule(
             }
             if item_kind && chosen.is_none(){
                 <form class="tc-controls" id="tc-alert-search" method="get">
+                    (q.lang_field())
                     <input type="hidden" name="tab" value="new">
                     <input type="hidden" name="kind" value=(kind)>
                     <input type="hidden" name="market" value=(&market)>
@@ -666,9 +683,15 @@ pub(super) async fn create_rule(
                     if matches.is_empty(){<p role="status">(no_items_msg)</p>}
                 }
             }
-            if matches!(kind,"list"|"update")&&lists.is_empty(){<p><a href="/list">(if is_en { "Create an account list" } else { td_string!(locale, create_list) })</a>(if is_en { " before adding a list alert." } else { "" })</p>}
+            if list_kind&&lists.is_empty(){<p><a href=(site.query.nav("/list"))>(if is_en { "Create an account list" } else { td_string!(locale, create_list) })</a>(if is_en { " before adding a list alert." } else { "" })</p>}
+            else if prefill && selected_list.is_none(){
+                <p>(if is_en { "This list is unavailable. " } else { td_string!(locale, error) })
+                    <a href=(q.url(&[("list","")]))>(if is_en { "Choose another list" } else { shopping_list_label })</a>
+                </p>
+            }
             if ready{
                 <form class="tc-controls tc-rule-form" method="post" action=(ACTION) id="tc-new-rule" data-guest=(guest.to_string()) data-item=(chosen.is_some().to_string())>
+                    (site.query.lang_field())
                     <input type="hidden" name="viewer" value=(viewer)>
                     <input type="hidden" name="kind" value=(kind)>
                     if item_kind{
@@ -694,18 +717,28 @@ pub(super) async fn create_rule(
                                 <label class="tc-alert-check"><input type="checkbox" name="hq" value="1" checked=(hq)>(hq_only_label)</label>
                             }
                         }
-                    }else if matches!(kind,"list"|"update"){
+                    }else if let Some(entry)=selected_list{
+                        <input type="hidden" name="list" value=(entry.list.id)>
+                        <p><strong>(&entry.list.name)</strong>" · "
+                            <a href=(q.url(&[("list","")]))>(if is_en { "Choose another list" } else { shopping_list_label })</a>
+                        </p>
+                    }else if list_kind{
                         <label>(shopping_list_label)<select name="list" required="required">
-                            for entry in lists{<option value=(entry.list.id) selected=(selected_list==Some(entry.list.id))>(&entry.list.name)</option>}
+                            for entry in lists{<option value=(entry.list.id)>(&entry.list.name)</option>}
                         </select></label>
                     }else if kind=="undercut"{
                         <label>(undercut_margin_label)<input type="number" name="percent" min="0" max="200" required="required" value="0"></label>
                     }
-                    <label>"Wait between alerts"<select name="cooldown">
-                        for (value,label) in INTERVALS{
-                            <option value=(value) selected=(value==interval)>(interval_label(locale, value, label))</option>
-                        }
-                    </select></label>
+                    if let Some(subscription)=existing{
+                        <input type="hidden" name="id" value=(subscription.rule.id)>
+                        <p>(if is_en { "Editing existing settings for this list · " } else { "" })(pace_in(locale, subscription.rule.cooldown_seconds))</p>
+                    }else{
+                        <label>(td_string!(locale, topcoat_alert_cooldown))<select name="cooldown">
+                            for (value,label) in INTERVALS{
+                                <option value=(value) selected=(value==interval)>(interval_label(locale, value, label))</option>
+                            }
+                        </select></label>
+                    }
                     <p class="tc-alert-hint">
                     if can_hq{<span class="tc-alert-any">(if is_en { "NQ and HQ · ".to_owned() } else { format!("{} / {} · ", site.quality(false), site.quality(true)) })</span><span class="tc-alert-hq">(hq_only_label)" · "</span>}
                     (hint_text)</p>
@@ -713,11 +746,11 @@ pub(super) async fn create_rule(
                         <output id="tc-alert-median" aria-label="Current prices in gil per unit" data-min-sales=(BELOW_MEDIAN_MIN_SAMPLES)>(if is_en { "Needs a reliable sales history for each quality." } else { td_string!(locale, below_median_alert_baseline_thin) })</output>
                         <template id="tc-median-panel">median_panel(item:chosen.unwrap_or_default())</template>
                     }
-                    if !guest{destinations(locale:locale,targets:targets,selected:None)}
+                    if !guest{destinations(locale:locale,targets:targets,q:&site.query,selected:existing.map(|s|s.endpoint_ids.as_slice()))}
                     <div class="tc-controls tc-alert-actions">
-                        <button name="action" value="create" disabled=(guest)>(submit_btn)</button>
-                        <a href="/alerts?tab=rules">(cancel_label)</a>
-                        if !guest && chosen.is_some(){<a class="tc-alert-all" href="/alerts?tab=new">(if is_en { "All alert types" } else { alert_type_aria })</a>}
+                        <button name="action" value=(if prefill{"subscribe"}else{"create"}) disabled=(guest)>(submit_btn)</button>
+                        <a href=(site.query.nav("/alerts?tab=rules"))>(cancel_label)</a>
+                        if !guest && chosen.is_some(){<a class="tc-alert-all" href=(site.query.nav("/alerts?tab=new"))>(if is_en { "All alert types" } else { alert_type_aria })</a>}
                     </div>
                 </form>
             }
@@ -739,14 +772,16 @@ mod tests {
 
     #[test]
     fn login_keeps_the_alert_draft_and_discards_unrelated_query_fields() {
-        let q = Query::parse(&"/alerts?tab=new&kind=median&item=5057&market=Aether&hq=1&price=234&cooldown=900&status=created&edit=2&discord=1&find=foo".parse().unwrap());
+        let q = Query::parse(&"/alerts?tab=new&kind=median&item=5057&market=Aether&hq=1&price=234&cooldown=900&status=created&edit=2&discord=1&find=foo&lang=ko".parse().unwrap());
         let target = Query::parse(&login_path(&q).parse().unwrap());
         assert_eq!(target.0.len(), 1);
         let next = target.get("next");
         assert!(next.starts_with("/alerts?"));
         let restored = Query::parse(&next.parse().unwrap());
-        assert_eq!(restored.0.len(), 7);
-        for key in ["tab", "kind", "item", "market", "hq", "price", "cooldown"] {
+        assert_eq!(restored.0.len(), 8);
+        for key in [
+            "tab", "kind", "item", "market", "hq", "price", "cooldown", "lang",
+        ] {
             assert_eq!(restored.get(key), q.get(key));
         }
         assert!(requires_account(&restored).is_some());

@@ -84,7 +84,7 @@ fn validate(item: &ListItem) -> bool {
     item.item_id > 0
         && item.quantity.is_some_and(|n| n > 0)
         && item.acquired.is_none_or(|n| n >= 0)
-        && item.target_price.is_none_or(|n| n > 0)
+        && item.target_price.is_none_or(|n| n >= 0)
 }
 
 impl DeviceList {
@@ -109,6 +109,25 @@ impl DeviceList {
     pub fn snapshot(&self) -> Result<Vec<u8>, String> {
         self.doc.export_snapshot().map_err(|e| e.to_string())
     }
+    /// Merge a newer IndexedDB revision into the live peer, keeping local undo.
+    /// Both branches must still contain the last committed snapshot. A valid
+    /// but unrelated replacement document must stay separate.
+    pub fn merge(&self, base: &[u8], incoming: &[u8]) -> Result<(), String> {
+        let version = ListDocument::from_snapshot(incoming)
+            .map_err(|e| e.to_string())?
+            .version();
+        let previous = ListDocument::from_snapshot(base).map_err(|e| e.to_string())?;
+        if previous.is_ahead_of(&version) || previous.is_ahead_of(&self.doc.version()) {
+            return Err("The saved list has incompatible history".into());
+        }
+        drop(previous);
+        let report = self.doc.import(incoming).map_err(|e| e.to_string())?;
+        if report.pending {
+            return Err("The saved list is missing history".into());
+        }
+        Ok(())
+    }
+
     pub fn read(&self) -> Result<String, String> {
         let meta = self.doc.meta();
         let items = self
@@ -270,6 +289,83 @@ impl DeviceList {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn progress_preserves_exact_price_targets_on_plain_lists() {
+        for target in [0, 9_007_199_254_740_993_i64, i64::MAX] {
+            let mut list = DeviceList::create("Shopping").unwrap();
+            let item = json!({
+                "id":0,"list_id":0,"item_id":5057,"quantity":2,"acquired":0,"target_price":target
+            });
+            list.change(&json!({"action":"add","items":[item]}).to_string())
+                .unwrap();
+            let id = editor::row_id(&list.doc.rows()[0].key).unwrap();
+            list.change(&json!({"action":"progress","rows":[[id,1]]}).to_string())
+                .unwrap();
+            let saved = DeviceList::open(&list.snapshot().unwrap()).unwrap();
+            let row = &saved.doc.rows()[0];
+            assert_eq!((row.need, row.acquired, row.target), (2, 1, Some(target)));
+        }
+    }
+
+    #[test]
+    fn editing_a_zero_target_is_distinct_from_clearing_it() {
+        let mut list = DeviceList::create("Shopping").unwrap();
+        list.change(
+            r#"{"action":"add","items":[{"id":0,"list_id":0,"item_id":5057,"quantity":2}]}"#,
+        )
+        .unwrap();
+        let mut item = editor::to_list_item(0, &list.doc.rows()[0]).unwrap();
+        for (target, accepted, expected) in [
+            (Some(0), true, Some(0)),
+            (Some(-1), false, Some(0)),
+            (None, true, None),
+        ] {
+            item.target_price = target;
+            let result = list.change(&json!({"action":"edit","item":item}).to_string());
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(list.doc.rows()[0].target, expected);
+        }
+    }
+
+    #[test]
+    fn merging_twice_counts_each_purchase_once_and_undo_stays_local() {
+        let mut list = DeviceList::create("Supplies").unwrap();
+        list.change(r#"{"action":"add","items":[{"id":0,"list_id":0,"item_id":5,"quantity":8}]}"#)
+            .unwrap();
+        let base = list.snapshot().unwrap();
+        let mut local = DeviceList::open(&base).unwrap();
+        let mut other = DeviceList::open(&base).unwrap();
+        let id = editor::row_id(&list.doc.rows()[0].key).unwrap();
+        let tick = json!({"action":"progress","rows":[[id,1]]}).to_string();
+        local.change(&tick).unwrap();
+        other.change(&tick).unwrap();
+        other.change(r#"{"action":"rename","name":"Ore"}"#).unwrap();
+        let incoming = other.snapshot().unwrap();
+        local.merge(&base, &incoming).unwrap();
+        local.merge(&base, &incoming).unwrap();
+        let saved = DeviceList::open(&local.snapshot().unwrap()).unwrap();
+        assert_eq!(saved.doc.rows()[0].acquired, 2);
+        local.change(r#"{"action":"undo"}"#).unwrap();
+        assert_eq!(local.doc.rows()[0].acquired, 1);
+        assert_eq!(local.doc.meta().name, "Ore");
+    }
+
+    #[test]
+    fn rejecting_a_replaced_or_broken_snapshot_preserves_the_draft() {
+        let mut local = DeviceList::create("Supplies").unwrap();
+        let base = local.snapshot().unwrap();
+        local
+            .change(r#"{"action":"rename","name":"Draft"}"#)
+            .unwrap();
+        let version = local.doc.version();
+        let unrelated = DeviceList::create("Supplies").unwrap().snapshot().unwrap();
+        for bytes in [unrelated, vec![1, 2, 3]] {
+            assert!(local.merge(&base, &bytes).is_err());
+            assert_eq!(local.doc.version(), version);
+            assert!(local.undo.can_undo());
+        }
+    }
 
     #[test]
     fn account_copy_requires_every_local_operation_on_the_server() {

@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Search the market you selected",
+  "blurb": "Item links from search keep the market shown beside the price. Short searches such as 設定 also find translated tools even after the English index loads.",
+  "link": "/items",
+  "labs": true
+}

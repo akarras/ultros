@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep edits through a price outage",
+  "blurb": "If market prices fail to load, your shared shopping list retries without discarding the counts you were editing.",
+  "link": "/list",
+  "labs": true
+}

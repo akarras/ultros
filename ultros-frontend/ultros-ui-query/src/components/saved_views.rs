@@ -62,6 +62,19 @@ pub fn view_href(view: &SavedView, current_world: &str) -> String {
     format!("/flip-finder/{world}{query}")
 }
 
+/// Resolve built-in names for both the menu and the server-rendered picker.
+pub fn built_in_label(locale: Locale, key: &str) -> &str {
+    match key {
+        "analyzer_preset_realistic" => td_string!(locale, analyzer_preset_realistic),
+        "analyzer_preset_big_ticket" => td_string!(locale, analyzer_preset_big_ticket),
+        "analyzer_preset_volume" => td_string!(locale, analyzer_preset_volume),
+        "analyzer_preset_300_return" => td_string!(locale, analyzer_preset_300_return),
+        "analyzer_preset_500_return" => td_string!(locale, analyzer_preset_500_return),
+        "analyzer_preset_100k_profit" => td_string!(locale, analyzer_preset_100k_profit),
+        other => other,
+    }
+}
+
 /// The former preset buttons, now the built-in entries of the same menu.
 /// All six require a sale within 24 hours: a sale a week old is weak
 /// evidence anyone is buying the item today, which is the question a flip
@@ -74,7 +87,7 @@ pub fn view_href(view: &SavedView, current_world: &str) -> String {
 /// liquidity than Gilgamesh reports an empty result.
 ///
 /// `name` is an i18n key, not a display string — the menu resolves it at
-/// render time (see `SavedViewsMenu`'s `built_in_label`). User-saved views
+/// render time (see `built_in_label`). User-saved views
 /// store a literal name instead; the menu tells the two apart by checking
 /// membership in this list.
 pub fn built_in_views() -> Vec<SavedView> {
@@ -198,24 +211,6 @@ pub fn SavedViewsMenu(#[prop(into)] current_world: Signal<String>) -> impl IntoV
         save_open.set(false);
     });
 
-    // Built-in `name`s are i18n keys (see `built_in_views`); resolve them the
-    // same way `col_label` resolves column ids in analyzer.rs. Any name that
-    // isn't a recognized built-in key (i.e. a user-saved view's literal
-    // name) passes through unchanged.
-    let built_in_label = move |key: &str| -> String {
-        match key {
-            "analyzer_preset_realistic" => t_string!(i18n, analyzer_preset_realistic).to_string(),
-            "analyzer_preset_big_ticket" => t_string!(i18n, analyzer_preset_big_ticket).to_string(),
-            "analyzer_preset_volume" => t_string!(i18n, analyzer_preset_volume).to_string(),
-            "analyzer_preset_300_return" => t_string!(i18n, analyzer_preset_300_return).to_string(),
-            "analyzer_preset_500_return" => t_string!(i18n, analyzer_preset_500_return).to_string(),
-            "analyzer_preset_100k_profit" => {
-                t_string!(i18n, analyzer_preset_100k_profit).to_string()
-            }
-            other => other.to_string(),
-        }
-    };
-
     let save_current_view = move |_| {
         let name = new_name.get_untracked().trim().to_string();
         if name.is_empty() {
@@ -288,7 +283,7 @@ pub fn SavedViewsMenu(#[prop(into)] current_world: Signal<String>) -> impl IntoV
                             .into_iter()
                             .map(|v| {
                                 let href = view_href(&v, &current_world.get());
-                                let label = built_in_label(&v.name);
+                                let label = built_in_label(i18n.get_locale(), &v.name).to_owned();
                                 // An unpinned view only changes the query
                                 // string, so the route-change dismissal
                                 // never fires — close it here.

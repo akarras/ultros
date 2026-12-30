@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep extra items from a full stack",
+  "blurb": "If you bought eight but only needed five, you can record all eight and still change the target price.",
+  "link": "/list",
+  "labs": true
+}

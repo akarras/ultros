@@ -294,9 +294,18 @@ fn AdChoice() -> impl IntoView {
 
 #[component]
 fn DeleteUser() -> impl IntoView {
+    use crate::error::AppError;
+    use ultros_api_types::result::ApiError;
+
+    // Bind the confirmation to the account this document displays. Looking
+    // up the session on click could silently switch the target to another tab's user.
+    let Some(viewer) = use_context::<crate::BootstrapUser>().and_then(|user| user.0) else {
+        return ().into_any();
+    };
+    let viewer_id = viewer.id;
     let (confirmed, set_confirmed) = signal(false);
-    let delete = Action::new(|_: &()| async {
-        let result = delete_user().await;
+    let delete = Action::new(move |_: &()| async move {
+        let result = delete_user(viewer_id).await;
         #[cfg(not(feature = "ssr"))]
         if result.is_ok() {
             // Reload to discard account resources and cached private data.
@@ -305,54 +314,92 @@ fn DeleteUser() -> impl IntoView {
         result
     });
     let pending = delete.pending();
+    let changed = Signal::derive(move || {
+        matches!(
+            delete.value().get(),
+            Some(Err(AppError::ApiError(
+                ApiError::BadRequest(_) | ApiError::NotAuthenticated
+            )))
+        )
+    });
     let i18n = use_i18n();
 
     view! {
         <div class="p-6 rounded-xl bg-red-900/20 border border-red-800/30 " data-testid="delete-account">
             <h3 class="text-2xl font-bold text-negative mb-4">{t!(i18n, delete_account)}</h3>
+            <p class="mb-2">{t!(i18n, account)}" "<strong>{viewer.username}</strong></p>
             <p class="text-gray-300 mb-4">
                 {t!(i18n, delete_account_desc)}
             </p>
 
-            <div class="space-y-4">
-                <Toggle
-                    checked=confirmed
-                    set_checked=set_confirmed
-                    checked_label=t_string!(i18n, delete_account_confirm)
-                    unchecked_label=""
-                />
+            <Show when=move || !changed.get() fallback=move || view! {
+                <p role="alert" class="text-negative">
+                    {t!(i18n, list_account_changed_title)}" "
+                    <a rel="external" class="underline" href="/profile">{t!(i18n, list_account_reload)}</a>
+                </p>
+            }>
+                <div class="space-y-4">
+                    <Toggle
+                        checked=confirmed
+                        set_checked=set_confirmed
+                        checked_label=t_string!(i18n, delete_account_confirm)
+                        unchecked_label=""
+                    />
 
-                <button
-                    class=move || {
-                        if confirmed() && !pending.get() {
-                            "px-4 py-2 rounded-lg bg-red-800 hover:bg-red-700
-                             text-white transition-colors duration-200"
-                        } else {
-                            "px-4 py-2 rounded-lg bg-gray-700 text-gray-400 cursor-not-allowed"
+                    <button
+                        class=move || {
+                            if confirmed() && !pending.get() {
+                                "px-4 py-2 rounded-lg bg-red-800 hover:bg-red-700
+                                 text-white transition-colors duration-200"
+                            } else {
+                                "px-4 py-2 rounded-lg bg-gray-700 text-gray-400 cursor-not-allowed"
+                            }
                         }
-                    }
-                    type="button"
-                    disabled=move || !confirmed() || pending.get()
-                    aria-busy=move || pending.get().to_string()
-                    on:click=move |_| {
-                        if confirmed.get_untracked() && !pending.get_untracked() {
-                            delete.dispatch(());
+                        type="button"
+                        disabled=move || !confirmed() || pending.get()
+                        aria-busy=move || pending.get().to_string()
+                        on:click=move |_| {
+                            if confirmed.get_untracked() && !pending.get_untracked() {
+                                delete.dispatch(());
+                            }
                         }
-                    }
-                >
-                    {t!(i18n, delete_my_account)}
-                </button>
-                {move || {
-                    delete.value().get().and_then(Result::err).map(|_| view! {
-                        <p role="alert" class="text-negative">
-                            {t!(i18n, delete_account_error)}
-                        </p>
-                    })
-                }}
-            </div>
+                    >
+                        {t!(i18n, delete_my_account)}
+                    </button>
+                    {move || {
+                        delete.value().get().and_then(Result::err).map(|_| view! {
+                            <p role="alert" class="text-negative">
+                                {t!(i18n, delete_account_error)}
+                            </p>
+                        })
+                    }}
+                </div>
+            </Show>
         </div>
     }
     .into_any()
+}
+
+#[cfg(all(test, feature = "ssr"))]
+#[test]
+fn deletion_confirmation_requires_and_names_the_displayed_account() {
+    let _ = any_spawner::Executor::init_futures_executor();
+    let render = |user| {
+        Owner::new().with(|| {
+            provide_context(leptos_i18n::context::init_i18n_context::<Locale>());
+            provide_context(crate::BootstrapUser(user));
+            view! { <DeleteUser /> }.to_html()
+        })
+    };
+    assert!(!render(None).contains("delete-account"));
+    let html = render(Some(ultros_api_types::user::UserData {
+        id: 9_007_199_254_740_993,
+        username: "DisplayedOwner".into(),
+        avatar: String::new(),
+    }));
+    assert!(html.contains("delete-account"));
+    assert!(html.contains("DisplayedOwner"));
+    assert!(!html.contains("9007199254740993"));
 }
 
 #[component]
@@ -380,7 +427,9 @@ fn LanguageSettings() -> impl IntoView {
 #[component]
 fn LabsSettings() -> impl IntoView {
     use crate::workspace::{MARKET_BETA_EXIT, MARKET_BETA_GAPS, MARKET_BETA_SUMMARY};
+    use leptos_i18n::Locale as _;
     let i18n = use_i18n();
+    let query = leptos_router::hooks::use_location().query;
     let (dalamud, set_dalamud) = use_dalamud_labs();
     let plugin_available = ultros_frontend_core::plugin_browser::use_setup_available();
     view! {
@@ -391,6 +440,10 @@ fn LabsSettings() -> impl IntoView {
                 <Show when=move || beta.0 || i18n.get_locale() == Locale::en>
                     <form action="/market-beta/preferences" method="post" class="market-beta-setting" data-testid="market-beta-setting">
                         <input type="hidden" name="section" value=if beta.0 {"classic"} else {"topcoat"} />
+                        <input type="hidden" name="lang" value=move || query.with(|params| {
+                            params.get_str("lang").and_then(crate::social_card::parse_locale)
+                                .map(|locale| locale.as_str())
+                        }) />
                         <div class="market-beta-header">
                             <h3 id="market-beta-title">"Topcoat beta"</h3>
                             <button type="submit" class="market-beta-switch" role="switch"

@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "low",
+  "title": "Shop for several scrip crafts at once",
+  "blurb": "Pick how many times you want to craft a collectable. The ingredient list scales with your batch and keeps any quantities you edited by hand.",
+  "link": "/scrip-sources",
+  "labs": true
+}

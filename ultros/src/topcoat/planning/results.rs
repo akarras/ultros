@@ -80,13 +80,15 @@ fn source_link(plan: &Plan, source: &str, selected: &ShoppingPlan) -> String {
     )
 }
 
-fn item_link(scope: &str, item: i32, hq: Option<bool>) -> String {
+fn item_link(query: &Query, scope: &str, item: i32, hq: Option<bool>) -> String {
     let filter = match hq {
         Some(true) => "?quality=hq",
         Some(false) => "?quality=nq",
         None => "",
     };
-    format!("/item/{scope}/{item}{filter}#listings")
+    query
+        .nav(format!("/item/{scope}/{item}{filter}#listings"))
+        .into_owned()
 }
 
 fn step_link(plan: &Plan, step: &Material) -> String {
@@ -333,7 +335,7 @@ fn material_rows<'a>(
                 qty: if m.recipe.is_none() { m.remaining() } else { 0 },
                 explicit: manual.get(&m.item).copied(),
                 hq: list_quality(m.item, plan.quality(m.item)),
-                market: item_link(&plan.scope, m.item, plan.quality(m.item)),
+                market: item_link(&plan.query, &plan.scope, m.item, plan.quality(m.item)),
             }
         })
         .collect()
@@ -572,12 +574,10 @@ async fn itinerary(
         <section id="tc-stops">
             <div class="tc-title">
                 <h2>(heading)</h2>
-                if !stops.is_empty() || flag(&plan.query,"purchases",false) {
-                    <div class="tc-controls">
-                        <button id="tc-refresh-stops" type="button" hidden="hidden">(replan_label)</button>
-                        <button id="tc-unlock" type="button" hidden="hidden">(clear_purchases_label)</button>
-                    </div>
-                }
+                <div class="tc-controls">
+                    <button id="tc-refresh-stops" type="button" hidden="hidden">(replan_label)</button>
+                    <button id="tc-unlock" type="button" hidden="hidden">(clear_purchases_label)</button>
+                </div>
             </div>
             <p class="tc-dim" id="tc-purchase-message" role="status"></p>
             <p id="tc-paid-balance" hidden="hidden" data-total=(selected.cost)>
@@ -614,7 +614,7 @@ async fn itinerary(
                             };
                             <li data-stop=(*world) data-item=(*item) data-quantity=(o.quantity) data-price=(o.price) data-listing=(o.id) data-hq=(is_hq.to_string())>
                                 <input type="checkbox" hidden="hidden" aria-label=(cb_aria)>
-                                <a href=(item_link(&world_label,*item,Some(is_hq)))>(item_label) if is_hq{(&hq_suffix)}</a>
+                                <a href=(item_link(&plan.query,&world_label,*item,Some(is_hq)))>(item_label) if is_hq{(&hq_suffix)}</a>
                                 <span>(i18n::gil_in(locale, o.quantity))" × "<span class="tc-gil">(i18n::gil_in(locale, o.price))</span></span>
                                 <strong class="tc-gil">(i18n::gil_in(locale, o.price*o.quantity))</strong>
                                 <a class="tc-omit-stop" aria-label=(omit_aria)
@@ -633,7 +633,7 @@ async fn itinerary(
                     <ul>
                         for (item,p) in vendor{
                             <li>
-                                <a href=(format!("/item/{}/{}?view=sources#tc-vendors",plan.scope,item))>(i18n::item_name_in(data, *item))(&vendor_suffix)</a>
+                                <a href=(plan.query.nav(format!("/item/{}/{}?view=sources#tc-vendors",plan.scope,item)))>(i18n::item_name_in(data, *item))(&vendor_suffix)</a>
                                 <span>(i18n::gil_in(locale, p.vendor_quantity))" × "<span class="tc-gil">(i18n::gil_in(locale, vendor_cost(p)/p.vendor_quantity))</span></span>
                                 <strong class="tc-gil">(i18n::gil_in(locale, vendor_cost(p)))</strong>
                             </li>
@@ -648,7 +648,7 @@ async fn itinerary(
                     <h3>(still_needed_heading)</h3>
                     <ul>
                         for (item,p) in selected.purchases.iter().filter(|(_,p)|p.missing()>0) {
-                            <li><a href=(item_link(&plan.scope,*item,plan.quality(*item)))>(i18n::item_name_in(data, *item))</a><span class="tc-loss">(if is_en{format!("{} missing", i18n::gil_in(locale, p.missing()))}else{td_string!(locale, list_shop_missing, count = i18n::gil_in(locale, p.missing()))})</span></li>
+                            <li><a href=(item_link(&plan.query,&plan.scope,*item,plan.quality(*item)))>(i18n::item_name_in(data, *item))</a><span class="tc-loss">(if is_en{format!("{} missing", i18n::gil_in(locale, p.missing()))}else{td_string!(locale, list_shop_missing, count = i18n::gil_in(locale, p.missing()))})</span></li>
                         }
                     </ul>
                 </div>

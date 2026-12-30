@@ -29,9 +29,40 @@ function controlUrl(name) {
 }
 const places = ()=>import('./workspace-locations.js' + revision);
 const state = () => import('./workspace-runtime.js' + revision);
+// Never copy the source query. It may contain a private draft.
+let explicitLang;
+function navHref(href, lang = explicitLang) {
+    if (!lang || !/^(en|ja|fr|de|cn|tc|ko)$/.test(lang) || typeof href !== 'string' ||
+        !(/^(?:\/(?!\/)|\?)/.test(href) || href.startsWith(location.origin + '/')) ||
+        /[\\\x00-\x1f]/.test(href)) return href;
+    const url = new URL(href, location.href);
+    if (url.origin !== location.origin || url.searchParams.has('lang') ||
+        /^\/(?:login|logout|redirect|auth|oauth|invitebot|plugin|api|market-beta|static|itemcard|(?:group|list)\/invite)(?:\/|$)/.test(url.pathname)) return href;
+    const base = href.split('#', 1)[0];
+    const join = !base.includes('?') ? '?' : /[?&]$/.test(base) ? '' : '&';
+    return base + join + 'lang=' + lang + href.slice(base.length);
+}
+function localizeLink(anchor, lang = explicitLang) {
+    if (!lang || !anchor) return;
+    const href = anchor.getAttribute('href');
+    const next = navHref(href, lang);
+    if (next !== href) anchor.setAttribute('href', next);
+}
+function languageLinks(signal, language) {
+    explicitLang = language;
+    if (!language) return;
+    // Capture before prefetch and navigation, including late rows and shards.
+    const prepare = event => localizeLink(event.target.closest?.('a[href]:not([download],[rel~=external])'));
+    for (const type of ['mouseover','focusin','touchstart','pointerdown','click','contextmenu']) {
+        document.addEventListener(type, prepare, {signal, capture:true, passive:true});
+    }
+}
 // Show the result of a save in place, or load it if the runtime cannot.
-const visit = href => state().then(runtime => runtime.visit(href))
-    .catch(() => href ? location.assign(href) : location.reload());
+function visit(href) {
+    const target = navHref(href);
+    return state().then(runtime => runtime.visit(target))
+        .catch(() => target ? location.assign(target) : location.reload());
+}
 async function dialogControl(name) {
     const [runtime,response] = await Promise.all([
         state(), fetch(controlUrl(name), {redirect:'error'}),
@@ -47,7 +78,7 @@ function el(tag, text, className) {
 }
 function link(href, title) {
     const a = el('a', title);
-    a.href = href;
+    a.href = navHref(href);
     return a;
 }
 function read(key) {
@@ -80,7 +111,7 @@ function shortcuts(find, signal) {
     // These two links live in the shared Classic shell. Only opt them in
     // on pages where Topcoat owns navigation.
     if (one('#tc-runtime')) {
-        for (const a of all('.side-nav-brand-link[href="/"], .mobile-bar a[href="/items"]')) a.dataset.topcoatLink ||= 'intent';
+        for (const a of all('.side-nav-brand-link, .mobile-bar a:is([href="/items"],[href^="/items?lang="])')) a.dataset.topcoatLink ||= 'intent';
     }
     const focus = () => { find.focus(); find.select(); };
     document.addEventListener('keydown', event => {
@@ -266,6 +297,9 @@ function suggestions(find, signal, prefetch) {
         find.value = '';
         update('');
         find.blur();
+        cancelSearch.blur();
+        if (api) api.restoreFocus();
+        else all('.mobile-bar-slot')[1]?.focus();
     }, {signal});
     find.addEventListener('focus', warm, {signal});
     find.addEventListener('input', input, {signal});
@@ -360,7 +394,7 @@ function lists(signal) {
     if(one('.tc-tools').dataset.device) {
         const destination=one('[data-craft-request]');
         if(destination)import('./workspace-project.js'+revision)
-            .then(({deviceTarget})=>{ if (!signal.aborted) deviceTarget({one,el},destination,one('.tc-tools').dataset.device); })
+            .then(({deviceTarget})=>{ if (!signal.aborted) deviceTarget({one,el,navHref},destination,one('.tc-tools').dataset.device); })
             .catch(()=>{ /* Keep the full editor link if local storage is unavailable. */ });
     }
     const here = location.pathname.match(/^\/list\/(?:device\/device(?:%3a|:)[\w-]+|\d+)$/i);
@@ -368,7 +402,7 @@ function lists(signal) {
     function load() {
         menu.removeEventListener('toggle', load);
         import('./workspace-lists.js' + revision).then(({enableLists}) => {
-            if (!signal.aborted) return enableLists({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies, revision, tabStrip, visit, signal});
+            if (!signal.aborted) return enableLists({one, all, el, link, read, storageSet, pendingLocalEdits, checkCopies, revision, tabStrip, visit, signal, navHref});
         }).catch(() => {
             if (!signal.aborted) one('#tc-lists').textContent = 'Lists unavailable. Open Manage lists to retry.';
         });
@@ -385,13 +419,13 @@ function lists(signal) {
                 }));
             picker.then(open=>{if(!signal.aborted)open(items,title);}).catch(()=>{
                 // The original account and local editors are still available.
-                location.assign(title ? '/list' : items[0].href);
+                location.assign(navHref(title ? '/list' : items[0].href));
             });
         });
     }
     const local = one('#tc-device');
     if (local) import(one('.tc-tools').dataset.device)
-        .then(({openDevice})=>openDevice(local))
+        .then(({openDevice})=>openDevice(local,navHref))
         .catch(()=>{one('[role=status]',local)?.replaceChildren('Local editor unavailable. Open the full editor below.');});
     window.addEventListener('pageshow', e => { if (e.persisted) menu.open = false; }, {signal});
     document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) menu.open = false; }, {signal});
@@ -407,24 +441,30 @@ function worldSettings(signal) {
     const slot = one('#tc-defaults');
     if (!slot || !window.HTMLDialogElement?.prototype.showModal) return;
     const button = one('.tc-world');
-    let dialog;
+    let discard;
     button.addEventListener('click', async event => {
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         event.preventDefault();
         try {
             const runtime = await state();
-            if (signal.aborted) return;
-            if (!dialog) {
-                // Opening is local to this dialog. Do not transfer its open
-                // flag to a fresh, still-empty shard on the next page.
-                const panel = document.importNode(slot.content,true);
-                runtime.mount(panel,signal);
-                dialog = one('#tc-worlds',panel);
-                slot.replaceWith(panel);
-                bindDefaults(dialog,signal);
-            }
+            if (signal.aborted || one('#tc-worlds[open]')) return;
+            // Recheck the roster even if the previous close event is still queued.
+            discard?.();
+            const life = new AbortController();
+            const options = {signal:life.signal};
+            signal.addEventListener('abort',()=>life.abort(),options);
+            const dialog = runtime.instantiate(slot,{},life.signal);
+            slot.replaceWith(dialog);
+            bindDefaults(dialog,life.signal);
+            discard = () => {
+                if (dialog.open) one('#tc-place-dialog')?.close();
+                life.abort();
+                dialog.replaceWith(slot);
+                discard = null;
+            };
+            dialog.addEventListener('close',discard,options);
+            window.addEventListener('pagehide',discard,options);
             dialog.showModal();
-            one('.tc-place,select',dialog)?.focus();
         } catch { if (!signal.aborted) location.assign(button.href); }
     }, {signal});
 }
@@ -437,27 +477,34 @@ function bindDefaults(dialog,signal) {
         const picker = await places().catch(()=>null);
         if (signal.aborted) return;
         picker?.locations(form,undefined,signal);
-        if (dialog.open) one('.tc-place,select',dialog)?.focus();
+        if (dialog.open && document.activeElement === one('form[method=dialog] button',dialog)) {
+            one('.tc-place,select',dialog)?.focus();
+        }
     });
     observer.observe(dialog,{childList:true});
     signal.addEventListener('abort',()=>observer.disconnect(),{once:true});
-    dialog.addEventListener('close',()=>one('#tc-world-form',dialog)?.reset(), {signal});
     dialog.addEventListener('submit', event => {
         if (event.target.id!=='tc-world-form') return;
         event.preventDefault();
         const {home,zone}=event.target.elements;
-        if (home.value === home.dataset.value && zone.value === zone.dataset.value) {
-            dialog.close();
-            return;
+        const fields = [[home,'HOME_WORLD','Lax']];
+        if (event.submitter?.name === 'character-home') {
+            // A character shortcut never commits an unsaved price zone.
+            home.value = event.submitter.value;
+            if (!home.value) return;
+        } else {
+            fields.push([zone,'PRICE_ZONE','Strict']);
         }
-        for (const [field,key,sameSite] of [[home,'HOME_WORLD','Lax'],[zone,'PRICE_ZONE','Strict']]) {
+        let changed = false;
+        for (const [field,key,sameSite] of fields) {
             if (field.value === field.dataset.value) continue;
             document.cookie = key + '=' + encodeURIComponent(field.value) + '; Path=/; SameSite=' + sameSite +
                 '; Max-Age=' + (field.value ? 31536000 : 0) + (location.protocol === 'https:' ? '; Secure' : '');
+            changed = true;
         }
         dialog.close();
         // The world changes nearly everything here, but not the page itself.
-        visit();
+        if (changed) visit();
     }, {signal});
 }
 
@@ -483,7 +530,9 @@ function item(signal) {
         function jump() {
             const section = location.hash.slice(1);
             const url = new URL(location.href);
-            const view = Object.hasOwn(aliases,section) ? aliases[section] : null;
+            const listingTarget = section === 'listings' && !url.searchParams.get('view') &&
+                url.searchParams.has('quantity') && one('#bulk-basket');
+            const view = listingTarget ? 'listings' : Object.hasOwn(aliases,section) ? aliases[section] : null;
             if (view && url.searchParams.get('view') !== view) {
                 url.searchParams.delete('page');
                 url.searchParams.set('view', view);
@@ -495,66 +544,24 @@ function item(signal) {
     }
     if (one('#tc-home')) renderRecents(signal);
 }
-// Same address as the hover card, so the browser keeps one copy for both.
-async function recentPrice(market, id, lang, signal) {
-    try {
-        const response = await fetch('/market-beta/item-card/' + encodeURIComponent(market) + '/' + id
-            + (lang !== 'en' ? '?lang=' + encodeURIComponent(lang) : ''), {credentials: 'omit', signal});
-        const card = response.ok ? await response.json() : null;
-        const amount = offer => Number(offer.price).toLocaleString(document.documentElement.lang || 'en');
-        const prices = [card?.nq && amount(card.nq), card?.hq && t('hq', 'HQ') + ' ' + amount(card.hq)].filter(Boolean);
-        return prices.length ? el('small', prices.join(' · '), 'tc-gil') : null;
-    } catch { return null; }
-}
 function renderRecents(signal) {
     const recents = one('#tc-recents');
-    const recent = read('recently_viewed');
-    const ids = Array.isArray(recent) ? recent.filter(id => Number.isInteger(id) && id > 0) : [];
-    if (!recents || !ids.length) return;
-    const market = recents.dataset.market || '';
-    const version = recents.dataset.version || '';
-    const lang = recents.dataset.lang || pageLocale();
-    const blockWidth = Number(recents.dataset.block) || 0;
-    recents.className = 'tc-recents';
-    const header = el('div', '', 'tc-title');
-    header.append(el('h2', t('recently_viewed', 'Recently viewed')), link('/history', t('all_history', 'All history') + ' →'));
-    const list = el('div', '', 'tc-recents-grid');
-    const blocks = new Map();
-    for (const id of ids.slice(0, 8)) {
-        const href = market ? '/item/' + encodeURIComponent(market) + '/' + id : '/item/' + id;
-        const a = link(href, '');
-        a.className = 'tc-recent-card';
-        a.dataset.topcoatLink = 'intent';
-        const img = document.createElement('img');
-        img.src = '/static/itemicon/' + id + '?size=Small';
-        img.width = img.height = 28;
-        img.alt = '';
-        const label = el('span', t('item', 'Item') + ' ' + id);
-        const text = el('span', '', 'tc-recent-text');
-        text.append(label);
-        a.append(img, text);
-        list.append(a);
-        if (market) recentPrice(market, id, lang, signal).then(price => { if (price && !signal?.aborted) text.append(price); });
-        if (version && blockWidth > 0) {
-            const block = Math.floor(id / blockWidth);
-            if (!blocks.has(block)) blocks.set(block, []);
-            blocks.get(block).push([id, label]);
-        }
+    if (!recents) return;
+    const key = 'recently_viewed';
+    function start(event) {
+        if (event?.key && event.key !== key) return;
+        const recent = read(key);
+        if (!Array.isArray(recent) || !recent.length) return;
+        window.removeEventListener('storage', start);
+        window.removeEventListener('pageshow', start);
+        import('./workspace-recents.js' + revision)
+            .then(({renderHome}) => {
+                if (!signal.aborted) renderHome(recents, {el, link, read, signal});
+            }).catch(() => {});
     }
-    recents.replaceChildren(header, list);
-    for (const [block, entries] of blocks) {
-        fetch('/static/item-names/' + encodeURIComponent(version) + '/' + encodeURIComponent(lang) + '/' + block, {
-            credentials: 'omit',
-            referrerPolicy: 'no-referrer',
-            signal,
-        }).then(r => r.ok ? r.json() : null).then(data => {
-            if (!data || signal?.aborted) return;
-            for (const [id, label] of entries) {
-                const name = data[id % blockWidth];
-                if (typeof name === 'string' && name) label.textContent = name;
-            }
-        }).catch(() => {});
-    }
+    window.addEventListener('storage', start, {signal});
+    window.addEventListener('pageshow', start, {signal});
+    start();
 }
 
 // Fetch the first ranking for each analyzer as soon as its page opens,
@@ -780,7 +787,8 @@ function nextPages(signal, prefetch) {
         if (back) {
             // A fresh read with this page's signals can serve Back. Never
             // retain a snapshot across navigation or restore stale filters.
-            const previous = link(back);
+            const previous = el('a', '');
+            previous.href = back;
             previous.dataset.topcoatLink = 'intent';
             links.unshift(previous);
         }
@@ -792,6 +800,7 @@ function nextPages(signal, prefetch) {
         const here = location.href.split('#')[0];
         const seen = new Set();
         for (const a of links) {
+            if (a.isConnected) localizeLink(a);
             const href = a.href.split('#')[0];
             if (href === here || seen.has(href)) continue;
             seen.add(href);
@@ -825,9 +834,10 @@ function enhance(signal = new AbortController().signal, prefetch) {
         }
         return;
     }
+    const page = one('#tc-page');
+    if (page) languageLinks(signal, find.form?.querySelector?.('input[name=lang]')?.value);
     suggestions(find,signal,prefetch);
     lists(signal);
-    const page = one('#tc-page');
     if (!page) return classicLinks();
     const {viewer,changelog} = one('.tc-tools').dataset;
     if (changelog) document.cookie = 'CHANGELOG_SEEN=' + encodeURIComponent(changelog) +
@@ -853,7 +863,7 @@ function enhance(signal = new AbortController().signal, prefetch) {
     const alerts=one('#tc-alerts');
     if (viewer || alerts || read('ultros.guest_alerts.v1')?.length || read('ultros.inbox.local.v1')?.length) {
         import('./workspace-inbox.js'+revision).then(({notifications})=>{
-            if (!signal.aborted) notifications({one,all,el,link,viewer,read,revision,state,visit,signal});
+            if (!signal.aborted) notifications({one,all,el,link,viewer,read,revision,state,visit,signal,navHref});
         }).catch(()=>{
             if(alerts && !signal.aborted)one('#tc-alert-message').textContent='Browser notifications are unavailable. Open Classic view to retry.';
         });
@@ -970,24 +980,39 @@ function wireTooltips(page, signal) {
     if (!page) return;
     let loading = false;
     let target, clientX;
-    const onFirstHover = event => {
-        // A mouse can hover even when the primary input is a touchscreen.
-        if (event.pointerType !== 'mouse') return;
-        target = event.target.closest?.('svg[data-spark], a[href*="/item/"]');
-        clientX = event.clientX;
-        if (!target || loading) return;
-        loading = true;
-        // Follow the pointer while the first hover loads the module.
-        page.addEventListener('pointermove', onFirstHover, { signal });
-        import('./workspace-tooltip.js' + revision)
-            .then(({ enableTooltips }) => {
-                page.removeEventListener('pointerover', onFirstHover);
-                if (!signal.aborted) enableTooltips(page, signal, target?.matches(':hover') ? target : null, clientX);
-            })
-            .catch(() => { loading = false; })
-            .finally(() => page.removeEventListener('pointermove', onFirstHover));
+    const move = event => {
+        if (clientX != null && event.pointerType === 'mouse') clientX = event.clientX;
     };
-    page.addEventListener('pointerover', onFirstHover, { signal });
+    const dismiss = event => { if (event.key === 'Escape') target = null; };
+    const preview = async event => {
+        const focus = event.type === 'focusin';
+        if (!focus && event.pointerType !== 'mouse') return;
+        const next = event.target.closest?.(focus
+            ? 'a[href*="/item/"]:focus-visible' : 'svg[data-spark], a[href*="/item/"]');
+        if (!next) return;
+        target = next;
+        clientX = focus ? undefined : event.clientX;
+        if (loading) return;
+        loading = true;
+        page.addEventListener('pointermove', move, { signal });
+        document.addEventListener('keydown', dismiss, { signal });
+        try {
+            const { enableTooltips } = await import('./workspace-tooltip.js' + revision);
+            if (signal.aborted) return;
+            // Focus or hover may have moved while the module was loading.
+            const active = target?.matches(clientX == null ? ':focus-visible' : ':hover');
+            enableTooltips(page, signal, active ? target : null, clientX);
+            page.removeEventListener('pointerover', preview);
+            page.removeEventListener('focusin', preview);
+        } catch {
+            loading = false;
+        } finally {
+            page.removeEventListener('pointermove', move);
+            document.removeEventListener('keydown', dismiss);
+        }
+    };
+    page.addEventListener('pointerover', preview, { signal });
+    page.addEventListener('focusin', preview, { signal });
 }
 function enhanceMaps(root,signal) {
     for (const box of all('.tc-map',root)) {
@@ -1011,7 +1036,7 @@ function enhanceResults(signal) {
             if (status) status.textContent = 'The request console could not load. The cURL example still works in a terminal.';
         });
     for (const strip of all('.tc-tabs')) signal.addEventListener('abort',tabStrip(strip),{once:true});
-    if (one('.tc-copy-access, #tc-sync, form[data-quiet]')) {
+    if (one('.tc-copy-access, #tc-sync, #tc-change-group, form[data-quiet]')) {
         import('./workspace-access.js' + revision)
             .then(({enableAccess})=>{ if (!signal.aborted) enableAccess(signal); })
             .catch(()=>{ /* The original links and refresh action still work. */ });
@@ -1091,12 +1116,44 @@ function enhanceResults(signal) {
         .then(({ads})=>{if (!signal.aborted) ads(signal);});
 }
 function classicLinks() {
+    // The toolbar outlives Leptos query changes.
+    const beta = one('.tc-tools .tc-mode');
+    if (beta && beta.origin === location.origin && !beta.target && !beta.hasAttribute('download')) {
+        const initial = new URL(location.href);
+        const server = new URL(beta.href);
+        let restore;
+        const refresh = () => {
+            if (beta.origin !== location.origin) return;
+            const url = new URL(location.href);
+            restore?.(url);
+            const params = url.searchParams;
+            params.delete('full');
+            // Keep lists::view_url translations across sort and travel edits.
+            if (/^\/list\/\d+$/.test(url.pathname) && url.pathname === initial.pathname) {
+                const keys = ['buy', 'mode', 'hide-acquired', 'remaining'];
+                if ([...keys, 'find', 'q', 'review'].every(k => params.get(k) === initial.searchParams.get(k))) {
+                    for (const key of keys) {
+                        if (server.searchParams.has(key)) params.set(key, server.searchParams.get(key));
+                        else params.delete(key);
+                    }
+                }
+            }
+            beta.href = url.href;
+        };
+        window.navigation?.addEventListener('currententrychange', refresh);
+        for (const event of ['focus', 'pointerdown', 'click']) beta.addEventListener(event, refresh);
+        if (initial.hash.startsWith('#tc-back=')) import('./workspace-analyzer-return.js' + revision)
+            .then(m => { restore = m.restore; refresh(); }).catch(() => {});
+    }
     // Let same-page editor state and query updates stay in the router.
     // Cross-route links need the server to select the rendering mode.
     document.addEventListener('click', e => {
         const a = e.target.closest?.('a[href]');
         if (!a || a.target || a.hasAttribute('download') || a.origin !== location.origin) return;
-        if (a.pathname !== location.pathname || a.classList.contains('tc-mode')) a.relList.add('external');
+        if (a.pathname !== location.pathname || a.classList.contains('tc-mode')) {
+            localizeLink(a, new URLSearchParams(location.search).get('lang'));
+            a.relList.add('external');
+        }
     }, true);
     window.addEventListener('ultros:hydrated', () => {
         if (location.hash === '#item-add-to-list') {
@@ -1127,9 +1184,13 @@ function registerListActions(signal, open) {
             const {item:id,name}=one('#overview').dataset;
             open([{id:Number(id),name,quantity:1,quality:add.dataset.listQuality,href:add.href}]);
         }else if(button.matches('.tc-list-batch')){
-            open(all('th[data-list-item]',button.nextElementSibling).map(item).filter(row=>row.quantity>0),button.textContent);
-        }else if(button.closest('th[data-list-item]')){
-            open([item(button.closest('th[data-list-item]'))]);
+            const packed=button.dataset.listItems;
+            const rows=packed ? JSON.parse(packed).map(([id,quantity,quality,name])=>({id,quantity,quality,name})) :
+                all('th[data-list-item]',button.nextElementSibling).map(item);
+            const items=rows.filter(row=>row.quantity>0);
+            if(items.length)open(items,button.ariaLabel||button.textContent);
+        }else if(button.closest('[data-list-item]')){
+            open([item(button.closest('[data-list-item]'))]);
         }
     },{signal});
 }

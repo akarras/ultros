@@ -92,6 +92,55 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
         assert.equal(query.get('order'),'total');
         assert.equal(query.get('page'),null);
     };
+    await visit(item+'?quantity=35&quality=nq');
+    assert.equal(await tab.$eval('.tc-basket-form [name=need]',n=>n.value),'35');
+    const basketClassic = await link('.tc-tools .tc-mode');
+    assert.equal(basketClassic.searchParams.get('quantity'),'35');
+    assert.equal(basketClassic.searchParams.get('quality'),'nq');
+    assert.equal(basketClassic.searchParams.has('hq'),false);
+    assert.equal(basketClassic.searchParams.has('need'),false);
+    assert.equal(basketClassic.hash,'#bulk-basket');
+    const listings = await link('#history a[href*="view=listings"]');
+    assert.equal(listings.searchParams.get('need'),'35');
+    assert.equal(listings.searchParams.has('quantity'),false);
+    if (scripting) {
+        // Check Classic's server-rendered selection without launching a
+        // second app or loading its WASM into this Topcoat-only probe.
+        const selected = await tab.evaluate(async href=>{
+            const html = await (await fetch(href)).text();
+            const dom = new DOMParser().parseFromString(html,'text/html');
+            return [
+                dom.querySelector('#listings [role=group] button[aria-pressed=true]')?.textContent.trim(),
+                dom.querySelector('[data-testid=chart-quality]')?.value,
+            ];
+        },basketClassic.href);
+        assert.deepEqual(selected,['NQ','nq']);
+        // A Classic fragment can name a different section of the same item.
+        await tab.waitForSelector('#tc-appearance:not([hidden])');
+        await tab.evaluate(()=>{ location.hash = 'listings'; });
+        await tab.waitForSelector('#history a[aria-current=true][href*="view=listings"]');
+        assert.equal(await tab.$('#bulk-basket'),null);
+    }
+    await visit(item+'?view=worlds&quantity=35&need=12');
+    assert.equal(await tab.$eval('.tc-stack-search [name=need]',n=>n.value),'12');
+    assert.equal(await tab.$('.tc-stack-search [name=quantity]'),null);
+    const clear = await link('.tc-clear-target');
+    for (const key of ['need','quantity']) assert.equal(clear.searchParams.has(key),false);
+    assert.equal((await link('.tc-tools .tc-mode')).searchParams.get('quantity'),'12');
+    await visit(item+'?period=90&quality=hq&exclude-worlds=73&exclude-worlds=54');
+    const quick = (await link('.tc-tools .tc-mode')).searchParams;
+    assert.equal(Number(quick.get('to'))-Number(quick.get('from')),90*86400);
+    assert.equal(quick.get('period'),null);
+    assert.equal(quick.get('range'),null);
+    assert.equal(quick.get('hq'),'true');
+    assert.equal(quick.get('quality'),'hq');
+    assert.deepEqual(quick.getAll('exclude-worlds'),['73,54']);
+    await visit(item+'?view=sales&quantity=35');
+    assert.ok(await tab.$('#history a[aria-current=true][href*="view=sales"]'));
+    if (pricing) {
+        const summary = await tab.$eval('[data-testid=sales-summary]',n=>n.textContent);
+        assert.match(summary,/Median\s+[\d,]+.*Recent Average\s+[\d,]+/);
+    }
     await visit(item+'?market=Aether&quality=hq&order=total&exclude-worlds=73&page=2');
     for (const selector of ['.tc-identity','#tc-item-details']) {
         const label = await tab.$eval(selector,n=>n.textContent);
@@ -273,9 +322,36 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
     // Classic renders cards on phones. Its desktop virtual grid must be
     // visible when the following comparison scrolls through every rank.
     await tab.setViewport(originalViewport);
-    if (scripting) {
-        await visit(item+'?view=overlay&range=7d');
-        assert.equal(await tab.$$eval('[data-item-section-nav]',nodes=>nodes.length),1);
-        assert.ok(await tab.$('#history a[aria-current=true][href="#market-history"]'));
-    }
+    await visit(item+'?view=overlay&quality=hq&need=35&goal=80&from=2024-01-01T00%3A00&to=1704153600');
+    assert.equal(await tab.$$eval('[data-item-section-nav]',nodes=>nodes.length),1);
+    assert.ok(await tab.$('#history a[aria-current=true][href="#market-history"]'));
+    const chartClassic = await link('.tc-study-head a[href*="full=1"]');
+    assert.equal((await link('.tc-tools .tc-mode')).href,chartClassic.href);
+    assert.equal(chartClassic.searchParams.get('from'),'1704067200');
+    assert.equal(chartClassic.searchParams.get('hq'),'true');
+    assert.equal(chartClassic.searchParams.get('quality'),'hq');
+    assert.equal(chartClassic.searchParams.get('quantity'),'35');
+    assert.equal(chartClassic.searchParams.has('goal'),false);
+    const off = await link('[data-study=hq][aria-current=true]');
+    assert.equal(off.searchParams.get('hq'),'false');
+    await visit(off.href);
+    assert.ok(await tab.$('.tc-quality [data-filter-quality=hq][aria-current=true]'));
+    assert.equal((await link('[data-study=hq][aria-current=false]')).searchParams.get('hq'),'true');
+    const offClassic = (await link('.tc-tools .tc-mode')).searchParams;
+    assert.equal(offClassic.get('quality'),'hq');
+    assert.equal(offClassic.get('hq'),'false');
+    const nq = await link('[data-study=nq][aria-current=false]');
+    assert.equal(nq.searchParams.get('hq'),'nq');
+    await visit(nq.href);
+    assert.ok(await tab.$('[data-study=nq][aria-current=true]'));
+    assert.equal((await link('.tc-quality [data-filter-quality=nq]')).searchParams.get('hq'),'nq');
+    const nqClassic = await link('.tc-tools .tc-mode');
+    assert.equal(nqClassic.searchParams.get('hq'),'nq');
+    assert.equal(nqClassic.searchParams.get('quality'),'hq');
+    await visit(item+'?view=listings&quality=nq&hq=true&range=7d&period=30');
+    const chart = await tab.$eval('#tc-market-series',n=>({period:n.dataset.period,series:n.dataset.series}));
+    assert.equal(chart.period,'7');
+    assert.equal(new URL(chart.series,tab.url()).searchParams.get('hq'),'hq');
+    assert.ok(await tab.$('.tc-quality [data-filter-quality=nq][aria-current=true]'));
+    assert.equal((await link('.tc-tools .tc-mode')).searchParams.get('range'),'7d');
 };

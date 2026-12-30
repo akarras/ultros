@@ -87,6 +87,7 @@
     transform: rotate(45deg);
 }
 #tc-trades thead [aria-sort=ascending]::after { transform: rotate(225deg); margin-bottom: -.06rem; }
+#tc-trades .tc-list-batch { margin: .3rem 0 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .tc-rank::after {
     content: "";
     display: inline-block;
@@ -774,6 +775,8 @@
         & tbody th small { font-size: var(--tc-label); line-height: 1.4; }
         & tbody th img { position: absolute; inset: .15rem auto auto -2.4rem; width: 1.85rem; height: 1.85rem; }
         & tbody .tc-row-tools { display: none; }
+        /* Keep the material action above the full-row inspector button. */
+        & tbody .tc-list-batch { position: relative; z-index: 3; }
         & tbody td { display: none; }
         &[data-own] tbody td[data-field] { display: inline-block; }
         & tbody td[data-field] {
@@ -849,12 +852,31 @@
     }
 }
 
+/* Keep the browser's link preview from taking over an enhanced header hold. */
+@supports selector(:popover-open) {
+    @media (any-pointer: coarse) {
+        #tc-table-page thead:has(th[draggable=true]) th[data-width-key] {
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+    }
+}
 #tc-flip-menu {
     position: fixed; margin: 0; padding: .3rem; background: var(--tc-page); color: var(--tc-ink);
     border: 1px solid var(--tc-line); border-radius: .55rem; box-shadow: 0 .5rem 2rem #0002;
+    box-sizing: border-box; max-width: calc(100vw - .5rem); max-height: calc(100dvh - .5rem);
+    overflow: auto; overscroll-behavior: contain;
     & button { display: block; width: 100%; text-align: start; padding: .5rem .8rem; }
     & button:enabled:is(:hover,:focus-visible) { background: var(--tc-tint); }
     & button:disabled { opacity: .45; }
+    & .tc-insert { border-top: 1px solid var(--tc-line); }
+    & .tc-insert input { box-sizing: border-box; width: 100%; padding: .5rem; }
+    & .tc-insert-options { max-height: min(15rem, 35dvh); overflow: auto; }
+    & .tc-insert-options span { display: block; padding: .5rem .8rem; font-size: .85em; font-weight: 600; }
+    @media (any-pointer: coarse) {
+        & button, & input { min-height: 44px; }
+    }
 }
 #tc-trades th.tc-drop { box-shadow: inset 0 -3px var(--tc-accent); }
 #tc-trades tbody [tabindex="-1"]:focus-visible { outline: 2px solid var(--tc-accent); outline-offset: -2px; }

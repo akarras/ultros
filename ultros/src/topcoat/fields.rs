@@ -308,7 +308,10 @@ impl Filters {
                 };
                 let q = self.without(key)?;
                 // An explicit first page: a bare address may open a default view.
-                Some((format!("{title} {value}"), q.url(&[("page", "1")])))
+                Some((
+                    format!("{title} {value}"),
+                    q.grid_url(&[(q.grid_page_key(), "1")]),
+                ))
             })
             .collect()
     }
@@ -465,9 +468,9 @@ pub(super) async fn rule_form_in(
     // Keep the hoisted declarations inside the form. This fragment is also
     // rendered independently during in-place filter, sort and history changes.
     Ok(HoistView::new(view! {
-        <form method="get" data-tc-browse="true" id="tc-add-rule" class="tc-controls">
+        <form method="get" action=(q.grid_action()) data-tc-browse="true" id="tc-add-rule" class="tc-controls">
             for (key,value) in &q.0{
-                if !matches!(key.as_str(),"page"|"full") && (key!="window"||days.is_none()){
+                if key!=q.grid_page_key() && key!="full" && (key!="window"||days.is_none()){
                     <input type="hidden" name=(key) value=(value)>
                 }
             }
@@ -492,12 +495,21 @@ pub(super) async fn rule_form_in(
                         (_, Unit::Timestamp) => "time",
                         _ => "number",
                     };
+                    let unit = match spec.unit {
+                        Unit::Plain => "plain",
+                        Unit::Gil => "gil",
+                        Unit::Percent => "percent",
+                        Unit::Rate => "rate",
+                        Unit::Seconds => "seconds",
+                        Unit::Hours => "hours",
+                        Unit::Timestamp => "timestamp",
+                    };
                     let selected=spec.key==original.get("field") && invalid;
                     if let Some((op,lower,upper))=rules.get(spec.key).and_then(|rule|editor_values(spec,rule)){
-                        <option value=(spec.key) data-kind=(kind) selected=(selected)
+                        <option value=(spec.key) data-kind=(kind) data-unit=(unit) selected=(selected)
                             data-op=(op) data-lower=(lower) data-upper=(upper)>(spec.label)(applied_suffix.clone())</option>
                     } else {
-                        <option value=(spec.key) data-kind=(kind) selected=(selected)>(spec.label)</option>
+                        <option value=(spec.key) data-kind=(kind) data-unit=(unit) selected=(selected)>(spec.label)</option>
                     }
                 }
             </select></label>
@@ -798,6 +810,16 @@ pub(super) type Column = (&'static str, &'static str);
 
 /// The packed layout and the split form are both used by classic bookmarks.
 pub(super) fn layout(q: &Query, columns: &mut [Column]) -> std::collections::BTreeMap<String, f64> {
+    layout_with_hidden(q, columns, std::iter::empty())
+}
+
+/// Keep widths for recognized hidden columns without changing the order in
+/// which the selected columns fill any gaps in a saved layout.
+pub(super) fn layout_with_hidden(
+    q: &Query,
+    columns: &mut [Column],
+    known: impl Iterator<Item = Column>,
+) -> std::collections::BTreeMap<String, f64> {
     use std::collections::BTreeMap;
     use ultros_grid_core::layout::{GridColumn, GridLayout};
     let packed = if q.0.contains_key("col-order") || q.0.contains_key("col-widths") {
@@ -811,6 +833,7 @@ pub(super) fn layout(q: &Query, columns: &mut [Column]) -> std::collections::BTr
     };
     let columns_def = std::iter::once(("item", "Item"))
         .chain(columns.iter().copied())
+        .chain(known.filter(|c| !columns.iter().any(|selected| selected.0 == c.0)))
         .map(|(id, label)| GridColumn::new(id, label.into(), 120., true, true))
         .collect::<Vec<_>>();
     let layout = GridLayout::parse(Some(&packed), &columns_def);
@@ -888,6 +911,39 @@ mod tests {
             &[],
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn preview_units_follow_the_parser_for_applied_and_unused_fields() {
+        use ::topcoat::view::ViewExt;
+
+        let cx = &Cx::new();
+        let specs = &[
+            Spec {
+                key: "price",
+                label: "Price",
+                kind: ValueKind::Number,
+                unit: Unit::Gil,
+            },
+            Spec {
+                key: "age",
+                label: "Age",
+                kind: ValueKind::Number,
+                unit: Unit::Seconds,
+            },
+        ];
+        let q = &Query::parse(&"/?field=price&op=range&bound=1.2m".parse().unwrap());
+        let filters = Filters::read(q, specs, &[]).unwrap();
+        assert_eq!(filters.raw["price"].value, "1200000,");
+        let html = view! {
+            rule_form(q: &filters.query, rules: &filters.raw, original: q, specs: specs, days: None, invalid: false)
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(html.contains(r#"value="price" data-kind="number" data-unit="gil""#));
+        assert!(html.contains(r#"value="age" data-kind="number" data-unit="seconds""#));
     }
 
     #[test]

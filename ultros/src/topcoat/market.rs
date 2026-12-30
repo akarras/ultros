@@ -374,7 +374,7 @@ async fn listings_table(
                 <tr><th><a (crate::topcoat::intent(cx, overview::world_href(q,&listing_world,id)))>(listing_world)</a></th>
                 <td><span class="tc-grade" data-hq=(if l.hq{"true"}else{"false"})>(quality_in(locale, l.hq))</span></td><td class="tc-price tc-gil">(i18n::gil_in(locale, l.price_per_unit))</td><td>(l.quantity)</td>
                 <td class="tc-gil">(i18n::gil_in(locale, i64::from(l.price_per_unit)*i64::from(l.quantity)))</td>
-                <td><a href=(format!("/retainers/listings/{}",l.retainer_id))>(&r.name)</a></td>
+                <td><a href=(q.nav(format!("/retainers/listings/{}",l.retainer_id)))>(&r.name)</a></td>
                 <td>(i18n::format_date_short_naive(locale, l.timestamp))</td>
                 if show_datacenter {<td data-column="Datacenter">(datacenter_name(worlds, l.world_id))</td>}
                 </tr>
@@ -532,6 +532,38 @@ pub(super) fn excluded_worlds(q: &Query) -> std::collections::BTreeSet<i32> {
         .collect()
 }
 
+// Classic expands the basket above one unit. Only infer that section for
+// a plain quantity link. A chart, a sorted book or an explicit section wins.
+fn normalize_quantity(q: &mut Query) -> Option<i32> {
+    let quantity =
+        q.0.remove("quantity")
+            .and_then(|raw| raw.parse::<i64>().ok())
+            .map(|n| n.clamp(1, 9999) as i32);
+    let need =
+        q.0.remove("need")
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .filter(|n| (1..=9999).contains(n));
+    if need.is_none()
+        && quantity.is_some_and(|n| n > 1)
+        && q.supports(&["market", "quality", "exclude-worlds"])
+    {
+        q.0.insert("view".into(), "basket".into());
+    }
+    let target = need.or(quantity)?;
+    q.0.insert("need".into(), target.to_string());
+    Some(target)
+}
+
+fn classic_item_href(path: &str, q: &Query, now: i64) -> String {
+    let query = history::classic_compact_query(q, now);
+    let anchor = if q.get("view") == "basket" {
+        "#bulk-basket"
+    } else {
+        ""
+    };
+    format!("{path}{query}{anchor}")
+}
+
 // The picker can override the market in the path. Both the toolbar and
 // the streamed book must use the resolved scope.
 fn selected_market<'a>(
@@ -590,8 +622,19 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     if !matches!(q.get("period"), "" | "7" | "30" | "90" | "365") {
         return None;
     }
-    let detailed = history::open(q);
-    let view = match q.get("view") {
+    let mut normalized = q.clone();
+    let need = normalize_quantity(&mut normalized);
+    let detailed = history::open(&normalized);
+    let now = chrono::Utc::now().timestamp();
+    history::sync_period(&mut normalized, now);
+    use ultros_api_types::price_series::HqFilter;
+    let chart_filter = match ultros_app::chart_query::chart_quality(q.get("hq"), q.get("quality"))?
+    {
+        HqFilter::Any => None,
+        HqFilter::Hq => Some(true),
+        HqFilter::Nq => Some(false),
+    };
+    let view = match normalized.get("view") {
         "sales" => "sales",
         "depth" => "depth",
         "worlds" => "worlds",
@@ -627,7 +670,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let worlds = &site.state.world_helper;
     let selected = selected_market(worlds, q, scope)?;
     let name = selected.get_name();
-    let mut normalized = q.clone();
     if view == "worlds" {
         normalized.0.insert("market".into(), name.to_owned());
     }
@@ -681,11 +723,18 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         normalized.0.remove("against");
     } else if !other.is_empty() {
         normalized.0.insert("against".into(), other);
-        if q.get("period").is_empty() {
+        if normalized.get("period").is_empty() {
             normalized.0.insert("period".into(), "30".into());
         }
     }
-    let q = &normalized;
+    // Secondary sections also read site.query for their own paging links.
+    let item_site = Site {
+        query: normalized,
+        zone: site.zone.clone(),
+        ..*site
+    };
+    let site = &item_site;
+    let q = &site.query;
     let period = q.get("period");
     let days = period.parse::<i64>().ok();
     let refresh = Refresh::from(site.headers);
@@ -708,6 +757,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         "{path}{}",
         Query::default().url(&[
             ("full", "1"),
+            ("quantity", q.get("need")),
+            ("quality", q.get("quality")),
             ("exclude-worlds", q.get("exclude-worlds")),
             ("compare-buy-from", q.get("compare-buy-from")),
         ])
@@ -776,40 +827,25 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
             .collect::<Vec<_>>(),
         Some(entry.price_mid as i32).filter(|price| *price > 0),
     );
-    data.listings
-        .retain(|(l, _)| quality_filter.is_none_or(|hq| l.hq == hq));
-    data.sales
-        .retain(|s| quality_filter.is_none_or(|hq| s.hq == hq));
-    data.sales
-        .sort_unstable_by_key(|sale| std::cmp::Reverse((sale.sold_date, sale.id)));
-    let book = depth(
+    // The chart can override the listing quality. Snapshot chart inputs
+    // after excluding hidden offers and before filtering the table.
+    let chart_book = if detailed {
+        Vec::new()
+    } else {
         data.listings
             .iter()
-            .map(|(l, _)| (l.price_per_unit, l.quantity)),
-    );
-    let book = book.as_slice();
-    let units = book.last().map_or(0, |tier| tier.cumulative);
-
-    let median =
-        ultros_calc::analysis::recent_sale_summary(data.sales.iter().map(|s| s.price_per_item))
-            .map(|(_, median)| median);
-    let sales = data.sales.len();
-    use ultros_calc::analysis::{SalesCadence, get_sales_cadence};
-    let rate = ultros_api_types::freshness::sales_per_day(&data.sales).unwrap_or_default();
-    let cadence = match get_sales_cadence(rate, sales) {
-        SalesCadence::Fast => td_string!(locale, sales_cadence_fast),
-        SalesCadence::Steady => td_string!(locale, sales_cadence_steady),
-        SalesCadence::Slow => td_string!(locale, sales_cadence_slow),
-        SalesCadence::NotEnoughData => td_string!(locale, sales_cadence_not_enough_data),
+            .filter(|(l, _)| chart_filter.is_none_or(|hq| l.hq == hq))
+            .map(|(l, _)| (l.price_per_unit, l.quantity, l.hq, l.world_id))
+            .filter(|(price, units, ..)| *price > 0 && *units > 0)
+            .collect()
     };
-    let now = chrono::Utc::now().timestamp();
-    // Defer 200-sale tooltip string formatting out of the initial TTFB path,
-    // and skip completely when recent sales won't be plotted
-    // (detailed study, explicit period, or book-only refresh).
+    data.sales
+        .sort_unstable_by_key(|sale| std::cmp::Reverse((sale.sold_date, sale.id)));
     let recent_sales = if !detailed && days.is_none() && refresh != Refresh::Book {
         data.sales
             .iter()
             .rev()
+            .filter(|s| chart_filter.is_none_or(|hq| s.hq == hq))
             .map(|s| RecentSale {
                 sold_date: s.sold_date,
                 world_id: s.world_id,
@@ -821,14 +857,32 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     } else {
         Vec::new()
     };
+    data.listings
+        .retain(|(l, _)| quality_filter.is_none_or(|hq| l.hq == hq));
+    data.sales
+        .retain(|s| quality_filter.is_none_or(|hq| s.hq == hq));
+    let book = depth(
+        data.listings
+            .iter()
+            .map(|(l, _)| (l.price_per_unit, l.quantity)),
+    );
+    let book = book.as_slice();
+    let units = book.last().map_or(0, |tier| tier.cumulative);
+
+    let (average, median) =
+        ultros_calc::analysis::recent_sale_summary(data.sales.iter().map(|s| s.price_per_item))
+            .unzip();
+    let sales = data.sales.len();
+    use ultros_calc::analysis::{SalesCadence, get_sales_cadence};
+    let rate = ultros_api_types::freshness::sales_per_day(&data.sales).unwrap_or_default();
+    let cadence = match get_sales_cadence(rate, sales) {
+        SalesCadence::Fast => td_string!(locale, sales_cadence_fast),
+        SalesCadence::Steady => td_string!(locale, sales_cadence_steady),
+        SalesCadence::Slow => td_string!(locale, sales_cadence_slow),
+        SalesCadence::NotEnoughData => td_string!(locale, sales_cadence_not_enough_data),
+    };
     // A world comparison is a regular scoped item query. Only selecting the
     // tab widens it to the region, so the initial lookup stays world-sized.
-    let need = q
-        .get("need")
-        .parse::<i32>()
-        .ok()
-        .or_else(|| q.get("quantity").parse::<i32>().ok())
-        .filter(|n| (1..=9999).contains(n));
     let stock = if view == "worlds" {
         world_stock(
             data.listings
@@ -1058,7 +1112,15 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let facts = if detailed {
         String::new()
     } else {
-        market_facts(site, selected, id, &data, &elsewhere, hq_available, now)
+        market_facts(
+            site,
+            selected,
+            id,
+            chart_book,
+            &elsewhere,
+            hq_available,
+            now,
+        )
     };
     let verification = selected
         .as_world()
@@ -1110,7 +1172,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     <img src=(format!("/static/itemicon/{id}?size=Large")) width="56" height="56" alt="" fetchpriority="high">
                     <div><small>
                         if entry.item_search_category > 0 {
-                            <a (crate::topcoat::intent(cx, format!("/items/category/{}?world={name}", entry.item_search_category)))>(category)</a>
+                            <a (crate::topcoat::intent(cx, q.nav(format!("/items/category/{}?world={name}", entry.item_search_category))))>(category)</a>
                         } else {
                             (category)
                         }
@@ -1123,12 +1185,13 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                         <button class="tc-detail-toggle" type="button" popovertarget="tc-item-details">(details_label)</button>
                     </div></div>
                 </div>
-                <div class="tc-actions"><a href=(format!("{full}#item-add-to-list")) class="tc-button tc-add-link" data-list-quality=(list_quality(id,quality_filter))>(add_list_label)</a><a href=(format!("/alerts?tab=new&item={id}&market={name}{}",if quality_filter==Some(true){"&hq=1"}else{""}))>(alert_label)</a>
+                <div class="tc-actions"><a href=(format!("{full}#item-add-to-list")) class="tc-button tc-add-link" data-list-quality=(list_quality(id,quality_filter))>(add_list_label)</a><a href=(q.nav(format!("/alerts?tab=new&item={id}&market={name}{}",if quality_filter==Some(true){"&hq=1"}else{""})))>(alert_label)</a>
                     <button type="button" data-stock-open=(id) hidden="hidden">(on_hand_label)</button></div>
             </div>
             item_stats(locale:locale,data:site.data,entry:entry)
             <div class="tc-title tc-market-bar">
                 <form method="get" data-tc-browse="true" class="tc-controls" action=(origin_path)>
+                    (q.lang_field())
                     <label><span class="tc-sr">(market_label)</span><select name="market" data-place="true" autocomplete="off" title="Choose a world, data center or region">
                         <option value=(name)>(name.replace('-', " "))</option>
                         (::topcoat::view::Unescaped::new_unchecked(super::discovery::market_options_html(worlds, "", true)))
@@ -1141,6 +1204,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                                 <input type="hidden" name=(key) value=(q.get(key))>
                             }
                         }
+                    } else if !q.get("hq").is_empty() {
+                        <input type="hidden" name="hq" value=(q.get("hq"))>
                     }
                     <input type="hidden" name="period" value=(period)>
                     if !q.get("against").is_empty() {<input type="hidden" name="against" value=(q.get("against"))>}
@@ -1159,7 +1224,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                 </nav>
                 <nav class="tc-tabs tc-quality" aria-label=(quality_filter_aria)>
                     for (key,label) in controls {
-                        <a data-filter-quality=(key) (crate::topcoat::intent(cx, q.url(&[("quality",key),("page",""),("hq","")]))) aria-current=((key==q.get("quality")).to_string())>(label)</a>
+                        <a data-filter-quality=(key) (crate::topcoat::intent(cx, q.url(&[("quality",key),("page","")]))) aria-current=((key==q.get("quality")).to_string())>(label)</a>
                     }
                 </nav>
                 <div class="tc-nearby">
@@ -1285,7 +1350,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                     }
                     <label>(if is_en{"Minimum units"}else{td_string!(locale, bulk_basket_quantity_aria)})<input type="number" name="need" min="1" max="9999" required="required" value=(need.map(|n|n.to_string()).unwrap_or_default()) placeholder=(td_string!(locale, a11y_units))></label>
                     <button>(if is_en{"Find cheapest stack"}else{td_string!(locale, search)})</button>
-                    if need.is_some(){<a class="tc-clear-target" (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("need",""),("page","")]))))>(if is_en{"Clear target"}else{td_string!(locale, inbox_clear_all)})</a>}
+                    if need.is_some(){<a class="tc-clear-target" (crate::topcoat::intent(cx, format!("{}#listings",q.url(&[("need",""),("quantity",""),("page","")]))))>(if is_en{"Clear target"}else{td_string!(locale, inbox_clear_all)})</a>}
                 </form>
             }
             if let Some((skip_href, skip_label)) = section_skip_link_in(locale, view) {
@@ -1300,13 +1365,19 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                             if let Some(high)=quality_filter {" · "(site.quality(high))}</p>
                     }
                     <nav class="tc-links" aria-label="Try another market or source">
-                        if quality_filter.is_some() {<a (crate::topcoat::intent(cx, q.url(&[("quality",""),("hq",""),("page","")])))>(all_qualities_label)</a>}
+                        if quality_filter.is_some() {<a (crate::topcoat::intent(cx, q.url(&[("quality",""),("page","")])))>(all_qualities_label)</a>}
                         if hidden>0 && view!="sales" {<a (crate::topcoat::intent(cx, restore))>(show_all_worlds_label)</a>}
                         if name!=region.name {<a (crate::topcoat::intent(cx, q.url(&[("market",&region.name),("page","")])))>(if is_en{"Check "}else{""})(&region.name)</a>}
                         <a (crate::topcoat::intent(cx, format!("{}#sources",q.url(&[("view","sources"),("page","")]))))>(sources_link_label)</a>
                     </nav>
                 </div>
             } else {
+                if view=="sales" {
+                    <p class="tc-dim" data-testid="sales-summary">
+                        (td_string!(locale, median_label))" "<span class="tc-gil">(amount_in(locale, median))</span>
+                        " · "(td_string!(locale, recent_average))" "<span class="tc-gil">(amount_in(locale, average))</span>
+                    </p>
+                }
                 <div class="tc-scroll"><table data-view=(view) data-large-prices=(large_amounts) role="table">
                     if view=="worlds" {
                         let visible_stock = &stock[offset.min(stock.len())..(offset + PAGE).min(stock.len())];
@@ -1395,9 +1466,6 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         )
     };
     let mut page = site.page(page_title, page_desc, content);
-    // Classic reads the market from the path, including after a change
-    // made from the scope picker or the world comparison.
-    page.classic_href = format!("{path}{}", site.query.url(&[("full", "1"), ("market", "")]));
     page.placement = if detailed || days.is_some() || has_trade {
         Placement::ItemHistory
     } else {
@@ -1414,7 +1482,8 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     page.secondary = secondary.into();
     if detailed {
         page.styles = &["item", "study"];
-        let chart = history::prepare(site, q, name, id, latest)?;
+        let (classic_href, chart) = history::prepare(site, q, name, id, latest)?;
+        page.classic_href = classic_href;
         page.deferred = Some(
             async move {
                 if let Some(verification) = verification {
@@ -1430,13 +1499,16 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
         );
         return Some(page);
     }
+    // Classic reads the market from the path, including after a change
+    // made from the scope picker or the world comparison.
+    page.classic_href = classic_item_href(path, q, now);
     // Publish prices and navigation before a slow optional history query.
     // Hold six small tiers across the stream, never the entire listing book.
     let tiers = book.iter().take(6).cloned().collect::<Vec<_>>();
     let mut markets = Markets {
         locale,
         primary: name.to_owned(),
-        series: Some(series_path(name, id, quality_filter)),
+        series: Some(series_path(name, id, chart_filter)),
         facts,
         refresh: if partial && days.is_some() {
             Refresh::Book
@@ -1451,9 +1523,9 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     if !partial {
         markets.choices = super::discovery::sorted_market_choices(worlds, name);
     }
-    let query = normalized;
     let api = site.api.clone();
     let deferred_worlds = site.state.world_helper.clone();
+    let query = item_site.query;
     let chart_fallback = if is_en {
         "<p>Chart unavailable.</p>".to_owned()
     } else {
@@ -1473,14 +1545,14 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
                                 &markets.primary,
                                 id,
                                 days,
-                                quality_filter,
+                                chart_filter,
                                 now
                             ),
                             async {
                                 if peer.is_empty() {
                                     None
                                 } else {
-                                    historical(&api, locale, peer, id, days, quality_filter, now)
+                                    historical(&api, locale, peer, id, days, chart_filter, now)
                                         .await
                                 }
                             }
@@ -1852,7 +1924,7 @@ fn market_facts(
     site: &Site<'_>,
     selected: ultros_api_types::world_helper::AnyResult<'_>,
     id: i32,
-    data: &ultros_api_types::CurrentlyShownItem,
+    mut book: Vec<(i32, i32, bool, i32)>,
     elsewhere: &[Option<Elsewhere>; 2],
     hq_available: bool,
     now: i64,
@@ -1861,12 +1933,6 @@ fn market_facts(
     use ultros_api_types::game_history::{patches_for_track, track_for_region, version_label};
     let worlds = &site.state.world_helper;
     let region = worlds.get_region(selected);
-    let mut book = data
-        .listings
-        .iter()
-        .map(|(l, _)| (l.price_per_unit, l.quantity, l.hq, l.world_id))
-        .filter(|(price, units, ..)| *price > 0 && *units > 0)
-        .collect::<Vec<_>>();
     book.sort_unstable();
     let listings = book.len();
     book.truncate(FACT_LISTINGS);
@@ -1925,11 +1991,16 @@ async fn charts(
     let label = sample_label(interval);
     let period = q.get("period");
     let period_link = |key: &str| {
-        let query = if key.is_empty() {
-            q.url(&[("period", ""), ("against", "")])
-        } else {
-            q.url(&[("period", key)])
-        };
+        let query = q.url(&[
+            ("period", key),
+            (
+                "against",
+                if key.is_empty() { "" } else { q.get("against") },
+            ),
+            ("range", ""),
+            ("from", ""),
+            ("to", ""),
+        ]);
         format!("{query}#market-history")
     };
     let max_units = book.last().map_or(1, |t| t.cumulative);
@@ -2128,7 +2199,7 @@ async fn charts(
                 }
                 <div id="tc-market-series" data-history=(history) data-series=(markets.series.as_deref()) data-period=(period) data-comparing=(comparing.to_string())>
                 if unavailable {
-                    <p class="tc-note">(if is_en{"This price history is unavailable. "}else{td_string!(locale, market_history_unavailable)}) if !is_en{" "}<a (crate::topcoat::intent(cx, q.url(&[("period",""),("against","")])))>(if is_en{"See recent sales"}else{td_string!(locale, sale_history)})</a> if is_en{" or try again later."}</p>
+                    <p class="tc-note">(if is_en{"This price history is unavailable. "}else{td_string!(locale, market_history_unavailable)}) if !is_en{" "}<a (crate::topcoat::intent(cx, period_link("")))>(if is_en{"See recent sales"}else{td_string!(locale, sale_history)})</a> if is_en{" or try again later."}</p>
                 } else if n>1 || (comparing && n>0) {
                     if let Some(message)=&note {<p class="tc-chart-hint" role="status">(message)</p>}
                     if comparing {
@@ -2215,6 +2286,50 @@ async fn charts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_bulk_links_round_trip_the_order_on_the_selected_market() {
+        let mut q = Query::parse(
+            &"/item/5057?quantity=35&market=Aether&quality=hq&exclude-worlds=73"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(normalize_quantity(&mut q), Some(35));
+        assert_eq!(q.get("view"), "basket");
+        assert_eq!(q.get("need"), "35");
+        assert!(!q.0.contains_key("quantity"));
+        let href = classic_item_href("/item/Aether/5057", &q, 1_780_000_024);
+        assert!(href.starts_with("/item/Aether/5057?"));
+        assert!(href.ends_with("#bulk-basket"));
+        assert!(href.contains("full=1") && href.contains("quantity=35"));
+        assert!(href.contains("quality=hq"));
+        assert!(href.contains("exclude-worlds=73"));
+        assert!(!href.contains("need=") && !href.contains("market="));
+    }
+
+    #[test]
+    fn quantity_does_not_override_another_item_section_or_native_target() {
+        for (params, target, view) in [
+            ("quantity=1", Some(1), ""),
+            ("quantity=bad", None, ""),
+            ("quantity=50000", Some(9999), "basket"),
+            ("need=8", Some(8), ""),
+            ("quantity=35&need=8&view=worlds", Some(8), "worlds"),
+            ("quantity=35&view=sales", Some(35), "sales"),
+            ("quantity=35&view=listings", Some(35), "listings"),
+            ("quantity=35&view=grid", Some(35), "grid"),
+            ("quantity=35&range=7d", Some(35), ""),
+            ("quantity=35&order=total", Some(35), ""),
+            ("quantity=35&compare-buy-from=Faerie", Some(35), ""),
+        ] {
+            let mut q = Query::parse(&format!("/item/5057?{params}").parse().unwrap());
+            assert_eq!(normalize_quantity(&mut q), target, "{params}");
+            assert_eq!(q.get("view"), view, "{params}");
+            assert_eq!(q.get("need").parse::<i32>().ok(), target, "{params}");
+            assert!(!q.0.contains_key("quantity"), "{params}");
+        }
+    }
+
     #[test]
     fn large_stacks_get_full_width_amounts_even_when_the_unit_price_fits() {
         assert!(!large_price(999_999, 10));

@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Change a list alert without duplicating it",
+  "blurb": "Reopen a list subscription to update where alerts go or resume a paused rule. Importing your first guest alert also starts live notifications right away.",
+  "link": "/alerts",
+  "labs": true
+}

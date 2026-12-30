@@ -74,6 +74,7 @@ fn channel_in(locale: Locale, method: &EndpointMethod) -> String {
 pub(super) async fn delivery(
     cx: &Cx,
     locale: Locale,
+    q: &Query,
     viewer: u64,
     targets: &[Endpoint],
     guilds: Option<Vec<DiscordWritableGuild>>,
@@ -164,23 +165,30 @@ pub(super) async fn delivery(
             <div class="tc-title"><h2>(heading)</h2></div>
             <ul class="tc-roster">
                 for ep in targets{
+                    let game = matches!(&ep.method,EndpointMethod::InGame{..});
+                    let disconnected = game && ep.disabled_reason.as_deref()==Some("Game client disconnected");
                     <li data-destination=(ep.id)>
                         <div>
                             <strong>(&ep.name)</strong><small>(channel_in(locale, &ep.method))</small>
-                            if ep.disabled_reason.is_some(){<small class="tc-loss">(disabled_notice)</small>}
+                            if disconnected{<small class="tc-loss">(td_string!(locale, endpoints_game_disconnected))</small>}
+                            else if ep.disabled_reason.is_some(){<small class="tc-loss">(disabled_notice)</small>}
                         </div>
                         <div class="tc-controls">
                             if !matches!(&ep.method,EndpointMethod::InApp{}){
-                                <form method="post" action=(ACTION)>
-                                    <input type="hidden" name="viewer" value=(viewer)>
-                                    <input type="hidden" name="id" value=(ep.id)>
-                                    <button name="action" value="test" class="tc-secondary">(send_test)</button>
-                                </form>
+                                if !disconnected{
+                                    <form method="post" action=(ACTION)>
+                                        (q.lang_field())
+                                        <input type="hidden" name="viewer" value=(viewer)>
+                                        <input type="hidden" name="id" value=(ep.id)>
+                                        <button name="action" value="test" class="tc-secondary">(send_test)</button>
+                                    </form>
+                                }
                                 <details class="tc-menu" name="row-menu">
                                     <summary aria-label=(format!("More for {}",ep.name))></summary>
                                     <div>
-                                        if !matches!(&ep.method,EndpointMethod::InGame{..}){
+                                        if !game{
                                             <form method="post" action=(ACTION)>
+                                                (q.lang_field())
                                                 <input type="hidden" name="viewer" value=(viewer)>
                                                 <input type="hidden" name="id" value=(ep.id)>
                                                 <label>(name_label)<input required="required" maxlength="100" name="name" value=(&ep.name)></label>
@@ -188,11 +196,17 @@ pub(super) async fn delivery(
                                             </form>
                                         }
                                         <details>
-                                            <summary>(remove_label)</summary>
+                                            <summary>(if game { td_string!(locale, endpoints_remove_game_client) } else { remove_label })</summary>
                                             <form method="post" action=(ACTION) data-push=(matches!(&ep.method,EndpointMethod::WebPush{..}).to_string())>
+                                                (q.lang_field())
                                                 <input type="hidden" name="viewer" value=(viewer)>
                                                 <input type="hidden" name="id" value=(ep.id)>
-                                                <button name="action" value="remove" class="tc-revoke">(confirm_remove)</button>
+                                                if game{
+                                                    <p id=(format!("tc-disconnect-{}",ep.id))>(td_string!(locale, endpoints_remove_game_confirm))</p>
+                                                    <button name="action" value="remove" class="tc-revoke" aria-describedby=(format!("tc-disconnect-{}",ep.id))>(td_string!(locale, endpoints_remove_game_client))</button>
+                                                }else{
+                                                    <button name="action" value="remove" class="tc-revoke">(confirm_remove)</button>
+                                                }
                                             </form>
                                         </details>
                                     </div>
@@ -206,6 +220,7 @@ pub(super) async fn delivery(
                 <h2>(add_dest)</h2>
                 <div class="tc-controls">
                     <form method="post" action=(ACTION)>
+                        (q.lang_field())
                         <input type="hidden" name="viewer" value=(viewer)>
                         <button name="action" value="dm">(add_dm)</button>
                     </form>
@@ -220,9 +235,10 @@ pub(super) async fn delivery(
                     }
                     if discord{
                         if let Some(servers)=guilds{
-                            if servers.is_empty(){<p>(no_channels_msg)" "<a href="/bot">(if is_en { "Check bot setup" } else { td_string!(locale, discord_bot) })</a></p>}
+                            if servers.is_empty(){<p>(no_channels_msg)" "<a href=(q.nav("/bot"))>(if is_en { "Check bot setup" } else { td_string!(locale, discord_bot) })</a></p>}
                             else{
                                 <form class="tc-controls" method="post" action=(ACTION)>
+                                    (q.lang_field())
                                     <input type="hidden" name="viewer" value=(viewer)>
                                     <label>(channel_label)<select name="channel" required="required">
                                         <option value="">(if is_en { "Choose channel" } else { td_string!(locale, endpoints_err_channel_required) })</option>
@@ -237,9 +253,10 @@ pub(super) async fn delivery(
                                     <button name="action" value="channel">(add_channel_btn)</button>
                                 </form>
                             }
-                        }else{<p role="status">"Couldn’t load Discord channels. "<a href="?tab=destinations&discord=1#tc-new-destination">(retry_label)</a></p>}
-                    }else{<p><a href="?tab=destinations&discord=1#tc-new-destination">(if is_en { "Load my Discord channels" } else { td_string!(locale, endpoints_discord_channel) })</a></p>}
+                        }else{<p role="status">"Couldn’t load Discord channels. "<a href=(q.nav("?tab=destinations&discord=1#tc-new-destination"))>(retry_label)</a></p>}
+                    }else{<p><a href=(q.nav("?tab=destinations&discord=1#tc-new-destination"))>(if is_en { "Load my Discord channels" } else { td_string!(locale, endpoints_discord_channel) })</a></p>}
                     <form class="tc-controls" method="post" action=(ACTION)>
+                        (q.lang_field())
                         <input type="hidden" name="viewer" value=(viewer)>
                         <label>(if is_en { "Or use a channel ID" } else { channel_label })<input name="channel" inputmode="numeric" pattern="[0-9]+" maxlength="19" required="required"></label>
                         <button name="action" value="channel">(if is_en { "Add by ID" } else { add_channel_btn })</button>
@@ -248,6 +265,7 @@ pub(super) async fn delivery(
                 <details>
                     <summary>(webhook_summary)</summary>
                     <form method="post" action=(ACTION) class="tc-controls">
+                        (q.lang_field())
                         <input type="hidden" name="viewer" value=(viewer)>
                         <label>(if is_en { "Display name" } else { name_label })<input name="name" maxlength="100" required="required"></label>
                         <label>(webhook_url_label)<input type="password" name="webhook" maxlength="2048" required="required" autocomplete="off"></label>
@@ -257,4 +275,68 @@ pub(super) async fn delivery(
             </section>
         </section>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_game_removal_warns_of_disconnection_and_disconnected_clients_cannot_test() {
+        let targets = &[
+            Endpoint {
+                id: 1,
+                name: "Game".into(),
+                method: EndpointMethod::InGame {
+                    device_id: "one".into(),
+                },
+                disabled_reason: None,
+            },
+            Endpoint {
+                id: 2,
+                name: "Old game".into(),
+                method: EndpointMethod::InGame {
+                    device_id: "two".into(),
+                },
+                disabled_reason: Some("Game client disconnected".into()),
+            },
+            Endpoint {
+                id: 3,
+                name: "Discord".into(),
+                method: EndpointMethod::DiscordDm { user_id: 42 },
+                disabled_reason: None,
+            },
+        ];
+        for locale in [Locale::en, Locale::ja] {
+            let query = Query::parse(&"/alerts?lang=ja&tab=destinations".parse().unwrap());
+            let cx = &Cx::new();
+            let html = view! {
+                delivery(locale:locale,q:&query,viewer:42,targets:targets,guilds:None,discord:false)
+            }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+            assert_eq!(
+                html.matches(r#"name="lang" value="ja""#).count(),
+                html.matches("<form ").count()
+            );
+            let mut rows = html.split("data-destination=").skip(1);
+            let warning = td_string!(locale, endpoints_remove_game_confirm);
+            for id in [1, 2] {
+                let row = rows.next().unwrap();
+                assert!(row.contains(warning));
+                assert!(row.contains(&format!(r#"aria-describedby="tc-disconnect-{id}""#)));
+                assert_eq!(row.contains(r#"value="test""#), id == 1);
+                assert_eq!(
+                    row.contains(td_string!(locale, endpoints_game_disconnected)),
+                    id == 2
+                );
+                assert!(!row.contains(r#"value="rename""#));
+            }
+            let dm = rows.next().unwrap();
+            assert!(!dm.contains(warning));
+            assert!(dm.contains(r#"value="remove""#));
+        }
+    }
 }

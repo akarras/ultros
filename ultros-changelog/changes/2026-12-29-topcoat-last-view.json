@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Pick up where you left off",
+  "blurb": "Return to an analyzer to see your last filters again. A saved default still takes priority, and shared links open with their own filters.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

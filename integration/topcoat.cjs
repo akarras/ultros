@@ -950,7 +950,7 @@ async function test() {
             await tab.waitForFunction(()=>window.finishedHydration,{timeout:180000});
             await tab.waitForSelector('[data-dialog-title]',{visible:true,timeout:20000});
         }
-        if (process.env.TEST_PRICING === '1') {
+        if (process.env.TEST_PRICING === '1' || process.env.TEST_RANKINGS === '1') {
             await compareRecipePrices(tab,base,world);
             if (process.env.TEST_RANKINGS==='1') await require('./topcoat-rankings.cjs').compareTools(tab,base,world);
             await require('./topcoat-flips.cjs').compareTrades(tab,base,world);

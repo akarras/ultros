@@ -110,8 +110,18 @@ fn ledger_link(q: &Query, changes: &[(&str, &str)]) -> String {
     format!("{}#tc-ledger", q.url(changes))
 }
 
+fn character_link(q: &Query, id: &str) -> String {
+    let hide = if q.get("character_id") == id {
+        q.get("hide")
+    } else {
+        ""
+    };
+    q.url(&[("character_id", id), ("page", ""), ("hide", hide)])
+}
+
 async fn heading(
     locale: Locale,
+    q: &Query,
     title: &str,
     wallet: Option<&GilDashboardResponse>,
 ) -> Option<String> {
@@ -159,7 +169,7 @@ async fn heading(
     let sign_in_label = td_string!(locale, sign_in_discord);
     Some(markup! {
         <header class="tc-title">
-            <div><h1>(title)</h1><span class="tc-dim">(private_prefix)<a href="/profile">(profile_label)</a></span></div>
+            <div><h1>(title)</h1><span class="tc-dim">(private_prefix)<a href=(q.nav("/profile"))>(profile_label)</a></span></div>
             if wallet.is_some_and(|data| !data.characters.is_empty()) {
                 <nav class="tc-tabs" aria-label=(tabs_aria)>
                     <a href="#tc-balances">(balances_tab)</a>
@@ -173,7 +183,7 @@ async fn heading(
                 "FaCoinsSolid",
                 blank_title,
                 blank_body,
-                "/login?next=/profile/gil",
+                &q.login_to("/profile/gil"),
                 sign_in_label,
             ))
         }
@@ -211,7 +221,7 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
         return Some(site.page(
             title.into(),
             description.into(),
-            heading(locale, title, None).await?,
+            heading(locale, q, title, None).await?,
         ));
     };
     let range = match q.get("range") {
@@ -269,7 +279,7 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
         .await
         .ok()?;
     let data = &data;
-    let mut content = heading(locale, title, Some(data)).await?;
+    let mut content = heading(locale, q, title, Some(data)).await?;
     if data.characters.is_empty() {
         let empty_title = if is_en {
             "Start recording gil"
@@ -377,7 +387,10 @@ pub(super) async fn dashboard(site: &Site<'_>, user: Option<&UserData>) -> Optio
                 </nav>
                 <form class="tc-controls" method="get">
                     <input type="hidden" name="range" value=(range.as_str())>
-                    for key in ["q", "category"] {
+                    if !q.get("hide").is_empty() {
+                        <input type="hidden" name="hide" value=(q.get("hide")) data-character-id=(&char_id)>
+                    }
+                    for key in ["q", "category", "lang"] {
                         if !q.get(key).is_empty() {<input type="hidden" name=(key) value=(q.get(key))>}
                     }
                     <label>(char_label)
@@ -698,7 +711,7 @@ async fn transactions(
                     <a class="tc-ledger-scope" href="#tc-balances">(chosen)" · "(timeframe_label(locale, data.range))</a>
                 </div>
                 <form class="tc-controls" method="get" action="#tc-ledger">
-                    for k in ["range","character_id","include_transfers","hide"] {
+                    for k in ["range","character_id","include_transfers","hide","lang"] {
                         if !q.get(k).is_empty() {<input type="hidden" name=(k) value=(q.get(k))>}
                     }
                     <label>(search_label)
@@ -725,7 +738,7 @@ async fn transactions(
             if filtered {
                 <p class="tc-dim">
                     if is_en { "These filters apply to transactions only. The charts show the full period." }
-                    if category==Some(GilCategory::RetainerSale) { " "<a href="/retainers/listings">(view_listings_label)</a> }
+                    if category==Some(GilCategory::RetainerSale) { " "<a href=(q.nav("/retainers/listings"))>(view_listings_label)</a> }
                 </p>
             }
             if category.is_some_and(|c|c.is_transfer()) && q.get("include_transfers")!="true" {
@@ -746,11 +759,11 @@ async fn transactions(
                                     <tr data-category=(event.category.as_str())>
                                         <th scope="row">
                                             if let Some(item) = event.item_id {
-                                                <a href=(format!("/item/{}/{}",site.world(event.home_world),item))>
+                                                <a href=(q.nav(format!("/item/{}/{}",site.world(event.home_world),item)))>
                                                     <img loading="lazy" width="32" height="32" alt="" src=(icon(item))>
                                                     <span>(site.item_name(item))
                                                         if event.hq==Some(true) {" "(hq_badge)}
-                                                        if let Some(n)=event.quantity.filter(|n|*n>1) {" × "(site.gil(n))}
+                                                        if let Some(n)=event.quantity {" × "(site.gil(n))}
                                                         <small>
                                                             (category_name_in(locale, event.category))
                                                             if let Some(seller)=&event.retainer_name {" · "(seller)}
@@ -794,6 +807,43 @@ async fn transactions(
             }
         </section>
     })
+}
+
+// The full profile confirms a single deletion inline in the character row.
+// The dialog also needs to explain what is deleted and what happens to uploads.
+fn deletion_messages(locale: Locale) -> (String, String) {
+    let (character, warning) = match locale {
+        Locale::en => (
+            "Delete this character’s gil balances and transactions?",
+            "Gil uploads will be paused. This cannot be undone.",
+        ),
+        Locale::ja => (
+            "このキャラクターのギル残高と取引履歴を削除しますか？",
+            "ギルのアップロードも一時停止されます。削除したデータは元に戻せません。",
+        ),
+        Locale::de => (
+            "Gil-Kontostände und Transaktionen dieses Charakters löschen?",
+            "Gil-Uploads werden pausiert. Das Löschen kann nicht rückgängig gemacht werden.",
+        ),
+        Locale::fr => (
+            "Supprimer les soldes de gils et les transactions de ce personnage ?",
+            "La synchronisation des gils sera suspendue. La suppression est irréversible.",
+        ),
+        Locale::ko => (
+            "이 캐릭터의 길 잔액과 거래 내역을 삭제하시겠습니까?",
+            "길 업로드가 일시 중지됩니다. 삭제한 데이터는 복구할 수 없습니다.",
+        ),
+        Locale::cn => (
+            "确定要删除此角色的金币余额和交易明细吗？",
+            "金币上传将暂停。已删除的数据无法恢复。",
+        ),
+        Locale::tc => (
+            "確定要刪除此角色的金幣餘額與交易明細嗎？",
+            "金幣上傳將暫停。已刪除的資料無法復原。",
+        ),
+    };
+    let all = td_string!(locale, gil_delete_all_confirm);
+    (format!("{character} {warning}"), format!("{all} {warning}"))
 }
 
 async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<String> {
@@ -852,22 +902,15 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
     let pause_btn = td_string!(locale, gil_action_pause);
     let resume_btn = td_string!(locale, gil_action_resume);
     let delete_char_btn = td_string!(locale, gil_action_delete_char);
-    let delete_all_btn = if is_en {
-        "Delete all gil history"
-    } else {
-        td_string!(locale, gil_delete_all_button)
-    };
+    let delete_all_btn = td_string!(locale, gil_delete_all_button);
+    let (delete_character, delete_all) = deletion_messages(locale);
     let dialog_title = if is_en {
         "Gil history"
     } else {
         td_string!(locale, gil_tracker_title)
     };
     let cancel_btn = td_string!(locale, gil_action_cancel);
-    let confirm_btn = if is_en {
-        "Confirm"
-    } else {
-        td_string!(locale, lists_shop_confirm_route)
-    };
+    let confirm_btn = td_string!(locale, gil_action_confirm_delete);
     let updated_prefix = if is_en {
         "Updated "
     } else {
@@ -888,7 +931,7 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
                             for c in &data.characters {
                                 <tr data-character=(&c.id)>
                                     <th scope="row">
-                                        <a href=(q.url(&[("character_id",&c.id),("page",""),("hide","")]))>(&c.name)" · "(site.world(c.home_world))</a>
+                                        <a href=(character_link(q, &c.id))>(&c.name)" · "(site.world(c.home_world))</a>
                                         if c.claimed_character_id.is_some() {<small>(verified_badge)</small>}
                                         if let Some(last)=c.last_observed_at {<small>(updated_prefix)(if is_en { "" } else { " " })(moment_in(locale, last))</small>}
                                         else {<small>(if is_en { "No uploads yet" } else { td_string!(locale, gil_no_retainers_yet) })</small>}
@@ -920,11 +963,11 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
                         </tbody>
                     </table>
                 </div>
-                <p class="tc-note" id="tc-consent-fallback"><a href="?full=1">(if is_en { "Open upload controls and data deletion" } else { delete_all_btn })</a></p>
+                <p class="tc-note" id="tc-consent-fallback"><a href=(q.nav("?full=1"))>(if is_en { "Open upload controls and data deletion" } else { delete_all_btn })</a></p>
                 <button type="button" class="tc-view-button" data-consent="all" hidden="hidden">(delete_all_btn)</button>
                 <dialog id="tc-consent" class="tc-consent-dialog" aria-labelledby="tc-consent-title" aria-describedby="tc-consent-info">
                     <h2 id="tc-consent-title">(dialog_title)</h2>
-                    <p id="tc-consent-info"></p>
+                    <p id="tc-consent-info" data-delete=(&delete_character) data-all=(&delete_all)></p>
                     <output role="status" aria-live="polite"></output>
                     <div class="tc-controls">
                         <button type="button" value="cancel" autofocus="autofocus">(cancel_btn)</button>
@@ -941,6 +984,43 @@ async fn characters(site: &Site<'_>, data: &GilDashboardResponse) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_links_only_reset_hidden_series_when_switching_characters() {
+        let q = Query::parse(
+            &"/profile/gil?character_id=42&hide=total%2C7&page=2&range=7d"
+                .parse()
+                .unwrap(),
+        );
+        let follow = |id| {
+            let url = format!("/profile/gil{}", character_link(&q, id));
+            Query::parse(&url.parse().unwrap())
+        };
+        let same = follow("42");
+        assert_eq!(same.get("hide"), "total,7");
+        assert_eq!(same.get("page"), "");
+        let other = follow("7");
+        assert_eq!(other.get("hide"), "");
+        assert_eq!(other.get("range"), "7d");
+        assert_eq!(other.get("character_id"), "7");
+    }
+
+    #[test]
+    fn deletion_prompts_distinguish_one_character_from_the_account_in_every_locale() {
+        let (english_character, english_all) = deletion_messages(Locale::en);
+        for locale in i18n::ALL_LOCALES {
+            let (character, all) = deletion_messages(locale);
+            let question = td_string!(locale, gil_delete_all_confirm);
+            assert!(!character.contains(question));
+            let warning = all.strip_prefix(question).unwrap();
+            assert!(!warning.trim().is_empty());
+            assert!(character.ends_with(warning));
+            if locale != Locale::en {
+                assert_ne!(character, english_character);
+                assert_ne!(all, english_all);
+            }
+        }
+    }
 
     #[test]
     fn sale_sources_distinguish_receipts_from_estimates() {

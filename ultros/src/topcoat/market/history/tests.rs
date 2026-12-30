@@ -209,6 +209,22 @@ fn peers_use_one_price_query_and_keep_primary_only_overlays_separate() {
     }
 }
 
+#[tokio::test]
+async fn alert_link_keeps_the_language_without_copying_chart_settings() {
+    let study = study("goal=85&lang=ja&range=7d", "Aether", None);
+    let html = study.goal_html(None).await.unwrap();
+    let alert = html
+        .split_once("/alerts?")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(alert.contains("price=85"));
+    assert!(alert.contains("&amp;lang=ja"));
+    assert!(!alert.contains("range="));
+}
+
 #[test]
 fn goals_use_the_selected_statistic_and_only_count_visible_series() {
     for view in ["grid", "overlay"] {

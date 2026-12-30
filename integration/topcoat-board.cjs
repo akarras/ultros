@@ -21,7 +21,7 @@ module.exports = async function board(browser, base, world, artifacts) {
     const settle = () => tab.evaluate(() => new Promise(r => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 120)));
     const count = () => tab.$eval('#tc-trades', table => Number(table.getAttribute('aria-rowcount')) - 2);
     const visible = () => tab.$$eval('#tc-trades tbody tr', rows => rows.map(row => ({
-        place:Number(row.getAttribute('aria-rowindex')) - 3, item:row.cells[0].dataset.listItem,
+        place:Number(row.getAttribute('aria-rowindex')) - 3, item:row.cells[0].dataset.listItem, quality:row.cells[0].dataset.listQuality,
         cells:[...row.querySelectorAll('td[data-field]')].map(td => td.textContent.trim()),
     })));
     // The same address without scripts is the server's version of the view.
@@ -31,7 +31,7 @@ module.exports = async function board(browser, base, world, artifacts) {
             const doc = new DOMParser().parseFromString(html, 'text/html');
             return {title:doc.querySelector('#tc-results h2').textContent,
                 rows:[...doc.querySelectorAll('#tc-trades tbody tr')].map(row => ({
-                    item:row.cells[0].dataset.listItem,
+                    item:row.cells[0].dataset.listItem, quality:row.cells[0].dataset.listQuality,
                     cells:[...row.querySelectorAll('td[data-field]')].map(td => td.textContent.trim()),
                 }))};
         }, html);
@@ -39,17 +39,12 @@ module.exports = async function board(browser, base, world, artifacts) {
     const agrees = async label => {
         const expected = await server(), rows = await visible();
         assert.equal(await count(), Number(expected.title.split(' ')[0].replaceAll(',', '')), label + ' total');
-        // Each tool breaks exact ties its own way. Values must rank alike, and
-        // any row whose value stands alone must be the same row.
-        const rank = new URL(tab.url()).searchParams.get('rank');
-        const key = (await tab.$$eval('#tc-trades tbody tr:first-child td[data-field]', cells => cells.map(td => td.dataset.field))).indexOf(rank);
-        const last = expected.rows.at(-1)?.cells[key];
-        for (const row of rows) {
-            const other = expected.rows[row.place];
-            if (!other) continue;
-            if (key >= 0) assert.equal(row.cells[key], other.cells[key], label + ' value ' + row.place);
-            const tied = key >= 0 && (row.cells[key] === last || expected.rows.filter(r => r.cells[key] === row.cells[key]).length > 1);
-            if (!tied) assert.deepEqual({item:row.item, cells:row.cells}, other, label + ' row ' + row.place);
+        // Vendor Sell always breaks ties by item ID and then quality.
+        // Compare every visible row that overlaps the server's first page.
+        const overlap = rows.filter(row => expected.rows[row.place]);
+        assert.ok(overlap.length, label + ' has no rows in common with the server page');
+        for (const {place, ...row} of overlap) {
+            assert.deepEqual(row, expected.rows[place], label + ' row ' + place);
         }
     };
     const heading = key => '#tc-trades th[data-width-key="' + key + '"] a';

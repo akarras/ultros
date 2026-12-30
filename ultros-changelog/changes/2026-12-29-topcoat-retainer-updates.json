@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "See the first listing on a retainer",
+  "blurb": "A tracked retainer can now show a new listing on the live dashboard even if they had nothing for sale when you opened it. Undercut links take you to the right seller.",
+  "link": "/retainers",
+  "labs": true
+}

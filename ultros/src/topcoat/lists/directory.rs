@@ -7,7 +7,7 @@ use axum::{
     Form,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
 use ultros_api_types::list::List;
 use ultros_app::i18n::{Locale, td_string};
@@ -417,6 +417,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                         })</p>
                     }
                     <form id="tc-manage-list" method="post" action=(format!("/market-beta/list/{}/manage",list.id)) class="tc-controls">
+                        (q.lang_field())
                         <input type="hidden" name="viewer" value=(viewer)>
                         <input type="hidden" name="list" value=(list.id)>
                         <input type="hidden" name="action" value=(if owner{"delete"}else{"leave"})>
@@ -428,7 +429,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                         <button type="submit">(if owner{delete_list_label}else{leave_list_label})</button>
                         <output></output>
                     </form>
-                    <noscript><p>"Before confirming, sync any offline changes in the "<a href=(format!("/list/{}?full=1",list.id))>"full editor"</a>"."</p></noscript>
+                    <noscript><p>"Before confirming, sync any offline changes in the "<a href=(q.nav(format!("/list/{}?full=1",list.id)))>"full editor"</a>"."</p></noscript>
                 </section>
             }else if manage.is_some(){
                 <p class="tc-note" role="status">(cant_manage)</p>
@@ -438,15 +439,17 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                     <h2>(&accounts_heading)</h2>
                     if total>8 || !needle.is_empty(){
                         <form class="tc-controls" method="get" action="/list#tc-accounts" role="search" aria-label=(heading)>
+                            (q.lang_field())
                             <label>(filter_lists)<input name="find" type="search" value=(find) placeholder=(filter_placeholder) maxlength="120"></label>
                             <button>(find_btn)</button>
-                            if !needle.is_empty(){<a href="/list#tc-accounts">(clear_btn)</a>}
+                            if !needle.is_empty(){<a href=(q.nav("/list#tc-accounts"))>(clear_btn)</a>}
                         </form>
                     }
                     if writable {
                         <details id="tc-list-join">
                             <summary>(redeem_summary)</summary>
                             <form method="post" action=(community::ACTION) class="tc-controls">
+                                (q.lang_field())
                                 <input type="hidden" name="viewer" value=(viewer)>
                                 <label>(invite_code_label)
                                     <input name="token" required="required" maxlength="128" autocomplete="off"
@@ -462,13 +465,13 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                 if total==0{
                     <p class="tc-note">(no_account_lists)</p>
                 }else if count==0{
-                    <p class="tc-note">(no_matches_msg)(if locale != Locale::en { " " } else { "" })<a href="/list#tc-accounts">(show_all_lists)</a></p>
+                    <p class="tc-note">(no_matches_msg)(if locale != Locale::en { " " } else { "" })<a href=(q.nav("/list#tc-accounts"))>(show_all_lists)</a></p>
                 }else{
                     <ul class="tc-directory-rows tc-cards" aria-label=(heading)>
                         for (entry,list,id,owner,done) in visible {
                             <li data-account-list=(id)>
                                 <div class="tc-directory-main">
-                                    <a href=(format!("/list/{id}")) aria-describedby=(format!("tc-list-meta-{id}"))>(&list.name)</a>
+                                    <a href=(q.nav(format!("/list/{id}"))) aria-describedby=(format!("tc-list-meta-{id}"))>(&list.name)</a>
                                     <small id=(format!("tc-list-meta-{id}"))>(&entry.market)" · "(access_in(locale, &entry.grant))
                                         if !owner{
                                             if let Some(name)=&entry.grant.owner_name {
@@ -491,10 +494,10 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                                     <summary aria-label=(format!("{} · {} · #{}", td_string!(locale, online_more), list.name, id))></summary>
                                     <div>
                                         if writable && owner {
-                                            <a href=(format!("/list/{id}?share=1"))>(share_label)</a>
-                                            <a href=(format!("/list/{id}?mode=build#tc-list-settings"))>(name_market_label)</a>
+                                            <a href=(q.nav(format!("/list/{id}?share=1")))>(share_label)</a>
+                                            <a href=(q.nav(format!("/list/{id}?mode=build#tc-list-settings")))>(name_market_label)</a>
                                         }
-                                        <a href=(format!("/list/{id}?mode=activity"))>(activity_label)</a>
+                                        <a href=(q.nav(format!("/list/{id}?mode=activity")))>(activity_label)</a>
                                         if writable && (owner || entry.direct) {
                                             <a class="tc-review-link" href=(format!("{}#tc-list-review",q.url(&[("manage",&id.to_string()),("status","")])) )>
                                                 (if owner{delete_ellipsis}else{leave_ellipsis})
@@ -537,8 +540,8 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                     </form>
                 }
             }
-            <div class="tc-title" id="tc-local-lists"><h2>(saved_on_device)</h2>if device::bundle().is_none(){<a href="/list?full=1">(import_backup_label)</a>}</div>
-            <div class="tc-links" id="tc-devices"><a href="/list?full=1">(open_device_lists)</a></div>
+            <div class="tc-title" id="tc-local-lists"><h2>(saved_on_device)</h2>if device::bundle().is_none(){<a href=(q.nav("/list?full=1"))>(import_backup_label)</a>}</div>
+            <div class="tc-links" id="tc-devices"><a href=(q.nav("/list?full=1"))>(open_device_lists)</a></div>
             if device::bundle().is_some(){
                 <div id="tc-device-actions" hidden="hidden">
                     <form id="tc-create-device" class="tc-controls">
@@ -562,7 +565,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
                     } else {
                         td_string!(locale, lists_empty_body)
                     },
-                    "/login?next=/list",
+                    &q.login_to("/list"),
                     if locale == Locale::en {
                         "Sign in with Discord"
                     } else {
@@ -578,6 +581,7 @@ pub(in crate::topcoat) async fn index(site: &Site<'_>, user: Option<&UserData>) 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FormData {
+    lang: Option<String>,
     viewer: u64,
     list: i32,
     action: String,
@@ -649,7 +653,7 @@ pub(crate) async fn change(
         },
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    Redirect::to(&format!("/list?status={result}")).into_response()
+    shell::form_redirect(&format!("/list?status={result}"), input.lang.as_deref()).into_response()
 }
 
 #[cfg(test)]

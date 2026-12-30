@@ -17,11 +17,11 @@ module.exports=async function imports(browser,base,world,artifacts){
         const text=await r.text();
         return text?JSON.parse(text):null;
     },path,method,body);
-    const rows=async()=> (await api('list/'+id))[1];
+    const rows=async()=> (await api('list/'+id))[1].sort((a,b)=>a.quantity-b.quantity);
 
     const names=[];
     page.on('request',r=>{
-        if(r.url().endsWith('/market-beta/list/matches'))names.push(JSON.parse(r.postData()));
+        if(new URL(r.url()).pathname==='/market-beta/list/matches')names.push(JSON.parse(r.postData()));
     });
     const center=selector=>page.$eval(selector,el=>el.scrollIntoView({block:'center',behavior:'instant'}));
     const preview=async value=>{
@@ -65,12 +65,20 @@ module.exports=async function imports(browser,base,world,artifacts){
         assert.deepEqual(await rows(),[]);
         await page.keyboard.press('Escape');
         await page.waitForSelector('#tc-import',{hidden:true});
+        await api('list/'+id+'/add/items','POST',[null,false].map(hq=>({
+            id:0,list_id:id,item_id:30116,hq,quantity:2,acquired:0,target_price:null
+        })));
+        const view={sort:'acquired-desc',find:'Ruby Red',remaining:'1',travel:'world'};
+        await visit('/list/'+id+'?'+new URLSearchParams(view));
         await review(start);
         await page.screenshot({path:artifacts+'/import-mobile.png'});
         await page.click('#tc-import input[type=checkbox]');
         await page.$eval('#tc-import [aria-label="Quantity of Ruby Red Dye"]',n=>{n.value='6';});
         await require('./topcoat-follow.cjs').landed(page,()=>page.click(save),save);
-        assert.deepEqual((await rows()).map(r=>[r.item_id,r.quantity]),[[30116,6]]);
+        assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),{...view,status:'saved'});
+        assert.equal(await page.$eval('#tc-shop-find select[name=sort]',n=>n.value),view.sort);
+        const saved=await rows();
+        assert.deepEqual(saved.map(r=>[r.item_id,r.hq,r.quantity]),[[30116,null,2],[30116,false,8]]);
         if(process.env.TEST_DEVICE==='1'){
             await page.setViewport({width:1150,height:820});
             await visit('/list');
@@ -85,8 +93,25 @@ module.exports=async function imports(browser,base,world,artifacts){
             await page.waitForFunction(()=>!document.querySelector('#dl-table tbody tr'));
             await page.click('#dl-redo');
             await page.waitForFunction(()=>document.querySelectorAll('#dl-table tbody tr').length===2);
-            assert.equal((await rows()).length,1);
+            assert.equal((await page.$$('#dl-table tbody th a[href$="?quality=nq"]')).length,2);
+            assert.deepEqual(await rows(),saved);
         }
+        // An explicit language applies to the catalog request as well as
+        // the page. A localized name and its English dye alias are one row.
+        await visit('/list/'+id+'?lang=ja');
+        const localized=await page.$eval('.tc-shopping-items th .tc-list-choice a',a=>a.textContent.trim());
+        assert.ok(localized && localized!=='Ruby Red Dye');
+        await page.waitForSelector(start,{visible:true});
+        await center(start);
+        await page.click(start);
+        const request=page.waitForRequest(r=>new URL(r.url()).pathname==='/market-beta/list/matches');
+        await preview(localized+': 3\nRuby Red: 2');
+        assert.equal(new URL((await request).url()).searchParams.get('lang'),'ja');
+        await page.waitForSelector(save,{visible:true});
+        assert.deepEqual(names.at(-1),[localized,'Ruby Red']);
+        assert.deepEqual(await page.$$eval('#tc-import input[type=number]',a=>a.map(n=>n.value)),['5']);
+        await page.keyboard.press('Escape');
+        assert.deepEqual(await rows(),saved);
         assert.deepEqual(errors,[]);
         console.log('MakePlace preview, text validation, quantity editing and selected additions passed');
     }catch(error){

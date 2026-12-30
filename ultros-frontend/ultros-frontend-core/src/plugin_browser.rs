@@ -133,9 +133,34 @@ pub async fn prepare_link() -> Result<(), String> {
     Ok(())
 }
 
+fn take_captured_link() -> bool {
+    #[cfg(feature = "ssr")]
+    {
+        false
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        use wasm_bindgen::{JsCast, JsValue};
+        js_sys::Reflect::get(
+            window().as_ref(),
+            &JsValue::from_str("__ULTROS_TAKE_PLUGIN_LINK__"),
+        )
+        .ok()
+        .and_then(|take| take.dyn_into::<js_sys::Function>().ok())
+        .and_then(|take| take.call0(&JsValue::NULL).ok())
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    }
+}
+
 pub async fn approval() -> Result<BrowserApproval, String> {
     prepare_link().await?;
-    request("/api/v1/plugin/browser/approval", None).await
+    // The HttpOnly cookie is shared across tabs. A bare manual visit must
+    // never select a request left over from another capture.
+    let captured = take_captured_link();
+    let mut session: BrowserApproval = request("/api/v1/plugin/browser/approval", None).await?;
+    session.has_pending_link &= captured;
+    Ok(session)
 }
 pub async fn devices() -> Result<BrowserDevices, String> {
     request("/api/v1/plugin/browser/devices", None).await

@@ -107,7 +107,7 @@ impl Study {
                 if let Some(price)=self.goal {
                     <div class="tc-goal-actions">
                         <a data-topcoat-link="intent" data-study="clear-goal" href=(self.link(&[("goal","")]))>(clear_label)</a>
-                        <a class="tc-alert-goal" href=(format!("/alerts?tab=new&kind=price&item={}&market={}&price={price}{}",self.item,self.scope,if self.quality==HqFilter::Hq{"&hq=1"}else{""}))>(alert_label)</a>
+                        <a class="tc-alert-goal" href=(self.query.nav(format!("/alerts?tab=new&kind=price&item={}&market={}&price={price}{}",self.item,self.scope,if self.quality==HqFilter::Hq{"&hq=1"}else{""})))>(alert_label)</a>
                     </div>
                     <div class="tc-goal-info" role="status" aria-atomic="true">
                         <strong class="tc-gil">(i18n::gil_in(locale, price))</strong>

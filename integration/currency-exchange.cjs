@@ -91,6 +91,39 @@ async function main() {
     assert.equal(await page.$('.virtual-grid-heading[data-column="shops"]'), null);
     await open(new URL(saved).searchParams.toString());
     await cell('market-sale-median', 1800);
+    // A custom Topcoat selection can hide both default totals. Its balance
+    // filters and sort still apply to the Classic grid after navigation.
+    await open(new URLSearchParams({
+      currency_amount:'0', show:'all', 'show-cols':'trades.leftover.rate',
+      'hide-cols':'number_received.total_profit.price_per_item.cost.shops.hours_between_sales',
+      'col-order':'item.rate.leftover.trades', sort:'grid:rate', dir:'desc',
+      gf:JSON.stringify({trades:{op:'eq',value:'0'},rate:{op:'present'}})
+    }).toString());
+    await cell('trades', 0);
+    await cell('leftover', 0);
+    assert.deepEqual(await page.$$eval('.virtual-grid-heading', cells => cells.map(c => c.dataset.column)),
+      ['item','rate','leftover','trades']);
+    const rates = await page.$$eval('.virtual-grid-cell[data-column="rate"]', cells => cells.map(c => Number(c.textContent)));
+    assert.ok(rates.length && rates.every((rate,i) => rate > 0 && (!i || rate <= rates[i-1])));
+    // The local world differs from home. Match the raw NQ listing even
+    // with all market columns hidden, then open that same market from a reward.
+    await open(new URLSearchParams({
+      world:'Jenova', currency_amount:'2000', cols:'cost,shops,price_per_item',
+      gf:JSON.stringify({
+        'market-quality':{op:'eq',value:'NQ'}, 'market-scope':{op:'eq',value:'Jenova'},
+        'market-listing':{op:'eq',value:'100'}
+      })
+    }).toString());
+    await cell('price_per_item', 99);
+    const reward = new URL(await page.$eval('.virtual-grid-cell[data-column="item"] a', a => a.href));
+    assert.match(reward.pathname, /^\/item\/Jenova\/\d+$/);
+    assert.equal(reward.searchParams.get('quality'), 'nq');
+    for (const key of ['item','shops','cost']) {
+      const sort = new URL(await page.$eval(`[data-metric-sort="${key}"]`, a => a.href)).searchParams;
+      assert.equal(sort.get('sort'), 'grid:'+key);
+      assert.equal(sort.get('dir'), 'asc');
+      assert.equal(JSON.parse(sort.get('gf'))['market-listing'].value, '100');
+    }
     await open('currency_amount=2000&cols=&price_per_item_min=399&price_per_item_max=399');
     assert.equal(await page.$('.virtual-grid-heading[data-column="price_per_item"]'), null);
     assert.equal(await page.$$eval('.virtual-grid-heading', cells => cells.length), 3, 'explicit empty cols preserves only required native columns');

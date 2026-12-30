@@ -24,13 +24,15 @@ const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i
 export function enableMap(box) {
     const frame = box.querySelector('figure');
     const image = frame.querySelector('img');
-    const pin = frame.querySelector('.tc-pin');
-    const px = Number(frame.dataset.x) / 100;
-    const py = Number(frame.dataset.y) / 100;
+    const {zoomIn='Zoom in', zoomOut='Zoom out', reset:resetLabel='Find pin'} = frame.dataset;
+    const english = loc() === 'en';
+    const pins = Array.from(frame.querySelectorAll('.tc-pin'), pin => ({
+        pin, px: Number(pin.dataset.x) / 100, py: Number(pin.dataset.y) / 100,
+    }));
     const bar = document.createElement('div');
     bar.className = 'tc-map-bar';
     const status = document.createElement('output');
-    status.setAttribute('aria-label', 'Map zoom');
+    status.setAttribute('aria-label', english ? 'Map zoom' : zoomIn + ' / ' + zoomOut);
     const button = (label, action, description) => {
         const b = document.createElement('button');
         b.type = 'button';
@@ -41,7 +43,8 @@ export function enableMap(box) {
         return b;
     };
     const help = document.createElement('p');
-    help.textContent = matchMedia('(pointer: coarse)').matches
+    help.textContent = !english ? '+ ' + zoomIn + ' · − ' + zoomOut + ' · Home ' + resetLabel
+        : matchMedia('(pointer: coarse)').matches
         ? 'Drag to move, pinch to zoom or tap to center.'
         : 'Drag or use arrow keys to move. Click to center. Use + and − to zoom.';
     let x = 0, y = 0, zoom = 1;
@@ -51,9 +54,11 @@ export function enableMap(box) {
         x = Math.max(1 - zoom, Math.min(left, 0));
         y = Math.max(1 - zoom, Math.min(top, 0));
         image.style.transform = 'translate(' + x*100 + '%, ' + y*100 + '%) scale(' + zoom + ')';
-        pin.style.left = (x + px * zoom)*100 + '%';
-        pin.style.top = (y + py * zoom)*100 + '%';
-        const label = fmtNum(Math.round(zoom*100)) + '%';
+        for (const {pin,px,py} of pins) {
+            pin.style.left = (x + px * zoom)*100 + '%';
+            pin.style.top = (y + py * zoom)*100 + '%';
+        }
+        const label = fmtNum(zoom,{style:'percent'});
         if (status.value !== label) status.value = label;
         minus.disabled = zoom <= 1;
         plus.disabled = zoom >= 8;
@@ -62,17 +67,17 @@ export function enableMap(box) {
         const next = bounded(scale);
         render(toX - (fromX-x)*next/zoom, toY - (fromY-y)*next/zoom, next);
     }
-    const reset = () => render(.5 - 2.5*px, .5 - 2.5*py, 2.5);
+    const reset = () => render(.5 - 2.5*pins[0].px, .5 - 2.5*pins[0].py, 2.5);
     const fit = () => render(0,0,1);
-    const minus = button('−', () => change(zoom/1.5), 'Zoom out');
+    const minus = button('−', () => change(zoom/1.5), zoomOut);
     bar.append(status);
-    const plus = button('+', () => change(zoom*1.5), 'Zoom in');
-    button('Fit', fit);
-    button('Find pin', reset);
+    const plus = button('+', () => change(zoom*1.5), zoomIn);
+    button(english ? 'Fit' : fmtNum(1,{style:'percent'}), fit);
+    button(english ? 'Find pin' : resetLabel, reset);
     frame.after(bar,help);
     reset();
     frame.tabIndex = 0;
-    frame.setAttribute('aria-label','Interactive map. ' + help.textContent);
+    frame.setAttribute('aria-label',(english ? 'Interactive map' : image.alt) + '. ' + help.textContent);
     frame.addEventListener('keydown',event=>{
         if (event.altKey || event.ctrlKey || event.metaKey) return;
         switch(event.key) {
@@ -94,8 +99,8 @@ export function enableMap(box) {
     };
     frame.addEventListener('wheel',event=>{
         // Only take the wheel after deliberate focus, preserving browser zoom.
-        if (document.activeElement!==frame || event.metaKey || event.ctrlKey) return;
-        const scale=bounded(zoom*Math.exp(-Math.sign(event.deltaY)*.12));
+        if (document.activeElement!==frame || event.metaKey || event.ctrlKey || !event.deltaY) return;
+        const scale=bounded(event.deltaY<0 ? zoom*1.2 : zoom/1.2);
         if (scale===zoom) return;
         event.preventDefault();
         change(scale,...local(event));

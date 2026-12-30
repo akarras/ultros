@@ -434,9 +434,9 @@ pub(super) async fn render(
                         }
                     </div>
                     if let Some(quote)=craft {
-                        craft_card(locale:locale,quote:quote,zone:&zone,exclude_shards:exclude_shards,included:false)
+                        craft_card(locale:locale,q:&site.query,quote:quote,zone:&zone,exclude_shards:exclude_shards,included:false)
                         <div id="tc-stock-craft" class="tc-stock-controls tc-controls"
-                            data-endpoint=(format!("/market-beta/inventory/craft?world={zone}&item={id}&hq={}&crystals={}",u8::from(hq),u8::from(!exclude_shards)))>
+                            data-endpoint=(format!("/market-beta/inventory/craft{}",site.query.nav(format!("?world={zone}&item={id}&hq={}&crystals={}",u8::from(hq),u8::from(!exclude_shards)))))>
                             <button type="button" data-stock-open="true" hidden="hidden">(on_hand_btn)</button>
                             <button type="button" data-stock-start="true" hidden="hidden">(apply_on_hand_btn)</button>
                             <span id="tc-stock-note" role="status" class="tc-dim"></span>
@@ -457,6 +457,7 @@ pub(super) async fn render(
 async fn craft_card(
     cx: &Cx,
     locale: Locale,
+    q: &Query,
     quote: CraftQuote,
     zone: &str,
     exclude_shards: bool,
@@ -594,7 +595,7 @@ async fn craft_card(
                         </dl>
                         <p class="tc-conclusion">(conclusion)</p>
                         <p>(footnote)</p>
-                        <a href=(format!("/recipe/{}?market={zone}&shards-exclude={exclude_shards}&require-hq={}&output-hq={}{}",quote.recipe,quote.hq,quote.hq,if included {"&stock=1"}else{""}))>(view_recipe)</a>
+                        <a href=(q.nav(format!("/recipe/{}?market={zone}&shards-exclude={exclude_shards}&require-hq={}&output-hq={}{}",quote.recipe,quote.hq,quote.hq,if included {"&stock=1"}else{""})))>(view_recipe)</a>
         </div>
     })
 }
@@ -623,7 +624,7 @@ pub(super) async fn with_stock_in(
     let quote = craft_quote(state, zone, item, q.get("hq") == "1", exclude, Some(stock)).await?;
     let cx = &Cx::new();
     Some(
-        view! {craft_card(locale:locale,quote:quote,zone:zone,exclude_shards:exclude,included:true)}
+        view! {craft_card(locale:locale,q:&q,quote:quote,zone:zone,exclude_shards:exclude,included:true)}
             .single()
             .await
             .ok()?

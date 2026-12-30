@@ -20,6 +20,39 @@ use ultros_api_types::{world::World, world_helper::WorldHelper};
 
 use crate::global_state::{home_world::use_home_world, use_world_helper};
 
+// Match the server's 308 on client-side navigation. The router supplies an
+// encoded pathname, a raw search without '?' and a hash including '#'.
+fn legacy_analyzer_url(path: &str, search: &str, hash: &str) -> String {
+    let mut target = path.replacen("/analyzer", "/flip-finder", 1);
+    if !search.is_empty() {
+        target.push('?');
+        target.push_str(search);
+    }
+    target.push_str(hash);
+    target
+}
+
+#[component]
+pub(crate) fn LegacyAnalyzerRedirect() -> impl IntoView {
+    let location = use_location();
+    let navigate = use_navigate();
+    Effect::new(move |_| {
+        let target = legacy_analyzer_url(
+            &location.pathname.get_untracked(),
+            &location.search.get_untracked(),
+            &location.hash.get_untracked(),
+        );
+        navigate(
+            &target,
+            NavigateOptions {
+                replace: true,
+                ..Default::default()
+            },
+        );
+    });
+    view! { <div /> }
+}
+
 /// Path wins over legacy `?world=`, then the home-world cookie is the fallback.
 /// An invalid explicit path never lets a conflicting query choose the market.
 fn selected_analyzer_world(
@@ -131,6 +164,23 @@ pub fn world_nav_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_analyzer_redirect_preserves_the_complete_bookmark() {
+        assert_eq!(legacy_analyzer_url("/analyzer", "", ""), "/flip-finder");
+        assert_eq!(
+            legacy_analyzer_url("/analyzer", "lang=ja&profit=1000", "#results"),
+            "/flip-finder?lang=ja&profit=1000#results"
+        );
+        assert_eq!(
+            legacy_analyzer_url(
+                "/analyzer/%E7%BA%A2%E7%8E%89%E6%B5%B7",
+                "lang=cn&q=Ore%2BHQ&probe=1&probe=2",
+                "#tc-back=%2F",
+            ),
+            "/flip-finder/%E7%BA%A2%E7%8E%89%E6%B5%B7?lang=cn&q=Ore%2BHQ&probe=1&probe=2#tc-back=%2F"
+        );
+    }
 
     #[test]
     fn analyzer_compatibility_removes_world_without_losing_encoded_filters() {

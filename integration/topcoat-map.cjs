@@ -10,16 +10,20 @@ module.exports = async function checkMaps(tab, visit, world) {
         await tab.click(trigger);
         await tab.waitForFunction(selector=>document.querySelector(selector+' img')?.naturalWidth>0,{},panel);
     };
-    const marker = async () => {
-        const [dx,dy,inside,scale] = await tab.$eval(panel+' figure',frame=>{
+    const marker = async (container=panel, expected=1) => {
+        const [count,aligned,inside,scale] = await tab.$eval(container+' figure',frame=>{
             const image=frame.querySelector('img').getBoundingClientRect();
-            const pin=frame.querySelector('.tc-pin').getBoundingClientRect();
             const box=frame.getBoundingClientRect();
-            return [pin.x+pin.width/2 - image.x - image.width*Number(frame.dataset.x)/100,
-                pin.y+pin.height/2 - image.y - image.height*Number(frame.dataset.y)/100,
-                box.left>=0 && box.right<=innerWidth, image.width/box.width];
+            const pins=Array.from(frame.querySelectorAll('.tc-pin'));
+            const aligned=pins.every(node=>{
+                const pin=node.getBoundingClientRect();
+                return Math.abs(pin.x+pin.width/2 - image.x - image.width*Number(node.dataset.x)/100)<1 &&
+                    Math.abs(pin.y+pin.height/2 - image.y - image.height*Number(node.dataset.y)/100)<1;
+            });
+            return [pins.length,aligned,box.left>=0 && box.right<=innerWidth,image.width/box.width];
         });
-        assert.ok(Math.abs(dx)<1 && Math.abs(dy)<1, 'pin stayed on the location');
+        assert.equal(count,expected);
+        assert.ok(aligned,'every pin stayed on its location');
         assert.equal(inside,true);
         return Math.round(scale*100);
     };
@@ -52,15 +56,54 @@ module.exports = async function checkMaps(tab, visit, world) {
     assert.equal(await marker(),250);
     await tab.keyboard.press('Escape');
     await tab.waitForSelector(panel,{hidden:true});
+    const group = '#tc-locations .tc-map';
+    await visit('/npc/1005159?lang=ja');
+    assert.equal(await tab.$$eval(group,els=>els.length),1);
+    await tab.click(group+' summary');
+    await tab.waitForSelector(group+' .tc-map-bar');
+    const ja = require('../ultros-frontend/ultros-i18n/locales/ja.json');
+    assert.equal(await tab.$eval(group+' .tc-map-bar button:last-child',b=>b.textContent),ja.npc_map_reset);
+    assert.equal(await marker(group,2),250);
+    await tab.focus(group+' figure');
+    await tab.keyboard.press('ArrowLeft');
+    await tab.keyboard.press('=');
+    assert.equal(await marker(group,2),375);
     await tab.setJavaScriptEnabled(false);
     try {
-        await visit(path.replace('#tc-vendors','&vendor-page=1#tc-vendors'));
+        await visit('/npc/1005159');
+        await tab.click(group+' summary');
+        assert.equal(await marker(group,2),100);
+        await visit(path.replace('#tc-vendors','&vendor-page=1&lang=ja#tc-vendors'));
         await opened();
         assert.equal(await marker(),100);
         assert.equal(await tab.$(panel+' .tc-map-bar'),null);
-        assert.ok(await tab.$(panel+' a[href^="/npc/"]'));
+        assert.ok(await tab.$(panel+' a[href^="/npc/"][href$="lang=ja"]'));
         await tab.click(panel+' [popovertargetaction=hide]');
         assert.equal(await tab.$(panel),null);
+
+        // The appraiser has a distinct analyzer filter for each reward.
+        const scripLinks = '#tc-page .tc-group a[href^="/scrip-sources"]';
+        await visit('/npc/1001616');
+        const links = await tab.$$eval(scripLinks, anchors => anchors.map(a => ({
+            reward: a.closest('details').querySelector('summary').textContent,
+            href: a.getAttribute('href'),
+        })));
+        assert.equal(links.length, 4);
+        for (const reward of ['Purple Crafters', 'Purple Gatherers', 'Orange Crafters', 'Orange Gatherers']) {
+            const link = links.find(a => a.reward.startsWith(reward));
+            assert.equal(link?.href, '/scrip-sources?scrip=' + reward.replace(' ', ''), reward);
+        }
+        await visit('/npc/1027566');
+        assert.ok(await tab.$('#tc-page .tc-group .tc-material'), 'Limbeth still accepts materials');
+        assert.equal(await tab.$(scripLinks), null);
+
+        // Location links from item pages also target NPCs without a map pin.
+        for (const lang of ['ja', 'en']) {
+            await visit('/npc/1016176?lang=' + lang + '#tc-locations');
+            const locale = require('../ultros-frontend/ultros-i18n/locales/' + lang + '.json');
+            assert.equal(await tab.$eval('#tc-locations:target p', p => p.textContent), locale.npc_location_none_long);
+            assert.equal(await tab.$('#tc-locations .tc-map'), null);
+        }
     } finally {
         await tab.setJavaScriptEnabled(true);
     }

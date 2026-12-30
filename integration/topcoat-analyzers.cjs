@@ -230,44 +230,84 @@ async function noScriptLayout(tab) {
     assert.equal(next.get('metrics'),metrics);
 }
 
-// History can be insufficient even when an item has an attractive asking
-// price. Compare the actual warning on the same first results in both grids.
-async function compareRecipeEvidence(tab, base, world) {
-    // The beta hides unrealistic prices until asked. Classic shows them.
-    const path='/recipe-analyzer/'+world+'?job=BSM&hide-suspicious=false';
-    await tab.goto(new URL(path+'&full=1',base).href,{waitUntil:'domcontentloaded',timeout:90000});
-    await tab.waitForFunction(()=>window.finishedHydration,{timeout:120000});
-    await tab.waitForSelector('[role=grid] [role=row][aria-rowindex="2"]');
-    const classic=await tab.$$eval('[role=grid] [role=row][aria-rowindex]:not([aria-rowindex="1"])',rows=>
-        rows.slice(0,10).map(row=>[
-            new URL(row.querySelector('img[src*="/static/itemicon/"]').src).pathname.split('/').at(-1),
-            !!row.querySelector('[data-listing-evidence=unverified]')
-        ]));
-    await tab.goto(new URL(path,base).href,{waitUntil:'domcontentloaded',timeout:90000});
-    await tab.waitForSelector('#tc-trades tbody tr');
-    const current=await tab.$$eval('#tc-trades tbody tr',(rows,count)=>rows.slice(0,count).map(row=>{
-        const item=row.querySelector('th');
-        const warning=item.querySelector('.tc-caution')?.textContent.includes('Unverified listing')||false;
-        if(warning && !row.dataset.note.includes('Check recent sales'))throw Error('Missing price guidance');
-        const market = new URL(item.querySelector('a').href);
-        const plan = new URL(row.querySelector('td:last-child a').href);
-        const quality=market.searchParams.get('quality');
-        if(!quality || plan.searchParams.get('output-hq')!==String(quality==='hq'))throw Error('Lost output quality');
-        if(plan.searchParams.get('world')!==market.pathname.split('/')[2])throw Error('Lost market');
-        return [item.dataset.listItem,warning];
-    }),classic.length);
-    assert.ok(classic.length);
-    assert.deepEqual(current,classic,'Recipe listing evidence and order');
+function recipeUrl(base, world, pricing) {
+    const url=new URL('/recipe-analyzer/'+world+'?v=1&job=BSM&'+pricing,base);
+    if(!url.searchParams.has('hide-suspicious'))url.searchParams.set('hide-suspicious','false');
+    // Classic always includes partial ingredient costs. Its URL omits this flag.
+    url.searchParams.set('partial','1');
+    return url;
 }
 
-// Optional on a populated local market. Pin the classic column order via
-// a new browser context in the runner. Match by item and values across
-// both grids, independent of virtual scrolling and tied ranks.
+// Compare the entire rendered Classic prefix at its actual ranks. Different
+// recipes can produce the same item, even at the same price.
+async function compareRecipeEvidence(tab, base, world, pricing='revenue=listing-min&window=7') {
+    const url=recipeUrl(base,world,pricing);
+    const full=new URL(url);
+    full.searchParams.delete('partial');
+    full.searchParams.set('full','1');
+    const response=await tab.goto(full.href,{waitUntil:'domcontentloaded',timeout:90000});
+    assert.equal(response.status(),200,pricing);
+    assert.equal(response.headers()['x-ultros-renderer'],'leptos',pricing);
+    await tab.waitForFunction(()=>window.finishedHydration,{timeout:120000});
+    await tab.waitForFunction(()=>document.querySelector('[role=grid] [role=row][aria-rowindex="2"]') &&
+        ![...document.querySelectorAll('p[role=status]')].some(p=>p.textContent.includes('Loading sale prices')),
+    {timeout:45000});
+    const fields=['profit','roi','cost','price'];
+    const classic=await tab.$eval('[role=grid]',(grid,fields)=>({
+        count:Number(grid.getAttribute('aria-rowcount'))-1,
+        rows:[...grid.querySelectorAll('[role=row][aria-rowindex]:not([aria-rowindex="1"])')].map(row=>{
+            const plan=row.querySelector('a[href*="/recipe/"]');
+            const item=row.querySelector('[data-item-actions]').dataset.itemActions;
+            const name=plan.querySelector('span[title]').textContent.trim();
+            return {
+                rank:Number(row.getAttribute('aria-rowindex'))-1,
+                recipe:new URL(plan.href).pathname,item,name:!name||name==='Unknown Item'?'#'+item:name,
+                unverified:!!row.querySelector('[data-listing-evidence=unverified]'),
+                values:fields.map(key=>row.querySelector('[data-column="'+key+'"]').innerText.trim().split('\n')[0])
+            };
+        })
+    }),fields);
+    url.searchParams.set('metrics',fields.join(','));
+    await require('./topcoat-density.cjs').denseResults(tab,url);
+    await require('./topcoat-rankings.cjs').checkRecipeFilters(tab,url);
+    const hide=url.searchParams.get('hide-suspicious')==='true';
+    const current=await tab.$eval('#tc-results',(results,fields,hide)=>({
+        count:parseInt(results.querySelector('h2').textContent.replaceAll(',',''),10),
+        rows:[...results.querySelectorAll('#tc-trades tbody tr')].map((row,i)=>{
+            const item=row.querySelector('th');
+            const warning=item.querySelector('.tc-caution')?.textContent||'';
+            const unverified=warning.includes('Unverified listing');
+            if(unverified && !row.dataset.note.includes('Check recent sales'))throw Error('Missing price guidance');
+            if(hide && warning.includes('Unusually high listing'))throw Error('Flagged listing at rank '+(i+1));
+            const market=new URL(item.querySelector('a').href);
+            const plan=new URL(row.querySelector('td:last-child a').href);
+            const quality=market.searchParams.get('quality');
+            if(!['hq','nq'].includes(quality) || plan.searchParams.get('output-hq')!==String(quality==='hq'))throw Error('Lost output quality');
+            if(plan.searchParams.get('world')!==decodeURIComponent(market.pathname.split('/')[2]))throw Error('Lost market');
+            return {
+                rank:i+1,recipe:plan.pathname,item:item.dataset.listItem,
+                name:item.querySelector('a span').firstChild.textContent.trim(),unverified,
+                values:fields.map(key=>row.querySelector('[data-field="'+key+'"]').textContent.trim().replace(/^−(?=\d)/,'-'))
+            };
+        })
+    }),fields,hide);
+    assert.ok(classic.count>0 && classic.rows.length>=Math.min(classic.count,10),'TEST_PRICING needs a populated grid for '+pricing);
+    assert.equal(current.count,classic.count,pricing+' total');
+    assert.equal(current.rows.length,Math.min(classic.count,40),pricing+' first page');
+    const prefix=classic.rows.slice(0,current.rows.length);
+    for(const [i,row] of prefix.entries()){
+        assert.deepEqual(current.rows[i],row,pricing+' rank '+(i+1)+' '+JSON.stringify({classic:row,beta:current.rows[i]}));
+    }
+    return prefix.length;
+}
+
+// Keep the warning checks in both modes. The regional filter must consult
+// the selected 30-day history even though revenue comes from a listing.
 async function compareRecipePrices(tab, base, world) {
-    await compareRecipeEvidence(tab, base, world);
-    let checked=0;
+    let checked=await compareRecipeEvidence(tab,base,world);
     const sales='revenue=sale-min&window=7';
     const listings='revenue=listing-min&cost-basis=listing-min';
+    checked+=await compareRecipeEvidence(tab,base,world,listings+'&sell-scope=region&window=30&hide-suspicious=true');
     const cases=[
         'profit=1&revenue=sale-median&cost-basis=sale-avg&window=30',
         'profit=1&'+sales,
@@ -279,39 +319,15 @@ async function compareRecipePrices(tab, base, world) {
         sales+'&sort=cost&dir=asc',
     ];
     for (const pricing of cases) {
-        const path = '/recipe-analyzer/'+world+'?job=BSM&'+pricing+
-            (pricing.includes('hide-suspicious') ? '' : '&hide-suspicious=false');
         if (process.env.TEST_RANKINGS==='1') {
-            checked+=await require('./topcoat-rankings.cjs')(tab,new URL(path,base));
-            continue;
+            checked+=await require('./topcoat-rankings.cjs')(tab,recipeUrl(base,world,pricing));
+        } else {
+            checked+=await compareRecipeEvidence(tab,base,world,pricing);
         }
-        await tab.goto(new URL(path+'&full=1',base).href,{waitUntil:'domcontentloaded',timeout:90000});
-        await tab.waitForFunction(()=>window.finishedHydration,{timeout:120000});
-        await tab.waitForSelector('[role=row][aria-rowindex="2"]',{timeout:30000});
-        const classic=await tab.$$eval('[role=row][aria-rowindex]:not([aria-rowindex="1"])',rows=>rows.map(r=>
-            [...r.querySelectorAll('[role=gridcell],[role=cell]')].slice(0,5).map(c=>c.innerText.trim().split('\n')[0])));
-        await require('./topcoat-density.cjs').denseResults(tab,
-            new URL(path+'&metrics=profit,roi,cost,price',base));
-        const current=await tab.evaluate(()=>[...document.querySelectorAll('#tc-trades tbody tr')].map(r=>[r.querySelector('th span').firstChild.textContent.trim(),
-                ...[...r.cells].slice(1,-1).map(c=>c.textContent.trim())]));
-        assert.ok(classic.length && current.length, 'TEST_PRICING needs a seeded market');
-        let matches=0;
-        for (const values of classic) {
-            const sameItem=current.filter(r=>r[0]===values[0]);
-            if (!sameItem.length) continue;
-            assert.ok(sameItem.some(r=>JSON.stringify(r)===JSON.stringify(values)),
-                pricing+' '+JSON.stringify({classic:values,current:sameItem}));
-            matches++;
-        }
-        assert.ok(matches, 'No shared priced recipes for '+pricing);
-        checked+=matches;
     }
     if (process.env.TEST_RANKINGS==='1' && process.env.TEST_SPARSE_WORLD) {
         const world=encodeURIComponent(process.env.TEST_SPARSE_WORLD);
-        const path='/recipe-analyzer/'+world+'?v=1&job=BSM&buy-scope=world&sell-scope=datacenter&profit=1&hide-suspicious=false&'+listings;
-        const url=new URL(path,base);
-        // Classic always keeps partial costs. Explicitly opt into them in the beta.
-        url.searchParams.set('partial','1');
+        const url=recipeUrl(base,world,'buy-scope=world&sell-scope=datacenter&profit=1&'+listings);
         checked+=await require('./topcoat-rankings.cjs')(tab,url);
     }
     console.log('Matched classic pricing for',checked,'recipe rows');

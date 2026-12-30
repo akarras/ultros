@@ -150,6 +150,9 @@ export function resize(form, wrap, {one,all,el}) {
             preview(c,next===null?'':String(px(next)));
         };
         grip.ondblclick=()=>preview(c,'');
+        // A native long-press contextmenu can follow pointerdown even after
+        // capture. Keep it out of the enclosing header's column menu.
+        grip.oncontextmenu=event=>event.preventDefault();
         grip.onpointerdown=event=>{
             if(drag || event.button!==0 || !event.isPrimary)return;
             event.preventDefault();
@@ -181,7 +184,10 @@ export function resize(form, wrap, {one,all,el}) {
     apply.onclick=()=>finish(true);
     form.addEventListener('beforetoggle',e=>{if(e.newState==='open')finish(false,false);},opts);
     document.addEventListener('keydown',e=>{
-        if(e.key==='Escape'){e.preventDefault();finish();}
+        // Escape dismisses the column menu before it cancels pending widths.
+        if(e.key!=='Escape' || e.defaultPrevented || one(':popover-open, dialog[open]'))return;
+        e.preventDefault();
+        finish();
     },opts);
     const check=()=>{if(narrow.matches && !density?.checked)finish();};
     density?.addEventListener('change',check,opts);

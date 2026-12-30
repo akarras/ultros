@@ -1,8 +1,6 @@
-// Topcoat restores the window. A dense table has its own scrollport, so
-// remember the last row opened from it for that browser history entry.
 const i18n = () => globalThis.__ultrosI18n;
-const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
-const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const loc = () => i18n()?.locale?.() || globalThis.document?.documentElement?.dataset?.locale || globalThis.document?.documentElement?.lang || 'en';
+const t = (key, fallback) => i18n()?.t?.(key, undefined, fallback) ?? fallback;
 const viewsLabel = () => loc() === 'en' ? 'Saved views' : t('saved_views', 'Saved views');
 let lastRow;
 function rememberRow(grid, signal) {
@@ -13,7 +11,6 @@ function rememberRow(grid, signal) {
         const link = Array.from(grid.querySelectorAll('a')).find(a => a.href === lastRow.href);
         if (link) {
             scroller.scrollTo(lastRow.x, lastRow.y);
-            // Swapping cards for the dense table can move the window as well.
             window.scrollTo({top:lastRow.top, behavior:'instant'});
             link.focus({preventScroll:true});
         }
@@ -29,8 +26,6 @@ function rememberRow(grid, signal) {
 
 const whenIdle = work => globalThis.requestIdleCallback ? requestIdleCallback(work, {timeout:800}) : setTimeout(work, 60);
 
-// Shared by Analyzer, Explorer and Exchange. A replacement may keep the
-// filters and swap just the prices, so each panel owns its own lifetime.
 export function setupTables({one,all,el,link,revision,read,storageSet,state,dialogControl,signal:pageSignal}, inspect) {
     const panels = new Map();
     pageSignal.addEventListener('abort', () => {
@@ -39,43 +34,38 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
     }, {once:true});
     let views;
     function savedViews() {
-        const tool = location.pathname.split('/')[1];
         const root = one('#tc-analysis, #tc-explorer, #tc-exchange');
         if (!root) return;
-        const title = one('.tc-title',root);
-        const target = one('.tc-links',title) || title;
-        const select = one('select[name=world]',root);
-        // Capture the applied market, even if a player changes the form later.
-        const context = {
-            parent:root, tool, path:location.pathname, world:select?.querySelector('option[selected]')?.value ?? select?.value ?? '',
-            worlds:select ? Array.from(select.options,option=>option.value) : [],
-            lang:new URLSearchParams(location.search).get('lang')
-        };
-        const existing = one('.tc-saved-views', title);
-        const button = existing || el('button',viewsLabel(),'tc-view-button tc-saved-views');
-        button.type = 'button';
-        button.setAttribute('aria-haspopup','dialog');
+        const button = one('.tc-saved-views',root);
+        const preferences = () => import('./workspace-view-state.js' + revision);
+        const apply = () => Promise.all([preferences(),state()])
+            .then(([m,runtime]) => m.track(root,pageSignal,runtime)).catch(()=>{});
+        try {
+            document.addEventListener('ultros:view',apply,{signal:pageSignal});
+            const tool = location.pathname.split('/')[1];
+            if (location.search || document.cookie.includes('=local-storage') ||
+                localStorage.getItem('ultros.last-view.' + tool) ||
+                localStorage.getItem((tool === 'flip-finder' ? 'ultros.flipfinder' : 'ultros.grid.' + tool + '-grid') + '.default_view') !== null) apply();
+        } catch { /* Browser storage may be blocked. */ }
+        if (!button) return;
         button.hidden = false;
         button.addEventListener('click',async()=>{
             if (button.getAttribute('aria-busy') === 'true') return;
             button.setAttribute('aria-busy','true');
             try {
-                views ??= Promise.all([import('./workspace-views.js' + revision), dialogControl('views')]);
-                const [{openViews}, control] = await views;
+                views ??= Promise.all([import('./workspace-views.js' + revision), dialogControl('views'), preferences()]);
+                const [{openViews,viewContext}, control, prefs] = await views;
                 if (pageSignal.aborted || !button.isConnected) return;
                 button.textContent = viewsLabel();
                 delete button.dataset.failed;
-                openViews(context, {one,el,...control,pageSignal});
+                openViews(viewContext(root), {one,el,...control,pageSignal,prefs});
             } catch {
                 views = null;
                 button.dataset.failed = '';
                 button.textContent = loc() === 'en' ? 'Retry saved views' : t('retry', 'Retry') + ' · ' + viewsLabel();
             } finally { button.removeAttribute('aria-busy'); }
         }, {signal:pageSignal});
-        if (!existing) target.append(button);
     }
-    // Keep effects and in-flight imports tied to the current snapshot, including
-    // when Back brings back a form with the same ID and signal declarations.
     function attach(root) {
         if (!root?.isConnected || panels.has(root)) return;
         const controller = new AbortController();
@@ -89,19 +79,12 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
         Promise.all([state(), adapter()])
             .then(([runtime, setup]) => {
                 if (signal.aborted || !form.isConnected) return;
-                // Topcoat already hydrated the document. Only private quotes
-                // inserted later need a local scope for their new controls.
                 if (form.closest('#tc-stock-results')) runtime.mount(form.closest('.tc-column-panel') || form, signal);
                 setup(form, {one, all, el, runtime, lifetime:signal});
             })
-            .catch(() => {
-                controller.abort();
-                // Blocked scripts and native GET forms share the same server markup.
-            });
+            .catch(() => controller.abort());
     }
-    // Closed details can still report layout rectangles. Only Explorer exposes
-    // a closed #tc-research form via CSS (::details-content at >= 881px).
-    // Inferring that from media/feature queries avoids forcing a synchronous layout.
+    // Match Explorer's CSS.
     const exposedClosed = drawer => drawer.id === 'tc-research' &&
         globalThis.CSS?.supports?.('selector(details::details-content)') &&
         globalThis.matchMedia?.('(min-width: 881px)').matches;
@@ -128,22 +111,17 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 rule.addEventListener('focusin',show, {signal:pageSignal});
             } else enhance();
         }
-        // Keep the same layout when pricing replaces the table, without tying
-        // density to filters, shared URLs or the current account.
+        const table = one('#tc-trades') || one('#tc-table-page table.tc-compact');
         const density=one('#tc-dense');
         if (density && !density.dataset.ready) {
             density.dataset.ready = 'true';
             const key = 'ultros.topcoat.dense.v1';
             if (!density.checked && read(key) === true) density.checked = true;
             density.addEventListener('change', () => storageSet(key,density.checked), {signal:pageSignal});
-            const grid = one('#tc-trades, #tc-explorer table.tc-compact, #tc-exchange table.tc-compact');
-            if (grid) rememberRow(grid, pageSignal);
-            // Native focus scrolling accepts a sliver at the right edge and
-            // cannot see the pinned left column. Use the scroller's padding to
-            // reveal the whole target. Never move a link under a pointer press.
-            grid?.addEventListener('focusin',({target})=>{
+            if (table) rememberRow(table, pageSignal);
+            table?.addEventListener('focusin',({target})=>{
                 if (density.checked && target.matches(':focus-visible') &&
-                    target.closest('td,th')?.cellIndex > 0 && grid.offsetWidth > grid.parentElement.clientWidth) {
+                    target.closest('td,th')?.cellIndex > 0 && table.offsetWidth > table.parentElement.clientWidth) {
                     target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
                 }
             }, {signal:pageSignal});
@@ -155,52 +133,66 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             if (columns.matches(':popover-open')) show();
             else columns.addEventListener('beforetoggle', show, {once:true,signal:pageSignal});
         }
-        if (inspect && one('#tc-results')) {
-            const ready = inspect({one,all,el,link,attach});
-            const live = one('#tc-live-flips');
-            if (ready && live) {
-                const {lifetime:signal} = ready, table = one('#tc-trades');
-                if (window.WebSocket && window.IntersectionObserver) {
-                    live.hidden = false;
-                    live.addEventListener('click', async () => {
-                        live.disabled = true;
-                        try {
-                            const rows = await import('./workspace-flip-rows.js' + revision);
-                            await rows.live(live, table, signal);
-                        } catch { live.textContent = t('retry','Retry') + ' · ' + live.textContent; }
-                        finally { live.disabled = false; }
-                    }, {signal});
-                }
-                for (const th of all('thead th[data-width-key]', table)) {
-                    if (th.cellIndex) th.draggable = true;
-                    if (!one('a', th)) th.tabIndex = 0;
-                }
-                const grid = event => {
-                    const key = event.type === 'keydown';
-                    if (key && !['ArrowLeft','ArrowRight','ContextMenu','F10'].includes(event.key)) return;
-                    if (key && (event.target.matches('input') || event.altKey || event.metaKey || event.ctrlKey || event.key === 'F10' && !event.shiftKey)) return;
-                    if (!key && !event.target.closest('thead th[data-width-key]')) return;
-                    if (event.type !== 'dragstart') event.preventDefault();
-                    import('./workspace-flip-grid.js' + revision).then(m => m.handle(event, table, ready)).catch(() => {});
-                };
-                for (const type of ['contextmenu','dragstart','keydown']) table.addEventListener(type, grid, {signal});
-            }
-            // Let the first page paint and settle before fetching the rest.
-            if (ready && one('#tc-results').dataset.board) whenIdle(async () => {
-                if (ready.lifetime.aborted) return;
+        if (!table) return;
+        const ready = inspect ? inspect({one,all,el,link,attach}) : {lifetime:pageSignal};
+        if (!ready) return;
+        const first = !inspect && one('tbody th', table);
+        if (first) first.tabIndex = 0;
+        const {lifetime:signal} = ready, live = one('#tc-live-flips');
+        if (live && window.WebSocket && window.IntersectionObserver) {
+            live.hidden = false;
+            live.addEventListener('click', async () => {
+                live.disabled = true;
                 try {
-                    const {openBoard} = await import('./workspace-board.js' + revision);
-                    await openBoard({one,all,el}, ready.source, ready.lifetime);
-                } catch {
-                    // The page of rows, its links and its pager still work.
-                    const results = one('#tc-results');
-                    if (results && !results.dataset.live) delete results.dataset.board;
-                }
-            });
+                    const rows = await import('./workspace-flip-rows.js' + revision);
+                    await rows.live(live, table, signal);
+                } catch { live.textContent = t('retry','Retry') + ' · ' + live.textContent; }
+                finally { live.disabled = false; }
+            }, {signal});
         }
+        for (const th of all('thead th[data-width-key]', table)) {
+            if (th.cellIndex) th.draggable = true;
+            if (!one('a', th)) th.tabIndex = 0;
+        }
+        let handle;
+        const run = (event, th) => {
+            if (event.type === 'keydown' || event.type === 'contextmenu') event.preventDefault();
+            if (handle) return handle(event, table, ready, th);
+            import('./workspace-flip-grid.js' + revision).then(m => {
+                handle = m.handle;
+                handle(event, table, ready, th);
+            }).catch(() => {});
+        };
+        const grid = event => {
+            const {type,key,target,ctrlKey,shiftKey} = event;
+            if (type.startsWith('pointer') && (!event.isPrimary || event.pointerType === 'mouse')) return;
+            if (event.defaultPrevented || target.isContentEditable || target.matches('input,select,textarea,button')) return;
+            let th = target.closest('thead th[data-width-key]');
+            if (type === 'keydown') {
+                const cell = target.matches('tbody th,tbody td');
+                if (event.altKey || event.metaKey || !th && !cell && !target.matches('tbody tr')) return;
+                if (!shiftKey && (key === 'Home' || key === 'End')) return run(event);
+                if (!shiftKey && !ctrlKey && (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','F2'].includes(key) ||
+                    cell && (key === 'Escape' || key === 'Enter'))) return run(event);
+                if (ctrlKey || key !== 'ContextMenu' && !(key === 'F10' && shiftKey)) return;
+                th ??= table.tHead.rows[0].cells[target.cellIndex];
+            }
+            if (th?.dataset.widthKey && (type === 'dragstart' || (one('#tc-flip-menu') || columns)?.showPopover)) run(event, th);
+        };
+        for (const type of ['contextmenu','dragstart','keydown']) table.addEventListener(type, grid, {signal});
+        for (const type of ['pointerdown','pointermove','pointerup','pointercancel']) table.tHead.addEventListener(type, grid, {signal});
+        const results = one('#tc-results');
+        if (ready.source && results?.dataset.board) whenIdle(async () => {
+            if (signal.aborted) return;
+            try {
+                const {openBoard} = await import('./workspace-board.js' + revision);
+                await openBoard({one,all,el}, ready.source, signal);
+            } catch {
+                if (!results.dataset.live) delete results.dataset.board;
+            }
+        });
     }
     enhanceRanking();
     savedViews();
-    // A private stock quote can arrive before or after the table adapter.
     one('#tc-stock-results')?.addEventListener('ultros:offers', enhanceRanking, {signal:pageSignal});
 }

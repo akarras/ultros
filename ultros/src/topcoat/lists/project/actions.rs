@@ -36,6 +36,12 @@ pub(crate) struct Input {
     name: Option<String>,
     market: Option<String>,
     filter: Option<String>,
+    sort: Option<String>,
+    find: Option<String>,
+    q: Option<String>,
+    review: Option<i32>,
+    page: Option<usize>,
+    lang: Option<String>,
     travel: Option<String>,
     #[serde(rename = "excluded-worlds")]
     excluded_worlds: Option<String>,
@@ -91,6 +97,11 @@ impl Change {
             }
             Self::Progress(key, got) => {
                 let before = doc.row(&key).map_or(0, |v| v.acquired);
+                // The projection is i32, but merged document counters are i64.
+                // Submitting the displayed value unchanged must not truncate one.
+                if got == before.clamp(0, i64::from(i32::MAX)) {
+                    return Ok(());
+                }
                 doc.add_acquired_or_create(
                     key,
                     got.checked_sub(before).ok_or(DocError::QuantityOverflow)?,
@@ -243,7 +254,7 @@ async fn prepare(
             if f.action == "progress" {
                 return Ok(Change::Progress(
                     key,
-                    validated(f.complete, 0, i64::from(row.quantity.unwrap_or(1)))?,
+                    validated(f.complete, 0, i64::from(i32::MAX))?,
                 ));
             }
             if !input.rows.iter().any(|r| r.key == key && r.need > 0) {
@@ -252,7 +263,7 @@ async fn prepare(
             let count = validated(f.count, 0, i64::from(i32::MAX))?;
             let price = match f.price.as_deref().map(str::trim) {
                 None | Some("") => None,
-                Some(raw) => Some(validated(raw.parse().ok(), 1, i64::from(i32::MAX))?),
+                Some(raw) => Some(validated(raw.parse().ok(), 0, i64::MAX)?),
             };
             Ok(Change::Manual(key, count, price))
         }
@@ -335,22 +346,102 @@ pub(crate) async fn update(
     }
     .filter(|_| status == "saved")
     .unwrap_or_default();
-    let filter = match input.filter.as_deref() {
-        Some("remaining") if mode == "shop" => "&remaining=1",
-        Some("ready") => "&filter=ready",
-        Some("open") => "&filter=open",
-        Some("buy") => "&filter=buy",
-        _ => "",
-    };
-    Redirect::to(&format!(
-        "/list/{id}?mode={mode}&status={status}{filter}{suffix}{anchor}"
-    ))
-    .into_response()
+    let query = return_query(&input, mode, status);
+    let target = format!("/list/{id}?{query}{suffix}{anchor}");
+    let lang = input
+        .lang
+        .as_deref()
+        .and_then(ultros_app::social_card::parse_locale);
+    Redirect::to(&shell::nav_href(&target, lang)).into_response()
+}
+
+fn return_query(input: &Input, mode: &str, status: &str) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("mode", mode)
+        .append_pair("status", status);
+    if mode == "shop" {
+        let remaining = input.filter.as_deref() == Some("remaining");
+        if remaining {
+            query.append_pair("remaining", "1");
+        }
+        let sort = cart_sort(input.sort.as_deref().unwrap_or_default());
+        if !sort.is_empty() {
+            query.append_pair("sort", sort);
+        }
+        let find = input.find.as_deref().unwrap_or_default().trim();
+        if !find.is_empty() && find.chars().count() <= 160 {
+            query.append_pair("find", find);
+        }
+        let term = input.q.as_deref().unwrap_or_default().trim();
+        if !term.is_empty() && term.chars().count() <= 160 {
+            query.append_pair("q", term);
+        }
+        if let Some(row) = input
+            .review
+            .filter(|&row| row > 0 && !remaining && find.is_empty())
+        {
+            query.append_pair("review", &row.to_string());
+        }
+        // The destination clamps to the last page if the edit removed a row.
+        if let Some(page) = input.page.filter(|&page| page > 1) {
+            query.append_pair("page", &page.to_string());
+        }
+    } else if let Some(filter @ ("ready" | "open" | "buy")) = input.filter.as_deref() {
+        query.append_pair("filter", filter);
+    }
+    query.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cart_return_keeps_the_view_without_interpreting_filter_text_as_parameters() {
+        let mut input: Input = serde_json::from_value(serde_json::json!({
+            "viewer": 42, "version": "v", "action": "batch", "mode": "shop",
+            "filter": "remaining", "find": "Iron &full=1#ore", "page": 2, "sort": "price-desc",
+            "q": "Copper &buy=true", "review": 15
+        }))
+        .unwrap();
+        for status in ["saved", "changed"] {
+            let query = return_query(&input, "shop", status);
+            let view = Query::parse(&format!("/list/7?{query}").parse().unwrap());
+            assert_eq!(view.get("status"), status);
+            assert_eq!(view.get("remaining"), "1");
+            assert_eq!(view.get("find"), "Iron &full=1#ore");
+            assert_eq!(view.get("q"), "Copper &buy=true");
+            assert_eq!(view.get("buy"), "");
+            assert_eq!(view.get("review"), "");
+            assert_eq!(view.get("full"), "");
+            assert_eq!(view.get("sort"), "price-desc");
+            assert_eq!(view.page(51, 50), 2);
+            assert_eq!(view.page(50, 50), 1);
+        }
+        input.find = None;
+        input.filter = None;
+        let query = return_query(&input, "shop", "saved");
+        let view = Query::parse(&format!("/list/7?{query}").parse().unwrap());
+        assert_eq!(view.get("review"), "15");
+        assert_eq!(view.get("q"), "Copper &buy=true");
+    }
+
+    #[test]
+    fn reapplying_project_progress_preserves_surplus_and_manual_demand() {
+        let doc = ListDocument::try_new().unwrap();
+        let key = RowKey::new(5111, None);
+        doc.add_row(key, 5, Some(42)).unwrap();
+        let limit = i64::from(i32::MAX);
+        for acquired in [8, limit + 1] {
+            doc.set_acquired(&key, acquired).unwrap();
+            let before = doc.row(&key).unwrap();
+            Change::Progress(key, acquired.min(limit))
+                .apply(&doc, &stamp(&doc.version()))
+                .unwrap();
+            assert_eq!(doc.row(&key).unwrap(), before);
+        }
+    }
 
     #[test]
     fn progress_never_turns_a_derived_ingredient_into_a_manual_order() {

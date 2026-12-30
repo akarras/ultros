@@ -17,12 +17,22 @@ pub(super) async fn adoption(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl 
     let include = signal(cx, || false);
     let is_en = locale == Locale::en;
     let adopt_btn = td_string!(locale, guest_alert_adopt_button);
+    let (paused_before, paused_after) = i18n::count_parts(&td_string!(
+        locale,
+        topcoat_alert_adopt_paused,
+        count = "\0"
+    ));
     Ok(HoistView::new(view! {
         <div class="tc-controls" @count=$(|e:Event|active.set(e.data))
             @paused=$(|e:Event|paused.set(e.data)) @total=$(|e:Event|total.set(e.data))>
             <label class="tc-alert-check" :hidden=$(paused.get()=="0")>
                 <input type="checkbox" @change=$(|e:Event|include.set(e.target.checked))>
-                "Turn on and move "$(paused.get())$(if paused.get()=="1"{" paused alert"}else{" paused alerts"})
+                (paused_before)$(paused.get())
+                if is_en {
+                    $(if paused.get()=="1"{" paused alert"}else{" paused alerts"})
+                } else {
+                    (paused_after)
+                }
             </label>
             <button type="button" class="tc-secondary" :disabled=$(if include.get(){false}else{active.get()=="0"})>
                 if is_en {
@@ -48,12 +58,18 @@ pub(super) async fn browser_row(
     let flag = signal(cx, || false);
     let price = signal(cx, String::new);
     let fired = signal(cx, String::new);
+    let hq = signal(cx, || false);
+    let hq_only = td_string!(locale, hq_only);
+    let any_quality = td_string!(locale, lists_workspace_any_quality);
     let is_en = locale == Locale::en;
-    let mark_read = if is_en {
-        "Mark read"
-    } else {
-        td_string!(locale, history_col_read)
-    };
+    let mark_read = td_string!(locale, topcoat_alert_mark_read);
+    let unread = td_string!(locale, topcoat_alert_unread);
+    let last_triggered = td_string!(locale, topcoat_alert_last_triggered);
+    let (cooldown_before, cooldown_after) = i18n::count_parts(&td_string!(
+        locale,
+        topcoat_alert_cooldown_minutes,
+        count = "\0"
+    ));
     let active_label = td_string!(locale, gil_status_active);
     let paused_label = td_string!(locale, gil_status_paused);
     let pause_btn = td_string!(locale, gil_action_pause);
@@ -67,20 +83,21 @@ pub(super) async fn browser_row(
     Ok(HoistView::new(view! {
         <li @title=$(|e:Event|title.set(e.data)) @detail=$(|e:Event|detail.set(e.data))
             @stamp=$(|e:Event|stamp.set(e.data)) @flag=$(|e:Event|flag.set(e.data=="true"))
-            @price=$(|e:Event|price.set(e.data)) @fired=$(|e:Event|fired.set(e.data))>
+            @price=$(|e:Event|price.set(e.data)) @fired=$(|e:Event|fired.set(e.data))
+            @hq=$(|e:Event|hq.set(e.data=="true"))>
             <img alt="" loading="lazy" width="32" height="32">
             if history {
                 <div>
-                    <small>$(if flag.get(){"Unread · "}else{""})$(stamp.get())</small>
+                    <small><span :hidden=$(!flag.get())>(unread)" · "</span>$(stamp.get())</small>
                     <a>$(title.get())</a><p>$(detail.get())</p>
                 </div>
                 <div class="tc-controls" :hidden=$(!flag.get())><button class="tc-secondary" type="button">(mark_read)</button></div>
             }else{
                 <div>
                     <a>$(title.get())</a>
-                    <p>$(detail.get())" · ≤ "<span class="tc-gil">$(price.get())</span></p>
-                    <small>$(if flag.get(){active_label}else{paused_label})" · "$(stamp.get())" min cooldown"</small>
-                    <small :hidden=$(fired.get().is_empty())>"Last triggered "$(fired.get())</small>
+                    <p>$(detail.get())" · "$(if hq.get(){hq_only}else{any_quality})" · ≤ "<span class="tc-gil">$(price.get())</span></p>
+                    <small>$(if flag.get(){active_label}else{paused_label})" · "(cooldown_before)$(stamp.get())(cooldown_after)</small>
+                    <small :hidden=$(fired.get().is_empty())>(last_triggered)" "$(fired.get())</small>
                 </div>
                 <div class="tc-controls">
                     <button type="button" class="tc-secondary">$(if flag.get(){pause_btn}else{resume_btn})</button>
@@ -103,6 +120,8 @@ struct DeviceRule {
 
 // Check the current account on every call, including a retry after a tab
 // was restored. Delivery and endpoint selection always belong to the server.
+// The browser converts the result to a number. A rejected rule ("", zero)
+// can be skipped, but an account change ("changed", NaN) ends the batch.
 #[procedure("/market-beta/alerts/transfer")]
 pub(in crate::topcoat) async fn transfer(
     cx: &Cx,
@@ -113,7 +132,7 @@ pub(in crate::topcoat) async fn transfer(
         .as_ref()
         .filter(|u| u.id.to_string() == viewer)
     else {
-        return Ok(String::new());
+        return Ok("changed".into());
     };
     let Ok(DeviceRule {
         item_id,

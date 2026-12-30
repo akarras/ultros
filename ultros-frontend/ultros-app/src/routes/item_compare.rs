@@ -10,7 +10,7 @@ use crate::analysis::{
 use crate::api::get_listings;
 use crate::components::crafting_cost::vendor_price_map;
 use crate::components::freshness_badge::FreshnessBadge;
-use crate::components::gil::Gil;
+use crate::components::gil::{Gil, GilTotal};
 use crate::components::icon::Icon;
 use crate::components::skeleton::BoxSkeleton;
 use crate::components::world_name::WorldName;
@@ -38,7 +38,7 @@ pub struct FlipVerdict {
     /// exactly what the card exists to say.
     pub profit_per_unit: i32,
     /// `profit_per_unit * buy_listing.quantity`.
-    pub stack_profit: i32,
+    pub stack_profit: i64,
 }
 
 /// Cheapest buy-world listing, optionally restricted to one quality.
@@ -50,8 +50,13 @@ pub fn cheapest_buy(buy: &CurrentlyShownItem, hq: Option<bool>) -> Option<&Activ
     buy.listings
         .iter()
         .map(|(listing, _)| listing)
-        .filter(|listing| hq.is_none_or(|hq| listing.hq == hq) && listing.price_per_unit > 0)
-        .min_by_key(|listing| listing.price_per_unit)
+        .filter(|listing| {
+            hq.is_none_or(|hq| listing.hq == hq)
+                && listing.price_per_unit > 0
+                && listing.quantity > 0
+        })
+        // Match flip_quotes so verification prices the same whole stack.
+        .min_by_key(|listing| (listing.price_per_unit, listing.quantity))
 }
 
 /// `vendor_price` is the item's NPC gil-shop price when an NPC sells it; it
@@ -72,7 +77,7 @@ fn sell_floor(sell: &CurrentlyShownItem, hq: bool) -> Option<i32> {
     sell.listings
         .iter()
         .map(|(listing, _)| listing)
-        .filter(|listing| listing.hq == hq && listing.price_per_unit > 0)
+        .filter(|listing| listing.hq == hq && listing.price_per_unit > 0 && listing.quantity > 0)
         .map(|listing| listing.price_per_unit)
         .min()
 }
@@ -114,7 +119,7 @@ impl FlipSaleEstimates {
                 let buy_listing = cheapest_buy(buy, Some(hq))?.clone();
                 let profit_per_unit =
                     flip_profit(estimated_sale_price, buy_listing.price_per_unit, true);
-                let stack_profit = profit_per_unit.saturating_mul(buy_listing.quantity);
+                let stack_profit = i64::from(profit_per_unit) * i64::from(buy_listing.quantity);
                 Some(FlipVerdict {
                     hq,
                     buy_listing,
@@ -385,7 +390,7 @@ pub(crate) fn FlipRouteCard(
                                                 .then(|| {
                                                     view! {
                                                         <div class=amount_class>
-                                                            <Gil amount=v.stack_profit />" "{t!(i18n, item_compare_stack_total)}
+                                                            <GilTotal amount=v.stack_profit />" "{t!(i18n, item_compare_stack_total)}
                                                         </div>
                                                     }
                                                 })}
@@ -534,6 +539,38 @@ mod tests {
         // (900 * 0.95) as i32 - 500 = 855 - 500
         assert_eq!(verdict.profit_per_unit, 355);
         assert_eq!(verdict.stack_profit, 355 * 3);
+    }
+
+    #[test]
+    fn verification_preserves_large_whole_stack_profits_and_losses() {
+        for (cost, price) in [(100_000, 3_000_000), (3_000_000, 100_000)] {
+            let buy = shown(vec![listing(1, 1, cost, 999, false)], Vec::new());
+            let sell = shown(Vec::new(), vec![sale(price, false)]);
+            let verdict = flip_verdict(&buy, &sell, None).unwrap();
+            let expected = i64::from(price * 95 / 100 - cost) * 999;
+            assert_eq!(verdict.stack_profit, expected);
+        }
+    }
+
+    #[test]
+    fn verification_uses_the_smallest_stack_at_the_quoted_price() {
+        let mut buy = shown(
+            vec![
+                listing(1, 1, 500, 99, false),
+                listing(2, 1, 500, 2, false),
+                listing(3, 1, 500, 1, true),
+                listing(4, 1, 100, 0, false),
+                listing(5, 1, 501, 1, false),
+            ],
+            Vec::new(),
+        );
+        let sell = shown(vec![listing(6, 2, 100, 0, false)], vec![sale(1000, false)]);
+        for _ in 0..2 {
+            let verdict = flip_verdict(&buy, &sell, None).unwrap();
+            assert_eq!(verdict.buy_listing.id, 2);
+            assert_eq!(verdict.stack_profit, 2 * (950 - 500));
+            buy.listings.reverse();
+        }
     }
 
     #[test]

@@ -3,15 +3,23 @@ const assert = require('node:assert/strict');
 // Never take screenshots, print challenge values or persist response bodies
 // from this suite. Only the loopback test-auth instance can issue test sessions.
 async function documents(base) {
+    const config = await fetch(new URL('/api/v1/plugin/browser/info', base));
+    const enabled = config.ok && (await config.json()).enabled;
     for (const [path, beta, status, renderer] of [
         ['/plugin', 1, 200, 'server'], ['/plugin/', 1, 200, 'server'],
         ['/plugin/verify', 1, 200, 'server'], ['/plugin/devices', 1, 200, 'server'],
         ['/plugin/missing', 1, 200, 'server'], ['/plugin/verify?full=1', 1, 403],
         ['/plugin?lang=ja', 1, 200, 'server'], ['/plugin/verify', 0, 200, 'leptos'],
+        ['/plugin/devices', 0, 200, 'leptos'],
     ]) {
-        const response = await fetch(new URL(path, base), {
-            headers: {'Accept-Language': 'en', cookie: 'TOPCOAT=' + beta},
-        });
+        const headers = {'Accept-Language': 'en', cookie: 'TOPCOAT=' + beta};
+        if (path === '/plugin') {
+            // A price zone alone must not switch the guide away from the shell language.
+            delete headers['Accept-Language'];
+            headers.cookie += '; PRICE_ZONE=Japan';
+        }
+        if (path === '/plugin?lang=ja') headers.cookie += '; i18n_pref_locale=en';
+        const response = await fetch(new URL(path, base), {headers});
         assert.equal(response.status, status, path);
         assert.match(response.headers.get('cache-control'), /private.*no-store/);
         assert.equal(response.headers.get('x-frame-options'), 'DENY');
@@ -23,10 +31,25 @@ async function documents(base) {
         assert.ok(html.includes('id="ultros-plugin-document"'));
         assert.ok(html.includes('__ULTROS_CAPTURE_PLUGIN_LINK__'));
         assert.ok(!/adsbygoogle|googlesyndication|googletagmanager|<script [^>]*src="https?:/i.test(html), path);
+        if (path !== '/plugin/missing') {
+            assert.equal(html.includes('plugin-labs-required'), path !== '/plugin/devices', renderer + ' ' + path);
+        }
         if (renderer === 'server') {
             assert.ok(html.includes('id="tc-plugin"'));
+            if (path === '/plugin' || path === '/plugin?lang=ja') {
+                const lang = path === '/plugin' ? 'en' : 'ja';
+                const labels = require('../ultros-frontend/ultros-i18n/locales/' + lang + '.json');
+                assert.ok(html.includes('<html lang="' + lang + '"'), path);
+                assert.ok(html.includes(labels.plugin_labs_required), path);
+                const settings = html.match(/data-testid="plugin-labs-required"[^>]*>[\s\S]*?<a href="([^"]+)"/);
+                assert.equal(settings?.[1], lang === 'en' ? '/settings#labs' : '/settings?lang=ja#labs', path);
+            }
             assert.ok(!/__ULTROS_BOOTSTRAP__|\.wasm\b|\.rkyv\b|\?full=1|name="csrf"|name="nonce"/.test(html), path);
-            if (path !== '/plugin/missing') assert.ok(html.includes('plugin-labs-required'));
+            assert.ok(!/data-plugin-controls=|href="\/plugin\/verify"|plugin-install-guide/.test(html), path);
+            if (path === '/plugin/devices') {
+                assert.equal(html.includes('href="/login?next=/plugin/devices"'), enabled);
+                if (!enabled) assert.ok(html.includes('Game connections are not available'));
+            }
         }
     }
 }
@@ -58,11 +81,12 @@ async function connect(browser, base) {
         assert.equal(response.headers()['x-ultros-renderer'], 'server');
     };
     const shown = selector => tab.waitForSelector(selector, {visible: true});
+    const setLabs = enabled => tab.setCookie({url: base.href, name: 'LABS_DALAMUD', value: String(enabled)});
     const allScopes = ['lists:read', 'lists:write', 'retainers:read', 'retainers:register', 'retainers:upload',
         'notifications:read', 'notifications:ack', 'notifications:mark-read', 'gil:read', 'gil:write'];
+    const versions = {'x-ultros-protocol-version': '1', 'x-ultros-client-version': info.minimum_version || '1.0.0.0'};
     const client = (path, body) => fetch(new URL('/api/v1/plugin/' + path, base), {
-        method: 'POST', headers: {'content-type': 'application/json', 'x-ultros-protocol-version': '1',
-            'x-ultros-client-version': info.minimum_version || '1.0.0.0'}, body: JSON.stringify(body),
+        method: 'POST', headers: {...versions, 'content-type': 'application/json'}, body: JSON.stringify(body),
     });
     async function pairing(scopes) {
         const response = await client('pairings', {label: 'Market beta QA', scopes});
@@ -87,9 +111,8 @@ async function connect(browser, base) {
     };
     try {
         await tab.setViewport({width: 320, height: 850, isMobile: true, hasTouch: true});
-        await tab.setCookie(...['TOPCOAT', 'LABS_DALAMUD'].map(name => ({
-            url: base.href, name, value: name === 'TOPCOAT' ? '1' : 'true',
-        })));
+        await tab.setCookie({url: base.href, name: 'TOPCOAT', value: '1'});
+        await setLabs(true);
         await tab.setJavaScriptEnabled(false);
         await visit('/plugin');
         assert.ok(await tab.$('[data-testid=plugin-install-guide]'));
@@ -132,21 +155,38 @@ async function connect(browser, base) {
         if (Date.now() < earliestPoll) await new Promise(resolve => setTimeout(resolve, earliestPoll - Date.now()));
         const approved = await client('pairings/poll', {device_code: challenge.device_code});
         assert.equal(approved.status, 200);
-        assert.deepEqual((await approved.json()).scopes.sort(), ['lists:read', 'lists:write']);
+        const grant = await approved.json();
+        assert.deepEqual(grant.scopes.sort(), ['lists:read', 'lists:write']);
+        const session = () => fetch(new URL('/api/v1/plugin/session', base), {
+            headers: {...versions, authorization: 'Bearer ' + grant.access_token}, redirect: 'error',
+        });
+        assert.equal((await session()).status, 200);
+        await setLabs(false);
+        await visit('/plugin/verify');
+        await shown('[data-testid=plugin-labs-required]');
+        assert.equal(await tab.$('[data-plugin-controls]'), null);
         await visit('/plugin/devices');
         await shown('[data-testid=plugin-revoke]');
+        assert.equal(await tab.$('#tc-plugin a[href="/plugin"], #tc-plugin a[href="/plugin/verify"], #plugin-code'), null);
         assert.match(await tab.$eval('.tc-plugin-device h3', h => h.textContent), /Market beta QA/);
         assert.equal(await tab.$eval('.tc-plugin-access', p => p.textContent), 'Read shopping lists · Edit shopping list rows');
         await click('[data-testid=plugin-revoke]');
         await shown('#tc-plugin-empty');
         assert.equal(await tab.$('[data-testid=plugin-revoke]'), null);
+        assert.equal((await session()).status, 401, 'Labs-off disconnect must revoke the game client');
         await tab.setViewport({width: 1280, height: 900});
+        await setLabs(true);
         const manual = await pairing(['gil:read']);
-        await visit('/plugin/verify');
+        // A consumed link must leave the authenticated short-code form usable.
+        await visit(challenge.verification_uri_complete);
         await shown('[data-testid=plugin-select]:enabled');
+        assert.match(await tab.$eval('#tc-plugin-error', el => el.textContent), /invalid or has expired/);
+        assert.ok(!new URL(tab.url()).hash);
+        assert.equal(await tab.$('[data-testid=plugin-review]'), null);
         await tab.type('#plugin-code', manual.user_code);
         await tab.keyboard.press('Enter');
         await review(manual);
+        assert.equal(calls.filter(p => p === '/api/v1/plugin/pairings/approve').length, 1);
         assert.equal(await count(), 1);
         await click('[data-testid=plugin-deny]');
         await shown('[data-testid=plugin-decision]');

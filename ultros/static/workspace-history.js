@@ -1,6 +1,6 @@
 // This page uses the same ordered numeric ID list as the Leptos route.
-// Only render the visible slice. The browser caches public name blocks by
-// pack version and never uploads the history or writes a second copy of it.
+// Only render the visible slice. Names use public blocks. Sales use an
+// unordered set of visible IDs, leaving the ordered record on this device.
 const key = 'recently_viewed';
 const size = 24;
 const i18n = () => globalThis.__ultrosI18n;
@@ -26,7 +26,7 @@ const t = (k, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18
 
 export function enableHistory(signal) {
     const root = document.querySelector('#tc-history');
-    if (!root || root.dataset.ready) return;
+    if (!root || root.dataset.ready || signal?.aborted) return;
     root.dataset.ready = 'true';
     const status = root.querySelector('#tc-history-status');
     const items = root.querySelector('ol');
@@ -34,6 +34,9 @@ export function enableHistory(signal) {
     const clear = root.querySelector('#tc-history-clear');
     const cancel = root.querySelector('#tc-history-cancel');
     const width = Number(root.dataset.block);
+    const world = root.dataset.world;
+    const lang = root.dataset.lang || loc();
+    const language = new URL(location.href).searchParams.has('lang') ? '?lang=' + encodeURIComponent(lang) : '';
     const clearLabel = clear.textContent.trim() || t('clear_all', 'Clear history');
     const initialStatus = status.textContent;
     let displayed;
@@ -50,12 +53,12 @@ export function enableHistory(signal) {
         return a;
     }
     async function names(block, labels, reqSignal) {
-        const lang = root.dataset.lang || loc();
         const url = '/static/item-names/' + encodeURIComponent(root.dataset.version) + '/' + encodeURIComponent(lang) + '/' + block;
         try {
             const response = await fetch(url, {credentials:'omit', referrerPolicy:'no-referrer', signal: reqSignal});
             if (!response.ok) return;
             const data = await response.json();
+            if (reqSignal.aborted) return;
             for (const [id,label] of labels) {
                 const name = data[id % width];
                 if (typeof name === 'string' && name) label.textContent = name;
@@ -80,7 +83,7 @@ export function enableHistory(signal) {
             return;
         }
         if (!ids.length) {
-            status.textContent = loc() === 'en'
+            status.textContent = lang === 'en'
                 ? 'No items in your viewing history yet. Open an item page to save it here.'
                 : (initialStatus || 'No items in your viewing history yet. Open an item page to save it here.');
             return;
@@ -89,15 +92,17 @@ export function enableHistory(signal) {
             Math.max(1, Math.trunc(Number(new URL(location.href).searchParams.get('page'))) || 1));
         const start = (page - 1) * size;
         const end = Math.min(ids.length, start + size);
-        status.textContent = loc() === 'en'
+        status.textContent = lang === 'en'
             ? fmtNum(start+1) + '–' + fmtNum(end) + ' of ' + fmtNum(ids.length) + ' · Most recent first'
             : fmtNum(start+1) + '–' + fmtNum(end) + ' / ' + fmtNum(ids.length);
         clear.hidden = false;
         const blocks = new Map();
+        const cards = [];
         items.start = start+1;
         for (const id of ids.slice(start,end)) {
             const row = document.createElement('li');
-            const a = link('/item/' + id, '');
+            const href = world ? '/item/' + encodeURIComponent(world) + '/' + id : '/item/' + id;
+            const a = link(href + language, '');
             a.dataset.topcoatLink = 'intent';
             const img = document.createElement('img');
             img.alt = '';
@@ -105,23 +110,31 @@ export function enableHistory(signal) {
             img.src = '/static/itemicon/' + id + '?size=Small';
             img.width = img.height = 32;
             const title = document.createElement('span');
-            title.textContent = t('item', 'Item') + ' ' + id;
+            title.textContent = root.dataset.itemLabel + ' ' + id;
             a.append(img, title);
             row.append(a);
             items.append(row);
+            cards.push({id, row, label:title});
             const block = Math.floor(id / width);
             if (!blocks.has(block)) blocks.set(block, []);
             blocks.get(block).push([id,title]);
         }
         for (const [block,labels] of blocks) names(block, labels, request.signal);
-        if (page>1) pages.append(link('?page=' + (page - 1), loc() === 'en' ? '← Newer items' : '← ' + t('back', 'Newer items')));
-        if (end<ids.length) pages.append(link('?page=' + (page + 1), loc() === 'en' ? 'Older items →' : t('next_page', 'Older items') + ' →'));
+        if (world) {
+            const current = request.signal;
+            import('./workspace-recents.js' + new URL(import.meta.url).search)
+                .then(({recentPrices}) => recentPrices(root, cards, current))
+                .catch(() => {}); // Keep history usable offline.
+        }
+        const paging = language ? language + '&page=' : '?page=';
+        if (page>1) pages.append(link(paging + (page - 1), lang === 'en' ? '← Newer items' : '← ' + root.dataset.newer));
+        if (end<ids.length) pages.append(link(paging + (page + 1), lang === 'en' ? 'Older items →' : root.dataset.older + ' →'));
     }
     const opts = signal ? { signal } : undefined;
     clear.addEventListener('click', ()=>{
         if (cancel.hidden) {
             cancel.hidden = false;
-            clear.textContent = t('confirm', 'Confirm clear');
+            clear.textContent = lang === 'en' ? 'Confirm clear' : root.dataset.confirmClear;
             return;
         }
         try {
@@ -135,6 +148,10 @@ export function enableHistory(signal) {
     cancel.addEventListener('click', ()=>{reset(); clear.focus();}, opts);
     window.addEventListener('storage', event=>{if (!event.key || event.key===key) render();}, opts);
     window.addEventListener('pageshow', e=>{if(e.persisted) render();}, opts);
-    signal?.addEventListener('abort', () => request?.abort(), { once: true });
+    signal?.addEventListener('abort', () => {
+        request?.abort();
+        // Topcoat can reuse the same section on a new page or language.
+        delete root.dataset.ready;
+    }, { once: true });
     render();
 }

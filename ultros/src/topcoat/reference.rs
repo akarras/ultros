@@ -39,6 +39,7 @@ fn referenced_models<'a>(schema: &'a Value, names: &mut BTreeSet<&'a str>) {
 async fn schema_view(
     cx: &Cx,
     doc: &OpenApiDoc,
+    query: &Query,
     schema: &Value,
     current: &str,
     locale: Locale,
@@ -87,7 +88,7 @@ async fn schema_view(
             }
             if !links.is_empty(){
                 <nav aria-label=(related_aria) class="tc-access-tags">
-                    for name in links{<a href=(model_link(name))>(name)</a>}
+                    for name in links{<a href=(query.nav(model_link(name)))>(name)</a>}
                 </nav>
             }
             <details><summary>(schema_json_label)</summary><pre><code>(raw)</code></pre></details>
@@ -138,6 +139,7 @@ fn snippet(doc: &OpenApiDoc, op: &EndpointDoc, values: &BTreeMap<String, String>
 async fn operation(
     cx: &Cx,
     doc: &OpenApiDoc,
+    query: &Query,
     op: &EndpointDoc,
     locale: Locale,
 ) -> ::topcoat::Result<impl View> {
@@ -192,8 +194,8 @@ async fn operation(
     } else {
         td_string!(locale, api_docs_send_request)
     };
-    let copy_preview_label = if is_en {
-        "Copy preview"
+    let copy_response_label = if is_en {
+        "Copy response"
     } else {
         td_string!(locale, api_docs_copy_response)
     };
@@ -210,7 +212,10 @@ async fn operation(
             <h2><span class="tc-verb" data-method=(label)>(label)</span><code>(&op.path)</code></h2>
             <p><strong>(&op.summary)</strong></p>
             if !op.description.is_empty() && op.description!=op.summary{<p>(&op.description)</p>}
-            <form id="tc-runner" data-template=(&op.path) data-method=(label) data-base=(&doc.base_url) autocomplete="off">
+            <form id="tc-runner" data-template=(&op.path) data-method=(label) data-base=(&doc.base_url) autocomplete="off"
+                data-copy-failed=(td_string!(locale, api_docs_copy_failed)) data-sending=(td_string!(locale, api_docs_sending))
+                data-show-less=(td_string!(locale, related_show_less))
+                data-truncated=(td_string!(locale, api_docs_truncated_notice, shown = "{shown}", total = "{total}"))>
                 if !op.params.is_empty(){
                     <fieldset>
                         <legend>(params_legend)</legend>
@@ -242,7 +247,7 @@ async fn operation(
                         <textarea rows="5" required=(body.required) spellcheck="false" maxlength="65536">(&body.example_json)</textarea>
                     </label>
                     if let Some(schema)=body.schema.as_ref(){
-                        <details><summary>(request_schema_label)</summary>schema_view(doc:doc,schema:schema,current:"",locale:locale)</details>
+                        <details><summary>(request_schema_label)</summary>schema_view(doc:doc,query:query,schema:schema,current:"",locale:locale)</details>
                     }
                 }
                 if enabled || op.is_websocket{
@@ -259,7 +264,7 @@ async fn operation(
                         <p id="tc-result-status" role="status"></p>
                         <div id="tc-result" hidden="hidden">
                             <div class="tc-controls">
-                                <button type="button" data-copy-code="tc-payload">(copy_preview_label)</button>
+                                <button type="button" data-copy-code="tc-payload" hidden="hidden">(copy_response_label)</button>
                                 <button type="button" data-expand="true" hidden="hidden">(show_more_label)</button>
                             </div>
                             <pre id="tc-payload" tabindex="0" role="region" aria-label=(response_preview_aria)><code></code></pre>
@@ -273,7 +278,7 @@ async fn operation(
                 <details class="tc-response">
                     <summary><strong>(&response.status)</strong>" · "(&response.description)</summary>
                     if let Some(mime)=&response.content_type{<small>(mime)</small>}
-                    if let Some(s)=response.schema.as_ref(){schema_view(doc:doc,schema:s,current:"",locale:locale)}
+                    if let Some(s)=response.schema.as_ref(){schema_view(doc:doc,query:query,schema:s,current:"",locale:locale)}
                 </details>
             }
         </article>
@@ -456,11 +461,11 @@ pub(super) async fn render(site: &Site<'_>) -> Option<Page> {
             </div>
             <details><summary>(usage_summary)</summary><p>(&doc.description)</p></details>
             <nav class="tc-tabs" aria-label=(nav_aria)>
-                <a href="/api-docs" aria-current=((!models).to_string())>(endpoints_tab)</a>
-                <a href="?section=models" aria-current=(models.to_string())>(models_tab)</a>
+                <a href=(query.nav("/api-docs")) aria-current=((!models).to_string())>(endpoints_tab)</a>
+                <a href=(query.nav("?section=models")) aria-current=(models.to_string())>(models_tab)</a>
             </nav>
             <form method="get" action="/api-docs" class="tc-controls tc-lookup">
-                if !query.get("lang").is_empty(){<input type="hidden" name="lang" value=(query.get("lang"))>}
+                (query.lang_field())
                 if models{<input type="hidden" name="section" value="models">}
                 <label>(search_label)
                     <input type="search" name="q" value=(filter) placeholder=(search_placeholder)>
@@ -474,7 +479,7 @@ pub(super) async fn render(site: &Site<'_>) -> Option<Page> {
                     </select></label>
                 }
                 <button type="submit">(search_btn)</button>
-                if selected_tag.is_some()||!filter.is_empty(){<a href=(if models{"?section=models"}else{"/api-docs"})>(clear_label)</a>}
+                if selected_tag.is_some()||!filter.is_empty(){<a href=(query.nav(if models{"?section=models"}else{"/api-docs"}))>(clear_label)</a>}
             </form>
             if count==0{
                 <p role="status" class="tc-note">(empty_text)</p>
@@ -501,10 +506,10 @@ pub(super) async fn render(site: &Site<'_>) -> Option<Page> {
                     </nav>
                     <div id="tc-reference-detail" tabindex="-1">
                         <a href=(format!("{index}#tc-api-index")) class="tc-back-index">(back_index_label)</a>
-                        if let Some(op)=chosen{operation(doc:doc,op:op,locale:locale)}
+                        if let Some(op)=chosen{operation(doc:doc,query:query,op:op,locale:locale)}
                         else if let Some((name,model))=model{
                             <h2>(name)</h2>
-                            schema_view(doc:doc,schema:model,current:name,locale:locale)
+                            schema_view(doc:doc,query:query,schema:model,current:name,locale:locale)
                         }else{<p role="status">(missing_selection)</p>}
                     </div>
                 </div>

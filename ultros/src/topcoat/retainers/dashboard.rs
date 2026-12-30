@@ -127,14 +127,15 @@ pub(in crate::topcoat) async fn dashboard(
             <div class="tc-title">
                 <h1>(title)</h1>
                 <nav class="tc-tabs" aria-label=(tabs_aria)>
-                    <a aria-current=((!undercuts).to_string()) href=(format!("/retainers/listings{filters}"))>(listings_tab)</a>
-                    <a aria-current=(undercuts.to_string()) href=(format!("/retainers/undercuts{filters}"))>(undercuts_tab)</a>
-                    <a href="/retainers/edit">(manage_tab)</a>
+                    <a aria-current=((!undercuts).to_string()) href=(q.nav(format!("/retainers/listings{filters}")))>(listings_tab)</a>
+                    <a aria-current=(undercuts.to_string()) href=(q.nav(format!("/retainers/undercuts{filters}")))>(undercuts_tab)</a>
+                    <a href=(q.nav("/retainers/edit"))>(manage_tab)</a>
                 </nav>
             </div>
             if user.is_some() {
                 <div class="tc-title" id="tc-retainer-controls" hidden=(!tracked)>
                     <form method="get" action=(&target) class="tc-controls" aria-label="Filter listings">
+                        (q.lang_field())
                         if !q.get("retainer").is_empty() {
                             <input type="hidden" name="retainer" value=(q.get("retainer"))>
                         }
@@ -162,7 +163,7 @@ pub(in crate::topcoat) async fn dashboard(
                         <span class="tc-dim" id="tc-live-status" role="status">"Market snapshot"</span>
                         <button type="button" class="tc-view-button" id="tc-live-toggle" hidden="hidden">(pause_label)</button>
                         <a href=(format!("{target}{}",q.url(&[])))>(refresh_label)</a>
-                        <a href=(if undercuts{"/alerts?tab=new&kind=undercut"}else{"/alerts?tab=new&kind=sale"})>
+                        <a href=(q.nav(if undercuts{"/alerts?tab=new&kind=undercut"}else{"/alerts?tab=new&kind=sale"}))>
                             (alert_label)
                         </a>
                     </div>
@@ -175,7 +176,7 @@ pub(in crate::topcoat) async fn dashboard(
                 "FaUserTieSolid",
                 blank_title,
                 blank_body,
-                &format!("/login?next={target}"),
+                &q.login_to(&target),
                 sign_in_label,
             ))
         }
@@ -363,6 +364,37 @@ fn subscription(pairs: &[(i32, i32)]) -> Option<String> {
     .ok()
 }
 
+// An item subscription cannot see a seller's first listing, or a new item
+// they have never listed. Watch the same public name/world pairs as the
+// individual shop page, in one bounded, balanced subscription.
+fn seller_subscription(shops: &[Shop<'_>]) -> Option<String> {
+    fn filter(sellers: &[&Retainer]) -> Option<FilterPredicate> {
+        match sellers {
+            [] => None,
+            [seller] => Some(
+                FilterPredicate::Retainer(seller.name.clone())
+                    .and(FilterPredicate::World(AnySelector::World(seller.world_id))),
+            ),
+            _ => {
+                let (left, right) = sellers.split_at(sellers.len() / 2);
+                Some(filter(left)?.or(filter(right)?))
+            }
+        }
+    }
+    if shops.len() > 128 {
+        return None;
+    }
+    // Reordering or assigning shops should not restart the same live feed.
+    let mut sellers = shops.iter().map(|shop| shop.retainer).collect::<Vec<_>>();
+    sellers.sort_unstable_by_key(|seller| seller.id);
+    serde_json::to_string(&ClientMessage::AddSubscribe {
+        subscription_id: Some(3),
+        filter: filter(&sellers)?,
+        msg_type: SocketMessageType::Listings,
+    })
+    .ok()
+}
+
 /// The answer, before any table: does anything need repricing, and what
 /// would it cost?
 struct Verdict<'a> {
@@ -468,6 +500,7 @@ async fn report(
     // watching the full account so the other sellers' counts stay live.
     let selected = q.get("retainer").parse::<i32>().ok();
     let subscription = subscription(&data.listed).unwrap_or_default();
+    let market_overflow = !data.listed.is_empty() && subscription.is_empty();
     let pairs = if !subscription.is_empty() && data.listed.first()?.0 != data.listed.last()?.0 {
         serde_json::to_string(&data.listed).ok()?
     } else {
@@ -552,6 +585,11 @@ async fn report(
     let all = q.url(&[("retainer", ""), ("page", "")]);
     let one_world = worlds.len() == 1;
     let shops = shops.as_slice();
+    let sellers = seller_subscription(shops).unwrap_or_default();
+    let single_shop = match shops {
+        [shop] => Some(format!("retainer-{}", shop.retainer.id)),
+        _ => None,
+    };
     let all_listings = shops.iter().map(|s| s.listings).sum::<usize>();
     let all_undercut = shops.iter().map(|s| s.undercut).sum::<usize>();
     let active = shops.iter().find(|shop| Some(shop.retainer.id) == selected);
@@ -658,7 +696,7 @@ async fn report(
         td_string!(locale, retainers_all_listings_title)
     };
     Some(markup! {cx;
-        <section id="tc-retainer-report" aria-label="Current retainer prices" data-tracked=((!shops.is_empty()).to_string()) data-subscription=(&subscription) data-pairs=(&pairs)>
+        <section id="tc-retainer-report" aria-label="Current retainer prices" data-tracked=((!shops.is_empty()).to_string()) data-subscription=(&subscription) data-pairs=(&pairs) data-sellers=(&sellers) data-market-overflow=(market_overflow.then_some("true"))>
             if shops.is_empty() {
                 (blank(
                     "FaUserTieSolid",
@@ -673,9 +711,9 @@ async fn report(
                     <p class="tc-note tc-center"><a href="/plugin">(td_string!(locale, plugin_heading))</a></p>
                 }
             } else if selected.is_some() && active.is_none() {
-                <p class="tc-note">"This retainer isn’t in your tracked listings. "<a href=(&all)>(td_string!(locale, retainers_all_listings_tab))</a>" · "<a href="/retainers/edit">(td_string!(locale, retainers_edit_title))</a></p>
+                <p class="tc-note">"This retainer isn’t in your tracked listings. "<a href=(&all)>(td_string!(locale, retainers_all_listings_tab))</a>" · "<a href=(q.nav("/retainers/edit"))>(td_string!(locale, retainers_edit_title))</a></p>
             } else {
-                <div class="tc-verdict" data-state=(if cheaper>0 {"behind"} else {"clear"})>
+                <div class="tc-verdict" id=(single_shop.as_deref()) data-state=(if cheaper>0 {"behind"} else {"clear"})>
                     if matched > 0 {
                         <p><strong>(verdict.headline_in(locale))</strong>(verdict.detail_in(locale))</p>
                     } else if needle.is_empty() {
@@ -694,8 +732,8 @@ async fn report(
                     }
                 </div>
                 <dl class="tc-stats">
-                    <div><dt>(stat_listings)</dt><dd><a href=(format!("/retainers/listings{filters}")) aria-label=(format!("{stat_listings}: {matched}"))>(i18n::gil_in(locale, matched as i64))</a></dd></div>
-                    <div><dt>(stat_undercut)</dt><dd class=(if cheaper>0 {"tc-loss"} else {"tc-gain"})><a href=(format!("/retainers/undercuts{filters}")) aria-label=(format!("{stat_undercut}: {cheaper}"))>(i18n::gil_in(locale, cheaper as i64))</a></dd></div>
+                    <div><dt>(stat_listings)</dt><dd><a href=(q.nav(format!("/retainers/listings{filters}"))) aria-label=(format!("{stat_listings}: {matched}"))>(i18n::gil_in(locale, matched as i64))</a></dd></div>
+                    <div><dt>(stat_undercut)</dt><dd class=(if cheaper>0 {"tc-loss"} else {"tc-gain"})><a href=(q.nav(format!("/retainers/undercuts{filters}"))) aria-label=(format!("{stat_undercut}: {cheaper}"))>(i18n::gil_in(locale, cheaper as i64))</a></dd></div>
                     if needle.is_empty() {
                         <div><dt>"Free selling slots"</dt><dd>(i18n::gil_in(locale, free as i64))</dd></div>
                     }
@@ -709,7 +747,7 @@ async fn report(
                             <small>(standing(all_listings,all_undercut))</small>
                         </a>
                         for shop in shops {
-                            <a href=(q.url(&[("retainer",&shop.retainer.id.to_string()),("page","")]))
+                            <a id=(format!("retainer-{}",shop.retainer.id)) href=(q.url(&[("retainer",&shop.retainer.id.to_string()),("page","")]))
                                 title=(shop.place()) data-shop=(shop.retainer.id) aria-current=((selected==Some(shop.retainer.id)).to_string())>
                                 <strong>(&shop.retainer.name)</strong>
                                 <span>(shop.tag(one_world))</span>
@@ -720,7 +758,7 @@ async fn report(
                     </nav>
                 }
                 <div class="tc-shop-tools">
-                    <a href="/profile/gil?category=retainer_sale#tc-ledger">(if is_en { "Recorded sales" } else { td_string!(locale, gil_cat_retainer_sale) })</a>
+                    <a href=(q.nav("/profile/gil?category=retainer_sale#tc-ledger"))>(if is_en { "Recorded sales" } else { td_string!(locale, gil_cat_retainer_sale) })</a>
                     <details id="tc-shop-pricing" class="tc-pricing-info">
                         <summary>"How prices are compared"</summary>
                         <p>"Prices are per unit. HQ listings compete with HQ only. NQ competes with either quality. The new price is 1 gil below the lowest on that world. Totals use your asking price before tax."</p>
@@ -730,7 +768,7 @@ async fn report(
                 </div>
                 if count==0 {
                     if undercuts && matched>0 {
-                        <p class="tc-note"><a href=(format!("/retainers/listings{filters}"))>(show_listings)</a></p>
+                        <p class="tc-note"><a href=(q.nav(format!("/retainers/listings{filters}")))>(show_listings)</a></p>
                     }
                 } else {
                     <div class="tc-scroll">
@@ -745,16 +783,16 @@ async fn report(
                                     if by_shop && active.is_none() {
                                         if let Some(shop)=shops.iter().find(|shop|shop.retainer.id==rows[0].retainer.id) {
                                             <tr class="tc-seller-row"><th colspan=(columns) scope="rowgroup"><div>
-                                                <a href=(format!("/retainers/listings/{}",shop.retainer.id))>(&shop.retainer.name)</a>
+                                                <a href=(q.nav(format!("/retainers/listings/{}",shop.retainer.id)))>(&shop.retainer.name)</a>
                                                 <span>(shop.place())</span>
                                                 if shop.undercut>0 {<b>(shop.undercut)(if is_en { " to reprice" } else { "" })</b>}
                                             </div></th></tr>
                                         }
                                     }
                                     for row in rows {
-                                        <tr data-retainer=(row.retainer.id) data-item=(row.offer.item_id) data-hq=(row.offer.hq.to_string()) data-behind=((row.gap()>0).then_some("true"))>
+                                        <tr data-retainer=(row.retainer.id) data-item=(row.offer.item_id) data-hq=(row.offer.hq.to_string()) data-offer=(offer_key(row.retainer.id,row.offer.id)) data-behind=((row.gap()>0).then_some("true"))>
                                             <th scope="row" data-list-item=(row.offer.item_id) data-list-quality=(list_quality(row.offer.item_id,Some(row.offer.hq)))>
-                                                <div class="tc-list-choice"><a href=(market_link(row.world,row.offer.item_id,row.offer.hq))>
+                                                <div class="tc-list-choice"><a href=(q.nav(market_link(row.world,row.offer.item_id,row.offer.hq)))>
                                                     <img loading="lazy" width="32" height="32" alt="" src=(icon(row.offer.item_id))>
                                                     <span>(i18n::item_name_in(data_pack, row.offer.item_id))</span>
                                                     if row.offer.hq {<span class="tc-grade">(hq_label)</span>}
@@ -762,7 +800,7 @@ async fn report(
                                             </th>
                                             if named {
                                                 <td data-column="Retainer">
-                                                    <a href=(format!("/retainers/listings/{}",row.retainer.id))>(&row.retainer.name)</a>
+                                                    <a href=(q.nav(format!("/retainers/listings/{}",row.retainer.id)))>(&row.retainer.name)</a>
                                                     <small>(row.world)</small>
                                                 </td>
                                             }
@@ -908,5 +946,60 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn offer_keys_preserve_large_ids_and_scope_private_slots() {
+        let public = RetainerListingId::Universalis {
+            id: 9_007_199_254_740_993,
+        };
+        assert_eq!(offer_key(42, public), "42:u9007199254740993");
+        let private = RetainerListingId::InGame {
+            revision: 7,
+            slot: 2,
+        };
+        assert_eq!(offer_key(42, private), "42:g7:2");
+        assert_ne!(offer_key(42, private), offer_key(43, private));
+    }
+
+    #[test]
+    fn empty_shops_are_watched_by_public_name_and_world() {
+        let retainers = (0..129)
+            .map(|i| Retainer {
+                id: i + 1,
+                name: format!("Seller{i}"),
+                world_id: 63 + i,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let mut shops = retainers
+            .iter()
+            .map(|retainer| Shop {
+                retainer,
+                character: None,
+                world: "",
+                listings: 0,
+                undercut: 0,
+                held: 0,
+                behind: 0,
+            })
+            .collect::<Vec<_>>();
+        assert!(seller_subscription(&[]).is_none());
+        assert!(seller_subscription(&shops).is_none());
+        let json = seller_subscription(&shops[..128]).unwrap();
+        assert!(serde_json::from_str::<ClientMessage>(&json).is_ok());
+        let two = seller_subscription(&shops[..2]).unwrap();
+        shops[..2].reverse();
+        assert_eq!(seller_subscription(&shops[..2]).unwrap(), two);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&two).unwrap(),
+            serde_json::json!({"AddSubscribe":{
+                "subscription_id":3, "msg_type":"Listings",
+                "filter":{"Or":[
+                    {"And":[{"Retainer":"Seller0"},{"World":{"World":63}}]},
+                    {"And":[{"Retainer":"Seller1"},{"World":{"World":64}}]}
+                ]}
+            }})
+        );
     }
 }

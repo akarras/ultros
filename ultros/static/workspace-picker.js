@@ -16,6 +16,8 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
     const form = one('#tc-add-form', dialog);
     const status = one('#tc-add-status', dialog);
     const editor = one('#tc-editor', dialog);
+    const editorLabel = editor.textContent;
+    const english = loc() === 'en';
     const title = one('#tc-add-title', dialog);
     const submit = one('button', form);
     const {destination, quantity, quality} = form.elements;
@@ -54,16 +56,40 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
             return [{item:items[0], count:quantity, grade:quality}];
         }
         rows = new AbortController();
+        // Only Scrip Sources supplies per-craft amounts. Other batches already
+        // include their requested output quantity or workshop shortfall.
+        const scrip = one('#tc-scrip-crafts');
+        let crafts;
+        if (scrip) {
+            const label = document.importNode(scrip.content.firstElementChild, true);
+            entries.append(label);
+            crafts = one('input', label);
+        }
         return items.map(item=>{
             const row = document.importNode(rowTemplate, true);
             mount(row, rows.signal);
             one('span', row).textContent = item.name;
             const count = one('input[type=number]', row);
             count.value = String(item.quantity);
-            count.setAttribute('aria-label','Quantity of ' + item.name);
+            count.setAttribute('aria-label',(english ? 'Quantity of ' : batch.dataset.quantity + ' · ') + item.name);
+            if (crafts) {
+                const included = one('input[type=checkbox]', row);
+                const {signal} = rows;
+                count.max = crafts.max;
+                let overridden = false;
+                const scale = () => {
+                    const n = crafts.valueAsNumber;
+                    if (!overridden && included.checked && Number.isInteger(n) && n >= 1 && n <= crafts.max) {
+                        count.value = String(Math.min(count.max, item.quantity * n));
+                    }
+                };
+                count.addEventListener('input', () => { overridden = true; }, {signal, once:true});
+                crafts.addEventListener('input', scale, {signal});
+                included.addEventListener('change', scale, {signal});
+            }
             const grade = one('select', row);
             configure(grade,item);
-            grade.setAttribute('aria-label','Quality of ' + item.name);
+            grade.setAttribute('aria-label',(english ? 'Quality of ' : batch.dataset.quality + ' · ') + item.name);
             entries.append(row);
             return {item, count, grade};
         });
@@ -79,7 +105,7 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
         flush();
         title.textContent = heading || t('add','Add') + ' ' + items[0].name;
         editor.href = heading ? '/list' : items[0].href;
-        editor.textContent = heading ? 'Create or manage lists →' : 'Create a list or use the full editor →';
+        editor.textContent = heading && english ? 'Create or manage lists →' : editorLabel;
         selected = review(items,!!heading);
         status.textContent = loc()==='en' ? 'Loading your lists…' : t('loading','Loading…');
         dialog.showModal();
@@ -103,9 +129,11 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
                 list.name, String(list.id), false, active === '/list/' + list.id
             )));
             for(const row of devices.value||[]) destination.add(new Option(
-                row.name+' · Device', row.id, false, active===localPath(row.id)
+                row.name+' · '+(english ? 'Device' : destination.dataset.deviceSaved), row.id, false, active===localPath(row.id)
             ));
-            if(device && devices.status==='fulfilled') destination.add(new Option('＋ New device list…','new-device'));
+            if(device && devices.status==='fulfilled') destination.add(new Option(
+                english ? '＋ New device list…' : '＋ '+destination.dataset.deviceNew+'…','new-device'
+            ));
             if (!destination.options.length) {
                 status.textContent = 'Use the full editor to create a list or sync saved changes.';
                 return;
@@ -114,7 +142,8 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
             destination.dispatchEvent(new Event('change'));
             status.textContent=online.status==='rejected' ? 'Account lists unavailable. Check your sign-in.' :
                 devices.status==='rejected' ? 'Device storage unavailable. Only online lists are shown.' :
-                viewer ? 'Lists with pending edits open in the full editor.' : 'Saved in this browser. No account needed.';
+                viewer ? 'Lists with pending edits open in the full editor.' :
+                english ? 'Saved in this browser. No account needed.' : destination.dataset.deviceSaved;
             send(form, 'mode', heading ? 'batch' : 'single');
             flush();
             destination.focus();
@@ -159,7 +188,8 @@ export function enablePicker({one, link, read, storageSet, pendingLocalEdits, ch
             }
             storageSet(key, path);
             if (location.pathname === path) {
-                const url = new URL(location.href);
+                // The cart's Clear link also resolves legacy buy bookmarks.
+                const url = new URL(one('#tc-clear-item-search')?.href || location.href);
                 url.searchParams.delete('q');
                 url.hash = 'tc-shopping';
                 location.replace(url);

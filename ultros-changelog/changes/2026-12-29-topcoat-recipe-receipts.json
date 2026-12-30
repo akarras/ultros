@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep purchases when changing markets",
+  "blurb": "Widen or narrow the search for recipe ingredients and keep the stacks you already bought. Your estimate still includes what you paid.",
+  "link": "/list",
+  "labs": true
+}

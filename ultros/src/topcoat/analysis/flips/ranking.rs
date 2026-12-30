@@ -1,7 +1,7 @@
 //! Rank a single resale slot. Never change the player's chosen revenue
 //! basis, tax switch, or profit filters to calculate the recommendation.
 use super::*;
-use ultros_calc::analysis::flip_profit;
+use ultros_calc::analysis::{flip_estimated_sale_price, flip_profit};
 use ultros_db::listings::FlipQuote;
 
 const COLUMNS: &str = "best,cost,stack_cost,price,profit,roi,daily_sales,confidence,source,dc";
@@ -124,6 +124,7 @@ pub(in crate::topcoat::analysis) struct Recommendation {
     pub typical_quantity: Option<f64>,
     pub best: Option<i32>,
     pub stack_cost: Option<i64>,
+    pub quantity: Option<u32>,
     pub competing: Option<i64>,
     pub age: Option<i64>,
 }
@@ -152,9 +153,16 @@ impl Recommendation {
                 // verified opportunity. Leave the snapshot visible for review.
                 return;
             }
-            self.stack_cost = q.quantity.map(|n| i64::from(n) * i64::from(cost));
+            let Some(units) = q.quantity.filter(|&n| n > 0) else {
+                return;
+            };
+            self.quantity = Some(units as u32);
+            self.stack_cost = Some(i64::from(units) * i64::from(cost));
         }
-        let net = f64::from(flip_profit(self.safe, cost, true).max(0));
+        // A newer sell listing can erase the margin even when the buy
+        // stack still matches. Keep the original snapshot for its filters.
+        let sale = flip_estimated_sale_price(self.safe, quote.and_then(|q| q.home_floor));
+        let net = f64::from(flip_profit(sale, cost, true).max(0));
         let demand = f64::from(rate).max(0.);
         let support = match confidence {
             3 => 1.,
@@ -253,6 +261,7 @@ mod tests {
         let fresh = score(1., 3, false, Some(0.), 0, Some(0), Some(5000));
         assert_eq!(fresh.best, Some(14000));
         assert_eq!(fresh.stack_cost, Some(125000));
+        assert_eq!(fresh.quantity, Some(25));
         assert_eq!(
             score(80., 3, false, Some(5.), 0, Some(0), Some(5000)).best,
             fresh.best
@@ -285,10 +294,34 @@ mod tests {
         let thin = score(1., 1, true, None, 0, None, Some(5000));
         assert!(thin.best > Some(0) && thin.best < fresh.best);
         assert_eq!(score(1., 3, false, None, 0, None, None).best, None);
-        assert_eq!(
-            score(1., 3, false, None, 0, None, Some(6000)).stack_cost,
-            None
-        );
+        let changed = score(1., 3, false, None, 0, None, Some(6000));
+        assert_eq!(changed.stack_cost, None);
+        assert_eq!(changed.quantity, None);
+        assert_eq!(changed.best, None);
+    }
+
+    #[test]
+    fn score_respects_a_lower_verified_home_floor_without_raising_the_snapshot_price() {
+        for (home_floor, expected) in [(5000, 0), (10000, 2250), (25000, 14000)] {
+            let quote = FlipQuote {
+                item_id: 1,
+                world_id: 2,
+                hq: false,
+                price: Some(5000),
+                quantity: Some(2),
+                age_seconds: Some(0),
+                home_floor: Some(home_floor),
+                competing: i64::from(home_floor <= 20000),
+            };
+            let mut r = Recommendation {
+                safe: 20000,
+                ..Default::default()
+            };
+            r.apply(Some(&quote), 5000, 1., 3, false, Some(0.));
+            assert_eq!(r.best, Some(expected));
+            assert_eq!(r.safe, 20000);
+            assert_eq!(r.stack_cost, Some(10000));
+        }
     }
 
     #[test]

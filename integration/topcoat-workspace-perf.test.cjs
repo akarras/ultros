@@ -168,6 +168,166 @@ function withGlobals(overrides, fn) {
     }
 }
 
+test('the picker uses every workshop shortfall, keeping the output and editable tables separate', async () => {
+    const document = makeFakeElement('document');
+    document.readyState = 'loading';
+    const slot = makeFakeElement('div');
+    document.querySelector = selector => selector === '#tc-add-slot' ? slot : null;
+    await withGlobals({document, window: makeFakeElement('window')}, async () => {
+        const source = readStatic('workspace.js') + '\nexport {registerListActions};';
+        const {registerListActions} = await import(asDataUrl(source, 'workshop-picker'));
+        const opened = [];
+        registerListActions(new AbortController().signal, (...args) => opened.push(args));
+        const button = makeFakeElement('button', {textContent:'素材を追加…'});
+        button.closest = selector => selector.includes('.tc-list-batch') ? button : null;
+        button.matches = selector => selector === '.tc-list-batch';
+        const click = () => document.dispatchEvent({type:'click', target:button});
+        const materials = [
+            [2, 12, 'nq-only', 'シャード'], [5057, 1, 'nq', 'アイアンインゴット'],
+            [5111, 7, 'nq-only', '鉄鉱'], [5058, 3, 'nq', 'A & B "C"'],
+        ];
+        button.ariaLabel = '素材を追加… · 工房';
+        button.dataset.listItems = JSON.stringify(materials);
+        click();
+        assert.deepEqual(opened.pop(), [
+            materials.map(([id, quantity, quality, name]) => ({id, quantity, quality, name})),
+            button.ariaLabel,
+        ]);
+        button.dataset.listItems = '[]';
+        click();
+        assert.equal(opened.length, 0);
+
+        delete button.dataset.listItems;
+        delete button.ariaLabel;
+        const cell = makeFakeElement('th', {dataset:{listItem:'5057', listQuality:'nq', listQuantity:'4'}});
+        const anchor = makeFakeElement('a', {textContent:'Iron Ingot'});
+        anchor.pathname = '/item/5057';
+        cell.querySelector = selector => selector === 'a' ? anchor : null;
+        button.nextElementSibling = {querySelectorAll: () => [cell]};
+        cell.dataset.listQuantity = '2';
+        click();
+        assert.equal(opened.pop()[0][0].quantity, 2);
+
+        const output = makeFakeElement('button');
+        output.closest = selector => selector.includes('.tc-list-pick') ? output : cell;
+        cell.dataset = {listItem:'9462', listQuality:'nq-only'};
+        anchor.pathname = '/item/9462';
+        anchor.textContent = 'Aetherial Wheel Stand';
+        document.dispatchEvent({type:'click', target:output});
+        assert.deepEqual(opened.pop(), [[{
+            id:9462, quantity:1, quality:'nq-only', name:anchor.textContent,
+            href:'/item/9462?full=1#item-add-to-list',
+        }]]);
+    });
+});
+
+test('only scrip batches scale per craft and keep manual quantities and exclusions', async () => {
+    const dialog = makeFakeElement('dialog'), form = makeFakeElement('form'), entries = makeFakeElement('div');
+    const field = (tag = 'input') => makeFakeElement(tag);
+    form.elements = {quantity:field(), quality:field('select'), destination:field('select')};
+    form.elements.destination.options = [];
+    const row = () => ({
+        span:field('span'), 'input[type=number]':field(), 'input[type=checkbox]':makeFakeElement('input', {checked:true}),
+        select:field('select'),
+    });
+    const label = () => ({input:Object.assign(makeFakeElement('input', {value:'1'}), {max:'2147483647'})});
+    const nodes = {
+        '#tc-add-form':form, '.tc-batch-items':entries,
+        '#tc-add-row-template':{content:{firstElementChild:row}},
+        '#tc-scrip-crafts':{content:{firstElementChild:label}},
+    };
+    const one = (selector, root) => root?.[selector] || (selector in nodes ? nodes[selector] : field());
+    const document = {importNode:source=>source()};
+    await withGlobals({document}, async () => {
+        const {enablePicker} = await import(asDataUrl(readStatic('workspace-picker.js')));
+        const open = enablePicker({
+            one, template:()=>dialog, slot:{after(){}}, runtime:{mount(){},send(){},flush(){}},
+            checkCopies:async()=>{}, read:()=>null, pendingLocalEdits:()=>()=>false,
+        });
+        const items = [2,3,5].map((quantity,id)=>({id:id+1, quantity, quality:'nq', name:'Material '+id}));
+        await open(items, 'Add ingredients');
+        const [control, first, second, third] = entries.children;
+        const quantities = () => [first, second, third].map(r=>Number(r['input[type=number]'].value));
+        const input = (node, value) => {
+            node.value = value;
+            node.valueAsNumber = Number(value);
+            node.dispatchEvent({type:'input'});
+        };
+        assert.equal(control.input.value, '1');
+        input(control.input, 3);
+        assert.deepEqual(quantities(), [6,9,15]);
+        input(first['input[type=number]'], 7);
+        const included = second['input[type=checkbox]'];
+        included.checked = false;
+        included.dispatchEvent({type:'change'});
+        input(control.input, 4);
+        assert.deepEqual(quantities(), [7,9,20]);
+        assert.equal(included.checked, false);
+        included.checked = true;
+        included.dispatchEvent({type:'change'});
+        assert.deepEqual(quantities(), [7,12,20]);
+        input(control.input, 1.5);
+        assert.deepEqual(quantities(), [7,12,20]);
+        input(control.input, 2147483647);
+        assert.deepEqual(quantities(), [7,2147483647,2147483647]);
+        await open(items, 'Add ingredients');
+        assert.equal(entries.children[0].input.value, '1');
+        assert.equal(entries.children[1]['input[type=number]'].value, '2');
+        await open([items[0]]);
+        assert.equal(entries.children.length, 0);
+        nodes['#tc-scrip-crafts'] = null;
+        await open(items, 'Workshop materials');
+        assert.deepEqual(entries.children.map(r=>Number(r['input[type=number]'].value)), [2,3,5]);
+    });
+});
+
+test('workshop inspection keeps the output and materials separate and drops filtered-out offers', async () => {
+    const runtime = await import(asDataUrl(readStatic('workspace-runtime.js')));
+    const {inspector} = await import(asDataUrl(readStatic('workspace-analysis.js')));
+    const el = (tag, textContent, className) => Object.assign(makeFakeElement(tag, {textContent, className}), {
+        firstChild:{textContent}, cloneNode(){return el(tag, textContent, className);},
+        getBoundingClientRect:()=>({top:100, bottom:110}),
+    });
+    const panel = el('aside'), body = el('div'), table = el('table'), tbody = el('tbody');
+    const row = el('tr'), output = el('button'), batch = el('button', '素材を追加…', 'tc-list-batch');
+    const controls = Array.from({length:5}, () => el('button'));
+    controls[3].textContent = 'Add to list';
+    let outputClicks = 0;
+    output.click = () => ++outputClicks;
+    const items = '[[5057,2,"nq","鉄"],[5111,3,"nq-only","鉄鉱"]]';
+    batch.dataset.listItems = items;
+    batch.cloneNode = () => makeFakeElement('button', {dataset:{...batch.dataset}, className:batch.className});
+    table.tBodies = [tbody];
+    row.cells = [el('th')];
+    row.parentElement = tbody;
+    row.closest = selector => selector === 'tr' ? row : null;
+    panel.getBoundingClientRect = () => ({top:500});
+    const template = {content:{firstElementChild:{}}};
+    const nodes = {
+        '#tc-inspect':panel, '#tc-trades':table, '#tc-inspect-actions':template, '#tc-comparison':template,
+        '.tc-inspect-body':body, '.tc-inspect-item':el('div'), '.tc-inspect-open':el('button'),
+        'th img':el('img'), 'th span':el('span','工房'), 'td:last-child a':el('a'),
+        '.tc-list-pick,.tc-list-batch':output, '.tc-list-pick':output, '.tc-list-batch':batch,
+    };
+    const all = s => s==='tbody tr' ? [row] : s==='.tc-inspect-heading button' ? controls : [];
+    const life = new AbortController();
+    await withGlobals({document:makeFakeElement('document')}, () => {
+        const {source} = inspector({one:s=>nodes[s], all, el, attach:()=>life},runtime);
+        tbody.dispatchEvent({type:'click', target:row});
+        runtime.flush();
+        assert.equal(panel.hidden,false);
+        controls[3].dispatchEvent({type:'click'});
+        assert.equal(outputClicks,1);
+        const shown = body.children.find(node => node.classList.contains('tc-list-batch'));
+        source.adopt({size:()=>0, near:()=>undefined});
+        runtime.flush();
+        assert.equal(panel.hidden,true,'the selected offer was removed by the board filter');
+        assert.equal(body.children.length,0);
+        assert.equal(shown?.dataset.listItems,items);
+    });
+    life.abort();
+});
+
 async function liveFixture() {
     const sockets = [];
     class FakeWS {
@@ -199,18 +359,340 @@ async function liveFixture() {
     );
     assert.notEqual(replaced, liveSrc, 'workspace-live.js runtime import pattern must match');
 
-    const live = await import(asDataUrl(replaced, 'workspace-live-test'));
-    return { ...live, FakeWS, sockets, windowTarget, docTarget };
+    const liveUrl = asDataUrl(replaced, 'workspace-live-test');
+    const live = await import(liveUrl);
+    return { ...live, liveUrl, mockRuntimeUrl, FakeWS, sockets, windowTarget, docTarget };
 }
 
-test('retainer uploads refresh an empty dashboard and keep watching after the last item disappears', async t => {
+async function editingList(t, run, {search = '?status=saved', navHref} = {}) {
+    const {liveUrl, mockRuntimeUrl, FakeWS, sockets, windowTarget, docTarget} = await liveFixture();
+    const {followList} = await import(asDataUrl(readStatic('workspace-collaboration.js')
+        .replace("'./workspace-live.js'+revision",JSON.stringify(liveUrl))
+        .replace("'./workspace-runtime.js'+revision",JSON.stringify(mockRuntimeUrl))));
+    const viewer = '900000000000000101';
+    const page = new AbortController();
+    const room = makeFakeElement('section');
+    const draft = makeFakeElement('input',{value:'7'});
+    draft.defaultValue = '2';
+    draft.form = {toggleAttribute(){}};
+    const watch = {dataset:{editable:'true',access:'Write',version:'v1'}};
+    room.append(watch,draft);
+    const tools = makeFakeElement('div');
+    tools.append(...['a','span','button','a','a'].map(tag=>makeFakeElement(tag)));
+    const [,status,toggle] = tools.children;
+    const one = (sel,root)=>({
+        '#tc-list-room':room,
+        '#tc-list-live':{content:{firstElementChild:tools}},
+        '#tc-list-watch':root===room ? room.children[0] : root?.childNodes?.[0],
+        '#tc-shopping,#tc-project':{dataset:{list:'8'}},
+    })[sel];
+    const reads = [];
+    const replies = [{hasChildNodes:()=>false}];
+    const message = data=>sockets.at(-1).onmessage({data:JSON.stringify(data)});
+    const flush = async (delay=0)=>{
+        t.mock.timers.tick(delay);
+        await new Promise(resolve=>setImmediate(resolve));
+    };
+    t.mock.timers.enable({apis:['setTimeout','Date']});
+    await withGlobals({
+        window:Object.assign(windowTarget,{WebSocket:FakeWS}), WebSocket:FakeWS,
+        document:Object.assign(docTarget,{importNode:node=>node}), navigator:{onLine:true},
+        addEventListener:windowTarget.addEventListener, location:new URL('https://ultros.invalid/list/8' + search),
+        __liveTestSnapshot:async (panel,path,opts)=>{
+            reads.push([panel,path,JSON.parse(opts)]);
+            const reply = replies.shift();
+            if (reply instanceof Error) throw reply;
+            return reply;
+        },
+    }, async ()=>{
+        await followList({one,all:()=>[],pendingLocalEdits:()=>()=>false,signal:page.signal,navHref},viewer,'8',()=>{});
+        sockets[0].onopen();
+        message({Subscribed:{subscription_id:1}});
+        await flush(600);
+        assert.equal(reads[0][2].version,'v1');
+        room.dispatchEvent({type:'input',target:draft});
+        const snapshot = editable=>({
+            innerHTML:String(editable), hasChildNodes:()=>true,
+            childNodes:[{dataset:{editable:String(editable),access:editable?'Write':'Read'}}],
+        });
+        await run({room,draft,status,toggle,viewer,reads,replies,snapshot,sockets,message,flush,
+            recovery:tools.children[4],page});
+        page.abort();
+    });
+}
+
+test('a revoked session carries the language but drops private filters from the login return',async t=>{
+    await editingList(t,async ({room,recovery})=>{
+        assert.equal(recovery.href,'/list/8?full=1&lang=en');
+        room.dataset.accessLost='session';
+        room.dispatchEvent({type:'ultros:trip-revoked'});
+        const login=new URL(recovery.href,location.href);
+        assert.equal(login.searchParams.get('next'),'/list/8?lang=en');
+    },{search:'?lang=en&find=private&review=7',navHref:href=>href+(href.includes('?')?'&':'?')+'lang=en'});
+});
+
+test('a reconnect session denial closes a paused room and offers sign-in',async t=>{
+    await editingList(t,async ({room,recovery,toggle})=>{
+        toggle.dispatchEvent({type:'click'});
+        room.dataset.accessLost='session';
+        room.dispatchEvent({type:'ultros:list-denied'});
+        assert.equal(room.children.length,0);
+        assert.equal(toggle.hidden,true);
+        assert.equal(recovery.hidden,false);
+        assert.equal(recovery.href,'/login?next=%2Flist%2F8');
+    });
+});
+
+test('a generic socket error checks list access before resubscribing and preserves an unfocused draft', async t=>{
+    await editingList(t,async ({room,draft,viewer,reads,replies,snapshot,sockets,message,flush})=>{
+        replies.push(snapshot(true));
+        message({Error:{message:'too many active subscriptions, max is 64'}});
+        await flush();
+        assert.deepEqual(reads[1],['tc-list-update','/list/8',{viewer,counts:false}]);
+        assert.equal(room.children[1],draft);
+        assert.equal(draft.value,'7');
+        await flush(1000);
+        assert.equal(sockets.length,2);
+        sockets[1].onopen();
+        assert.deepEqual(sockets[1].sent,[{SubscribeList:{subscription_id:1,list_id:8}}]);
+        // A downgrade during reconnection still has to remove write controls.
+        replies.push(snapshot(false));
+        message({Subscribed:{subscription_id:1}});
+        await flush(3000);
+        assert.equal(room.children[0].dataset.editable,'false');
+        assert.equal(room.contains(draft),false);
+    });
+});
+
+test('an inconclusive relay error retries an unavailable read and clears a denied list during editing', async t=>{
+    await editingList(t,async ({room,draft,status,toggle,reads,replies,sockets,message,flush})=>{
+        replies.push(new Error('unavailable'),null);
+        message({SubscriptionEvent:{subscription_id:1,event:{
+            Error:{message:'forbidden: no verified read access to list 8'}
+        }}});
+        await flush();
+        assert.equal(room.children[1],draft);
+        assert.match(status.textContent,/Retrying/);
+        await flush(10000);
+        assert.equal(reads.length,3);
+        assert.equal(room.children.length,0);
+        assert.match(status.textContent,/access changed/);
+        assert.equal(toggle.hidden,true);
+        await flush(30000);
+        assert.equal(sockets.length,1);
+    });
+});
+
+test('a temporary list render failure preserves the edit through retry and reconnect',async t=>{
+    await editingList(t,async ({room,draft,status,replies,snapshot,sockets,message,flush})=>{
+        replies.push(new Error('unavailable'),snapshot(true),snapshot(true));
+        message({SubscriptionEvent:{subscription_id:1,event:{
+            Error:{message:'forbidden: no verified read access to list 8'}
+        }}});
+        await flush();
+        assert.match(status.textContent,/Retrying/);
+        await flush(10000);
+        await flush(1000);
+        assert.equal(sockets.length,2);
+        sockets[1].onopen();
+        message({Subscribed:{subscription_id:1}});
+        await flush(3000);
+        assert.equal(room.children[1],draft);
+        assert.equal(draft.value,'7');
+        assert.match(status.textContent,/pending/);
+    });
+});
+
+async function revokeCachedList(t,status,error,check){
+    await editingList(t,async ({viewer,room,replies,message,flush,recovery,page})=>{
+        const suffix=viewer+'.8';
+        const doc='ultros.listdoc.v1.'+suffix;
+        const pause='ultros.listdoc.write-paused.v1.'+suffix;
+        const generation='ultros.listdoc.generation.v1.'+suffix;
+        const index='ultros.listdoc.index.v1.'+viewer;
+        const receipt='ultros.workspace.synced.v1.'+suffix;
+        const other='ultros.listdoc.v1.900000000000000102.8';
+        const saved=new Map([[doc,'snapshot'],[pause,'1'],[generation,'9007199254740993'],
+            [index,JSON.stringify({lists:{8:{permission:2,has_snapshot:true},9:{permission:1}}})],
+            [other,'another account']]);
+        const original=new Map(saved);
+        const receipts=new Map([[receipt,'digest']]);
+        const calls=[],locks=[];
+        const response=Promise.withResolvers();
+        await withGlobals({
+            localStorage:{getItem:key=>saved.get(key)??null,removeItem:key=>saved.delete(key),setItem:(k,v)=>saved.set(k,v)},
+            sessionStorage:{removeItem:key=>receipts.delete(key)},
+            navigator:{onLine:true,locks:{request:(key,fn)=>locks.push({key,fn})}},
+            fetch:(url,opts)=>{calls.push([url,opts]);return response.promise;}
+        },async ()=>{
+            replies.push(null);
+            message({SubscriptionEvent:{subscription_id:1,event:{ListUpdate:{}}}});
+            await flush(3000);
+            assert.equal(room.children.length,0,'close the private view before waiting on the API');
+            assert.deepEqual(saved,original);
+            assert.equal(calls.length,1);
+            const [[url,opts]]=calls;
+            assert.equal(url,'/api/v1/list/8?viewer='+viewer);
+            assert.equal(opts.redirect,'error');
+            assert.equal(opts.cache,'no-store');
+            const confirm=async ()=>{
+                response.resolve({status,json:async()=>({ApiError:error})});
+                await flush();
+            };
+            await check({confirm,saved,original,locks,doc,generation,pause,index,viewer,receipts,recovery,page});
+            assert.equal(saved.get(other),'another account');
+        });
+    });
+}
+
+test('a viewer-bound denial fences old saves and removes only this Classic copy and permission',async t=>{
+    await revokeCachedList(t,403,'Forbidden',async ({confirm,saved,locks,doc,generation,pause,index,viewer,receipts})=>{
+        await confirm();
+        assert.equal(saved.has(doc),false);
+        assert.equal(saved.has(pause),false);
+        assert.equal(saved.get(generation),'9007199254740994');
+        assert.equal(receipts.size,0);
+        assert.equal(JSON.parse(saved.get(index)).lists[8].permission,2);
+        assert.equal(locks[0].key,'ultros-account-lists:'+viewer);
+        locks[0].fn();
+        assert.deepEqual(JSON.parse(saved.get(index)),{lists:{9:{permission:1}}});
+    });
+});
+
+for(const marker of ['doc','pause']){
+    test('a delayed index purge protects a reopened list with a newer '+marker,async t=>{
+        await revokeCachedList(t,404,'NotFound',async ({confirm,saved,locks,doc,pause,index})=>{
+            await confirm();
+            assert.equal(saved.has(doc),false);
+            if(marker==='doc')saved.set(doc,'reopened');
+            else saved.set(pause,'1');
+            locks[0].fn();
+            assert.equal(JSON.parse(saved.get(index)).lists[8].permission,2);
+        });
+    });
+}
+
+for(const [status,error] of [[401,'NotAuthenticated'],[400,{BadRequest:'signed-in account changed; reload to continue'}],
+    [503,'Forbidden'],[403,'NotFound'],[200,null]]){
+    test('Classic data survives an inconclusive denial check with HTTP '+status,async t=>{
+        await revokeCachedList(t,status,error,async ({confirm,saved,original,locks,receipts,recovery})=>{
+            await confirm();
+            assert.deepEqual(saved,original);
+            assert.equal(locks.length,0);
+            assert.equal(receipts.size,1);
+            if(status===401 || status===400){
+                assert.equal(recovery.hidden,false);
+                assert.equal(recovery.href,'/login?next=%2Flist%2F8');
+            }
+        });
+    });
+}
+
+test('a late denial cannot purge a newer Classic snapshot',async t=>{
+    await revokeCachedList(t,403,'Forbidden',async ({confirm,saved,doc,locks})=>{
+        saved.set(doc,'newer');
+        await confirm();
+        assert.equal(saved.get(doc),'newer');
+        assert.equal(locks.length,0);
+    });
+});
+
+test('a newer Classic generation protects even identical snapshot bytes',async t=>{
+    await revokeCachedList(t,403,'Forbidden',async ({confirm,saved,doc,generation,locks})=>{
+        saved.set(generation,'9007199254740994');
+        await confirm();
+        assert.equal(saved.get(doc),'snapshot');
+        assert.equal(locks.length,0);
+    });
+});
+
+test('a newer grant protects unchanged snapshot bytes from a late denial',async t=>{
+    await revokeCachedList(t,403,'Forbidden',async ({confirm,saved,index,locks})=>{
+        const changed=JSON.parse(saved.get(index));
+        changed.lists[8].permission=3;
+        saved.set(index,JSON.stringify(changed));
+        const expected=new Map(saved);
+        await confirm();
+        assert.deepEqual(saved,expected);
+        assert.equal(locks.length,0);
+    });
+});
+
+test('a delayed API denial after leaving the page keeps the saved copy',async t=>{
+    await revokeCachedList(t,403,'Forbidden',async ({confirm,saved,page,original})=>{
+        page.abort();
+        await confirm();
+        assert.deepEqual(saved,original);
+    });
+});
+
+for(const reopened of [true,false]){
+    test('without Web Locks an exclusive cleanup preserves other and reopened entries, reopened='+reopened,async t=>{
+        await revokeCachedList(t,403,'Forbidden',async ({confirm,saved,doc,index,original})=>{
+            navigator.locks=undefined;
+            const transactions=[];
+            const read={};
+            const opening={result:{
+                transaction(store,mode){
+                    transactions.push(mode);
+                    return {objectStore:()=>({get:()=>read})};
+                },
+                close(){}
+            }};
+            await withGlobals({indexedDB:{open:()=>opening}},async ()=>{
+                await confirm();
+                assert.equal(saved.has(doc),false);
+                assert.equal(saved.get(index),original.get(index));
+                opening.onsuccess();
+                assert.deepEqual(transactions,['readwrite']);
+                if(reopened)saved.set(doc,'reopened');
+                const current=JSON.parse(saved.get(index));
+                current.lists[10]={permission:3};
+                saved.set(index,JSON.stringify(current));
+                read.onsuccess();
+                if(!reopened)delete current.lists[8];
+                assert.deepEqual(JSON.parse(saved.get(index)),current);
+            });
+        });
+    });
+}
+
+test('a full origin retries the fence after deletion and never writes an unlocked index',async t=>{
+    await revokeCachedList(t,404,'NotFound',async ({confirm,saved,original,doc,generation,index})=>{
+        navigator.locks=undefined;
+        localStorage.setItem=(key,value)=>{
+            if(saved.has(doc))throw Error('quota');
+            saved.set(key,value);
+        };
+        await confirm();
+        assert.equal(saved.has(doc),false);
+        assert.equal(saved.get(generation),'9007199254740994');
+        assert.equal(saved.get(index),original.get(index));
+    });
+});
+
+for (const reason of ['not authorized to subscribe to list','list 8: List not found','signed-in account changed; reload to continue']) {
+    test('confirmed list access loss clears a draft immediately on '+reason, async t=>{
+        await editingList(t,async ({room,status,reads,message})=>{
+            message({Error:{message:reason}});
+            assert.equal(room.children.length,0);
+            assert.match(status.textContent,/access changed/);
+            assert.equal(reads.length,1);
+        });
+    });
+}
+
+test('retainer uploads refresh an empty dashboard and the seller stream picks up the first public listing', async t => {
     const {watchRetainers, FakeWS, sockets, windowTarget, docTarget} = await liveFixture();
     const viewer = '900000000000000101';
     const owner = {SubscribeRetainers:{subscription_id:2, expected_user_id:viewer}};
     const market = {AddSubscribe:{subscription_id:1, msg_type:'Listings', filter:{Items:[8]}}};
+    const sellers = {AddSubscribe:{subscription_id:3, msg_type:'Listings',
+        filter:{And:[{Retainer:'Hazelnut'},{World:{World:63}}]}}};
     const report = (tracked, price) => makeFakeElement('section', {
         id:'tc-retainer-report', textContent:price || '',
-        dataset:{tracked:String(tracked), subscription:price ? JSON.stringify(market) : ''}
+        dataset:{tracked:String(tracked), subscription:price ? JSON.stringify(market) : '',
+            sellers:tracked ? JSON.stringify(sellers) : '', pairs:price ? '[[63,8],[73,9]]' : ''}
     });
     const initial = report(false);
     const controls = makeFakeElement('div', {hidden:true});
@@ -239,9 +721,9 @@ test('retainer uploads refresh an empty dashboard and keep watching after the la
             ws.onopen();
             assert.deepEqual(ws.sent,expected);
             message({Subscribed:{subscription_id:2}});
-            if (expected.length===2) {
+            for (const sub of expected.slice(1)) {
                 assert.equal(status.textContent,'Connecting…');
-                message({Subscribed:{subscription_id:1}});
+                message({Subscribed:{subscription_id:sub.AddSubscribe.subscription_id}});
             }
             assert.equal(status.textContent,'Live');
         };
@@ -263,7 +745,7 @@ test('retainer uploads refresh an empty dashboard and keep watching after the la
         assert.equal(empty._replacedWith,next);
         assert.equal(controls.hidden,false);
         assert.equal(sockets[0].readyState,FakeWS.CLOSED);
-        connect([owner,market]);
+        connect([owner,market,sellers]);
         // A second upload during resubscription must be picked up without
         // waiting for an unrelated public price change.
         const first = next;
@@ -275,11 +757,196 @@ test('retainer uploads refresh an empty dashboard and keep watching after the la
         message({Stale:{subscription_id:2}});
         await flush();
         assert.equal(repriced._replacedWith,next);
-        connect([owner]);
+        connect([owner,sellers]);
+        await flush(); // Close the gap between the report and subscription.
+        const idleCalls = calls.length;
+        t.mock.timers.tick(61000);
+        await flush();
+        assert.equal(calls.length,idleCalls,'an empty shop needs no market polling');
+        const listing = subscription_id=>message({SubscriptionEvent:{subscription_id,
+            event:{Listings:{Added:{world_id:63,item_id:8}}}}});
+        // The seller filter still fits when the item/world filter overflows.
+        // No subscription changes between an empty shop and this full report.
+        const overflow = report(true);
+        overflow.dataset.marketOverflow = 'true';
+        overflow.textContent = 'Lowest';
+        next = overflow;
+        listing(3);
+        await flush();
+        assert.equal(calls.length,idleCalls+1);
+        next = report(true);
+        next.dataset.marketOverflow = 'true';
+        next.textContent = 'Undercut';
+        t.mock.timers.tick(60000);
+        await flush();
+        assert.equal(calls.length,idleCalls+2,'a rival price change needs no seller event');
+        assert.equal(overflow._replacedWith,next);
+        const repricedOverflow = next;
+        next = report(true,'80');
+        const before = calls.length;
+        listing(3);
+        listing(3);
+        await flush();
+        assert.equal(calls.length,before+1);
+        assert.equal(repricedOverflow._replacedWith,next);
+        connect([owner,market,sellers]);
+        await flush();
+        const after = calls.length;
+        const newPair = subscription_id=>message({SubscriptionEvent:{subscription_id,
+            event:{Listings:{Added:{world_id:63,item_id:9}}}}});
+        newPair(1);
+        await flush();
+        assert.equal(calls.length,after,'ignore an unrelated world/item combination');
+        newPair(3);
+        await flush();
+        assert.equal(calls.length,after+1,'a seller can list a previously unwatched item');
+        t.mock.timers.tick(61000);
+        await flush();
+        assert.equal(calls.length,after+1,'ordinary rosters do not poll');
+        // A roster too large for the seller predicate still has the owner
+        // and market streams, plus an occasional authorized report read.
+        next = report(true,'80');
+        next.dataset.sellers = '';
+        message({Stale:{subscription_id:2}});
+        await flush();
+        connect([owner,market]);
+        await flush();
+        const oversized = calls.length;
+        t.mock.timers.tick(60000);
+        await flush();
+        assert.equal(calls.length,oversized+1);
+        nodes['#tc-live-toggle'].dispatchEvent({type:'click'});
+        t.mock.timers.tick(61000);
+        await flush();
+        assert.equal(calls.length,oversized+1,'pausing also cancels the fallback read');
+        nodes['#tc-live-toggle'].dispatchEvent({type:'click'});
+        connect([owner,market]);
         message({SubscriptionEvent:{subscription_id:2,event:{Error:{message:'sign in'}}}});
         assert.match(status.textContent,/Account changed/);
         assert.equal(sockets.at(-1).readyState,FakeWS.CLOSED);
         page.abort();
+    });
+});
+
+test('a seller refresh keeps focus on the same stack when duplicate listings move', async t=>{
+    const {watchRetainers, FakeWS, sockets, windowTarget, docTarget} = await liveFixture();
+    const scene = ids=>{
+        const report = makeFakeElement('section',{id:'tc-retainer-report',dataset:{
+            seller:'42',subscription:JSON.stringify({AddSubscribe:{subscription_id:1}})
+        }});
+        const rows = ids.map(offer=>{
+            const row = makeFakeElement('tr',{dataset:{retainer:'42',item:'8',hq:'true',offer}});
+            const copy = makeFakeElement('button');
+            copy.closest = ()=>row;
+            row.append(copy);
+            row.querySelectorAll = ()=>[copy];
+            return row;
+        });
+        report.append(...rows);
+        report.querySelectorAll = selector=>selector.startsWith('tr[') ? rows : [];
+        return report;
+    };
+    const a = '42:u9007199254740992', b = '42:u9007199254740993';
+    const current = scene([a,b]);
+    const replacement = scene([b,a]);
+    const sold = scene([b]);
+    const snapshots = [
+        {innerHTML:'reordered',firstElementChild:replacement},
+        {innerHTML:'sold',firstElementChild:sold},
+    ];
+    docTarget.activeElement = current.children[0].children[0];
+    const nodes = {
+        '#tc-retainer-report':current, '.tc-tools':{dataset:{viewer:'9'}},
+        '.tc-live':{dataset:{report:'/market-beta/retainers/42/report'}},
+        '#tc-live-status':makeFakeElement('span'), '#tc-live-toggle':makeFakeElement('button'),
+    };
+    const page = new AbortController();
+    t.mock.timers.enable({apis:['setTimeout','Date']});
+    await withGlobals({
+        window:Object.assign(windowTarget,{WebSocket:FakeWS}), WebSocket:FakeWS,
+        document:docTarget, navigator:{onLine:true},
+        location:new URL('https://ultros.invalid/retainers/listings/42'),
+        __liveTestSnapshot:async ()=>snapshots.shift(),
+    },async ()=>{
+        watchRetainers({one:sel=>nodes[sel],enhanceCopy(){},signal:page.signal});
+        for (const subscription_id of [2,1])
+            sockets[0].onmessage({data:JSON.stringify({Subscribed:{subscription_id}})});
+        t.mock.timers.tick(3000);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(current._replacedWith,replacement);
+        assert.equal(replacement.children[1].children[0]._focused,true);
+        assert.ok(!replacement.children[0].children[0]._focused);
+        docTarget.activeElement = replacement.children[1].children[0];
+        sockets[0].onmessage({data:JSON.stringify({SubscriptionEvent:{
+            subscription_id:1,event:{Listings:{Removed:{world_id:63,item_id:8}}}
+        }})});
+        t.mock.timers.tick(3000);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(replacement._replacedWith,sold);
+        assert.ok(!sold.children[0].children[0]._focused);
+        assert.equal(nodes['#tc-live-toggle']._focused,true);
+        page.abort();
+    });
+});
+
+test('an empty roster still shows the account change warning after a rejected subscription', async ()=>{
+    const {watchRetainers, FakeWS, sockets, windowTarget, docTarget} = await liveFixture();
+    const report = makeFakeElement('section',{dataset:{tracked:'false'}});
+    const controls = makeFakeElement('div');
+    const status = makeFakeElement('span');
+    controls.append(status);
+    const nodes = {
+        '#tc-retainer-report':report, '#tc-retainer-controls':controls,
+        '.tc-tools':{dataset:{viewer:'9'}}, '.tc-live':{dataset:{report:'/market-beta/retainers/listings/report'}},
+        '#tc-live-status':status, '#tc-live-toggle':makeFakeElement('button'),
+    };
+    const page = new AbortController();
+    await withGlobals({
+        window:Object.assign(windowTarget,{WebSocket:FakeWS}), WebSocket:FakeWS,
+        document:docTarget, navigator:{onLine:true},
+        location:new URL('https://ultros.invalid/retainers/listings'),
+    },async ()=>{
+        watchRetainers({one:sel=>nodes[sel],signal:page.signal});
+        assert.equal(controls.hidden,true);
+        sockets[0].onmessage({data:JSON.stringify({SubscriptionEvent:{
+            subscription_id:2,event:{Error:{message:'sign in to receive account updates'}}
+        }})});
+        assert.match(status.textContent,/Account changed/);
+        assert.equal(status.parentElement.hidden,false);
+        assert.equal(report.isConnected,false);
+        assert.equal(sockets[0].readyState,FakeWS.CLOSED);
+        page.abort();
+    });
+});
+
+test('undercut alerts select a tracked seller, preserve filters and drop stale pagination', async ()=>{
+    const {watchRetainers, windowTarget} = await liveFixture();
+    const page = new AbortController();
+    const location = new URL('https://ultros.invalid/retainers/undercuts?sort=gap&page=4&lang=fr#retainer-42');
+    const destinations = [];
+    location.replace = url=>destinations.push(url.href);
+    const nodes = {
+        '#tc-retainer-report':makeFakeElement('section',{dataset:{tracked:'true'}}),
+        '#retainer-42':makeFakeElement('a'), '.tc-tools':{dataset:{viewer:'1'}},
+        '.tc-live':{dataset:{report:'/market-beta/retainers/undercuts/report'}},
+    };
+    const follow = ()=>watchRetainers({one:sel=>nodes[sel],signal:page.signal});
+    await withGlobals({location,window:windowTarget},async ()=>{
+        follow();
+        assert.deepEqual(destinations,['https://ultros.invalid/retainers/undercuts?sort=gap&lang=fr&retainer=42']);
+        location.hash = '#retainer-99';
+        follow();
+        for (const hash of ['#retainer-42,body','#retainer-0','#retainer-42?full=1','#retainer-2147483648']) {
+            location.hash = hash;
+            windowTarget.dispatchEvent({type:'hashchange'});
+        }
+        assert.equal(destinations.length,1);
+        location.hash = '#retainer-42';
+        windowTarget.dispatchEvent({type:'hashchange'});
+        assert.equal(destinations.length,2);
+        page.abort();
+        windowTarget.dispatchEvent({type:'hashchange'});
+        assert.equal(destinations.length,2);
     });
 });
 
@@ -511,7 +1178,7 @@ test('workspace.js appearance avoids getComputedStyle on unchanged boot, preserv
         return map[sel] || null;
     };
     docTarget.querySelectorAll = sel => {
-        if (sel === '.side-nav-brand-link[href="/"], .mobile-bar a[href="/items"]') return [brandLink, mobileItemsLink];
+        if (sel === '.side-nav-brand-link, .mobile-bar a:is([href="/items"],[href^="/items?lang="])') return [brandLink, mobileItemsLink];
         return [];
     };
     shell.querySelector = sel => (sel === '.side-nav' ? aside : sel === 'main' ? mainEl : null);
@@ -608,7 +1275,7 @@ test('workspace.js sets intent on fallback shell links and never overwrites an e
         '.side-nav': aside,
     }[sel] || null);
     docTarget.querySelectorAll = sel =>
-        sel === '.side-nav-brand-link[href="/"], .mobile-bar a[href="/items"]' ? [brandLink, mobileItemsLink] : [];
+        sel === '.side-nav-brand-link, .mobile-bar a:is([href="/items"],[href^="/items?lang="])' ? [brandLink, mobileItemsLink] : [];
 
     const windowTarget = makeFakeElement('window');
     await withGlobals({
@@ -876,8 +1543,10 @@ test('workspace-resize avoids getBoundingClientRect after style writes on drag/k
         cancelAnimationFrame: () => {},
         Event: class { constructor(type) { this.type = type; } },
     }, () => {
+        let popover;
         resize(form, wrap, {
-            one: sel => (sel === '#tc-dense' ? density : sel === '#tc-page' ? page : null),
+            one: sel => (sel === '#tc-dense' ? density : sel === '#tc-page' ? page :
+                sel === ':popover-open, dialog[open]' ? popover : null),
             all: (sel, scope) => {
                 if (scope === form && sel === '.tc-size-field') return [field];
                 if (scope === wrap && sel === 'thead th[data-width-key]') return [header];
@@ -901,11 +1570,23 @@ test('workspace-resize avoids getBoundingClientRect after style writes on drag/k
         grip.hasPointerCapture = () => false;
         wroteSinceLastRead = false;
         grip.onpointerdown({ button: 0, isPrimary: true, pointerId: 1, clientX: 100, preventDefault() {} });
+        const hold = {type:'contextmenu', pointerType:'touch', preventDefault() { this.defaultPrevented = true; }};
+        grip.oncontextmenu?.(hold);
+        assert.ok(hold.defaultPrevented, 'a native long-press menu on the grip must not interrupt the drag');
         grip.onpointermove({ type: 'pointermove', pointerId: 1, clientX: 140 });
         const dragRaf = rafQueue.pop();
         dragRaf();
         assert.equal(rectReadsAfterWrite, 0, 'drag rAF preview must not read getBoundingClientRect after style writes');
         assert.ok(styleWriteCount > 0);
+
+        const escape = {type:'keydown', key:'Escape', preventDefault() { this.defaultPrevented = true; }};
+        popover = makeFakeElement('div', {id:'tc-flip-menu'});
+        docTarget.dispatchEvent(escape);
+        assert.ok(!escape.defaultPrevented, 'the first Escape must reach the native popover');
+        assert.ok(grip.isConnected && wrap.classList.contains('tc-resizing'));
+        popover = null;
+        docTarget.dispatchEvent(escape);
+        assert.ok(escape.defaultPrevented && !grip.isConnected, 'a second Escape cancels the resize');
     });
 });
 
@@ -1025,5 +1706,375 @@ test('workspace-tooltip reads anchor.getBoundingClientRect before mutating card 
         rafQueue.shift()();
         assert.ok(events.includes('card.offsetWidth') && events.includes('card.offsetHeight'));
         controller.abort();
+    });
+});
+
+test('market defaults refresh the viewer and roster after Back and each ordinary reopen', async () => {
+    const window = makeFakeElement('window');
+    window.HTMLDialogElement = class { showModal() {} };
+    const document = makeFakeElement('document');
+    document.readyState = 'loading';
+    const slot = makeFakeElement('template'), button = makeFakeElement('a');
+    const picker = makeFakeElement('dialog');
+    document.querySelector = selector => ({'#tc-defaults':slot, '.tc-world':button, '#tc-place-dialog':picker})[selector];
+    const panels = [];
+    let roster = [];
+    document.mountDefaults = signal => {
+        const dialog = makeFakeElement('dialog', { textContent: roster.join(' ') });
+        panels.push({dialog, signal});
+        return dialog;
+    };
+    const runtime = asDataUrl('export function instantiate(slot, values, signal) { return document.mountDefaults(signal); }');
+    const source = readStatic('workspace.js')
+        .replace("'./workspace-runtime.js' + revision", JSON.stringify(runtime));
+    await withGlobals({
+        document, window, MutationObserver: class { observe() {} disconnect() {} },
+    }, async () => {
+        const { worldSettings } = await import(asDataUrl(source + '\nexport {worldSettings};'));
+        const controller = new AbortController();
+        worldSettings(controller.signal);
+        const open = async () => {
+            button.dispatchEvent({ type: 'click', preventDefault() {} });
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await open();
+        const first = panels[0];
+        picker.showModal();
+        window.dispatchEvent({type:'pagehide', persisted:true});
+        assert.equal(picker.open, false, 'the picker must not point at a detached form');
+        assert.equal(first.signal.aborted, true, 'discard pending private responses');
+        assert.equal(first.dialog._replacedWith, slot, 'retain only the inert template');
+        roster = ['Ada Test · Gilgamesh'];
+        window.dispatchEvent({type:'pageshow', persisted:true});
+        await open();
+        assert.equal(panels.length, 2);
+        const restored = panels[1];
+        assert.match(restored.dialog.textContent, /Ada Test/);
+        restored.dialog.close();
+        assert.equal(restored.signal.aborted, true);
+        assert.equal(restored.dialog._replacedWith, slot);
+        roster = []; // The character was unlinked in another tab.
+        await open();
+        assert.equal(panels.length, 3, 'recheck the current account on ordinary reopen');
+        assert.equal(panels[2].dialog.textContent, '');
+        // Browsers queue close after focus has returned to the trigger.
+        const closing = panels[2];
+        closing.dialog.open = false;
+        await open();
+        closing.dialog.dispatchEvent({ type: 'close' });
+        assert.equal(closing.signal.aborted, true);
+        assert.equal(panels[3].dialog.open, true);
+        assert.equal(panels[3].signal.aborted, false);
+        assert.equal(window.listenerCount('pagehide'), 1);
+        controller.abort();
+        assert.equal(panels[3].signal.aborted, true);
+    });
+});
+
+test('a late market picker keeps keyboard focus on a character shortcut', async () => {
+    const document = makeFakeElement('document');
+    document.readyState = 'loading';
+    const source = readStatic('workspace.js')
+        .replace("'./workspace-locations.js' + revision", JSON.stringify(asDataUrl('export function locations() {}')));
+    let inserted;
+    await withGlobals({
+        document, window: makeFakeElement('window'),
+        MutationObserver: class { constructor(fn) { inserted = fn; } observe() {} disconnect() {} },
+    }, async () => {
+        const { bindDefaults } = await import(asDataUrl(source + '\nexport {bindDefaults};'));
+        const close = makeFakeElement('button'), shortcut = makeFakeElement('button');
+        const home = { focus() { document.activeElement = home; } };
+        const dialog = makeFakeElement('dialog', { open:true });
+        dialog.querySelector = selector => selector === '#tc-world-form' ? {} :
+            selector === '.tc-place,select' ? home : close;
+        for (const tabbed of [false, true]) {
+            const controller = new AbortController();
+            document.activeElement = close;
+            bindDefaults(dialog, controller.signal);
+            const loading = inserted();
+            if (tabbed) document.activeElement = shortcut;
+            await loading;
+            assert.equal(document.activeElement, tabbed ? shortcut : home);
+            controller.abort();
+        }
+    });
+});
+
+test('character shortcuts change only the saved home world and keep the current route', async () => {
+    const document = makeFakeElement('document');
+    document.readyState = 'loading';
+    const writes = [];
+    Object.defineProperty(document, 'cookie', { set: value => writes.push(value) });
+    const location = new URL('https://ultros.invalid/item/Cactuar/5057?quality=hq');
+    const runtime = asDataUrl('export function visit(href) { document.visits.push(href); }');
+    const source = readStatic('workspace.js')
+        .replace("'./workspace-runtime.js' + revision", JSON.stringify(runtime));
+    document.visits = [];
+    await withGlobals({
+        document, location, window: makeFakeElement('window'),
+        MutationObserver: class { observe() {} disconnect() {} },
+    }, async () => {
+        const { bindDefaults } = await import(asDataUrl(source + '\nexport {bindDefaults};'));
+        const controller = new AbortController();
+        const dialog = makeFakeElement('dialog');
+        const home = makeFakeElement('select', { dataset: { value: 'Gilgamesh' } });
+        const zone = makeFakeElement('select', { dataset: { value: 'Aether' } });
+        const form = { id: 'tc-world-form', elements: { home, zone }, reset() {} };
+        dialog.querySelector = selector => selector === '#tc-world-form' ? form : null;
+        bindDefaults(dialog, controller.signal);
+        async function submit(submitter) {
+            dialog.showModal();
+            home.value = 'Cactuar';
+            zone.value = '';
+            dialog.dispatchEvent({ type: 'submit', target: form, submitter, preventDefault() {} });
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(dialog.open, false);
+        }
+        await submit({ name: 'character-home', value: 'Gilgamesh' });
+        assert.deepEqual(writes, []);
+        assert.deepEqual(document.visits, []);
+        await submit({ name: 'character-home', value: '초코보' });
+        assert.deepEqual(writes, [
+            'HOME_WORLD=' + encodeURIComponent('초코보') + '; Path=/; SameSite=Lax; Max-Age=31536000; Secure',
+        ]);
+        assert.deepEqual(document.visits, [undefined]);
+        await submit();
+        assert.deepEqual(writes.slice(1), [
+            'HOME_WORLD=Cactuar; Path=/; SameSite=Lax; Max-Age=31536000; Secure',
+            'PRICE_ZONE=; Path=/; SameSite=Strict; Max-Age=0; Secure',
+        ]);
+        assert.deepEqual(document.visits, [undefined, undefined]);
+        controller.abort();
+    });
+});
+
+// Exercise both sides of the lazy import without starting the rest of the shell.
+async function workspaceHandlers(tag) {
+    const tooltip = asDataUrl(readStatic('workspace-tooltip.js'), tag + '-tooltip');
+    const handoff = asDataUrl(readStatic('workspace-analyzer-return.js'), tag + '-return');
+    const source = readStatic('workspace.js')
+        .replace("'./workspace-analyzer-return.js' + revision", JSON.stringify(handoff))
+        .replace("'./workspace-tooltip.js' + revision", JSON.stringify(tooltip));
+    return import(asDataUrl(source + '\nexport {wireTooltips, classicLinks};', tag));
+}
+
+async function keyboardPreviews(tag, run) {
+    const page = makeFakeElement('main');
+    const doc = makeFakeElement('document');
+    doc.readyState = 'loading';
+    doc.body = makeFakeElement('body');
+    doc.getElementById = () => null;
+    doc.createElement = makeFakeElement;
+    const frames = [];
+    const requests = [];
+    const controller = new AbortController();
+    const anchor = id => {
+        const a = makeFakeElement('a', { attrs: { 'aria-describedby': 'price-note' } });
+        a.href = 'https://ultros.invalid/item/Gilgamesh/' + id;
+        a.matches = selector => selector === ':focus-visible' && doc.activeElement === a;
+        a.closest = selector => selector.includes('a[href') && a.matches(':focus-visible') ? a : null;
+        a.getBoundingClientRect = () => ({ left: 10, top: 20, bottom: 40 });
+        return a;
+    };
+    const focus = target => {
+        if (doc.activeElement) page.dispatchEvent({ type: 'focusout', target: doc.activeElement });
+        doc.activeElement = target;
+        if (target) page.dispatchEvent({ type: 'focusin', target });
+    };
+    const escape = () => doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    await withGlobals({
+        window: makeFakeElement('window'), document: doc, location: new URL('https://ultros.invalid/items'),
+        innerWidth: 1024, innerHeight: 768, requestAnimationFrame: fn => frames.push(fn), cancelAnimationFrame: () => {},
+        fetch: async (url, { signal }) => {
+            requests.push({ url, signal });
+            return { ok: true, json: async () => ({ id: 5057, name: 'Iron Ingot', ilvl: 16 }) };
+        },
+    }, async () => {
+        const { wireTooltips } = await workspaceHandlers(tag);
+        wireTooltips(page, controller.signal);
+        try {
+            await run({ page, doc, requests, focus, escape, flush, anchor, controller, frames });
+        } finally {
+            controller.abort();
+        }
+    });
+}
+
+test('first keyboard focus lazily previews the latest item, including a link around a sparkline', async () => {
+    await keyboardPreviews('first-focus', async ({ page, doc, requests, focus, escape, flush, anchor, controller, frames }) => {
+        const link = anchor(5057);
+        link.querySelector = () => { throw new Error('keyboard focus has no sparkline coordinate'); };
+        page.dispatchEvent({ type: 'pointerover', pointerType: 'touch', target: link });
+        page.dispatchEvent({ type: 'focusin', target: link });
+        await flush();
+        assert.equal(doc.body.children.length, 0, 'touch and pointer focus should not load tooltips');
+
+        focus(anchor(42));
+        focus(link);
+        await flush();
+        assert.deepEqual(requests.map(r => r.url), ['/market-beta/item-card/Gilgamesh/5057']);
+        const [card] = doc.body.children;
+        assert.equal(card.hidden, false);
+        assert.equal(link.getAttribute('aria-describedby'), 'price-note tc-item-tooltip');
+        link.getBoundingClientRect = () => ({ left: 10, top: 100, bottom: 120 });
+        window.dispatchEvent({ type: 'scroll' });
+        frames.shift()();
+        assert.equal(card.style.top, '128px', 'follow the link scrolled into view by Tab');
+        page.dispatchEvent({ type: 'pointerout', relatedTarget: null });
+        assert.equal(card.hidden, false);
+        escape();
+        assert.ok(card.hidden);
+        assert.equal(link.getAttribute('aria-describedby'), 'price-note');
+        assert.equal(doc.activeElement, link);
+
+        focus(null);
+        focus(link);
+        await flush();
+        assert.equal(card.hidden, false);
+        focus(null);
+        assert.ok(card.hidden);
+        assert.equal(link.getAttribute('aria-describedby'), 'price-note');
+        focus(anchor(99));
+        controller.abort();
+        assert.ok(requests.at(-1).signal.aborted);
+        await flush();
+        assert.ok(card.hidden);
+    });
+});
+
+test('Escape and focusout cancel the initial keyboard preview during import', async () => {
+    for (const action of ['escape', 'blur']) {
+        await keyboardPreviews(action, async ({ requests, focus, escape, flush, anchor }) => {
+            focus(anchor(42));
+            if (action === 'escape') escape();
+            else focus(null);
+            await flush();
+            assert.equal(requests.length, 0);
+            focus(anchor(5057));
+            await flush();
+            assert.equal(requests.length, 1, 'subsequent focus still works');
+        });
+    }
+});
+
+async function classicToolbar(path, href, run) {
+    const location = new URL(path, 'https://ultros.invalid');
+    const window = makeFakeElement('window');
+    window.navigation = makeFakeElement('navigation');
+    const document = makeFakeElement('document');
+    document.readyState = 'loading';
+    const beta = Object.assign(new URL(href, location), makeFakeElement('a', { className: 'tc-mode' }));
+    beta.closest = () => beta;
+    beta.relList = new Set();
+    document.querySelector = selector => selector === '.tc-tools .tc-mode' ? beta : null;
+    await withGlobals({ window, document, location }, async () => {
+        const { classicLinks } = await workspaceHandlers('classic-' + location.pathname);
+        classicLinks();
+        const click = () => {
+            document.dispatchEvent({ type: 'click', target: beta });
+            beta.dispatchEvent({ type: 'click', target: beta });
+        };
+        await run({ beta, location, navigation: window.navigation, click });
+    });
+}
+
+test('Classic Beta link follows live item chart filters through replaceState and activation', async () => {
+    await classicToolbar('/item/Gilgamesh/5057?full=1&range=7d', '?range=7d', ({ beta, location, navigation, click }) => {
+        location.search = '?full=1&hq=true&range=1mo&exclude-worlds=73&exclude-worlds=81';
+        navigation.dispatchEvent({ type: 'currententrychange' });
+        assert.equal(beta.search, '?hq=true&range=1mo&exclude-worlds=73&exclude-worlds=81');
+        // Activation still refreshes the link in browsers without navigation events.
+        location.search = '?full=1&group=world';
+        beta.dispatchEvent({ type: 'pointerdown', button: 1 });
+        assert.equal(beta.search, '?group=world');
+        location.search = '?full=1&hq=true';
+        click();
+        assert.equal(beta.href, 'https://ultros.invalid/item/Gilgamesh/5057?hq=true');
+        assert.ok(beta.relList.has('external'));
+        assert.equal(location.search, '?full=1&hq=true');
+    });
+});
+
+test('Classic restores the analyzer view until the live Classic query changes', async () => {
+    const path = '/flip-finder/Gilgamesh?full=1&v=1&world=Jenova&lang=fr';
+    const native = new URLSearchParams({
+        scan: 'all', rank: 'best', dir: 'asc', source: 'Jenova', page: '4', tax: '0',
+        q: 'Étain #! &full=1 + 20% /%20', gf: '{"roi":{"op":"range","value":"40,65"}}'
+    });
+    const hash = '#tc-back=' + path + '!' + native;
+    await classicToolbar(path + hash, '?v=1&world=Jenova&lang=fr', async ({ beta, location, navigation, click }) => {
+        await new Promise(resolve => setImmediate(resolve));
+        const restored = 'https://ultros.invalid/flip-finder/Gilgamesh?' + native + '&lang=fr';
+        assert.equal(beta.href, restored);
+        click();
+        assert.equal(beta.href, restored);
+        assert.equal(location.hash, hash);
+        location.searchParams.set('sort', 'roi');
+        navigation.dispatchEvent({ type: 'currententrychange' });
+        assert.equal(beta.search, '?v=1&world=Jenova&lang=fr&sort=roi');
+        assert.equal(beta.hash, '');
+        location.searchParams.delete('sort');
+        beta.dispatchEvent({ type: 'pointerdown', button: 1 });
+        assert.equal(beta.href, restored);
+        location.pathname = '/flip-finder/Faerie';
+        click();
+        assert.equal(beta.pathname, location.pathname);
+        assert.equal(beta.search, '?v=1&world=Jenova&lang=fr');
+    });
+});
+
+test('Classic returns preserve filters on localized worlds and worldless analyzer routes', async () => {
+    const { restore } = await import(asDataUrl(readStatic('workspace-analyzer-return.js')));
+    for (const world of ['', '/红玉海', '/모그리', '/%ZZ', '/Bad%2FName']) {
+        const path = '/recipe-analyzer' + world + '?full=1&v=1&lang=ja';
+        const url = new URL(path + '#tc-back=' + path + '!rank=profit&partial=1', 'https://ultros.invalid');
+        restore(url);
+        assert.equal(url.search, world.includes('%') ? '?full=1&v=1&lang=ja' : '?rank=profit&partial=1&lang=ja');
+        assert.equal(url.hash, '');
+    }
+});
+
+test('analyzer return fragments cannot set a destination, change context or revive stale controls', async () => {
+    const { restore } = await import(asDataUrl(readStatic('workspace-analyzer-return.js')));
+    const path = '/venture-analyzer/Gilgamesh?full=1&v=1&market-scope=region';
+    const prefix = '#tc-back=' + path + '!';
+    for (const suffix of [
+        '//other.invalid/path', 'https://other.invalid/', 'javascript:alert(1)', 'rank=value&full=1',
+        'rank=value&%66ull=1', 'rank=value&world=Faerie', 'rank=value&lang=ja', 'rank=value&v=1',
+        'rank=value&rank=price', 'rank=value&redirect=%2F%2Fother.invalid', 'rank=value&q=%zz',
+        'rank=value&q=' + 'x'.repeat(8192)
+    ]) {
+        const url = new URL(path + prefix + suffix, 'https://ultros.invalid');
+        restore(url);
+        assert.equal(url.href, 'https://ultros.invalid' + path);
+    }
+    for (const other of [path + '&sort=profit', path.replace('Gilgamesh', 'Faerie'), path.replace('venture-analyzer', 'item')]) {
+        const url = new URL(other + prefix + 'rank=value&tax=1', 'https://ultros.invalid');
+        restore(url);
+        assert.equal(url.href, 'https://ultros.invalid' + other);
+    }
+    const item = '/item/Gilgamesh/42?full=1&v=1&hq=true';
+    const url = new URL(item + '#tc-back=' + item + '!rank=value', 'https://ultros.invalid');
+    restore(url);
+    assert.equal(url.href, 'https://ultros.invalid' + item);
+});
+
+test('Classic Beta link retains list translations and does not carry filters across origins', async () => {
+    await classicToolbar('/list/7?full=1&buy=true&hide-acquired=true', '?mode=routes&remaining=1', ({ beta, location, click }) => {
+        location.searchParams.set('travel', 'dc');
+        click();
+        assert.equal(beta.searchParams.get('mode'), 'routes');
+        assert.equal(beta.searchParams.get('remaining'), '1');
+        assert.equal(beta.searchParams.get('travel'), 'dc');
+        assert.ok(!beta.searchParams.has('buy') && !beta.searchParams.has('hide-acquired'));
+        location.search = '?full=1&mode=craft';
+        click();
+        assert.equal(beta.search, '?mode=craft');
+    });
+    await classicToolbar('/items?full=1&q=iron', 'https://other.invalid/', ({ beta, click }) => {
+        click();
+        assert.equal(beta.href, 'https://other.invalid/');
+        assert.equal(beta.relList.size, 0);
     });
 });

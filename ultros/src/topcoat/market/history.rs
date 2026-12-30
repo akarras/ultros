@@ -14,7 +14,10 @@ use ultros_api_types::{
 };
 use ultros_app::{
     ChartView,
-    chart_query::{Overlays, RangePreset, dynamic_default_preset, resolve_range},
+    chart_query::{
+        Overlays, RangePreset, chart_quality, chart_quality_param, dynamic_default_preset,
+        resolve_range,
+    },
     i18n::{Locale, td_string},
 };
 use ultros_charts::{
@@ -89,26 +92,54 @@ pub(super) fn open(q: &Query) -> bool {
         || (q.get("view").is_empty() && KEYS.iter().any(|k| !q.get(k).is_empty()))
 }
 
+// Compact windows travel to both detailed charts and Classic. Only 90 days
+// lacks a rolling preset. An explicit chart selection takes precedence.
+fn expand_period(q: &mut Query, now: i64) {
+    if ["range", "from", "to"]
+        .iter()
+        .any(|key| !q.get(key).is_empty())
+    {
+        return;
+    }
+    let preset = match q.get("period") {
+        "7" => RangePreset::Week,
+        "30" => RangePreset::Month,
+        "365" => RangePreset::Year,
+        "90" => {
+            q.0.insert("from".into(), (now - 90 * 86_400).to_string());
+            q.0.insert("to".into(), now.to_string());
+            return;
+        }
+        _ => return,
+    };
+    q.0.insert("range".into(), preset.to_string());
+}
+
+// Keep the quick chart's window in sync when a study preset changes.
+// Custom dates have no compact equivalent except the 90-day shortcut.
+pub(super) fn sync_period(q: &mut Query, now: i64) {
+    let period = match q.get("range") {
+        "7d" => "7",
+        "1mo" => "30",
+        "1y" => "365",
+        "" if q.get("from").is_empty() && q.get("to").is_empty() => {
+            if open(q) {
+                expand_period(q, now);
+            }
+            return;
+        }
+        "" if explicit_window(q).is_some_and(|(a, b)| a.abs_diff(b) == 90 * 86_400) => "90",
+        _ => {
+            q.0.remove("period");
+            return;
+        }
+    };
+    q.0.insert("period".into(), period.into());
+}
+
 pub(super) fn expand(q: &Query) -> String {
     let mut link = q.clone();
-    if link.get("range").is_empty() && link.get("from").is_empty() {
-        let range = match q.get("period") {
-            "7" => "7d",
-            "30" => "1mo",
-            days @ ("90" | "365") => {
-                let days = days.parse::<i64>().unwrap_or(90);
-                let now = Utc::now().timestamp();
-                link.0
-                    .insert("from".into(), (now - days * 86_400).to_string());
-                link.0.insert("to".into(), now.to_string());
-                ""
-            }
-            _ => "",
-        };
-        if !range.is_empty() {
-            link.0.insert("range".into(), range.into());
-        }
-    }
+    expand_period(&mut link, Utc::now().timestamp());
     format!("{}#market-history", link.url(&[("view", "overlay")]))
 }
 
@@ -179,6 +210,43 @@ fn explicit_window(q: &Query) -> Option<(i64, i64)> {
     Some((instant(q.get("from"))?, instant(q.get("to"))?))
 }
 
+pub(super) fn classic_compact_query(q: &Query, now: i64) -> String {
+    let mut link = q.clone();
+    expand_period(&mut link, now);
+    // After leaving a study through another tab the saved dates may still
+    // be UTC form values. Classic reads only the epoch form of the pair.
+    if !link.get("range").is_empty() {
+        link.0.remove("from");
+        link.0.remove("to");
+    } else if let Some((a, b)) = explicit_window(&link) {
+        link.0.insert("from".into(), a.min(b).to_string());
+        link.0.insert("to".into(), a.max(b).min(now).to_string());
+    }
+    classic_query(&link)
+}
+
+fn classic_query(q: &Query) -> String {
+    // A plain listings or basket link seeds only the listing filter.
+    // With a chart window the independent HQ override wins in both views.
+    let hq = if !q.get("hq").is_empty() || !q.get("range").is_empty() || !q.get("from").is_empty() {
+        let quality = chart_quality(q.get("hq"), q.get("quality")).unwrap_or_default();
+        chart_quality_param(quality, q.get("quality"))
+    } else {
+        ""
+    };
+    q.url(&[
+        ("full", "1"),
+        ("market", ""),
+        ("need", ""),
+        ("quantity", q.get("need")),
+        ("period", ""),
+        ("values", ""),
+        ("goal", ""),
+        ("pressure", ""),
+        ("hq", hq),
+    ])
+}
+
 impl Study {
     #[cfg_attr(not(test), allow(dead_code))]
     fn new(
@@ -211,12 +279,7 @@ impl Study {
         } else {
             levels[0]
         };
-        let quality = match (q.get("hq"), q.get("quality")) {
-            ("true", _) | ("", "hq") => HqFilter::Hq,
-            ("", "nq") => HqFilter::Nq,
-            ("false" | "", _) => HqFilter::Any,
-            _ => return None,
-        };
+        let quality = chart_quality(q.get("hq"), q.get("quality"))?;
         let mut date_error: Option<&'static str> = None;
         let preset = match q.get("range") {
             "" if !q.get("from").is_empty() || !q.get("to").is_empty() => None,
@@ -345,7 +408,9 @@ impl Study {
     fn compact(&self) -> String {
         let mut query = self.query.clone();
         for &key in KEYS {
-            query.0.remove(key);
+            if key != "hq" {
+                query.0.remove(key);
+            }
         }
         format!("{}#market-history", query.url(&[("view", "listings")]))
     }
@@ -354,27 +419,14 @@ impl Study {
         q.0.retain(|k, _| {
             matches!(
                 k.as_str(),
-                "lang" | "exclude-worlds" | "compare-buy-from" | "view"
+                "lang" | "exclude-worlds" | "compare-buy-from" | "view" | "need" | "quality"
             ) || KEYS.contains(&k.as_str())
         });
         format!(
             "/item/{}/{}{}#market-history",
             self.scope,
             self.item,
-            q.url(&[
-                ("values", ""),
-                ("full", "1"),
-                ("goal", ""),
-                ("pressure", ""),
-                (
-                    "hq",
-                    if self.quality == HqFilter::Hq {
-                        "true"
-                    } else {
-                        ""
-                    }
-                )
-            ])
+            classic_query(&q)
         )
     }
 }
@@ -606,6 +658,14 @@ impl Study {
             td_string!(locale, chart_toolbar_overlays)
         };
         let hq_only_label = td_string!(locale, hq_only);
+        let next_quality = |selected| {
+            let next = if self.quality == selected {
+                HqFilter::Any
+            } else {
+                selected
+            };
+            chart_quality_param(next, q.get("quality"))
+        };
         Some(markup! {
             <header class="tc-study-head">
                 <div>
@@ -667,9 +727,8 @@ impl Study {
                     for (study_key,label,active,url) in &layers{
                         <a data-topcoat-link="intent" data-study=(study_key) aria-current=(active.to_string()) href=(url)>(label)</a>
                     }
-                    if q.get("quality").is_empty() || !q.get("hq").is_empty() {
-                        <a data-topcoat-link="intent" data-study="hq" href=(self.link(&[("hq",if self.quality==HqFilter::Hq{""}else{"true"})])) aria-current=((self.quality==HqFilter::Hq).to_string())>(hq_only_label)</a>
-                    }
+                    <a data-topcoat-link="intent" data-study="nq" href=(self.link(&[("hq",next_quality(HqFilter::Nq))])) aria-current=((self.quality==HqFilter::Nq).to_string())>(td_string!(locale, lists_workspace_nq))</a>
+                    <a data-topcoat-link="intent" data-study="hq" href=(self.link(&[("hq",next_quality(HqFilter::Hq))])) aria-current=((self.quality==HqFilter::Hq).to_string())>(hq_only_label)</a>
                 </nav>
                 </div>
             </details>
@@ -801,7 +860,10 @@ pub(super) fn prepare(
     scope: &str,
     id: i32,
     latest: Option<i64>,
-) -> Option<impl std::future::Future<Output = String> + Send + 'static + use<>> {
+) -> Option<(
+    String,
+    impl std::future::Future<Output = String> + Send + 'static + use<>,
+)> {
     let api = site.api.clone();
     let locale = site.locale;
     let study = Study::new_in(
@@ -818,7 +880,9 @@ pub(super) fn prepare(
     } else {
         format!("<p>{}</p>", td_string!(locale, market_history_unavailable))
     };
-    Some(async move { study.html(&api).await.unwrap_or(fallback) })
+    Some((study.classic(), async move {
+        study.html(&api).await.unwrap_or(fallback)
+    }))
 }
 
 #[cfg(test)]
@@ -845,6 +909,101 @@ mod date_validation_tests {
                 }],
             }],
         }))
+    }
+
+    #[test]
+    fn compact_chart_handoff_uses_one_interval_and_independent_quality_filters() {
+        let handoff = |params: &str| {
+            let q = Query::parse(&format!("/item/5057?{params}").parse().unwrap());
+            let query = classic_compact_query(&q, NOW);
+            let classic = Query::parse(&format!("/item/Aether/5057{query}").parse().unwrap());
+            for key in ["market", "period", "need", "goal", "pressure", "values"] {
+                assert!(!classic.0.contains_key(key), "{query}");
+            }
+            classic
+        };
+        let plain = handoff("");
+        assert_eq!(plain.0.len(), 1);
+        assert_eq!(plain.get("full"), "1");
+        let basket = handoff("view=basket&quality=hq&need=35");
+        assert_eq!((basket.get("quality"), basket.get("hq")), ("hq", ""));
+        let nq = handoff("period=30&quality=nq");
+        assert_eq!((nq.get("quality"), nq.get("hq")), ("nq", "nq"));
+        let nq = handoff("period=7&quality=hq&hq=nq");
+        assert_eq!((nq.get("quality"), nq.get("hq")), ("hq", "nq"));
+        for (period, range) in [("7", "7d"), ("30", "1mo"), ("365", "1y")] {
+            let q = handoff(&format!("period={period}&quality=nq&hq=true"));
+            assert_eq!(q.get("range"), range);
+            assert_eq!((q.get("from"), q.get("to")), ("", ""));
+            assert_eq!((q.get("quality"), q.get("hq")), ("nq", "true"));
+        }
+        let q = handoff(
+            "period=90&quality=hq&market=Aether&need=35&exclude-worlds=73&exclude-worlds=54",
+        );
+        assert_eq!(explicit_window(&q), Some((NOW - 90 * 86_400, NOW)));
+        assert_eq!(q.get("range"), "");
+        assert_eq!((q.get("quality"), q.get("hq")), ("hq", "true"));
+        assert_eq!(q.get("quantity"), "35");
+        assert_eq!(q.get("exclude-worlds"), "73,54");
+        let q = handoff(
+            "view=sales&period=30&quality=hq&hq=false&from=2024-01-01T00%3A00&to=1704067210",
+        );
+        assert_eq!((q.get("from"), q.get("to")), ("1704067200", "1704067210"));
+        assert_eq!(q.get("range"), "");
+        assert_eq!((q.get("quality"), q.get("hq")), ("hq", "false"));
+        let q = handoff("period=90&range=all&from=1&to=10&goal=85&values=1&pressure=false");
+        assert_eq!(q.get("range"), "all");
+        assert_eq!((q.get("from"), q.get("to")), ("", ""));
+    }
+
+    #[test]
+    fn studies_and_compact_charts_share_the_selected_window_and_quality() {
+        let zones = sample_zones();
+        for (period, range) in [("7", "7d"), ("30", "1mo"), ("365", "1y"), ("90", "")] {
+            let path = format!("/item/5057?view=grid&period={period}&quality=hq&hq=nq");
+            let mut q = Query::parse(&path.parse().unwrap());
+            sync_period(&mut q, NOW);
+            assert_eq!(q.get("range"), range);
+            if period == "90" {
+                assert_eq!(explicit_window(&q), Some((NOW - 90 * 86_400, NOW)));
+            }
+            let study = Study::new(&q, "Gilgamesh", 5057, zones.clone(), None, NOW).unwrap();
+            assert!(study.price_path().contains("hq=nq"));
+            for link in [study.compact(), study.classic()] {
+                assert!(
+                    link.contains("hq=nq") && link.contains("quality=hq"),
+                    "{link}"
+                );
+            }
+            assert!(study.compact().contains(&format!("period={period}")));
+        }
+        for view in ["listings", "overlay"] {
+            let path = format!("/item/5057?view={view}&range=7d&period=30");
+            let mut q = Query::parse(&path.parse().unwrap());
+            sync_period(&mut q, NOW);
+            assert_eq!(q.get("period"), "7");
+        }
+    }
+
+    #[tokio::test]
+    async fn hq_chart_toggle_overrides_the_listing_filter_and_keeps_classic_dates() {
+        let zones = sample_zones();
+        for (flag, active) in [("", true), ("&hq=true", true), ("&hq=false", false)] {
+            let path = format!(
+                "/item/5057?quality=hq&need=35&from=2024-01-01T00%3A00&to=1704067210{flag}"
+            );
+            let q = Query::parse(&path.parse().unwrap());
+            let study = Study::new(&q, "Gilgamesh", 5057, zones.clone(), None, NOW).unwrap();
+            let html = study.render(None, NOW).await.unwrap();
+            assert!(html.contains("data-study=\"hq\""));
+            assert_eq!(study.quality == HqFilter::Hq, active);
+            assert!(html.contains(if active { "hq=false" } else { "hq=true" }));
+            let classic = study.classic();
+            assert_eq!(classic.contains("hq=true"), active);
+            assert_eq!(classic.contains("hq=false"), !active);
+            assert!(classic.contains("quality=hq") && !classic.contains("need="));
+            assert!(classic.contains("quantity=35") && classic.contains("from=1704067200"));
+        }
     }
 
     #[tokio::test]

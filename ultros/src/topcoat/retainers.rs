@@ -19,6 +19,15 @@ fn market_link(world: &str, id: i32, hq: bool) -> String {
     format!("/item/{world}/{id}{quality}#listings")
 }
 
+// Slots and revisions are local to a retainer. Keep 64-bit identifiers as
+// text so the browser can distinguish adjacent listing IDs during a refresh.
+fn offer_key(retainer: i32, listing: RetainerListingId) -> String {
+    match listing {
+        RetainerListingId::Universalis { id } => format!("{retainer}:u{id}"),
+        RetainerListingId::InGame { revision, slot } => format!("{retainer}:g{revision}:{slot}"),
+    }
+}
+
 pub(super) async fn detail(site: &Site<'_>, user: Option<&UserData>, raw: &str) -> Option<Page> {
     let id = raw.parse::<i32>().ok().filter(|id| *id > 0)?;
     let q = &site.query;
@@ -56,9 +65,9 @@ pub(super) async fn detail(site: &Site<'_>, user: Option<&UserData>, raw: &str) 
                 <div class="tc-title">
                     <div><h1>(&name)</h1><span class="tc-dim">(if is_en { "Retainer on " } else { "" })(&world)</span></div>
                     <nav class="tc-tabs" aria-label=(tabs_aria)>
-                        <a href="/retainers/listings">(listings_tab)</a>
-                        <a href="/retainers/undercuts">(undercuts_tab)</a>
-                        <a href="/retainers/edit">(manage_tab)</a>
+                        <a href=(q.nav("/retainers/listings"))>(listings_tab)</a>
+                        <a href=(q.nav("/retainers/undercuts"))>(undercuts_tab)</a>
+                        <a href=(q.nav("/retainers/edit"))>(manage_tab)</a>
                     </nav>
                 </div>
                 <div class="tc-actions tc-live" data-report=(format!("/market-beta/retainers/{id}/report"))>
@@ -177,9 +186,9 @@ async fn offers(
                         <thead><tr><th>(col_item)</th><th>(col_qty)</th><th>(col_unit)</th><th>(col_stack)</th><th>(col_checked)</th></tr></thead>
                         <tbody>
                             for offer in visible {
-                                <tr data-item=(offer.item_id) data-hq=(offer.hq.to_string()) data-retainer=(id)>
+                                <tr data-item=(offer.item_id) data-hq=(offer.hq.to_string()) data-retainer=(id) data-offer=(offer_key(id,offer.id))>
                                     <th scope="row" data-list-item=(offer.item_id) data-list-quality=(list_quality(offer.item_id,Some(offer.hq)))>
-                                        <div class="tc-list-choice"><a href=(market_link(world_link,offer.item_id,offer.hq))>
+                                        <div class="tc-list-choice"><a href=(q.nav(market_link(world_link,offer.item_id,offer.hq)))>
                                             <img loading="lazy" width="32" height="32" alt="" src=(icon(offer.item_id))>
                                             <span>(i18n::item_name_in(data, offer.item_id))</span>
                                             if offer.hq {<span class="tc-grade">(hq_label)</span>}

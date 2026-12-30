@@ -278,7 +278,8 @@ module.exports=async (browser,base,world,artifacts)=>{
                 assert.match(race.reset,/NQ .*802.*641/);
             }
             assert.equal(await tab.$eval(rule+' [name=kind]',el=>el.value),kind);
-            await nav(rule+' button[value=create]');
+            const action=kind==='list'||kind==='update'?'subscribe':'create';
+            await nav(rule+' button[value='+action+']');
         }
         await snap('account');
         assert.deepEqual((await api('alerts')).map(row=>row.trigger.type).sort(),[
@@ -299,6 +300,59 @@ module.exports=async (browser,base,world,artifacts)=>{
         await nav('#tc-new-destination [value=dm]');
         const dm=(await api('endpoints')).find(row=>row.method==='DiscordDm');
         assert.ok(dm);
+        for(const [kind,type] of [['list','list_item_threshold'],['update','list_update']]){
+            const original=(await api('alerts')).find(row=>row.trigger.type===type);
+            const [inbox]=original.endpoint_ids;
+            // Only the paused rule points at the DM. Restore inbox delivery before resuming.
+            await api('alerts/'+original.id,'PATCH',{enabled:false,endpoint_ids:[dm.id],cooldown_seconds:5400});
+            if(kind==='update'){
+                await visit('/alerts?tab=new&kind=update');
+                await tab.select(rule+' select[name=list]',String(listId));
+                await nav(rule+' button[value=create]');
+                assert.equal(new URL(tab.url()).searchParams.get('list'),String(listId));
+                const pending=(await api('alerts')).find(row=>row.id===original.id);
+                assert.equal(pending.enabled,false,'General creation must ask before resuming an existing subscription');
+                assert.deepEqual(pending.endpoint_ids,[dm.id]);
+                assert.equal(pending.cooldown_seconds,5400);
+            }else{
+                await visit('/alerts?tab=new&kind=list&list='+listId);
+            }
+            assert.equal(await tab.$eval(rule+' [name=id]',el=>Number(el.value)),original.id);
+            assert.deepEqual(await tab.$$eval(rule+' [name=endpoint]:checked',els=>els.map(el=>Number(el.value))),[dm.id]);
+            assert.match(await tab.$eval(rule+' button[value=subscribe]',el=>el.textContent),/resume/i);
+            const subscriptions=async()=>(await api('alerts'))
+                .filter(row=>row.trigger.type.startsWith('list_'))
+                .map(({id,enabled,endpoint_ids,cooldown_seconds})=>({id,enabled,endpoint_ids,cooldown_seconds}))
+                .sort((a,b)=>a.id-b.id);
+            const beforeMismatch=await subscriptions();
+            const mismatched=await tab.$eval(rule,async form=>{
+                const body=new URLSearchParams(new FormData(form,form.querySelector('button[value=subscribe]')));
+                body.set('kind',body.get('kind')==='list'?'update':'list');
+                const action=form.getAttribute('action');
+                return {action,url:(await fetch(action,{method:'POST',body})).url};
+            });
+            assert.equal(new URL(mismatched.action,base).pathname,'/market-beta/alerts');
+            assert.match(mismatched.url,/status=failed/,'A rule ID from the other trigger cannot be reused');
+            assert.deepEqual(await subscriptions(),beforeMismatch,'A mismatched rule ID must leave both subscriptions untouched');
+            await tab.click(rule+' [name=endpoint][value="'+inbox+'"]');
+            await tab.click(rule+' [name=endpoint][value="'+dm.id+'"]');
+            await nav(rule+' button[value=subscribe]');
+            const rows=await api('alerts');
+            assert.equal(rows.length,7,'The list shortcut must not add a duplicate');
+            const edited=rows.find(row=>row.id===original.id);
+            assert.ok(edited.enabled);
+            assert.equal(edited.cooldown_seconds,5400);
+            assert.deepEqual(edited.endpoint_ids,[inbox]);
+        }
+        await visit('/alerts?tab=new&kind=list&list=-1');
+        assert.equal(await tab.$(rule),null,'An unavailable list cannot silently select another list');
+        await visit('/alerts?tab=new&kind=list');
+        await tab.select(rule+' select[name=list]',String(listId));
+        await nav(rule+' button[value=create]');
+        const extra=(await api('alerts')).filter(row=>row.trigger.type==='list_item_threshold');
+        assert.equal(extra.length,2,'The general new-rule flow still creates a separate rule');
+        await api('alerts/'+extra.find(row=>row.cooldown_seconds===3600).id,'DELETE');
+        await visit('/alerts?tab=destinations');
         const remove='[data-destination="'+dm.id+'"] [value=remove]';
         await reveal(tab,remove);
         await nav(remove);

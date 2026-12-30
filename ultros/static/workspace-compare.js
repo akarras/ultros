@@ -38,6 +38,14 @@ function trace(points, x, y) {
     return d.replace(/M([\d. -]+)(?=M|$)/g, 'M$1h0');
 }
 
+// Match overview::world_href. The path selects the world for both renderers.
+export function worldHref(search, world, item) {
+    const query = new URLSearchParams(search);
+    for (const key of ['world', 'market', 'page', 'against', 'worlds', 'compare-buy-from']) query.delete(key);
+    query.set('view', 'listings');
+    return '/item/' + encodeURIComponent(world) + '/' + item + '?' + query + '#listings';
+}
+
 export async function worlds({place, facts, high, signal}) {
     const region = encodeURIComponent(facts.region);
     const [book, history] = await Promise.all([load('/api/v1/listings/' + region + '/' + facts.item),
@@ -67,11 +75,9 @@ export async function worlds({place, facts, high, signal}) {
         const gap = home?.p && row.p ? (home.p - row.p) / home.p : null;
         const saving = row === home ? t('home_world', 'Your world') : !row.p ? 'None listed' : gap === null ? '' : gap > .005 ? 'Save ' + Math.round(gap * 100) + '%' : gap < -.005 ? Math.round(-gap * 100) + '% more' : 'Same price';
         const stale = row.seen && facts.now - row.seen > DAY;
-        const query = new URLSearchParams(location.search);
-        query.set('world', row.name);
-        for (const key of ['market', 'page', 'against', 'worlds']) query.delete(key);
+        const href = worldHref(location.search, row.name, facts.item);
         return html('li', {'data-home':row === home ? 'true' : undefined, 'data-save':gap > .005 ? 'true' : undefined},
-            html('div', {}, html('a', {href:location.pathname + '?' + query}, row.name), html('small', {}, row.dc)),
+            html('div', {}, html('a', {href}, row.name), html('small', {}, row.dc)),
             html('div', {}, html('strong', {}, row.p ? short(row.p) : '—'), html('span', {class:'tc-save'}, saving)), picture,
             html('small', {'data-stale':stale ? 'true' : undefined}, (row.p ? count(row.units, 'unit') + ' · ' : '') + (row.seen ? 'checked ' + ago(facts.now - row.seen) : 'age unknown')));
     };

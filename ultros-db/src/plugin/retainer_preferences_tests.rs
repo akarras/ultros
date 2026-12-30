@@ -3,8 +3,25 @@ use super::*;
 use crate::UltrosDb;
 use crate::common::test_db::disposable_plugin_database;
 use migration::{Migrator, MigratorTrait};
+use sea_orm::sqlx::postgres::PgListener;
 use sea_orm::{ConnectionTrait, Database};
 use ultros_api_types::plugin::*;
+
+async fn expect_report_wakeup(wakes: &mut PgListener, db: &UltrosDb, owner: i64) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let message = wakes.recv().await.unwrap();
+            let wake: crate::wakeup::RetainerWakeup =
+                serde_json::from_str(message.payload()).unwrap();
+            if wake.o == db.notify_origin() {
+                assert_eq!(wake.u, owner);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("committed roster edit should wake the owner's private report");
+}
 
 #[tokio::test]
 #[ignore = "requires ULTROS_PLUGIN_TEST_DATABASE_URL pointing at a disposable loopback database"]
@@ -12,7 +29,7 @@ async fn retainer_preferences_postgres() {
     let url =
         std::env::var("ULTROS_PLUGIN_TEST_DATABASE_URL").expect("disposable database URL required");
     assert!(disposable_plugin_database(&url));
-    let connection = Database::connect(url).await.unwrap();
+    let connection = Database::connect(url.clone()).await.unwrap();
     Migrator::up(&connection, None).await.unwrap();
     let db = UltrosDb::from_connection(connection);
     let keys = PluginKeys::new(&[11; 32], &[29; 32], "http://localhost:8080").unwrap();
@@ -114,19 +131,26 @@ async fn retainer_preferences_postgres() {
         .unwrap()
         .retainers[0]
         .clone();
-    for (retainer, weight) in [(&a, 10_i32), (&other, 15), (&c, 20), (&b, 30)] {
-        exec(
-            &db.db,
-            "UPDATE owned_retainers SET weight=$1 WHERE discord_id=$2 AND retainer_id=$3",
-            vec![
-                weight.into(),
-                owner.into(),
-                retainer.public_retainer_id.unwrap().into(),
-            ],
-        )
+    let owned = db.website_retainers(owner).await.unwrap();
+    let owned_id = |retainer: &PrivateRetainer| {
+        owned
+            .retainers
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .find(|(_, r)| Some(r.id) == retainer.public_retainer_id)
+            .unwrap()
+            .0
+            .id
+    };
+    let mut wakes = PgListener::connect(&url).await.unwrap();
+    wakes
+        .listen(crate::wakeup::CHANNEL_RETAINER_SNAPSHOT)
         .await
         .unwrap();
-    }
+    let order = [(&a, 10), (&other, 15), (&c, 20), (&b, 30)]
+        .map(|(retainer, weight)| (owned_id(retainer), Some(weight)));
+    db.set_retainer_order(owner, &order).await.unwrap();
+    expect_report_wakeup(&mut wakes, &db, owner).await;
     let roster = db.plugin_characters(&principal).await.unwrap();
     assert_eq!(
         roster
@@ -148,6 +172,7 @@ async fn retainer_preferences_postgres() {
         .set_plugin_retainer_order(&principal, character.id.parse().unwrap(), &request)
         .await
         .unwrap();
+    expect_report_wakeup(&mut wakes, &db, owner).await;
     let current = ordered.iter().find(|r| r.id == character.id).unwrap();
     assert_eq!(
         current
@@ -179,6 +204,16 @@ async fn retainer_preferences_postgres() {
         ],
         "reordering one character moved another character's relative position"
     );
+    let verified = db
+        .insert_character(90000131, "Verified", "Order", 30100)
+        .await
+        .unwrap();
+    db.create_owned_character(owner, verified.id).await.unwrap();
+    db.assign_retainer_character(owner, owned_id(&other), Some(verified.id))
+        .await
+        .unwrap();
+    expect_report_wakeup(&mut wakes, &db, owner).await;
+    drop(wakes);
     let wrong = RetainerGameOrder {
         operation_id: format!("wrong-{suffix}"),
         retainer_ids: vec![other.id.clone()],

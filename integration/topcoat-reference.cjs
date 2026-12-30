@@ -47,12 +47,24 @@ module.exports=async function reference(browser,base,artifacts){
         assert.equal(await page.$$eval('#tc-api-index a',a=>a.length),Object.keys(doc.components.schemas).length);
         await nav('#tc-api-index a[href*="model=ActiveListing#"]');
         assert.match(await page.$eval('#tc-reference-detail',n=>n.innerText),/price_per_unit/);
+        await visit('/api-docs?lang=ja&q=itemid&op=getItemListings');
+        const localeLinks = await page.$$eval(
+            '#tc-reference .tc-tabs a, #tc-reference .tc-lookup a, #tc-operation .tc-schema a',
+            links=>links.map(link=>new URL(link.href).searchParams.get('lang')));
+        assert.ok(localeLinks.length>=4 && localeLinks.every(lang=>lang==='ja'));
         await page.setJavaScriptEnabled(true);
         await visit('/api-docs?model=ActiveListing');
         assert.ok(!requested.some(p=>p.endsWith('/workspace-reference.js')));
         await visit('/api-docs?op=connectRealtimeEvents');
         assert.match(await page.$eval('#tc-command',n=>n.innerText),/msg_type: "Listings"/);
         assert.equal(await page.$('#tc-runner button[type=submit]'),null);
+        await visit('/api-docs?op=searchUltros');
+        await page.waitForSelector('#tc-runner button[type=submit]',{visible:true});
+        await page.$eval('#tc-runner [data-param=q]',input=>input.select());
+        await page.type('#tc-runner [data-param=q]','   ');
+        await page.click('#tc-runner button[type=submit]');
+        assert.match(await page.$eval('#tc-result-status',n=>n.innerText),/valid q/);
+        assert.ok(!requested.includes('/api/v1/search'));
         await visit('/api-docs?op=getItemListings');
         const item='[data-param=itemid]';
         await page.waitForSelector('#tc-runner button[type=submit]',{visible:true});

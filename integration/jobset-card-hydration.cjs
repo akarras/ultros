@@ -14,11 +14,11 @@
 //   direct load  -> hydrated from SSR markup   (the broken path)
 //   client nav   -> built fresh by the router  (the known-good path)
 //
-// If they disagree, hydration dropped the values. The check is deliberately
-// data-independent: against a server with no market data both paths render
-// "—" and the probe passes rather than failing spuriously.
+// The default hydration check accepts an empty market. --compare-topcoat
+// requires a seeded market so the two renderers compare real totals.
 const assert = require('node:assert/strict');
 const puppeteer = require('puppeteer');
+const { createClassicNavigator } = require('./classic-navigation.cjs');
 const COMPARE_TOPCOAT = process.argv.includes('--compare-topcoat');
 
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:8080';
@@ -77,13 +77,16 @@ async function compareTopcoat(page, classic) {
   while (next) {
     assert.equal(next.origin, new URL(BASE_URL).origin);
     assert.equal(next.pathname, new URL(ROUTE, BASE_URL).pathname);
+    assert.equal(next.searchParams.get('world'), WORLD, 'Gear pagination lost the market');
+    assert.equal(next.searchParams.get('page') ?? '1', String(seen.size + 1));
     assert.ok(!seen.has(next.href), 'Gear page repeated');
     seen.add(next.href);
     const response = await page.goto(next.href, { waitUntil: 'domcontentloaded' });
     assert.equal(response.status(), 200);
     assert.equal(response.headers()['x-ultros-renderer'], 'server');
     const result = await page.evaluate(() => {
-      const rows = [...document.querySelectorAll('#tc-page tbody tr')];
+      // Standalone pieces have their own table and pager on this page.
+      const rows = [...document.querySelectorAll('#tc-jobset-sets tbody tr')];
       // The beta adds “(priced pieces/total pieces)” after partial costs.
       const price = (cell) => cell.innerText.trim().replace(/ \(\d+\/\d+\)$/, '');
       const cards = rows.map((row) => {
@@ -95,10 +98,12 @@ async function compareTopcoat(page, classic) {
           hq: price(row.cells[5]),
         };
       });
-      const next = [...document.querySelectorAll('nav[aria-label="Gear pages"] a')]
+      const next = [...document.querySelectorAll('#tc-jobset-sets nav[aria-label="Gear pages"] a')]
         .find((link) => link.innerText.includes('Next'));
-      return { cards, next: next?.href };
+      const market = document.querySelector('#tc-jobset select[name="market"]').value;
+      return { cards, next: next?.href, market };
     });
+    assert.equal(result.market, WORLD);
     cards.push(...result.cards);
     assert.ok(result.cards.length && cards.length <= classic.length, 'Unexpected set count');
     next = result.next ? new URL(result.next) : null;
@@ -121,6 +126,13 @@ async function main() {
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(TIMEOUT_MS);
+    const navigate = await createClassicNavigator(page);
+    const openClassic = async (path) => {
+      const response = await navigate(new URL(path, BASE_URL).href, TIMEOUT_MS);
+      assert.equal(response?.status(), 200, path);
+      if (COMPARE_TOPCOAT) assert.equal(response.headers()['x-ultros-renderer'], 'leptos', path);
+      await sleep(SETTLE_MS);
+    };
     const { hostname } = new URL(BASE_URL);
     await page.setCookie({ name: 'HIDE_ADS', value: 'true', domain: hostname, path: '/' });
     if (COMPARE_TOPCOAT) {
@@ -132,8 +144,7 @@ async function main() {
     }
 
     // 1. Direct load: SSR markup, hydrated in place. This is the path that regressed.
-    await page.goto(`${BASE_URL}${ROUTE}`, { waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS });
-    await sleep(SETTLE_MS);
+    await openClassic(ROUTE);
     const hydrated = await page.evaluate(readCards);
 
     if (!hydrated) {
@@ -146,8 +157,7 @@ async function main() {
     // 2. Client-side nav to the same route. Leaving and coming back rebuilds
     //    the cards through the router instead of hydrating them, so the
     //    resource value reaches the DOM the normal reactive way.
-    await page.goto(`${BASE_URL}/items`, { waitUntil: 'domcontentloaded', timeout: TIMEOUT_MS });
-    await sleep(SETTLE_MS);
+    await openClassic('/items');
     const navigated = await page.evaluate(async (route) => {
       const link = document.createElement('a');
       link.href = route;
@@ -164,10 +174,11 @@ async function main() {
       link.remove();
       return location.pathname;
     }, ROUTE);
-    if (!navigated.includes(JOBSET)) {
+    if (navigated !== new URL(ROUTE, BASE_URL).pathname) {
       throw new Error(`client-side navigation to ${ROUTE} did not take (at ${navigated})`);
     }
     await sleep(SETTLE_MS);
+    if (COMPARE_TOPCOAT) assert.equal(new URL(page.url()).searchParams.get('world'), WORLD);
     const fresh = await page.evaluate(readCards);
     if (!fresh || !fresh.length) {
       throw new Error(`"Gear sets" section rendered no cards after client-side nav`);
@@ -196,7 +207,11 @@ async function main() {
       `[info] ${hydrated.length} card(s) on direct load, ${fresh.length} after client-side nav, ` +
         `${withPrices} with price data`,
     );
-    if (COMPARE_TOPCOAT) await compareTopcoat(page, fresh);
+    if (COMPARE_TOPCOAT) {
+      assert.ok(fresh.some(card => /^[1-9][\d,]*$/.test(card.nq)),
+        'Seed at least one priced gear set for ' + JOBSET + ' on ' + WORLD);
+      await compareTopcoat(page, fresh);
+    }
     if (!withPrices) {
       console.log('[info] no market data for this job set — differential is vacuous here');
     }

@@ -4,6 +4,13 @@ const i18n = () => globalThis.__ultrosI18n;
 const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export function walletControls({one,all,visit}) {
+    // Both native GETs and Topcoat navigation construct FormData. A hidden
+    // account total must never blank the chart after picking one character.
+    const hidden = one('#tc-balances input[name=hide]');
+    hidden?.form.addEventListener('formdata', ({formData}) => {
+        if (formData.get('character_id') !== hidden.dataset.characterId) formData.delete('hide');
+    });
+
     const dialog = one('#tc-consent');
     const viewer = one('.tc-tools').dataset.viewer;
     if (!viewer || !dialog?.showModal) return;
@@ -11,6 +18,7 @@ export function walletControls({one,all,visit}) {
     const message = one('p',dialog);
     const status = one('output',dialog);
     const confirm = one('[value=confirm]',dialog);
+    const confirmDelete = confirm.textContent.trim();
     const cancel = one('[value=cancel]',dialog);
     let pending = false;
     let action;
@@ -20,18 +28,20 @@ export function walletControls({one,all,visit}) {
         const id = row?.dataset.character;
         const name = row && one('th a',row).textContent;
         const intent = button.dataset.consent;
-        if (intent !== 'all' && (!id || !/^\d+$/.test(id))) continue;
+        if (intent !== 'all' && (!id || !/^\d+$/.test(id) || !name)) continue;
         const isEn = loc() === 'en';
+        const label = button.textContent.trim();
+        const scopedLabel = name ? label+' · '+name : label;
         const info = {
             pause:['Pause uploads for '+name+'?', 'Your existing gil history will be kept.', isEn ? 'Pause uploads' : t('pause', 'Pause')],
             resume:['Resume uploads for '+name+'?', 'This character can send gil balances and transactions again.', isEn ? 'Resume uploads' : t('resume', 'Resume')],
-            delete:['Delete gil history for '+name+'?', 'This permanently removes this character’s balances and transactions and pauses gil uploads. It cannot be undone.', isEn ? 'Delete history' : t('delete', 'Delete')],
-            all:['Delete all gil history?', 'Permanently remove gil balances and transactions for every character on this account and pause their gil uploads. This cannot be undone.', isEn ? 'Delete all history' : t('delete', 'Delete')],
+            delete:[scopedLabel, message.dataset.delete, confirmDelete],
+            all:[label, message.dataset.all, confirmDelete],
         }[intent];
-        if (!info) continue;
+        if (!info?.[1]) continue;
         button.hidden = false;
         button.setAttribute('aria-haspopup','dialog');
-        if (name) button.setAttribute('aria-label',button.textContent.trim()+' for '+name);
+        if (name) button.setAttribute('aria-label',scopedLabel);
         button.addEventListener('click',()=>{
             if (pending) return;
             action = {intent,id};

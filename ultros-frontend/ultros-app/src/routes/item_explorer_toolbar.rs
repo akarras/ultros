@@ -4,7 +4,7 @@
 use crate::components::grouped_nav_accordion::{GroupedNavAccordion, NavIcon, NavLink};
 use crate::components::world_picker::WorldPicker;
 use crate::global_state::xiv_data::tracked_data;
-use crate::i18n::{t, t_string, use_i18n};
+use crate::i18n::{Locale, t, t_string, td_string, use_i18n};
 use crate::routes::item_explorer::{
     canonical_job_acronym, resolve_category_param, resolve_jobset_param,
 };
@@ -114,15 +114,38 @@ pub(crate) fn job_chip_label(job: &ClassJob) -> &str {
     }
 }
 
-/// Bucket `(role, link)` pairs into ordered, labeled sections, dropping the
-/// roles that got no links. Both role-grouped tabs — Weapons (via the
-/// category's `class_job`) and Job Sets (via the job's id, through
-/// `role_for_job`) — build their sections through this.
-fn role_buckets(
-    items: impl Iterator<Item = (RoleGroup, NavLink)>,
-    role_label: impl Fn(RoleGroup) -> String,
-) -> Vec<(Option<String>, Vec<NavLink>)> {
-    let mut buckets: Vec<(RoleGroup, Vec<NavLink>)> = RoleGroup::ORDERED
+fn role_name(locale: Locale, role: RoleGroup) -> &'static str {
+    match role {
+        RoleGroup::Tank => td_string!(locale, item_explorer_role_tank),
+        RoleGroup::Healer => td_string!(locale, item_explorer_role_healer),
+        RoleGroup::Melee => td_string!(locale, item_explorer_role_melee),
+        RoleGroup::PhysRanged => td_string!(locale, item_explorer_role_phys_ranged),
+        RoleGroup::Caster => td_string!(locale, item_explorer_role_caster),
+        RoleGroup::Hand => td_string!(locale, item_explorer_role_hand),
+        RoleGroup::Land => td_string!(locale, item_explorer_role_land),
+        RoleGroup::Other => td_string!(locale, item_explorer_role_other),
+    }
+}
+
+#[cfg(feature = "ssr")]
+pub type ExplorerJobGroup = (&'static str, Vec<(String, &'static str)>);
+
+#[cfg(feature = "ssr")]
+pub fn explorer_job_groups(data: &'static xiv_gen::Data, locale: Locale) -> Vec<ExplorerJobGroup> {
+    role_buckets(
+        job_chips_sorted_in(data)
+            .into_iter()
+            .map(|job| (role_for_job(job), (job_chip_slug(job), job_chip_label(job)))),
+        |role| role_name(locale, role),
+    )
+}
+
+/// Keep weapon and job links in the same role order in both renderers.
+fn role_buckets<T, L>(
+    items: impl Iterator<Item = (RoleGroup, T)>,
+    role_label: impl Fn(RoleGroup) -> L,
+) -> Vec<(L, Vec<T>)> {
+    let mut buckets: Vec<(RoleGroup, Vec<T>)> = RoleGroup::ORDERED
         .iter()
         .map(|role| (*role, Vec::new()))
         .collect();
@@ -134,7 +157,7 @@ fn role_buckets(
     buckets
         .into_iter()
         .filter(|(_, links)| !links.is_empty())
-        .map(|(role, links)| (Some(role_label(role)), links))
+        .map(|(role, links)| (role_label(role), links))
         .collect()
 }
 
@@ -273,20 +296,7 @@ pub fn ItemExplorerToolbar() -> impl IntoView {
                     let data = tracked_data();
                     let group = selected_group.get();
                     let world = scope.query_world.get();
-                    let role_label = |role: RoleGroup| -> String {
-                        match role {
-                            RoleGroup::Tank => t_string!(i18n, item_explorer_role_tank).to_string(),
-                            RoleGroup::Healer => t_string!(i18n, item_explorer_role_healer).to_string(),
-                            RoleGroup::Melee => t_string!(i18n, item_explorer_role_melee).to_string(),
-                            RoleGroup::PhysRanged => {
-                                t_string!(i18n, item_explorer_role_phys_ranged).to_string()
-                            }
-                            RoleGroup::Caster => t_string!(i18n, item_explorer_role_caster).to_string(),
-                            RoleGroup::Hand => t_string!(i18n, item_explorer_role_hand).to_string(),
-                            RoleGroup::Land => t_string!(i18n, item_explorer_role_land).to_string(),
-                            RoleGroup::Other => t_string!(i18n, item_explorer_role_other).to_string(),
-                        }
-                    };
+                    let role_label = |role| Some(role_name(i18n.get_locale(), role).to_owned());
                     // Header label: the active subcategory when it belongs to
                     // the selected group, else a browse prompt.
                     let button_label = if active_group.get() == Some(group) {
@@ -660,7 +670,7 @@ mod tests {
                 (RoleGroup::Tank, link("WAR")),
             ]
             .into_iter(),
-            |role| format!("{role:?}"),
+            |role| Some(format!("{role:?}")),
         );
         // Sections follow RoleGroup::ORDERED (Tank before Caster) no matter
         // what order the links arrive in, and the six roles that got no

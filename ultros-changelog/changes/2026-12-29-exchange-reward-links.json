@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Check a reward on the market you picked",
+  "blurb": "Open an item from Currency Exchange to see normal-quality listings in the same market you used to value the trade.",
+  "link": "/currency-exchange"
+}

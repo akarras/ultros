@@ -102,7 +102,7 @@ pub(super) async fn header(
     Some(view! {
         <section class="tc-project" id="tc-project" data-list=(id) data-trip=(&p.trip.suffix)>
             <div class="tc-title">
-                <div><a href="/list">(back_lists)</a><h1>(&entry.list.name)</h1>
+                <div><a href=(site.query.nav("/list"))>(back_lists)</a><h1>(&entry.list.name)</h1>
                     <span class="tc-dim">(market)" · "(access_in(locale, entry))" · "(account_list)</span>
                 </div>
                 list_tools(id:id,trip:&p.trip,owner:editable && entry.permission==ListPermission::Owner,offline:false,locale:locale)
@@ -202,7 +202,7 @@ pub(super) async fn activity(site: &Site<'_>, p: &Project) -> Option<String> {
     Some(markup! {
         <section class="tc-project tc-log">
             <div class="tc-title"><h2>(heading)</h2>
-                if cursor.is_some(){<a href=(format!("?mode=activity{}",p.trip.suffix))>(most_recent)</a>}
+                if cursor.is_some(){<a href=(format!("?mode=activity{}",p.trip.link_suffix()))>(most_recent)</a>}
             </div>
             if events.is_empty(){<p class="tc-note">(empty_msg)</p>}
             <ol>
@@ -210,13 +210,13 @@ pub(super) async fn activity(site: &Site<'_>, p: &Project) -> Option<String> {
                     <li>
                         <span class="tc-initial" aria-hidden="true">(community::initial(&entry.actor_username))</span>
                         if let Some((item,before,name,after))=mention_in(site.data, entry.item_id, &entry.message) {
-                            <span>(before)<a href=(format!("/item/{item}"))><img loading="lazy" alt="" width="22" height="22" src=(icon(item))>(name)</a>(after)</span>
+                            <span>(before)<a href=(p.trip.nav(format!("/item/{item}")))><img loading="lazy" alt="" width="22" height="22" src=(icon(item))>(name)</a>(after)</span>
                         } else {
                             <span>
                                 if !entry.message.is_empty(){(&entry.message)}
                                 else{(&entry.actor_username)" · "(entry.kind.replace('_'," "))}
                                 if let Some(item)=entry.item_id{
-                                    " · "<a href=(format!("/item/{item}"))><img loading="lazy" alt="" width="22" height="22" src=(icon(item))>(site.item_name(item))</a>
+                                    " · "<a href=(p.trip.nav(format!("/item/{item}")))><img loading="lazy" alt="" width="22" height="22" src=(icon(item))>(site.item_name(item))</a>
                                 }
                             </span>
                         }
@@ -224,7 +224,7 @@ pub(super) async fn activity(site: &Site<'_>, p: &Project) -> Option<String> {
                     </li>
                 }
             </ol>
-            if events.len()>40{<a class="tc-view-button" href=(format!("?mode=activity&before={}{}",events[39].id,p.trip.suffix))>(older_changes)</a>}
+            if events.len()>40{<a class="tc-view-button" href=(format!("?mode=activity&before={}{}",events[39].id,p.trip.link_suffix()))>(older_changes)</a>}
         </section>
     })
 }
@@ -329,7 +329,7 @@ pub(super) async fn search(site: &Site<'_>, p: &Project, term: &str) -> Option<S
                 <label>(add_recipe_label)<input name="q" type="search" value=(term) maxlength="160" placeholder=(placeholder)></label>
                 <button type="submit" name="mode" value="build">(find_recipes_btn)</button>
                 <button type="submit" name="mode" value="shop" formaction="#tc-find-item" class="tc-cross-search">(find_items_btn)</button>
-                if !term.is_empty(){<a href=(format!("?mode=build{}",p.trip.suffix))>(clear_search)</a>}
+                if !term.is_empty(){<a href=(format!("?mode=build{}",p.trip.link_suffix()))>(clear_search)</a>}
             </form>
             if !term.is_empty(){
                 if matches.is_empty(){
@@ -347,7 +347,7 @@ pub(super) async fn search(site: &Site<'_>, p: &Project, term: &str) -> Option<S
                         <input type="hidden" name="mode" value="build">
                         <input type="hidden" name="action" value="add">
                         <input type="hidden" name="recipe" value=(rid)>
-                        <a href=(format!("/recipe/{rid}"))><img loading="lazy" width="28" height="28" src=(icon(*item)) alt="">(site.item_name(*item))</a>
+                        <a href=(p.trip.nav(format!("/recipe/{rid}")))><img loading="lazy" width="28" height="28" src=(icon(*item)) alt="">(site.item_name(*item))</a>
                         <span class="tc-dim">(job)" · #"(rid)" · "(if locale == Locale::en {
                             format!("Yields {yield_amount}")
                         } else {
@@ -457,7 +457,7 @@ async fn goal(
             <div class="tc-identity">
                 <img src=(icon(g.item_id)) width="36" height="36" loading="lazy" alt="">
                 <div>
-                    <a href=(format!("/recipe/{}?quantity={}",g.recipe_id,g.count))>(name)</a>
+                    <a href=(p.trip.nav(format!("/recipe/{}?quantity={}",g.recipe_id,g.count)))>(name)</a>
                     <small>(craft_abbr)" · Lv. "(g.recipe_level)" · #"(g.recipe_id)</small>
                 </div>
             </div>
@@ -499,7 +499,7 @@ async fn goal(
                         format!("{} · {name}", td_string!(locale, online_more))
                     })></summary>
                     <div>
-                        <a href=(format!("/item/{}",g.item_id))>(market_prices)</a>
+                        <a href=(p.trip.nav(format!("/item/{}",g.item_id)))>(market_prices)</a>
                         <details>
                             <summary>(remove_ellipsis)</summary>
                             <form method="post" action=(action(p))>
@@ -625,7 +625,7 @@ async fn step(
                 <div class="tc-identity">
                     <img alt="" loading="lazy" src=(icon(s.item_id)) width="32" height="32">
                     <div>
-                        <a href=(format!("/item/{}",s.item_id))>(name)</a>
+                        <a href=(p.trip.nav(format!("/item/{}",s.item_id)))>(name)</a>
                         <small>
                             if locale == Locale::en {
                                 "Step "(s.step_number)" · "(craft_abbr)" "(s.recipe_level)" · "(i18n::gil_in(locale, s.needed))" needed"
@@ -696,7 +696,7 @@ async fn step(
                         <tbody>
                             for ingredient in &s.ingredients{
                                 <tr><th scope="row">
-                                    <a href=(format!("/item/{}",ingredient.item_id))>(i18n::item_name_in(data, ingredient.item_id))</a>
+                                    <a href=(p.trip.nav(format!("/item/{}",ingredient.item_id)))>(i18n::item_name_in(data, ingredient.item_id))</a>
                                     if ingredient.is_crafted_step{" · "<a href=(format!("#tc-step-{}",ingredient.item_id))>(if locale == Locale::en { "Step" } else { td_string!(locale, recipe_breakdown_source_subcraft) })</a>}
                                 </th>
                                 <td data-column="Per craft">(i18n::gil_in(locale, ingredient.per_craft))</td><td data-column="Required">(i18n::gil_in(locale, ingredient.needed_total))</td>
@@ -707,13 +707,13 @@ async fn step(
                     </table>
                 </div>
                 <div class="tc-controls">
-                    <a href=(format!("/recipe/{}?quantity={}",s.recipe_id,s.remaining.max(1)))>(open_recipe_label)</a>
+                    <a href=(p.trip.nav(format!("/recipe/{}?quantity={}",s.recipe_id,s.remaining.max(1))))>(open_recipe_label)</a>
                     if !s.consumers.is_empty(){
                         <span>(used_by_label)</span>
                         for parent in &s.consumers{
                             <a href=(if p.targets.iter().any(|t|t.key.recipe_id==parent.recipe_id){
-                                format!("?mode=craft{}#tc-goal-{}",p.trip.suffix,parent.recipe_id)
-                            }else{format!("?mode=craft{}#tc-step-{}",p.trip.suffix,parent.item_id)})>(i18n::gil_in(locale, parent.units_used))" × "(i18n::item_name_in(data, parent.item_id))</a>
+                                format!("?mode=craft{}#tc-goal-{}",p.trip.link_suffix(),parent.recipe_id)
+                            }else{format!("?mode=craft{}#tc-step-{}",p.trip.link_suffix(),parent.item_id)})>(i18n::gil_in(locale, parent.units_used))" × "(i18n::item_name_in(data, parent.item_id))</a>
                         }
                     }
                 </div>
@@ -798,7 +798,7 @@ async fn proposals(
     };
     Ok(view! {
         <section id="tc-proposal">
-            <div class="tc-title"><h2>(heading)</h2><a href=(format!("?mode=craft{}",p.trip.suffix))>(back_steps)</a></div>
+            <div class="tc-title"><h2>(heading)</h2><a href=(format!("?mode=craft{}",p.trip.link_suffix()))>(back_steps)</a></div>
             if let Some(choice)=recommendation{
                 <p class="tc-dim">(hint)</p>
                 <div class="tc-scroll" tabindex="0" role="region" aria-label=(heading)>
@@ -818,9 +818,9 @@ async fn proposals(
                 else{
                     <ul>
                         for (item,_,recipe) in &choice.revisions{
-                            <li><a href=(format!("/item/{item}"))>(i18n::item_name_in(data, *item))</a>" · "
+                            <li><a href=(p.trip.nav(format!("/item/{item}")))>(i18n::item_name_in(data, *item))</a>" · "
                                 if let Some(id)=recipe{
-                                    <a href=(format!("/recipe/{id}"))>(if locale == Locale::en {
+                                    <a href=(p.trip.nav(format!("/recipe/{id}")))>(if locale == Locale::en {
                                         format!("Craft recipe #{id}")
                                     } else {
                                         format!("{} #{id}", td_string!(locale, craft_choice_craft))
@@ -839,7 +839,7 @@ async fn proposals(
                             } else {
                                 format!("{} ({})", td_string!(locale, lists_shop_confirm_route), choice.revisions.len())
                             })</button>
-                            <a href=(format!("?mode=craft{}",p.trip.suffix))>(keep_plan)</a>
+                            <a href=(format!("?mode=craft{}",p.trip.link_suffix()))>(keep_plan)</a>
                         </form>
                     }
                 }
@@ -1125,10 +1125,10 @@ pub(super) async fn body(
     let cx = &Cx::new();
     Some(view!{
         <section class="tc-project" id="tc-project-body">
-            if let Some(error)=&v.error{<p class="tc-note" role="alert">(error)" · "<a href=(format!("?full=1{}",p.trip.suffix))>(review_full)</a></p>}
+            if let Some(error)=&v.error{<p class="tc-note" role="alert">(error)" · "<a href=(format!("?full=1{}",p.trip.link_suffix()))>(review_full)</a></p>}
             if !v.has_targets{
                 <p class="tc-note">(no_targets)(if locale != Locale::en { " · " } else { "" })
-                    if editable && mode!="build"{<a href=(format!("?mode=build{}#tc-find-recipe",p.trip.suffix))>(find_recipes)</a>}
+                    if editable && mode!="build"{<a href=(format!("?mode=build{}#tc-find-recipe",p.trip.link_suffix()))>(find_recipes)</a>}
                     else if editable {(add_recipe_hint)}
                 </p>
             }else{
@@ -1163,13 +1163,13 @@ pub(super) async fn body(
             if v.has_targets && mode=="craft"{
                 <div class="tc-title"><h2>(crafting_order)" · "(count)</h2>
                     <div class="tc-controls">
-                        <a class="tc-view-button" href=(format!("?mode=optimize{}",p.trip.suffix))>(compare_craft_buy)</a>
-                        <a href=(format!("?mode=shop{}",p.trip.suffix))>(shop_materials)</a>
+                        <a class="tc-view-button" href=(format!("?mode=optimize{}",p.trip.link_suffix()))>(compare_craft_buy)</a>
+                        <a href=(format!("?mode=shop{}",p.trip.link_suffix()))>(shop_materials)</a>
                     </div>
                 </div>
                 <nav class="tc-tabs" aria-label=(filter_steps_aria)>
                     for (key,name) in [("",tab_all),("open",tab_open),("ready",tab_ready),("buy",tab_buy)]{
-                        <a aria-current=((filter==key).to_string()) href=(format!("?mode=craft&filter={key}{}#tc-project-body",p.trip.suffix))>(name)</a>
+                        <a aria-current=((filter==key).to_string()) href=(format!("?mode=craft&filter={key}{}#tc-project-body",p.trip.link_suffix()))>(name)</a>
                     }
                 </nav>
                 if count==0{<p class="tc-dim">(no_steps)</p>}
@@ -1183,8 +1183,8 @@ pub(super) async fn body(
                 <div class="tc-title"><h2>(finished_items)</h2>
                     if mode=="build"{
                         <div class="tc-controls">
-                            <a class="tc-view-button" href=(format!("?mode=craft{}",p.trip.suffix))>(crafting_order)</a>
-                            <a href=(format!("?mode=optimize{}",p.trip.suffix))>(compare_craft_buy)</a>
+                            <a class="tc-view-button" href=(format!("?mode=craft{}",p.trip.link_suffix()))>(crafting_order)</a>
+                            <a href=(format!("?mode=optimize{}",p.trip.link_suffix()))>(compare_craft_buy)</a>
                         </div>
                     }
                 </div>

@@ -5,7 +5,7 @@ use crate::web::agent::shared_heavy_semaphore;
 use std::collections::BTreeSet;
 use ultros_app::i18n::{Locale, td_string};
 use ultros_calc::{
-    list_routes::{self, CartTrips, MAX_PENDING, TripTotals, fits},
+    list_routes::{self, CartTrips, MAX_WORKER_ITEMS, TripTotals, fits},
     recipe_planner::{self, ShoppingPlan},
 };
 
@@ -98,12 +98,16 @@ async fn header(
 ) -> Option<String> {
     let id = entry.list.id;
     let locale = site.locale;
-    let carry = &trip.suffix;
+    let carry = trip.link_suffix();
+    let carry = carry.as_ref();
     // Keep the row identity, original request and count together. An order
     // for either quality can be filled with HQ and NQ in the very same trip.
-    // Oversized comparisons fall back to the full editor. A trip already
-    // in progress must still see row changes if the list has since grown.
-    let available = if counts_only(site) || fits(items) {
+    // A locked trip must still see count changes after the list outgrows
+    // either solver. Otherwise send orders only for a complete comparison.
+    let available = if counts_only(site)
+        || fits(items)
+        || (device::bundle().is_some() && worker_item_ids(items).is_some())
+    {
         items
     } else {
         &[]
@@ -151,7 +155,7 @@ async fn header(
     };
     let cx = &Cx::new();
     Some(view!{
-        <section id="tc-shopping" class="tc-project tc-trip-head" data-list=(id) data-trip=(carry)>
+        <section id="tc-shopping" class="tc-project tc-trip-head" data-list=(id) data-trip=(&trip.suffix)>
             <span id="tc-trip-data" hidden="hidden" data-rows=(rows) data-project=(project.to_string())
                 data-name=(&entry.list.name) data-market=(market) data-home=(site.home.unwrap_or(""))></span>
             <div class="tc-title">
@@ -203,6 +207,7 @@ struct TripOption {
 }
 
 struct Comparison {
+    book_version: String,
     units: i64,
     estimate: i64,
     missing: i64,
@@ -210,6 +215,99 @@ struct Comparison {
 }
 
 pub(super) use ultros_calc::list_routes::MAX_REFERENCES;
+
+// The worker shares one public book across the HQ, NQ and Any orders.
+// Never send a prefix of a larger shopping list to either solver.
+fn worker_item_ids(items: &[ListItem]) -> Option<Vec<i32>> {
+    let mut ids = BTreeSet::new();
+    for (index, row) in items
+        .iter()
+        .map(LineRequest::from)
+        .filter(|row| row.remaining() > 0)
+        .enumerate()
+    {
+        ids.insert(row.item_id);
+        if index >= 3 * MAX_WORKER_ITEMS || ids.len() > MAX_WORKER_ITEMS {
+            return None;
+        }
+    }
+    Some(ids.into_iter().collect())
+}
+
+// A failed comparison can also mean corrupt IDs or arithmetic overflow.
+// Only a capacity rejection should trigger a fresh worker comparison.
+fn exceeds_reference_limit(items: &[ListItem], book: &Book) -> bool {
+    items
+        .iter()
+        .map(LineRequest::from)
+        .filter(|row| row.remaining() > 0)
+        .filter_map(|row| book.get(&row.item_id))
+        .map(Vec::len)
+        .sum::<usize>()
+        > MAX_REFERENCES
+}
+
+// The authorized snapshot already contains the orders. Retain the exact destinations from
+// Travel::worlds, including the proposed restrictions on a locked-trip review.
+fn worker_metadata(
+    helper: &ultros_api_types::world_helper::WorldHelper,
+    trip: &Travel,
+    worlds: &[i32],
+    pending: &[i32],
+    locale: Locale,
+) -> Option<String> {
+    if pending.is_empty() || worlds.is_empty() || trip.policy.blocked().is_some() {
+        return None;
+    }
+    let data = i18n::data_for_locale(locale);
+    let names = pending
+        .iter()
+        .map(|&id| (id, i18n::item_name_in(data, id)))
+        .collect::<BTreeMap<_, _>>();
+    let allowed = worlds
+        .iter()
+        .map(|&id| (id, world_name_by_id(helper, id)))
+        .collect::<BTreeMap<_, _>>();
+    Some(
+        serde_json::json!({
+            "names": names,
+            "worlds": allowed,
+            "centers": trip.policy.datacenters,
+            "home": trip.policy.home_world,
+            "limit": trip.policy.limit.to_string(),
+        })
+        .to_string(),
+    )
+}
+
+async fn oversized_market(
+    state: &WebState,
+    id: i32,
+    trip: &Travel,
+    worlds: &[i32],
+    pending: &[i32],
+    locale: Locale,
+) -> Option<String> {
+    let metadata = device::bundle()
+        .and_then(|_| worker_metadata(&state.world_helper, trip, worlds, pending, locale))
+        .unwrap_or_default();
+    let (message, link) = if locale == Locale::en {
+        (
+            "The server couldn’t compare these trips.",
+            "Compare trips in Classic",
+        )
+    } else {
+        (
+            td_string!(locale, recipe_planner_update_failed),
+            td_string!(locale, list_shop_compare),
+        )
+    };
+    Some(markup! {
+        <p class="tc-note" role="status" data-trip-worker=(metadata)>
+            <span>(message)</span>" "<a href=(classic_trip_url(id,&trip.link_suffix()))>(link)</a>
+        </p>
+    })
+}
 
 pub(super) async fn quote(
     state: &WebState,
@@ -221,58 +319,61 @@ pub(super) async fn quote(
     locale: Locale,
 ) -> Option<String> {
     if !fits(&items) {
-        return Some(if locale == Locale::en {
-            markup! {
-                <p class="tc-note" role="status">"For more than "(MAX_PENDING)" outstanding rows, "
-                    <a href=(classic_trip_url(id,&trip.suffix))>"compare trips in the full editor"</a>"."</p>
-            }
-        } else {
-            let link_label = td_string!(locale, list_shop_compare);
-            markup! {
-                <p class="tc-note" role="status">(i18n::gil_in(locale, MAX_PENDING as i64))" · "
-                    <a href=(classic_trip_url(id,&trip.suffix))>(link_label)</a></p>
-            }
-        });
+        let pending = worker_item_ids(&items).unwrap_or_default();
+        return oversized_market(state, id, &trip, &worlds, &pending, locale).await;
     }
+    // A comparison can now use twice the rows and references. Reserve both
+    // permits together before loading the market, including for live reviews.
     let permit = shared_heavy_semaphore()
         .clone()
-        .acquire_owned()
+        .acquire_many_owned(2)
         .await
         .ok()?;
-    let mut book = offers(state, &items, &worlds).await?;
-    // Remove physical listings before *both* the unit estimate and the
-    // whole-stack comparison. A spent HQ stack cannot fill an Any row.
-    if !skip.is_empty() {
-        for offers in book.values_mut() {
-            offers.retain(|listing| !skip.contains(&listing.id));
+    let pending = pending_item_ids(&items);
+    let mut book = Book::new();
+    if !pending.is_empty() && !worlds.is_empty() {
+        // Each skipped physical ID can remove at most one row. Beyond this
+        // probe even the filtered book must exceed the reference budget.
+        let Some(listings) = state
+            .db
+            .bounded_listing_book(&worlds, &pending, MAX_REFERENCES + skip.len())
+            .await
+            .ok()?
+        else {
+            return oversized_market(state, id, &trip, &worlds, &pending, locale).await;
+        };
+        for listing in listings {
+            if !skip.contains(&listing.id) {
+                book.entry(listing.item_id)
+                    .or_default()
+                    .push(listing.into());
+            }
         }
     }
     let data = state.world_helper.clone();
     let home = trip.policy.home_world.unwrap_or_default();
-    let centers = trip.policy.datacenters;
-    let comparison = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        compare_in(locale, &items, &book, home, &centers, |world| {
-            world_name_by_id(&data, world)
-        })
+    let (comparison, trip, worker_ids, _permit) = tokio::task::spawn_blocking(move || {
+        let comparison = compare_in(
+            locale,
+            &items,
+            &book,
+            home,
+            &trip.policy.datacenters,
+            |world| world_name_by_id(&data, world),
+        );
+        let worker_ids = if comparison.is_none() && exceeds_reference_limit(&items, &book) {
+            pending
+        } else {
+            Vec::new()
+        };
+        (comparison, trip, worker_ids, permit)
     })
     .await
     .ok()?;
     let Some(comparison) = comparison else {
-        return Some(if locale == Locale::en {
-            markup! {
-                <p class="tc-note" role="status">"This market is too large for a server comparison. Narrow your travel settings or "
-                    <a href=(classic_trip_url(id,&trip.suffix))>"plan in the full editor"</a>"."</p>
-            }
-        } else {
-            let failed = td_string!(locale, recipe_planner_update_failed);
-            let link_label = td_string!(locale, list_shop_compare);
-            markup! {
-                <p class="tc-note" role="status">(failed)" "<a href=(classic_trip_url(id,&trip.suffix))>(link_label)</a></p>
-            }
-        });
+        return oversized_market(state, id, &trip, &worlds, &worker_ids, locale).await;
     };
-    body_in(locale, &comparison, &trip.suffix).await
+    body_in(locale, &comparison, &trip.link_suffix(), trip.lang).await
 }
 
 #[cfg(test)]
@@ -296,6 +397,7 @@ fn compare_in(
 ) -> Option<Comparison> {
     let data = i18n::data_for_locale(locale);
     let CartTrips {
+        book_version,
         units,
         estimate,
         missing,
@@ -357,6 +459,7 @@ fn compare_in(
         });
     }
     Some(Comparison {
+        book_version,
         units,
         estimate,
         missing,
@@ -421,10 +524,15 @@ fn stops(
 
 #[cfg(test)]
 async fn body(c: &Comparison, carry: &str) -> Option<String> {
-    body_in(Locale::en, c, carry).await
+    body_in(Locale::en, c, carry, None).await
 }
 
-async fn body_in(locale: Locale, c: &Comparison, carry: &str) -> Option<String> {
+async fn body_in(
+    locale: Locale,
+    c: &Comparison,
+    carry: &str,
+    lang: Option<Locale>,
+) -> Option<String> {
     let best = c.routes.last()?;
     let data = i18n::data_for_locale(locale);
     let region_label = if locale == Locale::en {
@@ -559,7 +667,7 @@ async fn body_in(locale: Locale, c: &Comparison, carry: &str) -> Option<String> 
         td_string!(locale, list_view_remaining)
     };
     Some(markup! {
-        <section id="tc-route-results" class="tc-project" aria-label=(region_label)>
+        <section id="tc-route-results" class="tc-project" data-book=(&c.book_version) aria-label=(region_label)>
             if c.units == 0 {
                 <p class="tc-note" role="status">(empty_msg)</p>
             } else {
@@ -668,7 +776,7 @@ async fn body_in(locale: Locale, c: &Comparison, carry: &str) -> Option<String> 
                                             <tr data-row=(stack.row_id) data-quantity=(stack.quantity) data-price=(stack.price)
                                                 data-stacks=(stack.listings.iter().map(i64::to_string).collect::<Vec<_>>().join(","))>
                                                 <th scope="row">
-                                                    <a class="tc-identity" href=(format!("/item/{}/{}?quality={}",stop.name,stack.item_id,if stack.hq{"hq"}else{"nq"}))>
+                                                    <a class="tc-identity" href=(shell::nav_href(format!("/item/{}/{}?quality={}",stop.name,stack.item_id,if stack.hq{"hq"}else{"nq"}),lang))>
                                                         <img src=(icon(stack.item_id)) width="24" height="24" alt="" loading="lazy">(i18n::item_name_in(data, stack.item_id))
                                                     </a>
                                                     <a class="tc-check-row" href=(format!("?review={}{carry}#tc-line-{}",stack.row_id,stack.row_id))>
@@ -714,6 +822,7 @@ async fn body_in(locale: Locale, c: &Comparison, carry: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ultros_calc::list_routes::MAX_PENDING;
 
     fn sample(quantity: i32) -> ListItem {
         ListItem {
@@ -766,9 +875,137 @@ mod tests {
     }
 
     #[test]
+    fn worker_keeps_every_pending_item_or_declines_the_whole_comparison() {
+        let mut items = (1..=MAX_WORKER_ITEMS as i32)
+            .map(|id| ListItem {
+                id,
+                item_id: id,
+                ..sample(1)
+            })
+            .collect::<Vec<_>>();
+        assert!(!fits(&items));
+        items.push(ListItem {
+            id: 5000,
+            item_id: 1,
+            hq: Some(true),
+            ..sample(1)
+        });
+        let ids = worker_item_ids(&items).unwrap();
+        assert_eq!(ids.len(), MAX_WORKER_ITEMS);
+        assert_eq!(ids.last(), Some(&(MAX_WORKER_ITEMS as i32)));
+        items.push(ListItem {
+            id: 5001,
+            ..sample(1)
+        });
+        assert!(worker_item_ids(&items).is_none());
+        items.last_mut().unwrap().acquired = Some(1);
+        assert_eq!(worker_item_ids(&items).unwrap(), ids);
+    }
+
+    #[test]
+    fn worker_counts_a_shared_book_once_per_pending_quality() {
+        let mut items = [
+            sample(1),
+            ListItem {
+                id: 10,
+                hq: Some(true),
+                ..sample(1)
+            },
+        ];
+        let listings = (1..=MAX_REFERENCES / 2 + 1)
+            .map(|id| stack(id as i64, 1, 1))
+            .collect();
+        let book = Book::from([(5056, listings)]);
+        assert!(exceeds_reference_limit(&items, &book));
+        items[1].acquired = Some(1);
+        assert!(!exceeds_reference_limit(&items, &book));
+    }
+
+    #[test]
+    fn worker_gets_only_allowed_destinations_and_preserves_home_for_ranking() {
+        use ultros_api_types::{
+            world::{Datacenter, Region, World, WorldData},
+            world_helper::{AnySelector, WorldHelper},
+        };
+        let helper = WorldHelper::new(WorldData {
+            regions: vec![Region {
+                id: 1,
+                name: "North-America".into(),
+                datacenters: vec![Datacenter {
+                    id: 2,
+                    region_id: 1,
+                    name: "Aether".into(),
+                    worlds: [(4, "Gilgamesh"), (5, "Cactuar")]
+                        .into_iter()
+                        .map(|(id, name)| World {
+                            id,
+                            datacenter_id: 2,
+                            name: name.into(),
+                        })
+                        .collect(),
+                }],
+            }],
+        });
+        let trip = Travel::read(&helper, Some("Gilgamesh"), "dc", "4", "").unwrap();
+        let area = helper.lookup_selector(AnySelector::Region(1)).unwrap();
+        let metadata =
+            worker_metadata(&helper, &trip, &trip.worlds(area), &[5057], Locale::ja).unwrap();
+        let data: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(data["worlds"], serde_json::json!({"5":"Cactuar"}));
+        assert_eq!(data["centers"]["4"], 2);
+        assert_eq!(data["home"], 4);
+        assert_eq!(data["limit"], "dc");
+        assert_eq!(
+            data["names"]["5057"],
+            i18n::item_name_in(i18n::data_for_locale(Locale::ja), 5057)
+        );
+        assert!(worker_metadata(&helper, &trip, &[], &[5057], Locale::en).is_none());
+        assert!(worker_metadata(&helper, &trip, &[5], &[], Locale::en).is_none());
+    }
+
+    #[test]
+    fn account_trip_uses_all_257_orders_and_the_last_of_25001_stacks() {
+        let mut items = Vec::new();
+        let mut book = Book::new();
+        for id in 1..=257 {
+            items.push(ListItem {
+                id,
+                item_id: id,
+                ..sample(1)
+            });
+            book.insert(
+                id,
+                vec![ActiveListing {
+                    item_id: id,
+                    ..stack(i64::from(id), 1, 10)
+                }],
+            );
+        }
+        let last = book.get_mut(&257).unwrap();
+        last.extend((258..=25_001).map(|id| ActiveListing {
+            item_id: 257,
+            ..stack(id, 1, if id == 25_001 { 1 } else { 10 })
+        }));
+        let quote = compare(&items, &book, 1, &BTreeMap::new(), |_| "Home".into()).unwrap();
+        assert_eq!((quote.units, quote.estimate, quote.missing), (257, 2561, 0));
+        let route = &quote.routes[0];
+        assert_eq!(route.totals.cost, 2561);
+        let stacks = &route.stops[0].stacks;
+        assert_eq!(stacks.len(), 257);
+        assert!(
+            stacks
+                .iter()
+                .any(|s| s.row_id == 257 && s.listings == [25_001])
+        );
+    }
+
+    #[test]
     fn oversized_or_overflowing_books_are_never_truncated_or_wrapped() {
         for offers in [
-            vec![stack(1, 1, 1); MAX_REFERENCES + 1],
+            (1..=MAX_REFERENCES + 1)
+                .map(|id| stack(id as i64, 1, 1))
+                .collect(),
+            vec![stack(1, 1, 1), stack(1, 1, 1)],
             (1..=3).map(|id| stack(id, i32::MAX, i32::MAX)).collect(),
         ] {
             assert!(
@@ -803,5 +1040,10 @@ mod tests {
         assert!(html.contains("review=9&amp;travel=dc#tc-line-9"));
         assert!(html.contains("data-stacks=\"1,2\""));
         assert!(html.contains("data-world=\"Market\""));
+        let localized = body_in(Locale::en, &quote, "&travel=dc&lang=en", Some(Locale::en))
+            .await
+            .unwrap();
+        assert!(localized.contains("review=9&amp;travel=dc&amp;lang=en#tc-line-9"));
+        assert!(localized.contains("/item/Market/5056?quality=hq&amp;lang=en"));
     }
 }

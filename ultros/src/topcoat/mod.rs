@@ -67,7 +67,7 @@ pub(crate) use lists::import::matches as import_matches;
 pub(crate) use lists::project::actions::update as edit_project;
 pub(crate) use lists::stream as live_list;
 mod maps;
-use maps::map_view;
+use maps::{map_view, npc_maps};
 mod market;
 mod moment;
 use moment::moment;
@@ -200,6 +200,37 @@ impl Query {
     fn get(&self, key: &str) -> &str {
         self.0.get(key).map(String::as_str).unwrap_or_default()
     }
+    fn explicit_lang(&self) -> Option<ultros_app::i18n::Locale> {
+        ultros_app::social_card::parse_locale(self.get("lang"))
+    }
+    /// Only a local page path and its language belong in the login cookie.
+    /// The query at the source may include a private filter or a draft.
+    fn login_to(&self, path: &str) -> String {
+        if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#', '\\']) {
+            return "/login".to_owned();
+        }
+        let next = shell::nav_href(path, self.explicit_lang());
+        format!("/login{}", Self::default().url(&[("next", &next)]))
+    }
+    fn nav(
+        &self,
+        href: impl Into<std::borrow::Cow<'static, str>>,
+    ) -> std::borrow::Cow<'static, str> {
+        shell::nav_href(href, self.explicit_lang())
+    }
+    /// Native GETs replace the action query. POSTs send only the locale for
+    /// their fixed return path, never a caller-controlled return URL.
+    fn lang_field(&self) -> ::topcoat::view::Unescaped<String> {
+        use leptos_i18n::Locale as _;
+        let html = self.explicit_lang().map_or_else(String::new, |locale| {
+            format!(
+                r#"<input type="hidden" name="lang" value="{}">"#,
+                locale.as_str()
+            )
+        });
+        // Only the canonical code of a supported Locale can enter this markup.
+        ::topcoat::view::Unescaped::new_unchecked(html)
+    }
     fn supports(&self, fields: &[&str]) -> bool {
         self.supports_with(&[], fields)
     }
@@ -226,6 +257,27 @@ impl Query {
     }
     fn page(&self, count: usize, per_page: usize) -> usize {
         self.page_for("page", count, per_page)
+    }
+    /// On job pages `page` belongs to the named sets. The job grid always
+    /// supplies `items-page`, even on its first page. Other grids reject it.
+    fn grid_page_key(&self) -> &'static str {
+        if self.0.contains_key("items-page") {
+            "items-page"
+        } else {
+            "page"
+        }
+    }
+    fn grid_action(&self) -> Option<&'static str> {
+        self.0
+            .contains_key("items-page")
+            .then_some("#tc-jobset-other")
+    }
+    fn grid_url(&self, changes: &[(&str, &str)]) -> String {
+        let mut url = self.url(changes);
+        if let Some(target) = self.grid_action() {
+            url.push_str(target);
+        }
+        url
     }
     fn page_for(&self, key: &str, count: usize, per_page: usize) -> usize {
         self.get(key)
@@ -501,8 +553,12 @@ impl<'a> Site<'a> {
         doc: &'a crate::leptos::Document,
         uri: &'a Uri,
         headers: &'a HeaderMap,
-        query: Query,
+        mut query: Query,
     ) -> Self {
+        // Forms and paging links also reuse entries from the query map.
+        if query.explicit_lang().is_none() {
+            query.0.remove("lang");
+        }
         let worlds = &doc.state.world_helper;
         let home = cookie(headers, "HOME_WORLD").and_then(|name| {
             worlds
@@ -598,6 +654,16 @@ impl<'a> Site<'a> {
         } else {
             ""
         };
+        // Only an explicit market survives a new search. Unscoped searches
+        // must keep following changes to the viewer's price settings.
+        let search_market = if path == "/items" && !q.get("world").is_empty() {
+            self.state
+                .world_helper
+                .lookup_world_by_name(q.get("world"))
+                .map(|scope| scope.get_name().to_owned())
+        } else {
+            None
+        };
         let editor_bundle = lists::device::bundle();
         let show_picker = server
             && (user.is_some() || editor_bundle.is_some())
@@ -633,7 +699,7 @@ impl<'a> Site<'a> {
                 "item" => panels.push(("tc-book-update", "book")),
                 "list" if user.is_some() && parts.len() == 2 => {
                     panels.push(("tc-list-update", "shopping"));
-                    if q.get("mode") == "routes" {
+                    if lists::project::mode(q) == Some("routes") {
                         panels.push(("tc-reprice", "trip"));
                     }
                 }
@@ -728,18 +794,28 @@ impl<'a> Site<'a> {
             format!("{} →", ultros_app::i18n::td_string!(locale, settings))
         };
         let alerts_label = ultros_app::i18n::td_string!(locale, alerts);
+        let lang = q.explicit_lang();
+        let seed_changelog =
+            server && (path == "/changelog" || cookie(headers, "CHANGELOG_SEEN").is_none());
+        let account_trips = editor_bundle.is_some() && panels.contains(&("tc-reprice", "trip"));
         let toolbar = view! {
             <div class="tc-tools" data-locale=(self.lang()) data-viewer=(user.map(|u|u.id.to_string()).unwrap_or_default())
                 data-device=(editor_bundle.unwrap_or_default())
                 data-readonly=(ultros_server_core::lists_readonly::lists_readonly().to_string())
-                data-changelog=(if server && path=="/changelog"{ultros_changelog::LATEST_CHANGELOG_DATE}else{""})>
+                data-changelog=(if seed_changelog{ultros_changelog::LATEST_CHANGELOG_DATE}else{""})>
                 #[key(id)]
                 for (id,kind) in panels {
                     <template id=(id)>update_panel_in(kind:kind,locale:locale)</template>
                 }
-                if server && parts[0]=="list" && parts.len()>1 {shopping_templates_in(account:parts[1]!="device",locale:locale)}
+                if server && parts[0]=="list" && parts.len()>1 {
+                    shopping_templates_in(account:parts[1]!="device",account_trips:account_trips,locale:locale)
+                }
                 <form action="/items" method="get" data-tc-browse="true" role="search" class="tc-search">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+                    (q.lang_field())
+                    if let Some(market) = search_market {
+                        <input type="hidden" name="world" value=(market)>
+                    }
                     <input id="tc-find" type="search" name="search" placeholder=(search_placeholder) aria-label=(search_aria) autocomplete="off" maxlength="160" value=(search) data-search-index=(if !plugin_page { search_index::search_index_url() } else { "" })>
                     <kbd class="tc-kbd" aria-hidden="true">"/"</kbd>
                     <button type="button" class="tc-search-cancel" aria-label=(cancel_aria)>(cancel_label)</button>
@@ -750,20 +826,20 @@ impl<'a> Site<'a> {
                     }
                 </form>
                 if server { <a href="#tc-site-nav" class="tc-menu-jump">(menu_label)</a> }
-                <a href="/settings" class="tc-world" data-home=(home.unwrap_or("")) title=(world_title) aria-label=(world_aria)><span class="tc-dot"></span>(home.unwrap_or(world_unset))</a>
+                <a href=(shell::nav_href("/settings",lang)) class="tc-world" data-home=(home.unwrap_or("")) title=(world_title) aria-label=(world_aria)><span class="tc-dot"></span>(home.unwrap_or(world_unset))</a>
                 if server && !plugin_page {
-                    <template id="tc-defaults">defaults_in(locale:locale)</template>
+                    <template id="tc-defaults">defaults_in(locale:locale,viewer:user.map(|u| u.id.to_string()).unwrap_or_default())</template>
                 }
                 if show_picker { <template id="tc-add-slot"></template> }
                 if plugin_page {
-                    <a href="/list">(lists_label)</a>
+                    <a href=(shell::nav_href("/list",lang))>(lists_label)</a>
                 } else {
                     <details class="tc-dock">
                         <summary>(lists_label)<span id="tc-count"></span></summary>
                         if let Some(viewer)=user {
                             <template id="tc-account-panel">account_panel(viewer:viewer.id.to_string())</template>
                         }
-                        <div class="tc-dock-body"><h2>(shopping_lists_heading)</h2><div id="tc-lists"></div><a href="/list">(manage_lists_label)</a>
+                        <div class="tc-dock-body"><h2>(shopping_lists_heading)</h2><div id="tc-lists"></div><a href=(shell::nav_href("/list",lang))>(manage_lists_label)</a>
                             if server {<button type="button" data-stock-open="true" hidden="hidden">(on_hand_label)</button>}
                         </div>
                     </details>
@@ -789,11 +865,11 @@ impl<'a> Site<'a> {
                                     }
                                 </select></label>
                             </div>
-                            <a href="/settings">(all_settings_label)</a>
+                            <a href=(shell::nav_href("/settings",lang))>(all_settings_label)</a>
                         </div>
                     </details>
-                    <a href="/alerts" class="tc-account">(alerts_label) if !plugin_page {<span class="tc-unread" data-badge="true"></span>}</a>
-                    if let Some(account)=user { <a href="/profile" class="tc-account">(&account.username)</a> }
+                    <a href=(shell::nav_href("/alerts",lang)) class="tc-account">(alerts_label) if !plugin_page {<span class="tc-unread" data-badge="true"></span>}</a>
+                    if let Some(account)=user { <a href=(shell::nav_href("/profile",lang)) class="tc-account">(&account.username)</a> }
                 }
             </div>
         }.single().await.ok()?.render(cx);
@@ -861,6 +937,26 @@ mod tests {
             assert!(!Rollout::Cookie.selected(&headers));
         }
     }
+    #[test]
+    fn login_encodes_only_the_language_in_a_local_return_path() {
+        let q = Query::parse(&"/profile?find=private&lang=en&next=oops".parse().unwrap());
+        let link = q.login_to("/profile");
+        let params = Query::parse(&link.parse().unwrap());
+        assert_eq!(params.0.len(), 1);
+        assert_eq!(params.get("next"), "/profile?lang=en");
+        for target in [
+            "//offsite",
+            "https://offsite/",
+            "/\\offsite",
+            "/profile?secret=1",
+        ] {
+            assert_eq!(q.login_to(target), "/login");
+        }
+        let q = Query::parse(&"/list?lang=ja%26token%3D1".parse().unwrap());
+        let params = Query::parse(&q.login_to("/list").parse().unwrap());
+        assert_eq!(params.get("next"), "/list");
+    }
+
     #[test]
     fn safe_query_links_and_pagination() {
         let q = Query::parse(&"/items?search=iron%26hq%3D1&page=999".parse().unwrap());

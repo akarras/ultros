@@ -13,8 +13,8 @@ use crate::{
 use anyhow::Result;
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, RelationTrait, SqlErr,
-    Statement, TransactionTrait, sea_query::OnConflict,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait, RelationTrait,
+    SqlErr, Statement, TransactionTrait, sea_query::OnConflict,
 };
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
@@ -115,28 +115,48 @@ impl UltrosDb {
             .one(&self.db)
             .await?
             .ok_or(GroupError::NotFound)?;
+        Self::check_group_owner(group, owner_id)
+    }
+
+    // Changing the set of imported roles must serialize with snapshots and
+    // guild removal, which take the same lock before touching role rows.
+    async fn lock_owned_group(
+        txn: &DatabaseTransaction,
+        group_id: i32,
+        owner_id: i64,
+    ) -> Result<user_group::Model> {
+        let group = user_group::Entity::find_by_id(group_id)
+            .lock_exclusive()
+            .one(txn)
+            .await?
+            .ok_or(GroupError::NotFound)?;
+        Self::check_group_owner(group, owner_id)
+    }
+
+    fn check_group_owner(group: user_group::Model, owner_id: i64) -> Result<user_group::Model> {
         if group.owner_id != owner_id {
             return Err(GroupError::Forbidden("Only the group owner can manage roles").into());
         }
         Ok(group)
     }
 
-    async fn require_group_member(&self, group_id: i32, user_id: i64) -> Result<user_group::Model> {
+    async fn require_group_member(
+        &self,
+        group_id: i32,
+        user_id: i64,
+    ) -> Result<(user_group::Model, Option<GroupMemberSource>)> {
         let group = user_group::Entity::find_by_id(group_id)
             .one(&self.db)
             .await?
             .ok_or(GroupError::NotFound)?;
         if group.owner_id == user_id {
-            return Ok(group);
+            return Ok((group, None));
         }
-        let is_member = user_group_member::Entity::find_by_id((group_id, user_id))
+        let member = user_group_member::Entity::find_by_id((group_id, user_id))
             .one(&self.db)
             .await?
-            .is_some();
-        if !is_member {
-            return Err(GroupError::Forbidden("You must be a member of the group").into());
-        }
-        Ok(group)
+            .ok_or(GroupError::Forbidden("You must be a member of the group"))?;
+        Ok((group, Some(GroupMemberSource::from(member.source))))
     }
 
     async fn load_role_in_group(&self, group_id: i32, role_id: i32) -> Result<group_role::Model> {
@@ -237,7 +257,8 @@ impl UltrosDb {
         name: String,
         position: i32,
     ) -> Result<group_role::Model> {
-        let group = self.load_owned_group(group_id, owner_id).await?;
+        let txn = self.db.begin().await?;
+        let group = Self::lock_owned_group(&txn, group_id, owner_id).await?;
         if group.guild_id.is_none() || group.frozen_reason.is_some() {
             return Err(GroupError::BadRequest(
                 "Only a group linked to a Discord server can import roles",
@@ -248,13 +269,12 @@ impl UltrosDb {
         let already = group_role::Entity::find()
             .filter(group_role::Column::GroupId.eq(group_id))
             .filter(group_role::Column::DiscordRoleId.eq(discord_role_id))
-            .one(&self.db)
+            .one(&txn)
             .await?
             .is_some();
         if already {
             return Err(GroupError::BadRequest("That Discord role is already imported").into());
         }
-        let txn = self.db.begin().await?;
         let role = group_role::ActiveModel {
             id: Default::default(),
             group_id: ActiveValue::Set(group_id),
@@ -267,24 +287,18 @@ impl UltrosDb {
         }
         .insert(&txn)
         .await
-        // Two owners importing the same Discord role at the same time both
-        // pass the `already` check above, then race into the unique index on
-        // `(group_id, discord_role_id)`. The loser gets the same 400 the
-        // pre-check would have produced, not a 500.
+        // Keep the unique index's error consistent with the pre-check.
         .map_err(|error| match error.sql_err() {
             Some(SqlErr::UniqueConstraintViolation(_)) => anyhow::Error::from(
                 GroupError::BadRequest("That Discord role is already imported"),
             ),
             _ => anyhow::Error::from(error),
         })?;
-        user_group::Entity::update_many()
-            .col_expr(
-                user_group::Column::Source,
-                sea_orm::sea_query::Expr::value(GroupSource::DiscordGuildMirrored as i16),
-            )
-            .filter(user_group::Column::Id.eq(group_id))
-            .exec(&txn)
-            .await?;
+        let revision = group.sync_revision + 1;
+        let mut active: user_group::ActiveModel = group.into();
+        active.source = ActiveValue::Set(GroupSource::DiscordGuildMirrored as i16);
+        active.sync_revision = ActiveValue::Set(revision);
+        active.update(&txn).await?;
         txn.commit().await?;
         Ok(role)
     }
@@ -313,27 +327,60 @@ impl UltrosDb {
         owner_id: i64,
         role_id: i32,
     ) -> Result<()> {
-        let group = self.load_owned_group(group_id, owner_id).await?;
-        let role = self.load_role_in_group(group_id, role_id).await?;
-        let affected = self.group_list_ids(group_id, Some(role.id)).await;
+        let affected = self.group_list_ids(group_id, Some(role_id)).await;
         let txn = self.db.begin().await?;
-        group_role::Entity::delete_by_id(role.id).exec(&txn).await?;
-        if GroupSource::from(group.source) == GroupSource::DiscordGuildMirrored {
+        let group = Self::lock_owned_group(&txn, group_id, owner_id).await?;
+        let role = group_role::Entity::find_by_id(role_id)
+            .filter(group_role::Column::GroupId.eq(group_id))
+            .one(&txn)
+            .await?
+            .ok_or(GroupError::RoleNotFound)?;
+        let imported = GroupRoleSource::from(role.source) == GroupRoleSource::DiscordRole;
+        if imported {
+            // The role deletion cascades through its membership rows. Before
+            // losing those ids, release just the members it alone managed.
+            let held_role = group_role_member::Entity::find()
+                .select_only()
+                .column(group_role_member::Column::UserId)
+                .filter(group_role_member::Column::RoleId.eq(role_id))
+                .into_query();
+            let managed_elsewhere = group_role_member::Entity::find()
+                .select_only()
+                .column(group_role_member::Column::UserId)
+                .join(
+                    sea_orm::JoinType::InnerJoin,
+                    group_role_member::Relation::GroupRole.def(),
+                )
+                .filter(group_role::Column::GroupId.eq(group_id))
+                .filter(group_role::Column::Id.ne(role_id))
+                .filter(group_role::Column::Source.eq(GroupRoleSource::DiscordRole as i16))
+                .into_query();
+            user_group_member::Entity::update_many()
+                .col_expr(
+                    user_group_member::Column::Source,
+                    sea_orm::sea_query::Expr::value(GroupMemberSource::Manual as i16),
+                )
+                .filter(user_group_member::Column::GroupId.eq(group_id))
+                .filter(user_group_member::Column::Source.eq(GroupMemberSource::Synced as i16))
+                .filter(user_group_member::Column::UserId.in_subquery(held_role))
+                .filter(user_group_member::Column::UserId.not_in_subquery(managed_elsewhere))
+                .exec(&txn)
+                .await?;
+        }
+        group_role::Entity::delete_by_id(role_id).exec(&txn).await?;
+        if imported {
             let remaining_synced = group_role::Entity::find()
                 .filter(group_role::Column::GroupId.eq(group_id))
                 .filter(group_role::Column::Source.eq(GroupRoleSource::DiscordRole as i16))
                 .count(&txn)
                 .await?;
+            let revision = group.sync_revision + 1;
+            let mut active: user_group::ActiveModel = group.into();
+            active.sync_revision = ActiveValue::Set(revision);
             if remaining_synced == 0 {
-                user_group::Entity::update_many()
-                    .col_expr(
-                        user_group::Column::Source,
-                        sea_orm::sea_query::Expr::value(GroupSource::DiscordGuild as i16),
-                    )
-                    .filter(user_group::Column::Id.eq(group_id))
-                    .exec(&txn)
-                    .await?;
+                active.source = ActiveValue::Set(GroupSource::DiscordGuild as i16);
             }
+            active.update(&txn).await?;
         }
         txn.commit().await?;
         self.notify_list_access(affected).await;
@@ -347,6 +394,10 @@ impl UltrosDb {
         user_id: i64,
     ) -> Result<Vec<GroupRoleReturn>> {
         self.require_group_member(group_id, user_id).await?;
+        self.group_roles_with_counts(group_id).await
+    }
+
+    async fn group_roles_with_counts(&self, group_id: i32) -> Result<Vec<GroupRoleReturn>> {
         let roles = group_role::Entity::find()
             .filter(group_role::Column::GroupId.eq(group_id))
             .order_by_asc(group_role::Column::Position)
@@ -880,7 +931,10 @@ impl UltrosDb {
             }
         }
 
-        if !touched_roles.is_empty() {
+        // A gateway update covers one member, even though it touches every
+        // role. Only a committed Discord snapshot completes a reconciliation
+        // or the first sync of an imported role.
+        if expected_revision.is_some() && !touched_roles.is_empty() {
             group_role::Entity::update_many()
                 .col_expr(
                     group_role::Column::LastSyncedAt,
@@ -969,14 +1023,32 @@ impl UltrosDb {
         group_id: i32,
         user_id: i64,
     ) -> Result<(user_group::Model, Vec<GroupRoleReturn>, i64)> {
-        let group = self.require_group_member(group_id, user_id).await?;
-        let roles = self.get_group_roles(group_id, user_id).await?;
+        let (group, roles, count, _) = self
+            .get_group_detail_with_membership(group_id, user_id)
+            .await?;
+        Ok((group, roles, count))
+    }
+
+    /// Keep the viewer's membership source from authorization so tabs that
+    /// omit the roster can still offer Leave. Owners cannot leave.
+    pub async fn get_group_detail_with_membership(
+        &self,
+        group_id: i32,
+        user_id: i64,
+    ) -> Result<(
+        user_group::Model,
+        Vec<GroupRoleReturn>,
+        i64,
+        Option<GroupMemberSource>,
+    )> {
+        let (group, membership) = self.require_group_member(group_id, user_id).await?;
+        let roles = self.group_roles_with_counts(group_id).await?;
         let member_count = self
             .group_member_counts(&[group_id])
             .await?
             .remove(&group_id)
             .unwrap_or(0);
-        Ok((group, roles, member_count))
+        Ok((group, roles, member_count, membership))
     }
 
     /// Member counts for a batch of groups, e.g. for the group summary list.
@@ -1868,12 +1940,108 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(user.username, "Raider One");
-        let stamped = group_role::Entity::find_by_id(role.id)
-            .one(&db.db)
+        let after_event = db.load_role_in_group(group.id, role.id).await.unwrap();
+        assert!(after_event.last_synced_at.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live DB"]
+    async fn deleting_an_import_releases_only_members_without_other_discord_roles() {
+        let db = test_db().await;
+        let (group, owner, first, _guild) = guild_group_with_synced_role(&db).await;
+        let before_import = db.group_sync_revision(group.id).await.unwrap();
+        let second = db
+            .import_discord_role(group.id, owner.id, next_id(), "Second".into(), 2)
             .await
-            .unwrap()
             .unwrap();
-        assert!(stamped.last_synced_at.is_some());
+        let single = next_id();
+        let both = next_id();
+        let plans = vec![
+            RoleSyncPlan {
+                role_id: first.id,
+                adds: vec![(single, "Single".into()), (both, "Both".into())],
+                removes: vec![],
+            },
+            RoleSyncPlan {
+                role_id: second.id,
+                adds: vec![(both, "Both".into())],
+                removes: vec![],
+            },
+        ];
+        let stale = db
+            .apply_role_sync_from_snapshot(group.id, vec![plans[0].clone()], before_import)
+            .await
+            .unwrap();
+        assert!(stale.discarded);
+        db.apply_role_sync(group.id, plans.clone()).await.unwrap();
+        let before_delete = db.group_sync_revision(group.id).await.unwrap();
+        db.delete_group_role(group.id, owner.id, first.id)
+            .await
+            .unwrap();
+        let stale = db
+            .apply_role_sync_from_snapshot(group.id, plans, before_delete)
+            .await
+            .unwrap();
+        assert!(stale.discarded);
+        assert_eq!(
+            member_source(&db, group.id, single).await,
+            Some(GroupMemberSource::Manual as i16)
+        );
+        assert_eq!(
+            member_source(&db, group.id, both).await,
+            Some(GroupMemberSource::Synced as i16)
+        );
+        assert!(is_role_member(&db, second.id, both).await);
+        db.remove_group_member(group.id, single, single)
+            .await
+            .unwrap();
+        db.delete_group_role(group.id, owner.id, second.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            member_source(&db, group.id, both).await,
+            Some(GroupMemberSource::Manual as i16)
+        );
+        db.remove_group_member(group.id, owner.id, both)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live DB"]
+    async fn only_a_committed_snapshot_advances_the_sync_time() {
+        let db = test_db().await;
+        let (group, _owner, role, _guild) = guild_group_with_synced_role(&db).await;
+        let plan = RoleSyncPlan {
+            role_id: role.id,
+            adds: vec![],
+            removes: vec![],
+        };
+        let event = RoleSyncPlan {
+            removes: vec![next_id()],
+            ..plan.clone()
+        };
+        let revision = db.group_sync_revision(group.id).await.unwrap();
+        db.apply_role_sync(group.id, vec![event.clone()])
+            .await
+            .unwrap();
+        let stale = db
+            .apply_role_sync_from_snapshot(group.id, vec![plan.clone()], revision)
+            .await
+            .unwrap();
+        assert!(stale.discarded);
+        let pending = db.load_role_in_group(group.id, role.id).await.unwrap();
+        assert!(pending.last_synced_at.is_none());
+
+        let revision = db.group_sync_revision(group.id).await.unwrap();
+        db.apply_role_sync_from_snapshot(group.id, vec![plan], revision)
+            .await
+            .unwrap();
+        let synced = db.load_role_in_group(group.id, role.id).await.unwrap();
+        assert!(synced.last_synced_at.is_some());
+        db.apply_role_sync(group.id, vec![event]).await.unwrap();
+        let after_event = db.load_role_in_group(group.id, role.id).await.unwrap();
+        assert_eq!(after_event.last_synced_at, synced.last_synced_at);
     }
 
     #[tokio::test]
@@ -2644,8 +2812,18 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-        let (detail_group, roles, member_count) =
-            db.get_group_detail(group.id, member.id).await.unwrap();
+        let (detail_group, roles, member_count, membership) = db
+            .get_group_detail_with_membership(group.id, member.id)
+            .await
+            .unwrap();
+        assert_eq!(membership, Some(GroupMemberSource::Manual));
+        assert_eq!(
+            db.get_group_detail_with_membership(group.id, owner.id)
+                .await
+                .unwrap()
+                .3,
+            None
+        );
         assert_eq!(detail_group.id, group.id);
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].1, 1);

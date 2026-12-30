@@ -10,7 +10,7 @@ use axum::{
     Form,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
 
 const ACTION: &str = "/market-beta/retainers";
@@ -49,7 +49,7 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                     "FaUserTieSolid",
                     blank_title,
                     blank_body,
-                    "/login?next=/retainers/edit",
+                    &site.query.login_to("/retainers/edit"),
                     sign_in_label,
                 ))
             },
@@ -222,16 +222,16 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
         <div class="tc-title">
             <h1>(title)</h1>
             <nav class="tc-tabs" aria-label=(tabs_aria)>
-                <a href="/retainers/listings">(listings_tab)</a>
-                <a href="/retainers/undercuts">(undercuts_tab)</a>
-                <a href="/retainers/edit" aria-current="true">(manage_tab)</a>
+                <a href=(q.nav("/retainers/listings"))>(listings_tab)</a>
+                <a href=(q.nav("/retainers/undercuts"))>(undercuts_tab)</a>
+                <a href=(q.nav("/retainers/edit")) aria-current="true">(manage_tab)</a>
             </nav>
         </div>
         if !status.is_empty(){<p class="tc-note" role="status">(status)</p>}
         <div id="tc-manage">
             <section class="tc-preference" id="tc-following">
                 <div class="tc-title"><h2>(site.gil(tracking.len() as i64))(if is_en { " followed" } else { "" })</h2>
-                    <div class="tc-links"><a class="tc-to-track" href="#tc-track">(add_retainer_label)</a><a href="/profile#tc-linked">(link_char_label)</a></div></div>
+                    <div class="tc-links"><a class="tc-to-track" href="#tc-track">(add_retainer_label)</a><a href=(q.nav("/profile#tc-linked"))>(link_char_label)</a></div></div>
                 if groups.is_empty(){
                     <p>(if is_en { "Search by name and world to start tracking prices and undercuts. You can add a character later." } else { td_string!(locale, retainers_add_to_start) })</p>
                 }else if is_en {
@@ -252,6 +252,7 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                             <li id=(&row) data-owned=(o.id)>
                                 if rows.len()>1{
                                     <form action=(ACTION) method="post" class="tc-position">
+                                        (q.lang_field())
                                         <input type="hidden" name="viewer" value=(user.id)>
                                         <input type="hidden" name="id" value=(o.id)>
                                         <input type="hidden" name="order" value=(&order)>
@@ -260,13 +261,14 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                                         <button name="action" type="submit" value="down" disabled=(index+1==rows.len()) aria-label=(if is_en { format!("Move {} down",r.name) } else { format!("{move_down_label}: {}",r.name) })>"↓"</button>
                                     </form>
                                 }
-                                <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
+                                <a href=(q.nav(format!("/retainers/listings/{}",r.id)))>(&r.name)<small>(site.world(r.world_id))</small></a>
                                 <details class="tc-menu" name="row-menu">
                                     <summary aria-label=(if is_en { format!("More for {} on {}",r.name,site.world(r.world_id)) } else { format!("{} · {}",r.name,site.world(r.world_id)) })></summary>
                                     <div>
-                                        <a href=(format!("/retainers/undercuts?retainer={}",r.id))>(see_undercuts)</a>
+                                        <a href=(q.nav(format!("/retainers/undercuts?retainer={}",r.id)))>(see_undercuts)</a>
                                         if !characters.is_empty() || o.character_id.is_some(){
                                             <form class="tc-assign" method="post" action=(ACTION)>
+                                                (q.lang_field())
                                                 <input type="hidden" name="viewer" value=(user.id)>
                                                 <input type="hidden" name="id" value=(o.id)>
                                                 <label>(belongs_to)
@@ -283,6 +285,7 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                                         <details>
                                             <summary>(unclaim_label)</summary>
                                             <form method="post" action=(ACTION)>
+                                                (q.lang_field())
                                                 <input type="hidden" name="viewer" value=(user.id)>
                                                 <input type="hidden" name="id" value=(o.id)>
                                                 <button type="submit" name="action" value="remove">(confirm_remove)</button>
@@ -298,6 +301,7 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
             <section id="tc-track" class="tc-preference">
                 <h2>(add_retainer_label)</h2>
                 <form class="tc-controls" action="/retainers/edit#tc-track" method="get">
+                    (q.lang_field())
                     <label>(search_name_label)<input type="search" required="required" name="q" value=(name) maxlength="40"></label>
                     <label>(world_label)
                         <select name="world" data-place="true">
@@ -313,10 +317,11 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
                     <ul class="tc-char-list">
                         for r in matches.iter().take(25){
                             <li>
-                                <a href=(format!("/retainers/listings/{}",r.id))>(&r.name)<small>(site.world(r.world_id))</small></a>
+                                <a href=(q.nav(format!("/retainers/listings/{}",r.id)))>(&r.name)<small>(site.world(r.world_id))</small></a>
                                 if tracking.contains(&r.id){<span class="tc-dim">(tracked_badge)</span>}
                                 else {
                                     <form method="post" action=(ACTION)>
+                                        (q.lang_field())
                                         <input type="hidden" name="viewer" value=(user.id)>
                                         <input type="hidden" name="id" value=(r.id)>
                                         <input type="hidden" name="q" value=(name)>
@@ -341,6 +346,7 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, user: Option<&UserData>)
 
 #[derive(serde::Deserialize)]
 pub(crate) struct Change {
+    lang: Option<String>,
     viewer: u64,
     id: i32,
     action: String,
@@ -398,7 +404,8 @@ pub(crate) async fn update(
         return StatusCode::FORBIDDEN.into_response();
     }
     if form.viewer != user.id {
-        return Redirect::to("/retainers/edit?status=changed").into_response();
+        return shell::form_redirect("/retainers/edit?status=changed", form.lang.as_deref())
+            .into_response();
     }
     if form.id <= 0 {
         return StatusCode::BAD_REQUEST.into_response();
@@ -451,5 +458,5 @@ pub(crate) async fn update(
     } else if matches!(status, "assigned" | "reordered") {
         url.push_str(&format!("#tc-owner-{id}"));
     }
-    Redirect::to(&url).into_response()
+    shell::form_redirect(&url, form.lang.as_deref()).into_response()
 }

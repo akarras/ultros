@@ -138,40 +138,49 @@ pub fn sort_cart_rows<'a>(
     lines: &HashMap<i32, estimate::LineEstimate>,
 ) {
     rows.sort_by(|(a, _), (b, _)| {
-        let ordering = match spec.key {
-            SortKey::Name => name_of(a.item_id)
-                .unwrap_or_default()
-                .cmp(name_of(b.item_id).unwrap_or_default()),
-            SortKey::Price => {
-                let cost = |item: &ListItem| {
-                    lines
-                        .get(&item.id)
-                        .filter(|line| {
-                            !matches!(
-                                line.status,
-                                estimate::LineStatus::NoSupply | estimate::LineStatus::NotRequested
-                            )
-                        })
-                        .map(|line| line.total)
-                };
-                match (cost(a), cost(b)) {
-                    // Unknown placement is independent of direction.
-                    (None, Some(_)) => return std::cmp::Ordering::Greater,
-                    (Some(_), None) => return std::cmp::Ordering::Less,
-                    (Some(a), Some(b)) => a.cmp(&b),
-                    (None, None) => std::cmp::Ordering::Equal,
-                }
-            }
-            // Preserve the query key, but compare the Qty editor's value.
-            SortKey::Acquired => a.quantity.unwrap_or(1).cmp(&b.quantity.unwrap_or(1)),
-        };
-        let ordering = if spec.descending {
-            ordering.reverse()
-        } else {
-            ordering
-        };
-        ordering.then_with(|| a.id.cmp(&b.id))
+        compare_cart_rows(spec, (a, lines.get(&a.id)), (b, lines.get(&b.id)), &name_of)
     });
+}
+
+/// Both renderers sort the already allocated lines. Never reallocate stock
+/// after filtering or assume an unavailable estimate costs zero.
+pub fn compare_cart_rows<'a>(
+    spec: SortSpec,
+    (a, a_line): (&ListItem, Option<&estimate::LineEstimate>),
+    (b, b_line): (&ListItem, Option<&estimate::LineEstimate>),
+    name_of: impl Fn(i32) -> Option<&'a str>,
+) -> std::cmp::Ordering {
+    let ordering = match spec.key {
+        SortKey::Name => name_of(a.item_id)
+            .unwrap_or_default()
+            .cmp(name_of(b.item_id).unwrap_or_default()),
+        SortKey::Price => {
+            let cost = |line: Option<&estimate::LineEstimate>| {
+                line.filter(|line| {
+                    !matches!(
+                        line.status,
+                        estimate::LineStatus::NoSupply | estimate::LineStatus::NotRequested
+                    )
+                })
+                .map(|line| line.total)
+            };
+            match (cost(a_line), cost(b_line)) {
+                // Unknown placement is independent of direction.
+                (None, Some(_)) => return std::cmp::Ordering::Greater,
+                (Some(_), None) => return std::cmp::Ordering::Less,
+                (Some(a), Some(b)) => a.cmp(&b),
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        }
+        // Preserve the query key, but compare the Qty editor's value.
+        SortKey::Acquired => a.quantity.unwrap_or(1).cmp(&b.quantity.unwrap_or(1)),
+    };
+    let ordering = if spec.descending {
+        ordering.reverse()
+    } else {
+        ordering
+    };
+    ordering.then_with(|| a.id.cmp(&b.id))
 }
 
 /// The `sort` query value for a header click: first click sorts ascending,

@@ -1,5 +1,4 @@
-// The downloaded file is exactly the visible page, including the inspector
-// notes. This keeps the export consistent with the snapshot a player saw.
+// CSV includes the inspector notes from the displayed snapshot.
 const i18n = () => globalThis.__ultrosI18n;
 const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
@@ -8,10 +7,10 @@ const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.N
 export function csvCell(input) {
     let value = (input ?? '').trim();
     if (value === '—') return '';
-    // Normalize grouped numbers and the typographic minus. Preserve percent
-    // signs so spreadsheet readers import a rate, not an integer.
-    if (/^[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$/.test(value)) {
-        return value.replaceAll(',','').replace('−','-').replace(/^\+/,'');
+    const grouped = loc() === 'fr' ? value.replaceAll('\u202f', ',') :
+        loc() === 'de' && /^[+−-]?\d{1,3}(?:\.\d{3})+$/.test(value) ? value.replaceAll('.', ',') : value;
+    if (/^[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$/.test(grouped)) {
+        return grouped.replaceAll(',','').replace('−','-').replace(/^\+/,'');
     }
     if (/^[=+\-@]/.test(value)) value = "'" + value;
     return '"' + value.replaceAll('"','""') + '"';
@@ -65,8 +64,7 @@ function exportButton({one, el, lifetime, source}) {
     }, {signal:lifetime});
     const all = one('.tc-export-all', results);
     if (!all) return;
-    // Keep a direct CSV link when scripts are disabled. Once both exports
-    // are available, put them together and explain which snapshot they use.
+    // Group page and server exports while keeping the no-script link.
     const menu = el('details', '', 'tc-dock tc-csv');
     const toggle = el('summary', 'Export');
     const options = el('div', '', 'tc-dock-body');
@@ -82,8 +80,7 @@ function exportButton({one, el, lifetime, source}) {
     document.addEventListener('click', closeExports, {signal:lifetime});
 }
 
-// Compare the displayed snapshot, including its rounding. Missing prices,
-// timestamps, durations and other text still appear but get no invented delta.
+// Compare rounded numbers only. Keep other cells without a delta.
 const signedOpts = {signDisplay:'exceptZero', maximumFractionDigits:6};
 export function difference(selected, pinned) {
     const numeric = /^[+-]?\d+(?:\.\d{1,6})?%?$/;
@@ -106,9 +103,9 @@ export function inspector(helpers, runtime) {
     if (!lifetime) return;
     const table = one('#tc-trades');
     const rows = all('tbody tr', table);
-    // The rows to step through and export. The board takes this over once it
-    // holds the whole ranking and only keeps the visible part in the page.
+    // The full board takes over paging and exports from the server rows.
     const source = {
+        visit:runtime.visit,
         size:() => rows.length,
         near:(row, step) => rows[rows.indexOf(row) + step],
         reveal:() => {},
@@ -116,6 +113,7 @@ export function inspector(helpers, runtime) {
         adopt(board) { Object.assign(source, board); source.changed(); },
         changed() {
             source.onchange?.();
+            if (selected() && !source.near(selected(), 0)) selected.set(null);
             pin.hidden = source.size() < 2 && !anchor();
             steps();
         },
@@ -137,8 +135,15 @@ export function inspector(helpers, runtime) {
     pin.addEventListener('click', togglePin, {signal:lifetime});
     pin.hidden = rows.length < 2;
     const pinLabel = pin.textContent;
-    // Phone rows leave their own button out to stay short.
-    add.addEventListener('click', () => one('.tc-list-pick', selected())?.click(), {signal:lifetime});
+    // Phones use the selected row's picker.
+    const addLabel = add.textContent;
+    const picker = row => one('.tc-list-pick,.tc-list-batch', row.cells[0]);
+    add.addEventListener('click', () => {
+        const row = selected();
+        if (!row) return;
+        source.reveal(row);
+        picker(row)?.click();
+    }, {signal:lifetime});
     close.addEventListener('click', clear, {signal:lifetime});
 
     let marked, pinnedRow;
@@ -208,8 +213,7 @@ export function inspector(helpers, runtime) {
         opener = document.activeElement === trigger ? trigger : null;
         selected.set(row);
     }
-    // One selection for the whole snapshot. A pin or row change never
-    // re-reads prices or inserts a second set of bindings into every cell.
+    // Pins and selections share the same snapshot and bindings.
     effect(() => {
         const row = selected();
         // A board can scroll the last selection out of the document.
@@ -222,6 +226,9 @@ export function inspector(helpers, runtime) {
         }
         panel.hidden = !row;
         if (!row) return;
+        const pick = picker(row);
+        add.disabled = !pick;
+        add.textContent = pick?.textContent || addLabel;
         one('.tc-inspect-open', row).setAttribute('aria-expanded', 'true');
         row.classList.add('tc-selected');
         row.setAttribute('aria-current','true');
@@ -243,9 +250,11 @@ export function inspector(helpers, runtime) {
     }, lifetime);
     effect(() => {
         const row = selected();
+        body.replaceChildren();
         if (!row) return;
         const pinned = anchor();
-        body.replaceChildren();
+        const batch = one('.tc-list-batch', row);
+        if (batch && one('.tc-list-pick', row.cells[0])) body.append(batch.cloneNode(true));
         if (pinned === row) body.append(el('strong','Pinned · Select another result to compare.'));
         else if (pinned) compare(row, pinned);
         // Wide tables already show these in the row itself.
@@ -253,8 +262,7 @@ export function inspector(helpers, runtime) {
         body.append(el('p', row.dataset.note));
         body.scrollTop = 0;
         source.reveal(row);
-        // Keep the selected row above the inspector on small screens. Avoid
-        // scrolling sideways or moving a row that is already in view.
+        // Only scroll vertically if the inspector obscures the row.
         const bounds = row.getBoundingClientRect();
         const bottom = panel.getBoundingClientRect().top - 8;
         if (bounds.top < 8 || bounds.bottom > bottom) {
@@ -266,8 +274,7 @@ export function inspector(helpers, runtime) {
     panel.addEventListener('keydown', e => { if (e.key === 'Escape') clear(); }, {signal:lifetime});
     const tbody = table.tBodies[0];
     function prepare(row) {
-        // Reuse SSR-rendered inspector controls when present (zero layout shift),
-        // falling back to cloning the template for dynamic or legacy rows.
+        // Reuse server controls to avoid layout shift.
         let trigger = one('.tc-inspect-open', row);
         if (trigger) {
             trigger.hidden = false;

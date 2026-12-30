@@ -234,15 +234,11 @@ pub(super) async fn render(
                 .or_else(|| en.npc_placements.get(&source.npc.key_id))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let point = placements
-                .iter()
-                .find_map(|place| Some((place, pin(data, place)?)));
-            let label = point
-                .map(|(place, _)| place)
-                .or_else(|| placements.first())
-                .map(|place| location_in(locale, data, place))
-                .unwrap_or_else(|| unknown_loc.to_string());
-            (source, name, shop_name, label, point)
+            let (groups, mut off_map) = maps::grouped_locations(locale, data, placements);
+            if placements.is_empty() {
+                off_map.push(unknown_loc.to_string());
+            }
+            (source, name, shop_name, groups, off_map)
         })
         .collect::<Vec<_>>();
     let close_label = td_string!(locale, close);
@@ -296,15 +292,10 @@ pub(super) async fn render(
                     <div class="tc-scroll"><table class="tc-compact tc-vendors">
                         <thead><tr><th>(if is_en{"Vendor"}else{td_string!(locale, item_explorer_vendor)})</th><th>(td_string!(locale, npc_location_title))</th><th>"Access"</th></tr></thead>
                         <tbody>
-                            for (i,(source,name,shop_name,label,point)) in rows.iter().enumerate(){
-                                let map_aria = if is_en {
-                                    format!("Show map for {name} at {label}")
-                                } else {
-                                    format!("{name} · {label}")
-                                };
+                            for (i,(source,name,shop_name,groups,off_map)) in rows.iter().enumerate(){
                                 <tr>
                                     <th scope="row">
-                                        <a data-topcoat-link="intent" href=(format!("/npc/{}",source.npc.key_id.0))>
+                                        <a data-topcoat-link="intent" href=(q.nav(format!("/npc/{}",source.npc.key_id.0)))>
                                             (name)
                                         </a>
                                         if let Some(shop)=*shop_name{
@@ -312,27 +303,34 @@ pub(super) async fn render(
                                         }
                                     </th>
                                     <td>
-                                        if point.is_some() {
-                                            <button type="button" class="tc-map-link" popovertarget=(format!("tc-vendor-map-{i}")) aria-label=(map_aria)>
+                                        for (j,group) in groups.iter().enumerate() {
+                                            let label = &group.area;
+                                            let map_aria = if is_en {
+                                                format!("Show map for {name} at {label}")
+                                            } else {
+                                                format!("{name} · {label}")
+                                            };
+                                            <button type="button" class="tc-map-link" popovertarget=(format!("tc-vendor-map-{i}-{j}")) aria-label=(map_aria)>
                                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
                                                 (label)
                                             </button>
-                                        } else { (label) }
+                                        }
+                                        for label in off_map { <div>(label)</div> }
                                     </td>
                                     <td>(access_in(locale, source.availability))</td>
                                 </tr>
                             }
                         </tbody>
                     </table></div>
-                    for (i,(source,name,_shop_name,label,point)) in rows.iter().enumerate() {
-                        if let Some((place,coords))=*point {
-                            <div class="tc-map tc-map-panel" popover="auto" id=(format!("tc-vendor-map-{i}")) role="dialog" aria-labelledby=(format!("tc-vendor-name-{i}"))>
+                    for (i,(source,name,_shop_name,groups,_)) in rows.iter().enumerate() {
+                        for (j,group) in groups.iter().enumerate() {
+                            <div class="tc-map tc-map-panel" popover="auto" id=(format!("tc-vendor-map-{i}-{j}")) role="dialog" aria-labelledby=(format!("tc-vendor-name-{i}-{j}"))>
                                 <div class="tc-map-heading">
-                                    <h3 id=(format!("tc-vendor-name-{i}"))><a data-topcoat-link="intent" href=(format!("/npc/{}",source.npc.key_id.0))>(name)" →"</a></h3>
-                                    <button type="button" class="tc-view-button" popovertarget=(format!("tc-vendor-map-{i}")) popovertargetaction="hide" autofocus="autofocus">(close_label)</button>
-                                    <p>(label)</p>
+                                    <h3 id=(format!("tc-vendor-name-{i}-{j}"))><a data-topcoat-link="intent" href=(q.nav(format!("/npc/{}",source.npc.key_id.0)))>(name)" →"</a></h3>
+                                    <button type="button" class="tc-view-button" popovertarget=(format!("tc-vendor-map-{i}-{j}")) popovertargetaction="hide" autofocus="autofocus">(close_label)</button>
+                                    <p>(&group.area)</p>
                                 </div>
-                                map_view(locale:locale,data:data,place:place,coords:coords,name:*name)
+                                map_view(locale:locale,group:group,name:*name)
                             </div>
                         }
                     }
@@ -365,10 +363,10 @@ pub(super) async fn render(
                         )
                     };
                     <article>
-                        <a href=(format!("/recipe/{}?market={market}",recipe.key_id.0))>(recipe_cta)</a>
+                        <a href=(q.nav(format!("/recipe/{}?market={market}",recipe.key_id.0)))>(recipe_cta)</a>
                         <div class="tc-links">
                             for (ingredient,n) in recipe.ingredient.iter().zip(recipe.amount_ingredient).filter(|(i,n)|**i>0 && *n>0){
-                                <a data-topcoat-link="intent" href=(format!("/item/{market}/{ingredient}"))><img src=(icon(*ingredient)) width="24" height="24" loading="lazy" alt="">(n)" × "(site.item_name(*ingredient))</a>
+                                <a data-topcoat-link="intent" href=(q.nav(format!("/item/{market}/{ingredient}")))><img src=(icon(*ingredient)) width="24" height="24" loading="lazy" alt="">(n)" × "(site.item_name(*ingredient))</a>
                             }
                         </div>
                     </article>
@@ -378,7 +376,7 @@ pub(super) async fn render(
                 <h2>"Used in "(uses.len())(if uses.len()==1{" recipe"}else{" recipes"})</h2>
                 <div class="tc-source-grid">
                     for recipe in &visible_uses {
-                        <a href=(format!("/recipe/{}?market={market}",recipe.key_id.0))>
+                        <a href=(q.nav(format!("/recipe/{}?market={market}",recipe.key_id.0)))>
                             <img src=(icon(recipe.item_result)) width="28" height="28" loading="lazy" alt="">
                             <span class="tc-source-name">(site.item_name(recipe.item_result))</span>
                             if let Some(price) = cheapest_unit(recipe.item_result) {
@@ -403,7 +401,7 @@ pub(super) async fn render(
                 <h2>(if is_en{"Related items"}else{td_string!(locale, related_items_title)})" · "(related.len())</h2>
                 <div class="tc-source-grid">
                     for item in &visible_related {
-                        <a data-topcoat-link="intent" href=(format!("/item/{market}/{}",item.0))>
+                        <a data-topcoat-link="intent" href=(q.nav(format!("/item/{market}/{}",item.0)))>
                             <img src=(icon(item.0)) width="28" height="28" loading="lazy" alt="">
                             <span class="tc-source-name">(site.item_name(item.0))</span>
                             if let Some(price) = cheapest_unit(item.0) {

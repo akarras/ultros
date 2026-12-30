@@ -9,7 +9,7 @@ const fmtDate = (d, opts) => {
     const v = d instanceof Date ? d : new Date(d);
     return Number.isNaN(v.getTime()) ? '' : new Intl.DateTimeFormat(bcp(), opts).format(v);
 };
-const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const t = (key, fallback, vars) => i18n()?.t?.(key, vars, '') || fallback;
 const dateTimeOpts = {dateStyle:'short', timeStyle:'short'};
 export function marketIndex(regions){
     const worlds=new Map(),names=new Map();
@@ -48,12 +48,66 @@ function load(key){
 function save(key,rows){
     localStorage.setItem(key,JSON.stringify(rows));
 }
-const lock=action=>navigator.locks?navigator.locks.request('ultros.guest_alerts.v1',action):Promise.resolve().then(action);
+// Match Classic's typed receipt. An unreadable record cannot prove that
+// the account already has a copy of this guest rule.
+function adopted(key){
+    const raw=localStorage.getItem(key);
+    if(!raw)return false;
+    try{
+        const id=JSON.parse(raw)?.alert_id;
+        return Number.isInteger(id)&&id>0&&id<=2147483647;
+    }catch{return false;}
+}
+const lock=action=>navigator.locks?.request?navigator.locks.request('ultros.guest_alerts.v1',action):Promise.resolve().then(action);
 
-export async function enable({page,viewer,one,guestKey,historyKey,counts,announce,subscribe,state,visit,signal}){
+// A readwrite transaction would auto-commit while awaiting the transfer.
+// Instead hold the connection that won an upgrade of a dedicated empty DB.
+// IndexedDB blocks the next upgrade until this tab closes the connection
+// (including on tab exit). No account data or expiring leases are stored.
+async function lockAdoption(action,signal){
+    if(navigator.locks?.request)return lock(action);
+    if(!globalThis.indexedDB)throw new Error('No cross-tab storage lock available');
+    let version;
+    while(!signal?.aborted){
+        const db=await new Promise((resolve,reject)=>{
+            const open=indexedDB.open('ultros-guest-alert-transfers',version);
+            let upgraded=false;
+            open.onupgradeneeded=()=>{upgraded=true;};
+            open.onerror=()=>{
+                if(open.error.name!=='VersionError')return reject(open.error);
+                version=undefined;
+                resolve(null);
+            };
+            open.onsuccess=()=>{
+                if(upgraded)return resolve(open.result);
+                // Another tab owns this version. Queue behind its connection.
+                version=open.result.version+1;
+                open.result.close();
+                resolve(null);
+            };
+        });
+        if(!db)continue;
+        try{
+            if(!signal?.aborted)return await action();
+        }finally{db.close();}
+    }
+}
+// Reconnecting or navigating can replace the disabled button during a transfer.
+// Guard the whole tab even in browsers without Web Locks.
+let adopting=false;
+
+export async function enable({page,viewer,one,guestKey,historyKey,counts,announce,subscribe,refreshInbox,state,visit,signal}){
     const signed=!!viewer;
     const feedback=one('#tc-alert-message');
-    const say=message=>{if(feedback)feedback.textContent=message;};
+    const say=(key,fallback)=>{
+        if(!feedback)return;
+        const text=loc()==='en'?fallback:t(key,fallback);
+        feedback.textContent=text;
+        // A new inbox event may have replaced this message during preload.
+        if(loc()!=='en'&&!i18n()?.ready?.())document.addEventListener('ultros:translations',()=>{
+            if(feedback.textContent===text)feedback.textContent=t(key,fallback);
+        },{once:true,signal});
+    };
     const history=one('#tc-local-history');
     const rules=one('#tc-local-rules');
     const form=one('#tc-new-rule[data-guest=true]');
@@ -63,7 +117,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
         button.onclick=async()=>{
             button.disabled=true;
             try{await action();}
-            catch{say('Couldn’t save this change. Check your browser storage and try again.');}
+            catch{say('alert_local_storage','Couldn’t save this change. Check your browser storage and try again.');}
             finally{button.disabled=false;}
         };
     };
@@ -128,24 +182,29 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
                 };
                 await lock(()=>{
                     const rows=load(guestKey);
-                    if(rows.length>=50){say('This browser has reached its limit of 50 rules. Remove a rule or sign in.');return;}
+                    if(rows.length>=50){say('guest_alert_err_limit','This browser has reached its limit of 50 rules. Remove a rule or sign in.');return;}
                     save(guestKey,[...rows,rule]);
                     visit('/alerts?tab=rules');
                 });
-            }catch{say('Couldn’t save this alert. Allow browser storage and try again.');}
+            }catch{say('alert_local_storage','Couldn’t save this alert. Allow browser storage and try again.');}
             finally{submit.disabled=false;}
         };
     }
     const items=new Map();
     const market={worlds:new Map(),names:new Map()};
-    const name=id=>items.get(id)||t('item','Item')+' #'+id;
+    let itemLocale=loc();
+    const name=id=>(itemLocale===loc()&&items.get(id))||t('item_fallback','Item #'+id,{id});
     let selected='',catalog,revision=0;
-    async function loadNames(rows){
+    async function loadNames(rows=load(guestKey)){
+        const language=loc();
+        if(itemLocale!==language){items.clear();itemLocale=language;}
         const ids=[...new Set(rows.map(r=>r.item_id).filter(id=>!items.has(id)))];
         if(!ids.length)return;
-        const url='/market-beta/device-items'+(loc()!=='en'?'?lang='+encodeURIComponent(loc()):'');
+        const url='/market-beta/device-items'+(language!=='en'?'?lang='+encodeURIComponent(language):'');
         const data=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
-        if(data.ok)for(const row of await data.json())items.set(row.id,row.name);
+        if(!data.ok)return;
+        const names=await data.json();
+        if(language===itemLocale)for(const row of names)items.set(row.id,row.name);
     }
 
     function drawRules(rows){
@@ -157,7 +216,8 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
         if(!permission.hidden){
             bind(permission,async()=>{
                 const result=await Notification.requestPermission();
-                say(result==='granted'?'Desktop notifications enabled.':'Notifications remain available in your inbox.');
+                if(result==='granted')say('guest_alert_browser_enabled_toast','Desktop notifications enabled.');
+                else say('guest_alert_browser_denied_toast','Notifications remain available in your inbox.');
                 drawRules(load(guestKey));
             });
         }
@@ -180,9 +240,9 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
             const where=marketName||key;
             const path='/item/'+(marketName?encodeURIComponent(marketName)+'/':'')+Number(row.item_id)+(row.hq_only?'?quality=hq':'');
             const item=browserRow(rules,row.item_id,path,{title:name(row.item_id),flag:row.enabled,
-                detail:where+' · '+(row.hq_only?(loc()==='en'?'HQ only':t('hq','HQ')):(loc()==='en'?'Any quality':t('any','Any'))),
+                detail:where,hq:row.hq_only,
                 price:fmtNum(row.price_threshold),
-                stamp:row.cooldown_seconds/60,fired:row.last_fired_at?fmtDate(row.last_fired_at,dateTimeOpts):''});
+                stamp:fmtNum(row.cooldown_seconds/60),fired:row.last_fired_at?fmtDate(row.last_fired_at,dateTimeOpts):''});
             const [toggle,remove]=item.querySelectorAll('button');
             bind(toggle,()=>change(row.id,false));
             bind(remove,()=>change(row.id,true));
@@ -200,34 +260,84 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
         one('.tc-controls',adopt)?.remove();
         adopt.append(panel);
         bind(one('button',panel),async()=>{
+            if(adopting)return;
             const resume=one('input',panel).checked;
-            await lock(async()=>{
+            let complete=false;
+            const transfer=async()=>{
                 const rows=load(guestKey);
+                let transferred=false,rejected=false;
                 for(const row of rows){
+                    if(signal?.aborted)return;
                     // Never activate an unseen rule or one paused in another tab.
                     if(!(active.has(row.id)&&row.enabled) && !(resume&&paused.has(row.id)))continue;
                     const key='ultros:guest-alert-adoption:v1:'+viewer+':'+row.id;
-                    let receipt=JSON.parse(localStorage.getItem(key));
-                    if(!receipt?.alert_id){
+                    if(!adopted(key)){
                         const {item_id,world_selector,price_threshold,hq_only,cooldown_seconds}=row;
-                        const id=await runtime.transferAlert(viewer,{item_id,world_selector,price_threshold,hq_only,cooldown_seconds});
-                        if(!id){say('Couldn’t transfer all alerts. Check the signed-in account and remaining rules.');return;}
-                        receipt={alert_id:id};
-                        try{localStorage.setItem(key,JSON.stringify(receipt));}catch{
-                            say('The account rule was created, but this browser couldn’t save the transfer. Check account rules before retrying.');
+                        let id;
+                        try{
+                            id=await runtime.transferAlert(viewer,{item_id,world_selector,price_threshold,hq_only,cooldown_seconds});
+                        }catch{
+                            // An interrupted response leaves the server outcome unknown.
+                            say('alert_transfer_unknown','Couldn’t confirm the transfer. Check your account for this alert before retrying.');
+                            return;
+                        }
+                        if(id===0){rejected=true;continue;}
+                        // The procedure checks the viewer on each write. A changed
+                        // account returns a nonnumeric result and ends this batch.
+                        if(!Number.isSafeInteger(id)||id<0){
+                            say('guest_alert_adopt_account_changed','Your signed-in account changed during the transfer. Sign in again and retry.');
+                            return;
+                        }
+                        // The first rule can make this session eligible for live notifications,
+                        // even if saving its receipt or transferring a later rule fails.
+                        if(!transferred)refreshInbox();
+                        transferred=true;
+                        try{localStorage.setItem(key,JSON.stringify({alert_id:id}));}catch{
+                            say('alert_transfer_receipt','The account rule was created, but this browser couldn’t save the transfer. Check account rules before retrying.');
                             return;
                         }
                     }
                     save(guestKey,load(guestKey).filter(r=>r.id!==row.id));
                 }
-                visit('/alerts?tab=rules');
-            });
+                if(rejected){say('alert_transfer_incomplete','Couldn’t transfer all alerts. Check the signed-in account and remaining rules.');return;}
+                complete=true;
+            };
+            adopting=true;
+            try{await lockAdoption(transfer,signal);}
+            finally{
+                adopting=false;
+                // Storage events only reach other tabs. Recount even if writing
+                // a receipt failed after some earlier transfers succeeded.
+                if(!complete&&!signal?.aborted)offerAdoption(load(guestKey));
+            }
+            if(complete&&!signal?.aborted)visit('/alerts?tab=rules');
         });
     }
 
-    function receive({Listings}){
+    // A fast listing can beat the dictionary request. Give the current
+    // translation load a chance to finish before saving permanent history.
+    // Never wait on the network with the cross-tab storage lock held.
+    let pendingLocale, pendingTranslation;
+    async function receive({Listings}){
         const event=Listings?.Added||Listings?.Updated;
         if(!event)return;
+        const language=loc();
+        if(language!=='en' && !i18n()?.ready?.()){
+            if(pendingLocale!==language){
+                pendingLocale=language;
+                pendingTranslation=new Promise(resolve=>{
+                    const done=()=>{
+                        clearTimeout(timer);
+                        document.removeEventListener('ultros:translations',done);
+                        resolve();
+                    };
+                    const timer=setTimeout(done,1000);
+                    document.addEventListener('ultros:translations',done,{once:true});
+                });
+            }
+            await pendingTranslation;
+            if(signal?.aborted)return;
+        }
         void lock(()=>{
             const rows=load(guestKey);
             const now=Date.now(),at=new Date(now).toISOString();
@@ -236,11 +346,15 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
                 const match=bestMatch(row,event,market.worlds,now);
                 if(!match)continue;
                 const world=market.worlds.get(match.world_id).name;
+                const item=name(row.item_id),price=fmtNum(match.price_per_unit);
+                const quality=match.hq?t('hq','HQ'):t('nq','NQ');
+                const english=loc()==='en';
                 row.last_fired_at=at;
                 notices.push({
                     id:{Local:crypto.randomUUID()},item_id:row.item_id,at,read:false,
-                    title:(loc()==='en'?'Price alert':t('alerts','Alerts'))+' · '+name(row.item_id),
-                    body:fmtNum(match.price_per_unit)+' '+t('gil','gil')+(loc()==='en'?' each':'')+' · '+(match.hq?t('hq','HQ'):t('nq','NQ'))+' · '+world,
+                    title:english?'Price alert · '+item:t('inbox_guest_hit_title',item+' hit your price',{item}),
+                    body:english?price+' gil each · '+quality+' · '+world:
+                        t('inbox_guest_hit_body','Listed at '+price+' gil on '+world,{price,world})+' · '+quality,
                     url:'/item/'+encodeURIComponent(world)+'/'+row.item_id+(match.hq?'?quality=hq':''),source_key:row.id+':'+match.id
                 });
             }
@@ -253,7 +367,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
             for(const hit of notices)announce(hit.title,hit.body);
             savedAlerts();
             drawRules(rows);
-        }).catch(()=>say('The browser couldn’t record a price alert. Check available storage.'));
+        }).catch(()=>say('alert_record_failed','The browser couldn’t record a price alert. Check available storage.'));
     }
     async function refresh(){
         const rows=load(guestKey);
@@ -275,7 +389,7 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
             }
         }catch{
             catalog=null;
-            say('Reconnect to check browser prices. Your rules are saved.');
+            say('alert_reconnect','Reconnect to check browser prices. Your rules are saved.');
         }
     }
     addEventListener('storage',e=>{
@@ -283,5 +397,10 @@ export async function enable({page,viewer,one,guestKey,historyKey,counts,announc
         if(e.key===historyKey||!e.key)savedAlerts();
     },{signal});
     addEventListener('online',()=>refresh().catch(()=>{}),{signal});
+    // The background watcher can outlive a language switch. Refresh only its
+    // cached names, without reconnecting or touching stored history.
+    if(!page)document.addEventListener('ultros:translations',()=>{
+        if(itemLocale!==loc())loadNames().catch(()=>{});
+    },{signal});
     await refresh();
 }

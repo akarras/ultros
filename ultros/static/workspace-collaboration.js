@@ -2,11 +2,82 @@
 // put socket payloads into the DOM or infer permission from their presence.
 const i18n = () => globalThis.__ultrosI18n;
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+
+function cleanIndex(viewer,remove){
+    if(navigator.locks?.request)return navigator.locks.request('ultros-account-lists:'+viewer,remove);
+    // Classic disables saves without Web Locks. Serialize the remaining
+    // purges across tabs inside one exclusive transaction. Store no data.
+    if(!globalThis.indexedDB)return;
+    const open=indexedDB.open('ultros-account-purges-v1',1);
+    open.onupgradeneeded=()=>open.result.createObjectStore('index');
+    open.onsuccess=()=>{
+        const db=open.result;
+        try{
+            const tx=db.transaction('index','readwrite');
+            tx.objectStore('index').get(viewer).onsuccess=()=>{
+                try{remove();}catch{ /* Keep an unreadable index intact. */ }
+            };
+        }catch{ /* Never write the shared index without a lock. */ }
+        finally{db.close();}
+    };
+}
+
+// Socket rejection, sign-out and a changed account all close this view. Only
+// the list API's denial for the original viewer can revoke a Classic copy.
+async function purgeIfRevoked(viewer,listId,signal,signIn){
+    if(typeof viewer!=='string' || !/^[1-9]\d{0,19}$/.test(viewer) || !/^[1-9]\d{0,9}$/.test(listId))return;
+    const key=viewer+'.'+listId;
+    const doc='ultros.listdoc.v1.'+key;
+    const generation='ultros.listdoc.generation.v1.'+key;
+    const paused='ultros.listdoc.write-paused.v1.'+key;
+    const indexKey='ultros.listdoc.index.v1.'+viewer;
+    function readIndex(){
+        try{return JSON.parse(localStorage.getItem(indexKey));}catch{return null;}
+    }
+    const before=localStorage.getItem(generation);
+    const copy=localStorage.getItem(doc);
+    const pause=localStorage.getItem(paused);
+    const grant=JSON.stringify(readIndex()?.lists?.[listId]);
+    const result=await fetch('/api/v1/list/'+listId+'?viewer='+viewer,{
+        cache:'no-store',redirect:'error',signal
+    });
+    if(signal?.aborted || result.redirected)return;
+    if(result.status===401 || (result.status===400 &&
+        (await result.json())?.ApiError?.BadRequest==='signed-in account changed; reload to continue')){
+        if(!signal?.aborted)signIn();
+        return;
+    }
+    const denial=result.status===403?'Forbidden':result.status===404?'NotFound':null;
+    if(!denial || (await result.json())?.ApiError!==denial || signal?.aborted ||
+        JSON.stringify(readIndex()?.lists?.[listId])!==grant || localStorage.getItem(paused)!==pause ||
+        localStorage.getItem(generation)!==before || localStorage.getItem(doc)!==copy)return;
+
+    // Match Classic's purge_snapshot: fence queued saves synchronously, then
+    // remove the permission under the account lock unless the list reopened.
+    const current=/^\d{1,20}$/.test(before)?BigInt(before):0n;
+    const next=String(BigInt.asUintN(64,current+1n));
+    localStorage.removeItem(paused);
+    let fenced=false;
+    try{localStorage.setItem(generation,next);fenced=true;}catch{ /* Retry after freeing space. */ }
+    localStorage.removeItem(doc);
+    if(!fenced)localStorage.setItem(generation,next);
+    try{sessionStorage.removeItem('ultros.workspace.synced.v1.'+key);}catch{ /* Optional receipt. */ }
+    if(!grant)return;
+    await cleanIndex(viewer,()=>{
+        if(localStorage.getItem(generation)!==next || localStorage.getItem(doc)!==null ||
+            localStorage.getItem(paused)!==null)return;
+        const index=readIndex();
+        if(Array.isArray(index?.lists) || JSON.stringify(index?.lists?.[listId])!==grant)return;
+        delete index.lists[listId];
+        localStorage.setItem(indexKey,JSON.stringify(index));
+    });
+}
+
 export async function followList(helpers,viewer,listId,attachEditors,trip){
-    const {one,all,pendingLocalEdits,tabStrip,revision}=helpers;
+    const {one,all,pendingLocalEdits,tabStrip,revision,navHref = href => href}=helpers;
     const room=one('#tc-list-room');
     const meta=()=>one('#tc-list-watch',room)?.dataset;
-    if(!room || !meta() || (!window.WebSocket && !trip)) return;
+    if(!room || !meta()) return;
     const [{watchMarkets},{snapshot}]=await Promise.all([
         import('./workspace-live.js'+revision),import('./workspace-runtime.js'+revision)
     ]);
@@ -15,13 +86,14 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     const [back,status,toggle,reload,recovery]=tools.children;
     const shop=one('.tc-back-shop',room);
     if(shop){back.href=shop.href;back.textContent=shop.textContent;}
+    else back.href=navHref('/list');
     reload.href=location.href;
-    recovery.href='/list/'+listId+'?full=1'+(one('#tc-shopping,#tc-project',room)?.dataset.trip||'');
+    recovery.href=navHref('/list/'+listId+'?full=1'+(one('#tc-shopping,#tc-project',room)?.dataset.trip||''));
     room.before(tools);
 
     const subscriptions=[{SubscribeList:{subscription_id:1,list_id:Number(listId)}}];
     function subscribe(){
-        one('.tc-title a[href="/list"],.tc-back-shop',room)?.remove();
+        one('.tc-title a:is([href="/list"],[href^="/list?lang="]),.tc-back-shop',room)?.remove();
         subscriptions.length=1;
         if(meta().prices) subscriptions.push(JSON.parse(meta().prices));
     }
@@ -77,6 +149,12 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     let manual;
     const lifetime=new AbortController();
     helpers.signal?.addEventListener('abort',()=>{lifetime.abort();manual?.abort();},{once:true});
+    function signIn(){
+        // A private search or review belongs to the open page, not the login cookie.
+        recovery.href='/login?next='+encodeURIComponent(navHref('/list/'+listId));
+        recovery.textContent=t('lists_device_sign_in','Sign in');
+        recovery.hidden=false;
+    }
     function lostAccess(){
         if(lifetime.signal.aborted)return;
         lifetime.abort();
@@ -88,13 +166,17 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
         one('#tc-add select[name=destination]')?.replaceChildren();
         room.replaceChildren();
         room.dispatchEvent(new Event('ultros:list-access'));
-        back.href='/list';
+        back.href=navHref('/list');
         back.textContent='← '+t('lists','Lists');
         status.textContent='Account or list access changed. Reload to check access.';
         status.classList.remove('tc-online');
         document.title=t('shopping_list','Shopping list')+' • Ultros';
         recovery.hidden=true;
+        toggle.hidden=true;
         reload.hidden=false;
+        // Hide private content immediately. An inconclusive check keeps the copy.
+        if(room.dataset.accessLost==='session')signIn();
+        else void purgeIfRevoked(viewer,listId,helpers.signal,signIn).catch(()=>{});
     }
     room.addEventListener('ultros:trip-revoked',lostAccess);
 
@@ -104,8 +186,31 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
     const endpoint=new URL(location.href);
     endpoint.searchParams.delete('status');
     endpoint.hash='';
+    // An offline queue can learn of a denial before the socket module
+    // loads, or while live prices are paused.
+    room.addEventListener('ultros:list-denied',lostAccess);
+    if(room.dataset.accessLost){lostAccess();return;}
+    // The locked trip keeps its original subscription throughout review.
+    // On adoption, the next count read rebuilds the stamp and market filter.
+    room.addEventListener('ultros:trip-travel',()=>{
+        endpoint.search=location.search;
+        endpoint.searchParams.delete('status');
+        catchup=false;
+    });
     const live={
         subscriptions, status, toggle, initial:true, rejected:lostAccess, signal:lifetime.signal,
+        // "no verified read access" also covers a failed permission lookup.
+        // Only a definite denial of this list or session can discard an edit
+        // without first rechecking the viewer and list via the snapshot.
+        isDenied(message,id){
+            return (id==null || id===1) && (
+                message==='not authorized to subscribe to list' ||
+                message==='list '+listId+': List not found' ||
+                message==='list '+listId+': Insufficient permissions to read list' ||
+                message==='signed-in account changed; reload to continue' ||
+                message==='sign in to edit lists'
+            );
+        },
         resync(){ catchup=false; accessVersion++; },
         relevant(event){
             // Let a shopper finish comparing the same whole stacks. The list
@@ -137,7 +242,7 @@ export async function followList(helpers,viewer,listId,attachEditors,trip){
                 JSON.stringify({viewer,counts:!!trip?.active,version}),signal);
             if(signal.aborted) return;
             catchup=false;
-            if(!next){
+            if(next===null){
                 lostAccess();
                 return 'stop';
             }

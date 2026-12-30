@@ -124,16 +124,12 @@ pub(crate) async fn stacks(
     let Ok(_permit) = shared_heavy_semaphore().clone().acquire_owned().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok(books) = state
-        .db
-        .get_listings_for_items_in_worlds(&worlds, &items)
-        .await
-    else {
+    let Ok(books) = state.db.bounded_listing_book(&worlds, &items, 50_000).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if books.len() > 50_000 {
+    let Some(books) = books else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
+    };
     let stacks = books
         .into_iter()
         .filter(|l| l.price_per_unit > 0 && l.quantity > 0)

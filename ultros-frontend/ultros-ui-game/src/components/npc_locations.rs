@@ -1,10 +1,9 @@
 //! Where an NPC stands, and who issues a leve — both read out of the game
 //! data pack (`Data::npc_placements` and `Data::leve_issuers`).
 
-use std::collections::HashSet;
-
 use crate::{global_state::xiv_data::tracked_data, i18n::*};
 use leptos::prelude::*;
+use ultros_game_sources::other_catalog_item_count;
 pub use ultros_game_sources::placement_label;
 use ultros_ui::components::app_link::AppLink;
 use ultros_ui::components::hover_card::{AccentHairline, HOVER_CARD_CHROME, HoverCard};
@@ -55,41 +54,6 @@ pub fn NpcLocations(npc_id: i32) -> impl IntoView {
             }}
         </div>
     }
-}
-
-/// Number of distinct items other than `current_item` that `npc` sells for gil
-/// or hands out through a special-shop exchange.
-fn other_catalog_item_count(
-    data: &xiv_gen::Data,
-    npc: ENpcResidentId,
-    current_item: ItemId,
-) -> usize {
-    let mut items = HashSet::new();
-    for (shop_id, npcs) in &data.gil_shop_npcs {
-        if !npcs.contains(&npc) {
-            continue;
-        }
-        if let Some(rows) = data.gil_shop_items.get(shop_id) {
-            items.extend(rows.iter().filter_map(|row| {
-                let item = ItemId(row.item);
-                (item.0 > 0 && item != current_item).then_some(item)
-            }));
-        }
-    }
-    for (shop_id, npcs) in &data.special_shop_npcs {
-        if !npcs.contains(&npc) {
-            continue;
-        }
-        if let Some(shop) = data.special_shops.get(shop_id) {
-            items.extend(
-                shop.entries()
-                    .flat_map(|entry| entry.receive)
-                    .map(|(item, _)| item)
-                    .filter(|item| item.0 > 0 && *item != current_item),
-            );
-        }
-    }
-    items.len()
 }
 
 const PREVIEW_SCALE: f64 = 2.5;

@@ -92,10 +92,11 @@ pub(super) async fn column_picker_in(
     world: &str,
     options: Vec<(&'static str, &'static str, bool)>,
     widths: &str,
+    #[default] unavailable: Vec<&'static str>,
 ) -> ::topcoat::Result<impl View> {
     Ok(HoistView::new(view! {
         <div class="tc-column-panel">
-            column_form(locale: locale, query: query, world: world, options: options, widths: widths)
+            column_form(locale: locale, query: query, world: world, options: options, widths: widths, unavailable: unavailable)
         </div>
     }))
 }
@@ -108,6 +109,7 @@ async fn column_form(
     world: &str,
     options: Vec<(&'static str, &'static str, bool)>,
     widths: &str,
+    unavailable: Vec<&'static str>,
 ) -> ::topcoat::Result<impl View> {
     let is_en = locale == Locale::en;
     let title_label = if is_en {
@@ -192,7 +194,7 @@ async fn column_form(
     };
     let reset = [
         ("metrics", ""),
-        ("page", "1"),
+        (query.grid_page_key(), "1"),
         ("cols", ""),
         ("show-cols", ""),
         ("hide-cols", ""),
@@ -201,7 +203,7 @@ async fn column_form(
         ("layout", ""),
         ("l", ""),
     ];
-    let defaults = query.url(&reset);
+    let defaults = query.grid_url(&reset);
     // Without scripts, clearing all checks can leave only the market and
     // language. Mark that as an explicit reset so a saved view cannot undo it.
     let keep = move |key: &str, value: &str| {
@@ -229,7 +231,7 @@ async fn column_form(
     });
     let searchable = options.len() > 12;
     Ok(view! {
-        <form id="tc-columns" method="get" data-tc-browse="true" popover="auto" aria-labelledby="tc-columns-title"
+        <form id="tc-columns" method="get" action=(query.grid_action()) data-tc-browse="true" popover="auto" aria-labelledby="tc-columns-title"
             @reset=$(|_e| sizing.set(false))
             :class=$(if sizing.get() { "tc-sizing" } else { "" })>
             for (key,value) in &query.0 {
@@ -239,7 +241,7 @@ async fn column_form(
             }
             <input type="hidden" name="world" value=(world)>
             <input type="hidden" name="col-widths" value=(widths) disabled=(widths.is_empty())>
-            if needs_marker { <input type="hidden" name="page" value="1"> }
+            if needs_marker { <input type="hidden" name=(query.grid_page_key()) value="1"> }
             <div class="tc-title">
                 <h3 id="tc-columns-title">(title_label)</h3>
                 <button type="button" class="tc-view-button" id="tc-size-toggle"
@@ -271,8 +273,17 @@ async fn column_form(
             </div>
             <div class="tc-col-choices">
                 for (key,label,checked) in options {
+                    let absent = unavailable.contains(&key);
+                    let fixed = absent || (query.grid_page_key() == "items-page" && key == "price");
                     <div class="tc-col">
-                        <label><input type="checkbox" name="metrics" value=(key) checked=(checked)>(label)</label>
+                        <label>
+                            <input type="checkbox" name="metrics" value=(key) checked=(checked) disabled=(fixed)>(label)
+                            if absent {
+                                <small>(if key=="world" { td_string!(locale, item_explorer_column_single_world) } else { td_string!(locale, item_explorer_column_unavailable) })</small>
+                            }
+                        </label>
+                        // A disabled checkbox is omitted from a native GET.
+                        if fixed && checked { <input type="hidden" name="metrics" value=(key)> }
                     </div>
                 }
             </div>
@@ -364,7 +375,7 @@ pub(super) async fn table_pager_in(
     let link = |page: usize| {
         format!(
             "{}#tc-table-page",
-            query.url(&[("page", &page.to_string())])
+            query.url(&[(query.grid_page_key(), &page.to_string())])
         )
     };
     Ok(view! {
@@ -379,10 +390,10 @@ pub(super) async fn table_pager_in(
                     if pages>2 {
                         <form method="get" data-tc-browse="true" action="#tc-table-page">
                             for (key,value) in &query.0 {
-                                if key!="page" { <input type="hidden" name=(key) value=(value)> }
+                                if key!=query.grid_page_key() { <input type="hidden" name=(key) value=(value)> }
                             }
                             <label>(page_label)
-                                <input type="number" name="page" inputmode="numeric" required="required"
+                                <input type="number" name=(query.grid_page_key()) inputmode="numeric" required="required"
                                     min="1" max=(pages) value=(number) autocomplete="off">
                                 <span>(of_sep)(pages)</span>
                             </label>
@@ -436,6 +447,37 @@ mod tests {
         assert!(!pager(1, 2).await.contains("<form"));
         assert!(!pager(1, 1).await.contains("<nav"));
         assert!(pager(9, 3).await.contains("page=1#tc-table-page"));
+    }
+
+    #[tokio::test]
+    async fn job_columns_submit_fixed_and_unavailable_selections_in_order() {
+        let cx = &Cx::new();
+        let query = &Query::parse(
+            &"/items/jobset/SAM?page=2&items-page=3&show-non-market=true"
+                .parse()
+                .unwrap(),
+        );
+        let options = vec![
+            ("world", "Best world", true),
+            ("price", "NQ", true),
+            ("vendor", "Vendor", false),
+        ];
+        let html = view! {
+            column_form(locale: Locale::en, query: query, world: "Gilgamesh", options: options,
+                widths: "world.170", unavailable: vec!["world", "vendor"])
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(html.contains(r##"action="#tc-jobset-other""##));
+        assert!(html.contains(r#"name="page" value="2""#));
+        assert!(html.contains(r#"name="show-non-market" value="true""#));
+        assert!(!html.contains(r#"name="items-page""#));
+        let hidden = |key| format!(r#"type="hidden" name="metrics" value="{key}""#);
+        assert!(html.find(&hidden("world")).unwrap() < html.find(&hidden("price")).unwrap());
+        assert!(!html.contains(&hidden("vendor")));
+        assert!(html.contains(td_string!(Locale::en, item_explorer_column_single_world)));
     }
 
     #[tokio::test]

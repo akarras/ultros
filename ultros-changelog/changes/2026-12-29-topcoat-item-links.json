@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep your stack size and chart settings",
+  "blurb": "Bulk purchase links open the basket with the requested quantity. Switching to Classic keeps your chart dates, and turning off HQ on the chart shows all sales again.",
+  "link": "/item/5057?quantity=99",
+  "labs": true
+}

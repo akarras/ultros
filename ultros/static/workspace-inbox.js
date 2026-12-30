@@ -10,7 +10,7 @@ const historyKey='ultros.inbox.local.v1';
 
 // Keep explicit deep links useful without scripting. When someone changes
 // the form, carry the draft into sign-in or another alert for the same item.
-function itemDraft({one,all,signal}){
+function itemDraft({one,all,signal,navHref = href => href}){
     const form=one('#tc-new-rule[data-item=true]');
     if(!form)return;
     const f=form.elements;
@@ -29,7 +29,7 @@ function itemDraft({one,all,signal}){
         return url.pathname+url.search;
     }
     function sync(){
-        item.href='/item/'+encodeURIComponent(f.market.value)+'/'+f.namedItem('item').value+(f.hq?.checked?'?quality=hq':'');
+        item.href=navHref('/item/'+encodeURIComponent(f.market.value)+'/'+f.namedItem('item').value+(f.hq?.checked?'?quality=hq':''));
         for(const a of links)a.href=apply(new URL(a.href));
         if(login){
             const url=new URL(login.href);
@@ -55,12 +55,12 @@ function createSession(ctx) {
     const docSignal = lifecycle.signal;
     let socket, timer, stopped = false, suspended = false, delay = 1000;
     let serverUnread = Number(ctx.one('#tc-alerts')?.dataset.unread) || 0;
-    let sequence = 0, subscription, checkCount;
+    let sequence = 0, subscription, checkCount, countDelay = 1000;
     let current = ctx;
     let guestBgLoaded = false;
 
     function ensureNavBadge() {
-        const nav = current.one('.side-nav-item[href="/alerts"]');
+        const nav = current.one('.side-nav-item:is([href="/alerts"],[href^="/alerts?"])');
         if (nav && !current.one('.tc-unread', nav)) {
             const badge = current.el('span', '', 'tc-unread');
             badge.dataset.badge = 'true';
@@ -72,11 +72,12 @@ function createSession(ctx) {
         const badges = current.all('[data-badge]');
         const local = current.read(historyKey);
         const unread = serverUnread + (Array.isArray(local) ? local.filter(i => i && !i.read).length : 0);
-        const text = unread ? (unread > 99 ? fmtNum(99) + '+' : fmtNum(unread)) : '';
+        const count = unread ? fmtNum(unread) : '';
+        const text = unread > 99 ? fmtNum(99) + '+' : count;
+        const label = unread ? t('inbox_unread_sr', count + ' unread notifications', {count}) : '';
         for (const badge of badges) {
             if (badge.textContent !== text) badge.textContent = text;
             if (unread) {
-                const label = loc() === 'en' ? unread + ' unread notifications' : fmtNum(unread) + ' · ' + t('alerts', 'Alerts');
                 if (badge.getAttribute('aria-label') !== label) badge.setAttribute('aria-label', label);
             } else if (badge.hasAttribute('aria-label')) {
                 badge.removeAttribute('aria-label');
@@ -102,6 +103,8 @@ function createSession(ctx) {
         }
     }
     function disconnect() {
+        clearTimeout(checkCount);
+        checkCount = null;
         clearTimeout(timer);
         timer = null;
         const previous = socket;
@@ -111,8 +114,6 @@ function createSession(ctx) {
     function teardown(clearActive = true) {
         stopped = true;
         ++sequence;
-        clearTimeout(checkCount);
-        checkCount = null;
         disconnect();
         lifecycle.abort();
         if (clearActive && activeSession === session) activeSession = null;
@@ -159,6 +160,7 @@ function createSession(ctx) {
     }
     async function refresh() {
         if (!account || stopped || suspended) return;
+        clearTimeout(checkCount);
         const seq = ++sequence;
         try {
             const {notificationCount} = await current.state();
@@ -170,18 +172,25 @@ function createSession(ctx) {
                 counts();
                 if (current.one('#tc-alerts')) {
                     const msg = current.one('#tc-alert-message');
-                    if (msg) msg.textContent = 'Account changed. Refresh before continuing.';
+                    if (msg) msg.textContent = msg.dataset?.accountChanged || 'Account changed. Refresh before continuing.';
                 }
                 return;
             }
             if (count === 'retry') throw new Error();
+            countDelay = 1000;
             serverUnread = Number(count);
             counts();
             if (active && !socket) {
                 subscribe({SubscribeNotifications: {subscription_id: 1, expected_user_id: current.viewer}}, accountEvent);
             } else if (!active) disconnect();
         } catch (error) {
-            if (seq === sequence && error?.name !== 'AbortError' && !socket) retry();
+            if (seq !== sequence || error?.name === 'AbortError' || !navigator.onLine) return;
+            if (!socket) return retry();
+            // A count read can fail while notifications are still arriving.
+            // Retry only the read and leave the subscribed socket intact.
+            clearTimeout(checkCount);
+            checkCount = setTimeout(refresh, countDelay);
+            countDelay = Math.min(countDelay * 2, 60000);
         }
     }
     function resume() {
@@ -195,7 +204,6 @@ function createSession(ctx) {
         if (suspended) return;
         suspended = true;
         ++sequence;
-        clearTimeout(checkCount);
         disconnect();
     }
     function wake() {
@@ -210,6 +218,7 @@ function createSession(ctx) {
     addEventListener('pageshow', wake, {signal: docSignal});
     document.addEventListener('freeze', suspend, {signal: docSignal});
     document.addEventListener('resume', wake, {signal: docSignal});
+    document.addEventListener('ultros:translations', counts, {signal: docSignal});
     addEventListener('online', resume, {signal: docSignal});
     addEventListener('offline', disconnect, {signal: docSignal});
     document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); }, {signal: docSignal});
@@ -221,6 +230,9 @@ function createSession(ctx) {
         counts,
         announce,
         subscribe,
+        refreshInbox() {
+            if (!socket) void refresh();
+        },
         teardown,
         isStopped: () => stopped,
         update(nextCtx) {
@@ -270,7 +282,7 @@ export function notifications(ctx) {
     if (activeSession.isStopped()) {
         if (page) {
             const msg = one('#tc-alert-message');
-            if (msg) msg.textContent = 'Account changed. Refresh before continuing.';
+            if (msg) msg.textContent = msg.dataset?.accountChanged || 'Account changed. Refresh before continuing.';
         }
         return;
     }
@@ -280,6 +292,7 @@ export function notifications(ctx) {
         counts: activeSession.counts,
         announce: activeSession.announce,
         subscribe: activeSession.subscribe,
+        refreshInbox: activeSession.refreshInbox,
         guestKey,
         historyKey,
     };
@@ -296,7 +309,7 @@ export function notifications(ctx) {
                 .catch(() => {
                     if (!signal?.aborted) {
                         const msg = one('#tc-alert-message');
-                        if (msg) msg.textContent = 'Couldn’t load browser alerts. Your saved data has not been changed.';
+                        if (msg) msg.textContent = msg.dataset?.loadFailed || 'Couldn’t load browser alerts. Your saved data has not been changed.';
                     }
                 });
         }

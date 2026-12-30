@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Spot inflated crafting prices",
+  "blurb": "Recipe Analyzer checks recent sales in your chosen market and time window when you hide suspicious listings.",
+  "link": "/recipe-analyzer",
+  "labs": true
+}

@@ -431,6 +431,9 @@ impl UltrosDb {
                 return Err(RetainerError::NotFound.into());
             }
         }
+        // Order and character edits change the private report without
+        // changing which sellers the account's alerts need to watch.
+        self.notify_retainer_snapshot_on(&txn, owner).await?;
         txn.commit().await?;
         Ok(())
     }
@@ -454,7 +457,10 @@ impl UltrosDb {
         }
         let model = model.into_active_model();
         let model = update(model);
-        model.update(&self.db).await?;
+        let txn = self.db.begin().await?;
+        model.update(&txn).await?;
+        self.notify_retainer_snapshot_on(&txn, owner_id).await?;
+        txn.commit().await?;
         Ok(())
     }
 

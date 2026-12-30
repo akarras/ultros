@@ -2,12 +2,13 @@
 // Loads a compact, immutable, pack-versioned catalog lazily on focus/input so
 // keystrokes filter synchronously in ~1 ms without hiding the list or racing
 // in-flight requests. Falls back to the Topcoat suggestions shard while cold
-// loading, on fetch errors, or for fuzzy typo queries with zero local hits.
+// loading, on fetch errors, or for localized and fuzzy queries.
 
 const DIACRITICS = /[\u0300-\u036f]/g;
 const NON_ALNUM = /[^a-z0-9]+/g;
 const APOSTROPHES = /['’]/g;
 const NON_ASCII = /[^\x00-\x7f]/;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const MAX_HITS = 8;
 const MAX_TOOLS = 3;
 const FALLBACK_DELAY_MS = 140;
@@ -46,6 +47,22 @@ const KIND_WORDS = Object.assign(Object.create(null), {
 
 const NO_INTENT_URLS = new Set(['/list', '/retainers', '/alerts', '/settings']);
 const INTENT_TYPES = new Set(['item', 'category', 'currency', 'npc', 'job equipment', 'tool', 'guide']);
+// Classic and the sidebar use shorter titles than the search catalog.
+// A guide and its tool can also have the same visible title.
+const TITLE_ALIASES = new Map([
+    ['my lists', '/list'],
+    ['lists', '/list'],
+    ['recipes', '/recipe-analyzer'],
+    ['leves', '/leve-analyzer'],
+    ['ventures', '/venture-analyzer'],
+    ['history', '/history'],
+    ['alerts', '/alerts'],
+    ['help', '/help'],
+    ['fc crafting analyzer', '/fc-crafting-analyzer'],
+    ['flip finder help', '/help/flip-finder'],
+    ['recipe analyzer help', '/help/recipe-analyzer'],
+    ['venture analyzer help', '/help/venture-analyzer'],
+]);
 
 // Module-scoped index cache survives Topcoat soft navigations within a tab.
 let cachedUrl = '';
@@ -147,6 +164,9 @@ export function prepareIndex(raw) {
             : kind === 5 && keywords
                 ? normalizeText(keywords)
                 : '';
+        // Search the full Classic guide alias without changing its visible label.
+        let norm = normalizeText(title);
+        if (kind === 6 && TITLE_ALIASES.get(norm + ' help') === url) norm += ' help';
         other[i] = {
             kind,
             type,
@@ -154,7 +174,7 @@ export function prepareIndex(raw) {
             url,
             iconId,
             category: catIdx >= 0 ? cats[catIdx] || '' : '',
-            norm: normalizeText(title),
+            norm,
             extra,
         };
     }
@@ -231,6 +251,7 @@ function insertTop(top, candidate, limit) {
 function runSearch(index, rawQuery, stripPlurals) {
     const fullQuery = normalizeText(rawQuery);
     if (!fullQuery) return [];
+    const aliasUrl = TITLE_ALIASES.get(rawQuery.trim().toLowerCase());
     const rawTokens = fullQuery.split(' ');
     const allTokens = stripPlurals ? rawTokens.map(singularContent) : rawTokens;
     const effectiveQuery = stripPlurals ? allTokens.join(' ') : fullQuery;
@@ -310,17 +331,22 @@ function runSearch(index, rawQuery, stripPlurals) {
     for (let i = 0; i < other.length; i++) {
         const entry = other[i];
         if (entry.kind === 5 || entry.kind === 6) {
-            if (tools.length >= MAX_TOOLS) continue;
-            if (entry.norm.indexOf(effectiveQuery) !== -1 || (entry.extra && entry.extra.indexOf(effectiveQuery) !== -1)) {
-                tools.push({
+            const alias = aliasUrl === entry.url;
+            if (!alias && tools.length >= MAX_TOOLS) continue;
+            if (alias || entry.norm.includes(effectiveQuery) || entry.extra.includes(effectiveQuery)) {
+                const hit = {
                     title: entry.title,
                     url: entry.url,
                     type: entry.type,
                     iconId: 0,
                     category: entry.category || entry.type,
-                    starts: entry.norm.startsWith(effectiveQuery),
+                    starts: alias || entry.norm.startsWith(effectiveQuery),
                     score: 0,
-                });
+                };
+                if (alias) {
+                    tools.unshift(hit);
+                    if (tools.length > MAX_TOOLS) tools.pop();
+                } else tools.push(hit);
             }
             continue;
         }
@@ -370,6 +396,21 @@ function linkModeFor(hit) {
     return INTENT_TYPES.has(hit.type) && !NO_INTENT_URLS.has(hit.url) ? 'intent' : null;
 }
 
+// Use the same validated market and language as a GET submission. Only
+// unscoped items accept a market. Leave recipe and analyzer URLs intact.
+function resultHref(href, lang, market) {
+    if (!localResult(href)) return href;
+    if (market && /^\/item\/\d+(?:[?#]|$)/.test(href)) {
+        href = '/item/' + encodeURIComponent(market) + '/' + href.slice(6);
+    }
+    if (!lang) return href;
+    const base = href.split('#', 1)[0];
+    const q = base.indexOf('?');
+    if (q >= 0 && new URLSearchParams(base.slice(q + 1)).has('lang')) return href;
+    const join = q < 0 ? '?' : /[?&]$/.test(base) ? '' : '&';
+    return base + join + 'lang=' + encodeURIComponent(lang) + href.slice(base.length);
+}
+
 function ensureIndex(url, download) {
     if (!url || (url === cachedUrl && cachedFailed)) return Promise.resolve(null);
     if (url === cachedUrl && cachedIndex) return Promise.resolve(cachedIndex);
@@ -410,12 +451,19 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
     find.setAttribute('aria-expanded', 'false');
 
     const indexUrl = find.dataset.searchIndex || '';
+    const lang = find.form.querySelector('input[name=lang]')?.value;
+    const market = find.form.querySelector('input[name=world]')?.value;
+    const locale = document.querySelector('.tc-tools')?.dataset.locale || document.documentElement?.lang || 'en';
+    const english = /^en(?:-|$)/i.test(locale);
+    const template = find.form.querySelector('#tc-search-panel');
+    const toolNames = template?.content.firstElementChild?.dataset.toolNames;
     const rowCache = new Map();
 
     let term = '';
     let seq = 0;
     let mode = 'none'; // 'none' | 'local' | 'remote'
     let selectedUrl = '';
+    let selectFirst = false;
     let hovering = false;
     let fallbackTimer = 0;
     let remoteReady = null;
@@ -423,14 +471,25 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
     let remoteSend = null;
     let remoteObserver = null;
     let remoteActiveTerm = '';
+    let returnFocus = null;
+
+    // null delegates to the shard, while [] is a genuine local miss. English
+    // normalization can reduce NPC転売 to just NPC, hiding the translated tool.
+    function localHits(query) {
+        if (!cachedIndex || cachedUrl !== indexUrl) return null;
+        const unicode = NON_ASCII.test(query);
+        if (!english && (unicode || query.length === 2 || toolNames?.includes(query.toLowerCase()))) return null;
+        if (unicode && ([...query].length === 2 || CJK.test(query))) return null;
+        return searchIndex(cachedIndex, query);
+    }
 
     const indexReady = ensureIndex(indexUrl, download);
     indexReady.then(index => {
         if (!index || signal.aborted || !term) return;
         // Never rug-pull an already visible list or active hover/selection.
         if (!box.hidden || hovering || selectedUrl) return;
-        const hits = searchIndex(index, term);
-        if (hits.length > 0) {
+        const hits = localHits(term);
+        if (hits?.length) {
             cancelRemote();
             renderLocal(term, hits);
         }
@@ -465,13 +524,14 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
         active.scrollIntoView({ block: 'nearest' });
     }
 
-    function buildRow(hit) {
+    function buildRow(hit, href) {
         const a = document.createElement('a');
         a.id = optionId(hit.url);
         a.setAttribute('role', 'option');
         a.tabIndex = -1;
         a.setAttribute('aria-selected', 'false');
-        a.setAttribute('href', hit.url);
+        a.setAttribute('href', href);
+        if (hit.type === 'tool') a.dataset.toolTitle = hit.title;
         const linkMode = linkModeFor(hit);
         if (linkMode) a.dataset.topcoatLink = linkMode;
 
@@ -505,11 +565,12 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
         const keep = new Set();
         for (const hit of hits) {
             if (!localResult(hit.url)) continue;
-            keep.add(hit.url);
-            let node = rowCache.get(hit.url);
+            const href = resultHref(hit.url, lang, market);
+            keep.add(href);
+            let node = rowCache.get(href);
             if (!node) {
-                node = buildRow(hit);
-                rowCache.set(hit.url, node);
+                node = buildRow(hit, href);
+                rowCache.set(href, node);
             }
             node.dataset.query = query;
             nextNodes.push(node);
@@ -545,19 +606,32 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
             }
         }
 
+        showResults();
+    }
+
+    function markStale() {
+        if (box.hidden) return;
+        box.dataset.stale = 'true';
+        box.inert = true;
+    }
+
+    function showResults() {
         delete box.dataset.stale;
+        box.inert = false;
         box.hidden = false;
         find.setAttribute('aria-expanded', 'true');
-        applySelection(selectedUrl);
+        const first = selectFirst && options()[0];
+        selectFirst = false;
+        if (first) select(first);
+        else applySelection(selectedUrl);
     }
 
     function ensureRemote() {
         if (remoteReady) return remoteReady;
-        const tpl = find.form.querySelector('#tc-search-panel');
-        if (!tpl) return Promise.resolve(false);
+        if (!template) return Promise.resolve(false);
         remoteReady = loadRuntime().then(runtime => {
             if (signal.aborted) return false;
-            remotePane.replaceChildren(tpl.content.cloneNode(true));
+            remotePane.replaceChildren(template.content.cloneNode(true));
             runtime.mount(remotePane, signal);
             remotePanel = remotePane.firstElementChild;
             remoteSend = runtime.send;
@@ -574,15 +648,22 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
     function syncRemote() {
         if (signal.aborted || mode !== 'remote' || !remotePanel) return;
         const first = remotePanel.firstElementChild;
-        if (!term || first?.dataset.query !== term) return;
+        if (!term || first?.dataset.query !== term) {
+            if (!remotePane.hidden) markStale();
+            return;
+        }
+        if (lang || market) {
+            for (const a of options()) {
+                const href = a.getAttribute('href');
+                const next = resultHref(href, lang, market);
+                if (next !== href) a.setAttribute('href', next);
+            }
+        }
         // Respect active pointer hover or keyboard selection when already showing fresh results.
         if (!box.hidden && !box.dataset.stale && (hovering || selectedUrl)) return;
-        delete box.dataset.stale;
         localPane.hidden = true;
         remotePane.hidden = false;
-        box.hidden = false;
-        find.setAttribute('aria-expanded', 'true');
-        applySelection(selectedUrl);
+        showResults();
     }
 
     function cancelRemote() {
@@ -605,12 +686,10 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
             fallbackTimer = 0;
             if (signal.aborted || token !== seq || term !== query) return;
             // If the local index finished during the delay and has hits, prefer local!
-            if (cachedIndex && cachedUrl === indexUrl) {
-                const hits = searchIndex(cachedIndex, query);
-                if (hits.length > 0) {
-                    renderLocal(query, hits);
-                    return;
-                }
+            const hits = localHits(query);
+            if (hits?.length) {
+                renderLocal(query, hits);
+                return;
             }
             mode = 'remote';
             ensureRemote().then(ok => {
@@ -625,16 +704,18 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
     function hide() {
         seq++;
         term = '';
+        selectFirst = false;
+        applySelection('');
         mode = 'none';
         hovering = false;
         cancelRemote();
         delete box.dataset.stale;
+        box.inert = false;
         box.hidden = true;
         find.setAttribute('aria-expanded', 'false');
-        applySelection('');
     }
 
-    function search(text, waited = 0) {
+    function search(text, waited = 0, highlightFirst = false) {
         const next = text.trim();
         if (!next) {
             hide();
@@ -643,12 +724,13 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
         seq++;
         const token = seq;
         term = next;
+        selectFirst = highlightFirst;
         hovering = false;
         // Count time loading this module toward the pause after typing.
         const delay = Math.max(0, FALLBACK_DELAY_MS - waited);
 
-        if (cachedIndex && cachedUrl === indexUrl) {
-            const hits = searchIndex(cachedIndex, next);
+        const hits = localHits(next);
+        if (hits) {
             if (hits.length > 0) {
                 cancelRemote();
                 renderLocal(next, hits);
@@ -659,7 +741,7 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
             // fuzzy search try for >=3 chars.
             applySelection('');
             if (next.length >= 3) {
-                if (!box.hidden) box.dataset.stale = 'true';
+                markStale();
                 scheduleRemote(next, token, delay);
             } else {
                 cancelRemote();
@@ -668,12 +750,14 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
             return;
         }
 
-        // Index still loading or unavailable: fall back to the server shard while
+        // Localized query or index still loading/unavailable: use the shard while
         // keeping any visible list dimmed (never flashing shut) and clearing
         // selection so Enter cannot follow a stale item.
         if (selectedUrl) applySelection('');
-        if (!box.hidden) box.dataset.stale = 'true';
-        if (remotePanel && remotePanel.firstElementChild?.dataset.query === next) {
+        markStale();
+        // Returning to the previous term must supersede any intervening
+        // in-flight request, even if its predecessor's rows are still here.
+        if (remoteActiveTerm === next && remotePanel?.firstElementChild?.dataset.query === next) {
             mode = 'remote';
             syncRemote();
             return;
@@ -695,14 +779,29 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
         applySelection(link.getAttribute('href') || '');
         if (link.dataset.topcoatLink === 'intent') prefetch?.(link);
     }
+    function restoreFocus() {
+        // Initial focus can precede this lazy module. Fall back to the
+        // search shortcut in the second slot of the shared mobile bar.
+        const trigger = returnFocus?.isConnected
+            ? returnFocus
+            : document.querySelector('.mobile-bar .mobile-bar-slot:nth-child(2)');
+        trigger?.focus();
+    }
+    find.addEventListener('focus', e => {
+        if (!find.form.contains(e.relatedTarget)) returnFocus = e.relatedTarget;
+    }, { signal });
     find.addEventListener('keydown', e => {
         if (e.isComposing) return;
+        if (e.key === 'Escape' && !find.value && matchMedia('(max-width: 880px)').matches) {
+            e.preventDefault();
+            find.blur();
+            restoreFocus();
+            return;
+        }
         if (box.hidden) {
             if (e.key === 'ArrowDown' && find.value.trim().length >= 2) {
                 e.preventDefault();
-                search(find.value.trim());
-                const list = options();
-                if (list.length > 0) select(list[0]);
+                search(find.value.trim(), 0, true);
             }
             return;
         }
@@ -711,10 +810,23 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
         const n = list.length;
         if (!n) return;
         const currentIndex = selectedUrl ? list.findIndex(a => a.getAttribute('href') === selectedUrl) : -1;
-        if (e.key === 'Enter' && currentIndex >= 0) {
+        if (e.key === 'Enter') {
+            // A selection wins. Otherwise only follow an exact tool title or
+            // Classic alias. Item names still submit the full multi-kind search.
+            const needle = term.toLowerCase();
+            const aliasUrl = TITLE_ALIASES.get(needle);
+            const target = list[currentIndex] || list.find(a => {
+                const href = a.getAttribute('href');
+                if (a.dataset.query !== term || !localResult(href)) return false;
+                if (aliasUrl) return aliasUrl === href.split(/[?#]/, 1)[0];
+                const title = a.dataset.toolTitle;
+                return title && (title.toLowerCase() === needle ||
+                    a.firstElementChild?.textContent.trim().toLowerCase() === needle);
+            });
+            if (!target) return;
             e.preventDefault();
             cancelRemote();
-            list[currentIndex].click();
+            target.click();
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
             const nextIndex = e.key === 'ArrowDown'
@@ -724,5 +836,5 @@ export function setup(find, loadRuntime, signal, download, prefetch) {
         }
     }, { signal });
 
-    return { hide, search };
+    return { hide, search, restoreFocus };
 }

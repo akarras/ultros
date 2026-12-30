@@ -85,11 +85,11 @@ pub(in crate::topcoat) async fn render(site: &Site<'_>, id: &str) -> Option<Page
         td_string!(locale, guest_workspace_saved)
     };
     let content = markup! {
-        <section id="tc-device" data-home=(site.home.unwrap_or(""))>
-            <div class="tc-title"><h1>(heading)</h1><a href="/list">(all_lists)</a></div>
+        <section id="tc-device" data-home=(site.home.unwrap_or("")) data-zone=(&site.zone)>
+            <div class="tc-title"><h1>(heading)</h1><a href=(site.query.nav("/list"))>(all_lists)</a></div>
             <p role="status">(opening)</p>
             <noscript>"Turn on JavaScript to read device storage."</noscript>
-            <a href=(format!("{}?full=1",site.path))>(full_editor)</a>
+            <a href=(site.query.nav(format!("{}?full=1",site.path)))>(full_editor)</a>
         </section>
     };
     Some(site.page(heading.into(), desc.into(), content))

@@ -2,7 +2,7 @@
 //! full grid. Marketable sets are cached; toggling non-marketable items also
 //! surfaces untradeable sets and standalone pieces without leaving Topcoat.
 use super::*;
-use crate::web::agent::{prices_for_items, vendor_price_map};
+use crate::web::agent::prices_for_items;
 use std::collections::HashSet;
 use ultros_app::{
     GroupableItem, JobSetGroup,
@@ -12,7 +12,6 @@ use xiv_gen::Item;
 pub(super) mod sets;
 
 const SETS_PER_PAGE: usize = 25;
-const ITEMS_PER_PAGE: usize = 40;
 
 pub(super) fn resolve_job(data: &'static xiv_gen::Data, raw: &str) -> Option<String> {
     ultros_app::resolve_jobset_param(data, raw)
@@ -86,17 +85,11 @@ fn job_catalog(
         .iter()
         .flat_map(|g| g.items.iter().map(|i| i.id.0))
         .collect();
-    let mut ungrouped: Vec<&'static Item> = job_items
+    let ungrouped: Vec<&'static Item> = job_items
         .into_iter()
         .filter(|(id, _)| !in_a_group.contains(&id.0))
         .map(|(_, item)| item)
         .collect();
-    ungrouped.sort_by(|a, b| {
-        b.level_item
-            .cmp(&a.level_item)
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.key_id.0.cmp(&b.key_id.0))
-    });
     (groups, ungrouped)
 }
 
@@ -106,15 +99,6 @@ struct SetRow<'a> {
     has_marketable: bool,
     best_price: String,
     hq_price: String,
-}
-
-struct ItemRow {
-    item: &'static Item,
-    category: &'static str,
-    marketable: bool,
-    nq: Option<i32>,
-    hq: Option<i32>,
-    vendor: Option<u32>,
 }
 
 pub(super) async fn gear(
@@ -149,6 +133,16 @@ pub(super) async fn gear(
     let display_job = job_display_label(locale, data, abbr);
     let display_job = display_job.as_str();
     let show_non_market = include_non_market(q);
+    let settings = explorer::job_settings(locale, q, name, show_non_market)?;
+    let applied = settings.filters.query.clone();
+    let q = &applied;
+    // Some regional packs predate a new job. Use the same English fallback
+    // as the detail route for membership and grouping, retaining local labels.
+    let data = if ultros_app::resolve_jobset_param(data, abbr).is_some() {
+        data
+    } else {
+        english
+    };
     let (groups, ungrouped) = job_catalog(data, abbr, show_non_market);
     let marketable_ilvls: HashSet<i32> = if show_non_market {
         ultros_app::marketable_job_sets(data, abbr)
@@ -167,14 +161,6 @@ pub(super) async fn gear(
         &groups[start..end]
     };
     let ungrouped_count = ungrouped.len();
-    let items_page = q.page_for("items-page", ungrouped_count, ITEMS_PER_PAGE);
-    let visible_items = if ungrouped_count == 0 {
-        &[][..]
-    } else {
-        let start = (items_page - 1) * ITEMS_PER_PAGE;
-        let end = (items_page * ITEMS_PER_PAGE).min(ungrouped_count);
-        &ungrouped[start..end]
-    };
     let mut price_ids: Vec<i32> = visible_sets
         .iter()
         .flat_map(|g| {
@@ -188,12 +174,6 @@ pub(super) async fn gear(
                 .then_some(piece.id.0)
             })
         })
-        .chain(
-            visible_items
-                .iter()
-                .filter(|item| item.item_search_category > 0)
-                .map(|item| item.key_id.0),
-        )
         .collect();
     price_ids.sort_unstable();
     price_ids.dedup();
@@ -256,35 +236,6 @@ pub(super) async fn gear(
             }
         })
         .collect();
-    let other_cat = if is_en {
-        "Other"
-    } else {
-        td_string!(locale, market_heat_cat_other)
-    };
-    let vendors = vendor_price_map();
-    let item_rows: Vec<ItemRow> = visible_items
-        .iter()
-        .map(|&item| {
-            let id = item.key_id.0;
-            let marketable = item.item_search_category > 0;
-            let summary = marketable
-                .then(|| prices.map(|map| map.find_matching_listings(id)))
-                .flatten();
-            let nq = summary.as_ref().and_then(|s| s.lq).map(|l| l.price);
-            let hq = (marketable && item.can_be_hq)
-                .then(|| summary.as_ref().and_then(|s| s.hq).map(|l| l.price))
-                .flatten();
-            let vendor = vendors.get(&id).and_then(|&v| u32::try_from(v).ok());
-            ItemRow {
-                item,
-                category: site.item_category_name(item).unwrap_or(other_cat),
-                marketable,
-                nq,
-                hq,
-                vendor,
-            }
-        })
-        .collect();
     let has_any_non_market = groups.is_empty()
         && ungrouped.is_empty()
         && !show_non_market
@@ -298,7 +249,8 @@ pub(super) async fn gear(
         }
     };
     let toggle_href = if show_non_market {
-        href_with(&[("show-non-market", ""), ("page", ""), ("items-page", "")])
+        // Keep the reset explicit so a saved view cannot hijack this toggle.
+        href_with(&[("show-non-market", ""), ("page", "1"), ("items-page", "")])
     } else {
         href_with(&[
             ("show-non-market", "true"),
@@ -306,7 +258,7 @@ pub(super) async fn gear(
             ("items-page", ""),
         ])
     };
-    let empty_state = (set_rows.is_empty() && item_rows.is_empty()).then(|| {
+    let empty_state = (set_rows.is_empty() && ungrouped.is_empty()).then(|| {
         if has_any_non_market {
             if is_en {
                 blank(
@@ -462,60 +414,33 @@ pub(super) async fn gear(
     };
     let prev_label = if is_en { "← Previous" } else { "←" };
     let next_label = if is_en { "Next →" } else { "→" };
+    let has_sets = !set_rows.is_empty();
     let other_heading = if is_en {
-        if set_rows.is_empty() {
+        if !has_sets {
             "Equippable gear"
         } else {
             "Other gear"
         }
-    } else if set_rows.is_empty() {
+    } else if !has_sets {
         td_string!(locale, search_type_job_equipment)
     } else {
         td_string!(locale, market_heat_cat_other)
     };
-    let other_count_summary = if is_en {
-        format!(
-            "{}{} · Highest item level first",
-            site.gil(ungrouped_count as u64),
-            if ungrouped_count == 1 {
-                " item"
-            } else {
-                " items"
-            }
-        )
-    } else {
-        td_string!(
-            locale,
-            item_explorer_results_count,
-            n = site.gil(ungrouped_count as u64)
-        )
-    };
-    let other_list_aria = if is_en {
-        format!("Other {abbr} gear on {name}")
-    } else {
-        format!("{other_heading} · {display_job} · {name}")
-    };
-    let ilvl_prefix = td_string!(locale, item_explorer_ilvl_prefix);
-    let lv_prefix = td_string!(locale, item_explorer_lv_prefix);
-    let nq_label = td_string!(locale, nq);
-    let hq_label = td_string!(locale, hq);
-    let vendor_label = td_string!(locale, item_explorer_vendor);
     let content = markup! {cx;
         <div class="tc-title">
             <div>
                 <small>
-                    <a (crate::topcoat::intent(cx, format!("/items?world={name}")))>(back_explorer)</a>
+                    <a (crate::topcoat::intent(cx, q.nav(format!("/items?world={name}"))))>(back_explorer)</a>
                     " · "(name)
                 </small>
                 <h1>(heading)</h1>
                 <p class="tc-deck">(deck_text)</p>
             </div>
             <form method="get" data-tc-browse="true" class="tc-controls">
-                if !q.get("lang").is_empty() {
-                    <input type="hidden" name="lang" value=(q.get("lang"))>
-                }
-                if show_non_market {
-                    <input type="hidden" name="show-non-market" value="true">
+                for (key, value) in &q.0 {
+                    if !matches!(key.as_str(), "world" | "items-page" | "full") {
+                        <input type="hidden" name=(key) value=(value)>
+                    }
                 }
                 <label>(market_label)<select name="market" data-place="true">
                     (::topcoat::view::Unescaped::new_unchecked(market_options))
@@ -528,6 +453,9 @@ pub(super) async fn gear(
                 <a class="tc-view-button" (crate::topcoat::intent(cx, toggle_href.as_str())) aria-pressed=(show_non_market.to_string())>
                     (toggle_label)
                 </a>
+                if ungrouped_count > 0 && has_sets {
+                    <a href="#tc-jobset-other">(other_heading)</a>
+                }
             </div>
             <span class="tc-dim">(count_summary)</span>
         </div>
@@ -543,7 +471,7 @@ pub(super) async fn gear(
         if let Some(empty) = empty_state {
             (empty)
         } else {
-            if !set_rows.is_empty() {
+            if has_sets {
                 <section id="tc-jobset-sets">
                     <div class="tc-title">
                         <h2>(gear_sets_heading)</h2>
@@ -556,7 +484,7 @@ pub(super) async fn gear(
                             <tr>
                                 <th>
                                     if row.has_detail {
-                                        <a href=(format!("/items/jobset/{abbr}/set/{}?market={name}", row.group.ilvl))>
+                                        <a href=(q.nav(format!("/items/jobset/{abbr}/set/{}?market={name}", row.group.ilvl)))>
                                             if let Some(first) = row.group.items.first() {<img alt="" width="36" height="36" loading="lazy" src=(icon(first.id.0))>}
                                             (&row.group.stem)
                                         </a>
@@ -568,7 +496,7 @@ pub(super) async fn gear(
                                             </summary>
                                             <ul class="tc-links">
                                                 for piece in &row.group.items {
-                                                    <li><a (crate::topcoat::intent(cx, format!("/item/{name}/{}", piece.id.0)))>(site.item_name(piece.id.0))</a></li>
+                                                    <li><a (crate::topcoat::intent(cx, q.nav(format!("/item/{name}/{}", piece.id.0))))>(site.item_name(piece.id.0))</a></li>
                                                 }
                                             </ul>
                                         </details>
@@ -611,78 +539,6 @@ pub(super) async fn gear(
                     <p class="tc-note" role="status">(td_string!(locale, job_set_detail_no_listings))</p>
                 }
             }
-            if !item_rows.is_empty() {
-                <section id="tc-jobset-other">
-                    <div class="tc-title">
-                        <h2>(other_heading)</h2>
-                        <span class="tc-dim">(other_count_summary)</span>
-                    </div>
-                    <ol class="tc-gear-items" aria-label=(other_list_aria)>
-                        for row in &item_rows {
-                            <li>
-                                <div class="tc-list-choice">
-                                    <a (crate::topcoat::intent(cx, format!("/item/{name}/{}", row.item.key_id.0)))>
-                                        <img loading="lazy" alt="" width="28" height="28" src=(icon(row.item.key_id.0))>
-                                        <span>
-                                            (site.item_name(row.item.key_id.0))
-                                            <small>
-                                                (row.category)" · "(ilvl_prefix)" "(row.item.level_item)
-                                                if ultros_app::has_equip_level(row.item) { " · "(lv_prefix)" "(row.item.level_equip) }
-                                            </small>
-                                        </span>
-                                    </a>
-                                    <button (site.copy_action(cx, row.item.key_id.0))></button>
-                                </div>
-                                <div class="tc-gear-prices">
-                                    if !row.marketable {
-                                        <span class="tc-grade">(not_marketable_label)</span>
-                                    } else {
-                                        if let Some(price) = row.nq {
-                                            <a (crate::topcoat::intent(cx, format!("/item/{name}/{}?quality=nq#listings", row.item.key_id.0))) class="tc-gear-quote">
-                                                <small>(nq_label)</small>
-                                                <span class="tc-gil">(site.gil(price))</span>
-                                            </a>
-                                        } else {
-                                            <span class="tc-gear-quote tc-dim"><small>(nq_label)</small>"—"</span>
-                                        }
-                                        if row.item.can_be_hq {
-                                            if let Some(price) = row.hq {
-                                                <a (crate::topcoat::intent(cx, format!("/item/{name}/{}?quality=hq#listings", row.item.key_id.0))) class="tc-gear-quote">
-                                                    <small>(hq_label)</small>
-                                                    <span class="tc-gil">(site.gil(price))</span>
-                                                </a>
-                                            } else {
-                                                <span class="tc-gear-quote tc-dim"><small>(hq_label)</small>"—"</span>
-                                            }
-                                        }
-                                    }
-                                    if let Some(price) = row.vendor {
-                                        <a (crate::topcoat::intent(cx, format!("/item/{name}/{}?view=sources#tc-vendors", row.item.key_id.0))) class="tc-gear-quote">
-                                            <small>(vendor_label)</small>
-                                            <span class="tc-gil">(site.gil(price))</span>
-                                        </a>
-                                    }
-                                </div>
-                            </li>
-                        }
-                    </ol>
-                    if ungrouped_count > ITEMS_PER_PAGE {
-                        <nav class="tc-pager" aria-label=(if is_en { "Other gear pages" } else { other_heading })>
-                            if items_page > 1 {
-                                <a (crate::topcoat::intent(cx, format!("{}#tc-jobset-other", href_with(&[("items-page", &(items_page - 1).to_string())]))))>(prev_label)</a>
-                            }
-                            if is_en {
-                                <span>"Page "(items_page)" of "(ungrouped_count.div_ceil(ITEMS_PER_PAGE))</span>
-                            } else {
-                                <span>(items_page)" / "(ungrouped_count.div_ceil(ITEMS_PER_PAGE))</span>
-                            }
-                            if items_page * ITEMS_PER_PAGE < ungrouped_count {
-                                <a (crate::topcoat::intent(cx, format!("{}#tc-jobset-other", href_with(&[("items-page", &(items_page + 1).to_string())]))))>(next_label)</a>
-                            }
-                        </nav>
-                    }
-                </section>
-            }
         }
     };
     let page_desc = if is_en {
@@ -691,10 +547,24 @@ pub(super) async fn gear(
         td_string!(locale, social_card_jobset_description, job = display_job)
     };
     let mut page = site.page(title, page_desc, content);
+    page.classic_href = q.url(&[("full", "1"), ("world", name)]);
     page.section_id = Some("tc-jobset");
     page.styles = &["explorer"];
     page.canonical = format!("https://ultros.app/items/jobset/{abbr}");
     page.secondary = secondary.into();
+    if !ungrouped.is_empty() {
+        let grid = explorer::job_grid(site, name, settings, other_heading, ungrouped).await?;
+        page.classic_href = grid.classic_href;
+        page.styles = grid.styles;
+        let toolbar = grid.content;
+        let results = grid.deferred?;
+        // Only the standalone table participates in explorer interactions.
+        // The named sets can stream independently of any requested history.
+        page.deferred = Some(async move {
+            let rows = results.await;
+            format!(r#"<section id="tc-jobset-other"><div id="tc-explorer"><div class="tc-primary">{toolbar}</div>{rows}</div></section>"#)
+        }.boxed().shared());
+    }
     Some(page)
 }
 
@@ -784,7 +654,7 @@ mod tests {
         assert!(
             market_ungrouped
                 .windows(2)
-                .all(|w| w[0].level_item >= w[1].level_item)
+                .all(|w| w[0].key_id.0 < w[1].key_id.0)
         );
 
         let (all_groups, all_ungrouped) = job_catalog(data, "SAM", true);

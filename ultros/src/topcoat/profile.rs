@@ -1,12 +1,12 @@
 //! Account management uses the same authenticated identity, character service
 //! and account revocation as the full client. Forms work with scripting off.
 use super::*;
-use crate::web::{self, oauth::AuthDiscordUser};
+use crate::web::{self, error::ApiError, oauth::AuthDiscordUser};
 use axum::{
     Form,
     extract::State,
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
 use axum_extra::extract::PrivateCookieJar;
 use ultros_app::{
@@ -48,7 +48,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                     "BsPerson",
                     blank_title,
                     blank_detail,
-                    "/login?next=/profile",
+                    &site.query.login_to("/profile"),
                     sign_in_label,
                 ))
             </section>
@@ -292,7 +292,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
             <div class="tc-title">
                 <div class="tc-who"><span class="tc-initial" aria-hidden="true">(community::initial(&user.username))</span><h1>(&user.username)</h1></div>
                 <nav class="tc-controls" aria-label=(nav_aria)>
-                    <a href="/retainers/listings">(retainers_link)</a><a href="/groups">(groups_link)</a><a href="/settings">(settings_link)</a>
+                    <a href=(site.query.nav("/retainers/listings"))>(retainers_link)</a><a href=(site.query.nav("/groups"))>(groups_link)</a><a href=(site.query.nav("/settings"))>(settings_link)</a>
                 </nav>
             </div>
             if !status.is_empty(){ <p role="status" class="tc-notice">(status)</p> }
@@ -300,7 +300,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                 <section data-testid="profile-gil-summary" aria-label=(gil_aria)>
                     <div class="tc-verdict">
                         <p><strong class="tc-gil">(site.gil(s.total_gil))</strong>(gil_note(locale, s))</p>
-                        <div class="tc-actions"><a class="tc-button" href="/profile/gil">(gil_history_label)</a></div>
+                        <div class="tc-actions"><a class="tc-button" href=(site.query.nav("/profile/gil"))>(gil_history_label)</a></div>
                     </div>
                     <dl class="tc-stats">
                         for (label,amount) in [(label_24h,s.net_24h),(label_7d,s.net_7d),(label_30d,s.net_30d)]{
@@ -312,9 +312,9 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                 </section>
             }else if cookie(site.headers,DALAMUD_COOKIE).as_deref()==Some("true"){
                 if is_en {
-                    <p class="tc-note"><a href="/plugin">"Connect the Ultros plug-in"</a>" to track your "<a href="/profile/gil">"gil history"</a>"."</p>
+                    <p class="tc-note"><a href="/plugin">"Connect the Ultros plug-in"</a>" to track your "<a href=(site.query.nav("/profile/gil"))>"gil history"</a>"."</p>
                 } else {
-                    <p class="tc-note"><a href="/plugin">(td_string!(locale, gil_profile_connect_plugin))</a>" · "<a href="/profile/gil">(td_string!(locale, gil_tracker_title))</a></p>
+                    <p class="tc-note"><a href="/plugin">(td_string!(locale, gil_profile_connect_plugin))</a>" · "<a href=(site.query.nav("/profile/gil"))>(td_string!(locale, gil_tracker_title))</a></p>
                 }
             }
             <section id="tc-linked">
@@ -336,10 +336,11 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                                     <summary aria-label=(if is_en { format!("More for {} {}",c.first_name,c.last_name) } else { format!("{} {}",c.first_name,c.last_name) })></summary>
                                     <div>
                                         <a href=(format!("https://na.finalfantasyxiv.com/lodestone/character/{}/",c.id)) rel="noreferrer">(lodestone_link_label)</a>
-                                        <a href="/retainers/edit">(manage_retainers_label)</a>
+                                        <a href=(site.query.nav("/retainers/edit"))>(manage_retainers_label)</a>
                                         <details>
                                             <summary>(unlink_label)</summary>
                                             <form action=(ACTION) method="post">
+                                                (site.query.lang_field())
                                                 <input type="hidden" name="viewer" value=(user.id)>
                                                 <input type="hidden" name="character" value=(c.id)>
                                                 <button name="action" value="unlink" type="submit">(confirm_unlink_label)</button>
@@ -352,9 +353,10 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                     </ul>
                 }
                 <form id="tc-character-find" class="tc-controls" action="/profile#tc-character-find" method="get">
+                    (site.query.lang_field())
                     <label>(find_char_label)<input name="find" type="search" minlength="2" maxlength="40" required="required" placeholder=(find_char_placeholder) value=(name)></label>
                     <button type="submit">(search_lodestone_btn)</button>
-                    if !name.is_empty(){<a href="/profile#tc-character-find">(clear_label)</a>}
+                    if !name.is_empty(){<a href=(site.query.nav("/profile#tc-character-find"))>(clear_label)</a>}
                     if is_en {
                         <p>"Linking groups your retainers under the character. It doesn’t verify ownership or change anything in game."</p>
                     }
@@ -372,6 +374,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                                         if characters.iter().any(|linked|linked.id==c.id){<span class="tc-dim">(linked_badge)</span>}
                                         else{
                                             <form action=(ACTION) method="post">
+                                                (site.query.lang_field())
                                                 <input type="hidden" name="viewer" value=(user.id)>
                                                 <input type="hidden" name="character" value=(c.id)>
                                                 <button type="submit" name="action" value="link" aria-label=(if is_en { format!("Link {} {} on {}",c.first_name,c.last_name,site.world(c.world_id)) } else { format!("{link_btn}: {} {} ({})",c.first_name,c.last_name,site.world(c.world_id)) })>(link_btn)</button>
@@ -388,6 +391,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                 <summary>(delete_summary)</summary>
                 <p>(delete_desc)</p>
                 <form method="post" action=(ACTION) class="tc-controls" autocomplete="off">
+                    (site.query.lang_field())
                     <input type="hidden" name="viewer" value=(user.id)>
                     <label>(&delete_confirm_label)<input name="confirm" required="required" pattern="DELETE" autocomplete="off" spellcheck="false"></label>
                     <button type="submit" value="delete" name="action">(delete_btn)</button>
@@ -422,15 +426,37 @@ fn gil_note(locale: Locale, overview: &ultros_api_types::gil::GilOverview) -> St
 
 #[derive(serde::Deserialize)]
 pub(crate) struct AccountForm {
+    lang: Option<String>,
     viewer: u64,
     action: String,
     character: Option<i32>,
     confirm: Option<String>,
 }
 
+// This is a native form submission. Keep the API's cookie removals, but
+// send an expired session back to the signed-out profile without replaying
+// the submitted account action.
+fn profile_auth_error(error: ApiError, lang: Option<&str>) -> Response {
+    let rejection = error.into_response();
+    if rejection.status() != StatusCode::UNAUTHORIZED {
+        return rejection;
+    }
+    let mut response = (
+        [(header::CACHE_CONTROL, "no-store")],
+        shell::form_redirect("/profile", lang),
+    )
+        .into_response();
+    for cookie in rejection.headers().get_all(header::SET_COOKIE) {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie.clone());
+    }
+    response
+}
+
 pub(crate) async fn update(
     State(state): State<WebState>,
-    user: AuthDiscordUser,
+    user: Result<AuthDiscordUser, ApiError>,
     jar: PrivateCookieJar,
     headers: HeaderMap,
     Form(form): Form<AccountForm>,
@@ -441,8 +467,13 @@ pub(crate) async fn update(
     if preferences::save::from_site(&headers).is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let user = match user {
+        Ok(user) => user,
+        Err(error) => return profile_auth_error(error, form.lang.as_deref()),
+    };
     if form.viewer != user.id {
-        return Redirect::to("/profile?status=changed").into_response();
+        return shell::form_redirect("/profile?status=changed", form.lang.as_deref())
+            .into_response();
     }
     let owner = user.id as i64;
     let failure = "/profile?status=unavailable";
@@ -474,14 +505,60 @@ pub(crate) async fn update(
                 State(state.db),
                 State(state.event_senders),
                 jar,
+                headers,
             )
             .await
             {
-                return (jar, Redirect::to("/")).into_response();
+                return (jar, shell::form_redirect("/", form.lang.as_deref())).into_response();
             }
             failure
         }
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    Redirect::to(location).into_response()
+    shell::form_redirect(location, form.lang.as_deref()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::oauth;
+    use axum_extra::extract::cookie::Key;
+
+    #[test]
+    fn signed_out_profile_posts_return_to_sign_in_without_replaying_the_action() {
+        let response = profile_auth_error(ApiError::NoAuthCookie, Some("ja"));
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/profile?lang=ja");
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        let response = profile_auth_error(ApiError::BadRequest("bad request"), None);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(!response.headers().contains_key(header::LOCATION));
+    }
+
+    #[test]
+    fn expired_profile_post_clears_both_session_cookies_on_redirect() {
+        let key = Key::generate();
+        let issued = PrivateCookieJar::new(key.clone())
+            .add(oauth::discord_auth_cookie("expired".into()))
+            .add(oauth::discord_auth_iat_cookie(1, &[0; 32]))
+            .into_response();
+        let mut headers = HeaderMap::new();
+        for cookie in issued.headers().get_all(header::SET_COOKIE) {
+            let pair = cookie.to_str().unwrap().split(';').next().unwrap();
+            headers.append(header::COOKIE, pair.parse().unwrap());
+        }
+        let jar = PrivateCookieJar::from_headers(&headers, key);
+        let response = profile_auth_error(ApiError::DiscordTokenInvalid(Box::new(jar)), None);
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/profile");
+        let removals = response.headers().get_all(header::SET_COOKIE);
+        for name in [oauth::DISCORD_AUTH_COOKIE, oauth::DISCORD_AUTH_IAT_COOKIE] {
+            assert!(removals.iter().any(|cookie| {
+                let value = cookie.to_str().unwrap();
+                value.starts_with(&format!("{name}="))
+                    && value.contains("Max-Age=0")
+                    && value.contains("Path=/")
+            }));
+        }
+    }
 }

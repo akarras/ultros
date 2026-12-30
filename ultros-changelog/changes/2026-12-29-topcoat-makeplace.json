@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Keep normal quality on MakePlace imports",
+  "blurb": "Furniture imports now combine with existing normal-quality orders instead of creating a separate row that could include HQ prices.",
+  "link": "/list",
+  "labs": true
+}

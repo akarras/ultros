@@ -131,7 +131,27 @@ module.exports=async function testAccess(browser,base,artifacts){
         const getShares=()=>api(owner,'/api/v1'+list+'/shares');
         await navigate(owner,list);
         assert.ok(await owner.$('a[href="'+share+'"]'));
+        const otherGroup=(await fixture({name:'Other team '+seed})).split('/').pop();
+        const picker='#tc-team select[name=group]';
+        await owner.setJavaScriptEnabled(false);
         await navigate(owner,share+'&group='+id);
+        assert.ok(await owner.$eval(picker,field=>field.form.hidden));
+        await Promise.all([owner.waitForNavigation({waitUntil:'domcontentloaded'}),owner.click('#tc-change-group')]);
+        assert.equal(await owner.$('#tc-team form[method=post]'),null,'Changing groups without JS removes the previous grants');
+        await owner.select(picker,otherGroup);
+        await Promise.all([owner.waitForNavigation({waitUntil:'domcontentloaded'}),owner.click('#tc-team form[method=get] button')]);
+        assert.equal(await owner.$eval('#tc-team input[name=group]',field=>field.value),otherGroup);
+
+        await owner.setJavaScriptEnabled(true);
+        await navigate(owner,share+'&group='+id);
+        await owner.waitForSelector(picker,{visible:true});
+        await owner.select('#tc-team select[name=role]',role);
+        await owner.select(picker,otherGroup);
+        const grantsDisabled=()=>owner.$$eval('#tc-team form[method=post] button',buttons=>buttons.map(button=>button.disabled));
+        assert.deepEqual(await grantsDisabled(),[true,true]);
+        assert.equal(await owner.$eval('#tc-team select[name=role]',field=>field.value),'');
+        await owner.select(picker,String(id));
+        assert.deepEqual(await grantsDisabled(),[false,false]);
         await owner.select('#tc-team select[name=role]',role);
         const roleForm='#tc-team form:has([value=share-role])';
         await owner.select(roleForm+' [name=permission]','write');
@@ -199,7 +219,11 @@ module.exports=async function testAccess(browser,base,artifacts){
         await submit(owner,'share-group');
         assert.equal((await getShares())[1][0].group_id,id);
         await submit(owner,'unshare-group');
+        await navigate(owner,share+'&lang=fr');
         await submit(owner,'invite-list');
+        assert.equal(await owner.$eval('#tc-sharing .tc-notice',n=>n.textContent),
+            require('../ultros-frontend/ultros-i18n/locales/fr.json').groups_invite_ready);
+        assert.equal(await owner.$eval('#tc-invitations .tc-copy-status',n=>n.textContent),'');
         const listLink=await owner.$eval('.tc-invite-link',a=>a.pathname);
         await navigate(visitor,listLink);
         await submit(visitor,'accept-list');
@@ -210,7 +234,10 @@ module.exports=async function testAccess(browser,base,artifacts){
         await submit(owner,'revoke-list');
         await submit(owner,'unshare-user');
         assert.deepEqual(await getShares(),[[],[],[]]);
-        await owner.type('input[name=person]:not([type=hidden])',String(seed+1));
+        // Surrounding whitespace must not block or truncate a pasted Discord ID.
+        const person='input[name=person]:not([type=hidden])', pasted='    '+(seed+1)+'    ';
+        await owner.type(person,pasted);
+        assert.equal(await owner.$eval(person,n=>n.value),pasted);
         await submit(owner,'share-user');
         assert.equal((await getShares())[0][0].user_id,seed+1);
         await submit(owner,'unshare-user');
@@ -226,10 +253,27 @@ module.exports=async function testAccess(browser,base,artifacts){
             });
             await navigate(owner,fixturePath+'?tab=roles');
             assert.equal(!!(await owner.$('[value=sync]')),!frozen);
-            assert.equal(!!(await owner.$('[value=rename-role]')),frozen,'Unlinked Discord roles become manual roles');
+            assert.equal(await owner.$$eval('#tc-roles [value=rename-role]',buttons=>buttons.length),2,
+                'Owners can rename live, orphaned and frozen roles');
             assert.match(await owner.$eval('#tc-group',el=>el.textContent),frozen?/No longer synced/:/Orphaned/);
             await shot(owner,frozen?'frozen':'mirrored');
             if(!frozen){
+                const rename='#tc-roles form:has(input[name=name][value="Raid leaders"])';
+                const imported=await owner.$eval(rename+' [name=role]',input=>input.value);
+                const orphaned=await owner.$eval('#tc-roles form:has(input[value="Old role"]) [name=role]',input=>input.value);
+                await owner.$eval(rename+' input[name=name]',input=>{input.value='Raid callers';});
+                await submit(owner,'rename-role',rename);
+                const details=await api(owner,'/api/v1/group/'+actionTab(owner));
+                const renamed=details.roles.find(row=>String(row.id)===imported);
+                assert.equal(renamed.name,'Raid callers');
+                assert.equal(renamed.source,'DiscordRole');
+                assert.equal(renamed.member_count,1);
+                await navigate(owner,fixturePath+'?role='+imported);
+                assert.equal(await owner.$('#tc-add-member,[value=detach]'),null);
+                await navigate(owner,fixturePath+'?tab=roles&status=import.'+imported);
+                assert.ok(await owner.$('#tc-sync[data-done="true"]'),'An already reconciled import finishes immediately');
+                await navigate(owner,fixturePath+'?tab=roles&status=sync.0');
+                assert.ok(await owner.$('#tc-sync[data-done="true"]'),'A fast manual sync finishes immediately');
                 await navigate(owner,fixturePath+'?tab=roles&status=sync');
                 await owner.bringToFront();
                 const poll=await owner.waitForResponse(r=>new URL(r.url()).pathname==='/market-beta/group-synced');
@@ -244,6 +288,10 @@ module.exports=async function testAccess(browser,base,artifacts){
                     return response.json();
                 },args);
                 const args=JSON.parse(poll.request().postData());
+                args[2]='import.'+imported;
+                assert.equal(await checkSync(owner,args),true);
+                args[2]='import.'+orphaned;
+                assert.equal(await checkSync(owner,args),false,'An orphaned role cannot complete an import');
                 args[2]='0';
                 assert.equal(await checkSync(owner,args),true,'The fixture has synced since the epoch');
                 assert.equal(await checkSync(visitor,args),false,'The session must match the original viewer');
@@ -253,14 +301,29 @@ module.exports=async function testAccess(browser,base,artifacts){
                 await owner.$eval('#tc-sync',node=>node.dispatchEvent(new Event('expire')));
                 await owner.waitForFunction(()=>document.querySelector('#tc-sync')?.innerText.includes('Refresh this page later'));
             }
+            await navigate(member,fixturePath+'?tab=roles');
+            assert.equal(await member.$('[value=rename-role],[value=delete-role],[value=sync]'),null);
+            assert.equal(!!(await member.$('[value=leave]')),frozen,'Only manual members can leave from Roles');
             await navigate(member,fixturePath);
             assert.equal(await member.$('[value=sync]'),null);
             assert.equal(!!(await member.$('[value=leave]')),frozen);
+            if(!frozen){
+                await navigate(owner,fixturePath+'?tab=roles');
+                await submit(owner,'delete-role','#tc-roles li:has(input[name=name][value="Raid callers"])');
+                await navigate(member,fixturePath+'?tab=roles');
+                assert.ok(await member.$('[value=leave]'),'Deleting the only role held leaves a manual member');
+            }
         }
         await navigate(owner,group+'?role='+role);
         await submit(owner,'detach');
         assert.equal((await api(owner,'/api/v1/group/'+id)).roles[0].member_count,0);
-        await navigate(member,group);
+        await navigate(owner,group+'?tab=roles');
+        await submit(owner,'delete-role','#tc-roles');
+        await navigate(owner,group+'?role='+role+'&find='+memberName);
+        assert.match(await owner.$eval('#tc-page h1',el=>el.textContent),/Role unavailable/);
+        assert.equal(await owner.$('#tc-add-member,[value=remove],[value=detach]'),null,
+            'A deleted role must never widen an edit to the entire group');
+        await navigate(member,group+'?tab=roles');
         await submit(member,'leave');
         await navigate(owner,group);
         assert.equal((await api(owner,'/api/v1/group/'+id)).member_count,1);

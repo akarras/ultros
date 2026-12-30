@@ -339,9 +339,18 @@ pub(crate) fn gil_in(locale: Locale, n: impl Into<i128>) -> String {
         .to_owned()
 }
 
+/// Split a translated message around a browser-owned count. The number stays
+/// reactive and the language chooses where it appears in the sentence.
+pub(super) fn count_parts(template: &str) -> (String, String) {
+    match template.split_once('\0') {
+        Some((before, after)) => (before.to_owned(), after.to_owned()),
+        None => (format!("{template} "), String::new()),
+    }
+}
+
 /// Compact JSON map of shared UI/JS labels for `/static/workspace-i18n/{lang}.json`.
 pub(crate) fn js_dictionary_json(locale: Locale) -> String {
-    let entries: BTreeMap<&'static str, &'static str> = BTreeMap::from([
+    let mut entries: BTreeMap<&'static str, &str> = BTreeMap::from([
         ("add", td_string!(locale, lists_workspace_add)),
         ("add_to_list", td_string!(locale, add_to_list_tooltip)),
         ("all_history", td_string!(locale, topcoat_all_history)),
@@ -492,7 +501,377 @@ pub(crate) fn js_dictionary_json(locale: Locale) -> String {
         ("vendor_available", td_string!(locale, vendor_available)),
         ("view_name", td_string!(locale, grid_view_name)),
         ("world", td_string!(locale, world)),
+        (
+            "plugin_checking_account",
+            td_string!(locale, plugin_checking_account),
+        ),
+        (
+            "plugin_opening_request",
+            td_string!(locale, plugin_opening_request),
+        ),
+        ("plugin_saving", td_string!(locale, plugin_saving)),
+        (
+            "plugin_devices_loading",
+            td_string!(locale, plugin_devices_loading),
+        ),
+        (
+            "plugin_scope_unknown_label",
+            td_string!(locale, plugin_scope_unknown_label),
+        ),
+        (
+            "plugin_devices_disconnect",
+            td_string!(locale, plugin_devices_disconnect),
+        ),
+        (
+            "plugin_devices_disconnected",
+            td_string!(locale, plugin_devices_disconnected),
+        ),
+        (
+            "alert_drawer_err_endpoint_required",
+            td_string!(locale, alert_drawer_err_endpoint_required),
+        ),
+        (
+            "plugin_session_expired",
+            td_string!(locale, topcoat_plugin_session_expired),
+        ),
+        (
+            "plugin_rate_limit",
+            td_string!(locale, topcoat_plugin_rate_limit),
+        ),
+        (
+            "plugin_invalid_code",
+            td_string!(locale, topcoat_plugin_invalid_code),
+        ),
+        (
+            "plugin_expired_request",
+            td_string!(locale, topcoat_plugin_expired_request),
+        ),
+        (
+            "plugin_invalid_scopes",
+            td_string!(locale, topcoat_plugin_invalid_scopes),
+        ),
+        (
+            "plugin_retry_request",
+            td_string!(locale, topcoat_plugin_retry_request),
+        ),
+        (
+            "plugin_invalid_link",
+            td_string!(locale, topcoat_plugin_invalid_link),
+        ),
+        (
+            "plugin_link_failed",
+            td_string!(locale, topcoat_plugin_link_failed),
+        ),
+        (
+            "plugin_unreachable",
+            td_string!(locale, topcoat_plugin_unreachable),
+        ),
+        (
+            "plugin_disconnecting",
+            td_string!(locale, topcoat_plugin_disconnecting),
+        ),
+        (
+            "alert_push_wait",
+            td_string!(locale, topcoat_alert_push_wait),
+        ),
+        (
+            "alert_push_blocked",
+            td_string!(locale, topcoat_alert_push_blocked),
+        ),
+        (
+            "alert_push_unavailable",
+            td_string!(locale, topcoat_alert_push_unavailable),
+        ),
+        (
+            "alert_push_failed",
+            td_string!(locale, topcoat_alert_push_failed),
+        ),
+        (
+            "alert_remove_unconfirmed",
+            td_string!(locale, topcoat_alert_remove_unconfirmed),
+        ),
+        ("alert_no_price", td_string!(locale, topcoat_alert_no_price)),
+        ("alert_up_to", td_string!(locale, topcoat_alert_up_to)),
+        (
+            "alert_record_failed",
+            td_string!(locale, topcoat_alert_record_failed),
+        ),
+        (
+            "guest_alert_err_limit",
+            td_string!(locale, guest_alert_err_limit),
+        ),
+        (
+            "guest_alert_adopt_account_changed",
+            td_string!(locale, guest_alert_adopt_account_changed),
+        ),
+        (
+            "guest_alert_browser_enabled_toast",
+            td_string!(locale, guest_alert_browser_enabled_toast),
+        ),
+        (
+            "guest_alert_browser_denied_toast",
+            td_string!(locale, guest_alert_browser_denied_toast),
+        ),
+        (
+            "alert_transfer_receipt",
+            td_string!(locale, topcoat_alert_transfer_receipt),
+        ),
+        (
+            "alert_transfer_incomplete",
+            td_string!(locale, topcoat_alert_transfer_incomplete),
+        ),
+        (
+            "alert_transfer_unknown",
+            td_string!(locale, topcoat_alert_transfer_unknown),
+        ),
+        (
+            "alert_local_storage",
+            td_string!(locale, topcoat_alert_local_storage),
+        ),
+        (
+            "alert_reconnect",
+            td_string!(locale, topcoat_alert_reconnect),
+        ),
+        (
+            "view_default_cleared",
+            td_string!(locale, topcoat_view_default_cleared),
+        ),
+        (
+            "view_default_failed",
+            td_string!(locale, topcoat_view_default_failed),
+        ),
+        (
+            "view_storage_failed",
+            td_string!(locale, topcoat_view_storage_failed),
+        ),
+        (
+            "view_read_failed",
+            td_string!(locale, topcoat_view_read_failed),
+        ),
+        (
+            "view_classic_failed",
+            td_string!(locale, topcoat_view_classic_failed),
+        ),
+        ("view_default", td_string!(locale, topcoat_view_default)),
+        (
+            "view_name_required",
+            td_string!(locale, topcoat_view_name_required),
+        ),
+        ("view_too_long", td_string!(locale, topcoat_view_too_long)),
+        ("view_duplicate", td_string!(locale, topcoat_view_duplicate)),
+        ("view_follow", td_string!(locale, topcoat_view_follow)),
+        (
+            "progress_discard",
+            td_string!(locale, topcoat_progress_discard),
+        ),
+        (
+            "progress_discard_failed",
+            td_string!(locale, topcoat_progress_discard_failed),
+        ),
+        (
+            "progress_review",
+            td_string!(locale, topcoat_progress_review),
+        ),
+        ("progress_check", td_string!(locale, topcoat_progress_check)),
+        (
+            "progress_reload",
+            td_string!(locale, topcoat_progress_reload),
+        ),
+        ("progress_retry", td_string!(locale, topcoat_progress_retry)),
+        (
+            "progress_changed",
+            td_string!(locale, topcoat_progress_changed),
+        ),
+        (
+            "progress_invalid",
+            td_string!(locale, topcoat_progress_invalid),
+        ),
+        (
+            "progress_storage",
+            td_string!(locale, topcoat_progress_storage),
+        ),
+        (
+            "progress_access",
+            td_string!(locale, topcoat_progress_access),
+        ),
+        (
+            "progress_unconfirmed",
+            td_string!(locale, topcoat_progress_unconfirmed),
+        ),
+        (
+            "progress_no_edit",
+            td_string!(locale, topcoat_progress_no_edit),
+        ),
+        (
+            "progress_sync_first",
+            td_string!(locale, topcoat_progress_sync_first),
+        ),
+        (
+            "progress_confirmed",
+            td_string!(locale, topcoat_progress_confirmed),
+        ),
+        (
+            "progress_before_retry",
+            td_string!(locale, topcoat_progress_before_retry),
+        ),
+        ("progress_stale", td_string!(locale, topcoat_progress_stale)),
+        (
+            "progress_checking",
+            td_string!(locale, topcoat_progress_checking),
+        ),
+        (
+            "progress_adjust_failed",
+            td_string!(locale, topcoat_progress_adjust_failed),
+        ),
+        (
+            "progress_editor",
+            td_string!(locale, topcoat_progress_editor),
+        ),
+        (
+            "progress_offline",
+            td_string!(locale, topcoat_progress_offline),
+        ),
+        (
+            "progress_copy_reconnect",
+            td_string!(locale, topcoat_progress_copy_reconnect),
+        ),
+        (
+            "progress_copy_access",
+            td_string!(locale, topcoat_progress_copy_access),
+        ),
+        (
+            "progress_copy_pending",
+            td_string!(locale, topcoat_progress_copy_pending),
+        ),
+        (
+            "progress_copy_failed",
+            td_string!(locale, topcoat_progress_copy_failed),
+        ),
+        (
+            "device_unavailable",
+            td_string!(locale, device_runtime_unavailable),
+        ),
     ]);
+    // Leave named slots for workspace-i18n.js. Only the browser knows these
+    // values, and each language controls their order in the sentence.
+    let templates = [
+        (
+            "inbox_guest_hit_title",
+            td_string!(locale, inbox_guest_hit_title, item = "{{item}}"),
+        ),
+        (
+            "inbox_guest_hit_body",
+            td_string!(
+                locale,
+                inbox_guest_hit_body,
+                price = "{{price}}",
+                world = "{{world}}"
+            ),
+        ),
+        (
+            "inbox_unread_sr",
+            td_string!(locale, inbox_unread_sr, count = "{{count}}"),
+        ),
+        (
+            "item_fallback",
+            td_string!(locale, lists_workspace_item_fallback, id = "{{id}}"),
+        ),
+        (
+            "plugin_review_prompt",
+            td_string!(
+                locale,
+                plugin_review_prompt,
+                label = "{{label}}",
+                account = "{{account}}"
+            ),
+        ),
+        (
+            "plugin_connecting_as",
+            td_string!(locale, plugin_connecting_as, name = "{{name}}"),
+        ),
+        (
+            "plugin_devices_for",
+            td_string!(locale, plugin_devices_for, name = "{{name}}"),
+        ),
+        (
+            "plugin_devices_meta",
+            td_string!(
+                locale,
+                plugin_devices_meta,
+                created = "{{created}}",
+                last_seen = "{{last_seen}}"
+            ),
+        ),
+        (
+            "below_median_alert_err_percent_range",
+            td_string!(
+                locale,
+                below_median_alert_err_percent_range,
+                min = "{{min}}",
+                max = "{{max}}"
+            ),
+        ),
+        (
+            "view_open",
+            td_string!(locale, topcoat_view_open, name = "{{name}}"),
+        ),
+        (
+            "view_removed",
+            td_string!(locale, topcoat_view_removed, name = "{{name}}"),
+        ),
+        (
+            "view_saved",
+            td_string!(locale, topcoat_view_saved, name = "{{name}}"),
+        ),
+        (
+            "progress_unsaved",
+            td_string!(locale, topcoat_progress_unsaved, count = "{{count}}"),
+        ),
+        (
+            "progress_confirm_discard",
+            td_string!(
+                locale,
+                topcoat_progress_confirm_discard,
+                count = "{{count}}"
+            ),
+        ),
+        (
+            "progress_pending",
+            td_string!(locale, topcoat_progress_pending, count = "{{count}}"),
+        ),
+        (
+            "progress_decrease",
+            td_string!(locale, topcoat_progress_decrease, name = "{{name}}"),
+        ),
+        (
+            "progress_increase",
+            td_string!(locale, topcoat_progress_increase, name = "{{name}}"),
+        ),
+        (
+            "progress_discard_row",
+            td_string!(locale, topcoat_progress_discard_row, name = "{{name}}"),
+        ),
+        (
+            "progress_keep_row",
+            td_string!(
+                locale,
+                topcoat_progress_keep_row,
+                current = "{{current}}",
+                name = "{{name}}"
+            ),
+        ),
+        (
+            "progress_set_row",
+            td_string!(
+                locale,
+                topcoat_progress_set_row,
+                count = "{{count}}",
+                name = "{{name}}",
+                current = "{{current}}"
+            ),
+        ),
+    ];
+    entries.extend(templates.iter().map(|(key, value)| (*key, value.as_str())));
     serde_json::to_string(&entries).expect("static label map serializes to JSON")
 }
 
@@ -785,8 +1164,31 @@ mod tests {
 
     #[test]
     fn js_dictionary_json_renders_valid_localized_maps_for_all_locales() {
+        fn placeholders(message: &str) -> Vec<&str> {
+            let mut names: Vec<_> = message
+                .split("{{")
+                .skip(1)
+                .map(|slot| slot.split_once("}}").expect("closed placeholder").0.trim())
+                .collect();
+            names.sort_unstable();
+            names
+        }
+
         let en: BTreeMap<String, String> =
             serde_json::from_str(&js_dictionary_json(Locale::en)).unwrap();
+        assert_eq!(
+            placeholders(&en["plugin_review_prompt"]),
+            ["account", "label"]
+        );
+        assert_eq!(placeholders(&en["progress_unsaved"]), ["count"]);
+        assert_eq!(placeholders(&en["inbox_guest_hit_title"]), ["item"]);
+        assert_eq!(
+            placeholders(&en["inbox_guest_hit_body"]),
+            ["price", "world"]
+        );
+        assert_eq!(placeholders(&en["inbox_unread_sr"]), ["count"]);
+        assert_eq!(placeholders(&en["item_fallback"]), ["id"]);
+        assert_eq!(placeholders(&en["view_saved"]), ["name"]);
         assert_eq!(en.get("copy").map(String::as_str), Some("Copy"));
         assert_eq!(
             en.get("recommended").map(String::as_str),
@@ -799,6 +1201,7 @@ mod tests {
             assert_eq!(map.len(), en.len());
             for (k, v) in &map {
                 assert!(!v.trim().is_empty(), "empty value for {locale:?}.{k}");
+                assert_eq!(placeholders(v), placeholders(&en[k]), "{locale:?}.{k}");
             }
         }
 

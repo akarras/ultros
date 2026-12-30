@@ -8,6 +8,32 @@ use ::topcoat::{
 };
 use ultros_app::i18n::{Locale, td_string};
 
+/// A result with no material table can carry the same picker rows in one
+/// escaped data attribute. Keep the tuple order in sync with registerListActions.
+pub(super) fn batch_items(
+    data: &'static xiv_gen::Data,
+    items: impl IntoIterator<Item = (i32, i32, Option<bool>)>,
+) -> Option<String> {
+    let rows = items
+        .into_iter()
+        .filter(|&(id, quantity, _)| {
+            id > 0 && quantity > 0 && xiv_gen_db::data().items.contains_key(&xiv_gen::ItemId(id))
+        })
+        .map(|(id, quantity, hq)| {
+            (
+                id,
+                quantity,
+                super::list_quality(id, hq),
+                i18n::item_name_in(data, id),
+            )
+        })
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&rows).ok()
+}
+
 pub(crate) async fn list_picker_template_for_locale(locale: Locale) -> ::topcoat::Result<String> {
     let cx = &Cx::new();
     let is_en = locale == Locale::en;
@@ -158,6 +184,8 @@ async fn picker_form(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
     };
     let quantity_label = td_string!(locale, list_view_quantity);
     let quality_label = td_string!(locale, lists_workspace_quality);
+    let device_new = td_string!(locale, guest_workspace_create);
+    let device_saved = td_string!(locale, guest_workspace_saved);
     let add_label = td_string!(locale, add_to_list_tooltip);
     Ok(view! {
         <form id="tc-add-form" class="tc-controls" :hidden=$(mode.get().is_empty())
@@ -167,6 +195,7 @@ async fn picker_form(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
             })>
             <label>(list_label)
                 <select name="destination" required="required" :disabled=$(mode.get().is_empty())
+                    data-device-new=(device_new) data-device-saved=(device_saved)
                     @change=$(|e: Event| creating.set(e.target.value == "new-device"))></select>
             </label>
             <label :hidden=$(!needs_name)>(new_device_label)
@@ -174,12 +203,13 @@ async fn picker_form(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
                     :disabled=$(!needs_name) :required=$(needs_name)>
             </label>
             <fieldset id="tc-batch" :hidden=$(!batch) :disabled=$(!batch)
+                data-quantity=(quantity_label) data-quality=(quality_label)
                 @selection=$(|e: Event| selected.set(e.data != "0"))>
                 <legend>(batch_legend)</legend>
                 <div class="tc-batch-items"></div>
             </fieldset>
             <label :hidden=$(!single)>(quantity_label)
-                <input name="quantity" type="number" required="required" min="1" max="999999" value="1" :disabled=$(!single)>
+                <input name="quantity" type="number" required="required" min="1" max=(i32::MAX) value="1" :disabled=$(!single)>
             </label>
             <label :hidden=$(!single)>(quality_label)
                 <select name="quality" :disabled=$(!single)>
@@ -225,6 +255,31 @@ async fn quality_options(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View
 mod tests {
     use super::*;
 
+    #[test]
+    fn batches_localize_names_and_keep_nq_only_materials_out_of_hq_picker() {
+        let ja = i18n::data_for_locale(Locale::ja);
+        let packed = batch_items(ja, [(5057, 7, Some(false)), (2, 12, Some(false))]).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&packed).unwrap(),
+            serde_json::json!([
+                [5057, 7, "nq", i18n::item_name_in(ja, 5057)],
+                [2, 12, "nq-only", i18n::item_name_in(ja, 2)]
+            ])
+        );
+        assert!(batch_items(ja, [(5057, 0, None), (2, -1, None), (i32::MAX, 1, None)]).is_none());
+    }
+
+    #[tokio::test]
+    async fn single_item_quantity_accepts_the_full_positive_list_item_range() {
+        let html = list_picker_template_for_locale(Locale::en).await.unwrap();
+        let input = html
+            .split('<')
+            .find(|tag| tag.starts_with("input ") && tag.contains(r#"name="quantity""#))
+            .expect("single-item quantity input");
+        assert!(input.contains(r#"min="1""#));
+        assert!(input.contains(&format!(r#"max="{}""#, i32::MAX)));
+    }
+
     #[tokio::test]
     async fn list_picker_template_localizes_japanese() {
         let en = list_picker_template_for_locale(Locale::en).await.unwrap();
@@ -232,8 +287,17 @@ mod tests {
         assert!(en.contains("Add to list"));
         assert!(en.contains("Create a list or use the full editor →"));
         assert!(ja.contains(td_string!(Locale::ja, add_to_list_tooltip)));
-        assert!(ja.contains(td_string!(Locale::ja, list_view_quantity)));
-        assert!(ja.contains(td_string!(Locale::ja, lists_workspace_quality)));
+        for (key, label) in [
+            ("quantity", td_string!(Locale::ja, list_view_quantity)),
+            ("quality", td_string!(Locale::ja, lists_workspace_quality)),
+            ("device-new", td_string!(Locale::ja, guest_workspace_create)),
+            (
+                "device-saved",
+                td_string!(Locale::ja, guest_workspace_saved),
+            ),
+        ] {
+            assert!(ja.contains(&format!(r#"data-{key}="{label}""#)));
+        }
         assert!(ja.contains(td_string!(Locale::ja, close)));
         assert_ne!(ja, en);
     }

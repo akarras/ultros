@@ -58,8 +58,10 @@ export function fmtDate(date, opts) {
     return cached(dateCache, Intl.DateTimeFormat, bcp47(), opts).format(value);
 }
 
+// A previous page's strings can still be cached during in-place navigation.
+const ready = () => loadedLocale === locale();
 export function t(key, vars, fallback) {
-    const template = Object.hasOwn(strings, key) ? strings[key] : (fallback !== undefined ? fallback : key);
+    const template = ready() && Object.hasOwn(strings, key) ? strings[key] : (fallback !== undefined ? fallback : key);
     if (!vars || typeof template !== 'string') return template;
     return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, name) =>
         Object.hasOwn(vars, name) && vars[name] !== undefined && vars[name] !== null ? String(vars[name]) : match);
@@ -74,13 +76,14 @@ export function loadStrings(revision = '') {
     const promise = fetch(url)
         .then(res => (res.ok ? res.json() : null))
         .then(data => {
-            if (data && typeof data === 'object' && !Array.isArray(data)) {
+            if (loc === locale() && data && typeof data === 'object' && !Array.isArray(data)) {
                 const next = Object.create(null);
                 for (const [k, v] of Object.entries(data)) {
                     if (typeof v === 'string') next[k] = v;
                 }
                 strings = next;
                 loadedLocale = loc;
+                globalThis.document?.dispatchEvent?.(new Event('ultros:translations'));
             }
             return strings;
         })
@@ -91,5 +94,5 @@ export function loadStrings(revision = '') {
 }
 
 if (typeof globalThis !== 'undefined') {
-    globalThis.__ultrosI18n = { locale, bcp47, fmtNum, fmtDate, t, loadStrings };
+    globalThis.__ultrosI18n = { locale, bcp47, fmtNum, fmtDate, t, loadStrings, ready };
 }

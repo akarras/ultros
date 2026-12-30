@@ -73,7 +73,7 @@ module.exports=async function batch(browser,base,world,artifacts){
             }),'The jump exposes the first row’s controls');
         }
         await page.setViewport({width:360,height:840,isMobile:true,hasTouch:true});
-        await visit('/list/'+id+'?q=Iron');
+        await visit('/list/'+id+'?q=Iron&find=Iron&sort=name-desc');
         await page.waitForSelector('.tc-list-pick');
         assert.ok(await page.evaluate(()=>{
             const ids=[...document.querySelectorAll('[id]')].map(n=>n.id).filter(id=>id.startsWith('tc-'));
@@ -101,6 +101,9 @@ module.exports=async function batch(browser,base,world,artifacts){
         assert.equal(await page.$('.tc-line-check input:checked'),null);
         await pick('done');
         await confirm('saved');
+        assert.equal(new URL(page.url()).searchParams.get('q'),'Iron');
+        assert.equal(new URL(page.url()).searchParams.get('find'),'Iron');
+        assert.equal(new URL(page.url()).searchParams.get('sort'),'name-desc');
         assert.ok((await rows()).every(row=>row.acquired===row.quantity));
         await pick('clear',false);
         assert.equal((await page.$$('#tc-multi-confirm li')).length,1);

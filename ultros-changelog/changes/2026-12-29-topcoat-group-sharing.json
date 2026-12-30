@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Share your list with the group you selected",
+  "blurb": "Switching groups clears the previous role and waits for the new group’s options before you can share.",
+  "link": "/list",
+  "labs": true
+}

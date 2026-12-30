@@ -29,7 +29,7 @@ module.exports = async function checkList(tab,visit,id) {
         },{requested,got,goal,hq});
     };
     await tab.setViewport({width:320,height:760,isMobile:true,hasTouch:true});
-    await visit('/list/'+id+'?q=Iron+Ingot');
+    await visit('/list/'+id+'?buy=true&q=Iron+Ingot');
     const found = '#tc-item-matches th[data-list-item="5057"] .tc-list-pick';
     await tab.waitForSelector(found,{visible:true});
     const previous = await item();
@@ -39,16 +39,30 @@ module.exports = async function checkList(tab,visit,id) {
     await go('#tc-add-form button');
     assert.equal((await item()).quantity,(previous?.quantity||0)+1);
     assert.equal(new URL(tab.url()).searchParams.get('q'), null);
+    assert.equal(new URL(tab.url()).searchParams.get('buy'), null);
 
     await open();
     assert.ok(await tab.$eval('#tc-adjust',d=>d.scrollWidth<=d.clientWidth+1));
+    for (const goal of ['0','9223372036854775807']) {
+        await setValues(15,16,goal,'');
+        await go(save);
+        await open();
+        assert.equal(await tab.$eval('#tc-adjust input[name=target]',n=>n.value),goal);
+    }
     await setValues(15,16,'375','nq');
-    assert.ok(await tab.$eval('#tc-adjust-form [name=acquired]',n=>n.validity.rangeOverflow));
-    await setValues(15,15,'375','nq');
+    assert.ok(await tab.$eval('#tc-adjust-form',form=>form.checkValidity()));
     await go(save);
     const changed = await item();
-    assert.deepEqual([changed.quantity,changed.acquired,changed.target_price,changed.hq],[15,15,375,false]);
+    assert.deepEqual([changed.quantity,changed.acquired,changed.target_price,changed.hq],[15,16,375,false]);
     const row = '#tc-line-'+changed.id;
+    const shortcut = row+' .tc-count-shortcut';
+    await tab.waitForSelector(shortcut,{visible:true});
+    assert.equal(await tab.$eval(shortcut,n=>n.textContent),'Reset');
+    assert.equal(await tab.$eval(row+' .tc-progress input',n=>n.value),'16');
+    await tab.$eval(shortcut,n=>n.click());
+    assert.equal(await tab.$eval(row+' .tc-progress input',n=>n.value),'0');
+    await tab.$eval(shortcut,n=>n.click());
+    assert.equal(await tab.$eval(row+' .tc-progress input',n=>n.value),'16');
     assert.match(await tab.$eval(row+' .tc-target',node=>node.textContent),/375/);
     const history = new URL(await tab.$eval(row+' .tc-target-chart',a=>a.href));
     const itemUrl = new URL(await tab.$eval(row+' th a',a=>a.href));
@@ -57,11 +71,21 @@ module.exports = async function checkList(tab,visit,id) {
     assert.equal(history.hash,'#market-history');
     await go(row+' .tc-target-chart');
     assert.equal(await tab.$eval('#tc-goal-price',n=>n.value),'375');
+    await visit('/list/'+id+'?buy=true&find=Iron&sort=price-desc');
+    await go('.tc-shop-filter a');
+    assert.equal(await tab.$eval('#tc-shop-find select[name=sort]',n=>n.value),'price-desc');
+    assert.ok(await tab.$(rowButton));
     await visit('/list/'+id);
     const totals = await tab.$eval('#tc-shopping .tc-cart',node=>node.textContent);
     await go('#tc-shopping a[href*="remaining=1"]');
     assert.equal(await tab.$(rowButton),null);
     assert.equal(await tab.$eval('#tc-shopping .tc-cart',node=>node.textContent),totals);
+    await visit('/list/'+id+'?hide-acquired=true&sort=price-desc');
+    assert.equal(await tab.$(rowButton),null);
+    await go('#tc-row-filter a:first-child');
+    assert.equal(new URL(tab.url()).searchParams.has('hide-acquired'),false);
+    assert.equal(await tab.$eval('#tc-shop-find select[name=sort]',n=>n.value),'price-desc');
+    assert.ok(await tab.$(rowButton));
     await visit('/list/'+id);
     await open();
     // Simulate a collaborator updating just the target since the last render.

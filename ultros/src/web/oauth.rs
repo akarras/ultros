@@ -279,29 +279,38 @@ fn safe_login_next(next: Option<&str>) -> Option<String> {
     Some(next.to_string())
 }
 
+fn login_next_cookie(next: String) -> Cookie<'static> {
+    CookieBuilder::new(LOGIN_NEXT_COOKIE, next)
+        .same_site(SameSite::Lax)
+        .secure(true)
+        .http_only(true)
+        .path("/")
+        .max_age(Duration::minutes(10))
+        .build()
+}
+
+fn set_login_next(cookies: PrivateCookieJar, next: Option<&str>) -> PrivateCookieJar {
+    // A new login supersedes an abandoned one, even when it has no destination.
+    let next = safe_login_next(next);
+    let cookies = if next.as_deref() == Some("/plugin/verify") {
+        cookies
+    } else {
+        cookies.remove(super::plugin::browser::clear_link_cookie())
+    };
+    match next {
+        Some(next) => cookies.add(login_next_cookie(next)),
+        None => cookies.remove(login_next_cookie(String::new())),
+    }
+}
+
 pub async fn begin_login(
-    mut cookies: PrivateCookieJar,
+    cookies: PrivateCookieJar,
     State(config): State<DiscordAuthConfig>,
     Query(params): Query<LoginParameters>,
 ) -> (PrivateCookieJar, Redirect) {
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
 
-    if let Some(raw_next) = params.next.as_deref() {
-        if let Some(next) = safe_login_next(Some(raw_next)) {
-            cookies = cookies.add(
-                CookieBuilder::new(LOGIN_NEXT_COOKIE, next)
-                    .same_site(SameSite::Lax)
-                    .secure(true)
-                    .http_only(true)
-                    .path("/")
-                    .max_age(Duration::minutes(10))
-                    .build(),
-            );
-        } else if let Some(cookie) = cookies.get(LOGIN_NEXT_COOKIE) {
-            cookies = cookies.remove(cookie);
-        }
-    }
-
+    let cookies = set_login_next(cookies, params.next.as_deref());
     let cookies = cookies.add(
         CookieBuilder::new("pkce_challenge", pkce_challenge.as_str().to_string())
             .same_site(SameSite::Strict)
@@ -372,7 +381,7 @@ pub async fn redirect(
     };
     let redirect_to = if let Some(login_next) = cookies.get(LOGIN_NEXT_COOKIE) {
         let redirect_to = safe_login_next(Some(login_next.value())).unwrap_or_else(|| "/".into());
-        cookies = cookies.remove(login_next);
+        cookies = cookies.remove(login_next_cookie(String::new()));
         redirect_to
     } else {
         "/".to_string()
@@ -428,6 +437,8 @@ pub async fn logout(
     durable_result?;
 
     let cookie_jar = cookie_jar
+        .remove(super::plugin::browser::clear_link_cookie())
+        .remove(login_next_cookie(String::new()))
         .remove(discord_auth_removal_cookie())
         .remove(discord_auth_iat_removal_cookie());
     Ok((cookie_jar, Redirect::to("/")))
@@ -1158,6 +1169,58 @@ mod tests {
             0,
             "an iat cookie issued for token-b must not validate token-a"
         );
+    }
+
+    #[test]
+    fn a_new_login_replaces_or_clears_an_abandoned_destination() {
+        use axum::{
+            http::{HeaderMap, header},
+            response::IntoResponse,
+        };
+
+        let key = Key::generate();
+        let first = set_login_next(PrivateCookieJar::new(key.clone()), Some("/plugin/verify"))
+            .into_response();
+        // Send only the encrypted name/value back, just as a browser would.
+        let pair = first.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, pair.parse().unwrap());
+        let incoming = || PrivateCookieJar::from_headers(&headers, key.clone());
+        assert_eq!(
+            incoming().get(LOGIN_NEXT_COOKIE).unwrap().value(),
+            "/plugin/verify"
+        );
+        for next in [None, Some("//invalid.example")] {
+            let cleared = set_login_next(incoming(), next);
+            assert!(cleared.get(LOGIN_NEXT_COOKIE).is_none());
+            let response = cleared.into_response();
+            let removal =
+                Cookie::parse(response.headers()[header::SET_COOKIE].to_str().unwrap()).unwrap();
+            assert_eq!(removal.name(), LOGIN_NEXT_COOKIE);
+            assert_eq!(removal.path(), Some("/"));
+            assert_eq!(removal.max_age(), Some(Duration::ZERO));
+        }
+        let replaced = set_login_next(incoming(), Some("/profile"));
+        assert_eq!(replaced.get(LOGIN_NEXT_COOKIE).unwrap().value(), "/profile");
+    }
+
+    #[test]
+    fn only_a_verification_login_continues_pending_pairing() {
+        let jar = || PrivateCookieJar::new(Key::generate()).add(("ultros_game_link", "pending"));
+        for next in [None, Some("/profile"), Some("/plugin/devices")] {
+            assert!(
+                set_login_next(jar(), next)
+                    .get("ultros_game_link")
+                    .is_none()
+            );
+        }
+        let verify = set_login_next(jar(), Some("/plugin/verify"));
+        assert!(verify.get("ultros_game_link").is_some());
     }
 
     #[test]

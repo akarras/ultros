@@ -5,20 +5,88 @@
 const assert = require("node:assert/strict");
 const puppeteer = require("puppeteer");
 
+// Run independently with `node delete-account.cjs --stale-only`. Exercise the
+// real session switch, but never forward a DELETE from this context. The Rust
+// tests cover the server's check without running the destructive handler.
+async function staleConfirmation(browser, base, timeout) {
+  const context = await browser.createBrowserContext();
+  const owner = "9007199254741033", replacement = "9007199254741032";
+  const selector = '[data-testid="delete-account"]';
+  const requests = [];
+  const login = (user_id, username, redirect) =>
+    new URL("/test/login?" + new URLSearchParams({ user_id, username, redirect }), base).href;
+  try {
+    const page = await context.newPage();
+    const other = await context.newPage();
+    for (const tab of [page, other]) {
+      tab.setDefaultTimeout(timeout);
+      await tab.setRequestInterception(true);
+      tab.on("request", request => {
+        if (request.method() !== "DELETE") return request.continue();
+        requests.push({ url: request.url(), viewer: request.headers()["x-ultros-expected-viewer"] });
+        return request.respond({
+          status: 400, contentType: "application/json",
+          body: JSON.stringify({ ApiError: { BadRequest: "signed-in account changed; reload to continue" } }),
+        });
+      });
+    }
+    await page.setCookie(
+      { name: "TOPCOAT", value: "0", url: base, path: "/" },
+      { name: "HIDE_ADS", value: "true", url: base, path: "/" },
+      { name: "i18n_pref_locale", value: "en", url: base, path: "/" },
+    );
+    await page.evaluateOnNewDocument(() => {
+      window.addEventListener("ultros:hydrated", () => { window.__deleteAccountHydrated = true; });
+    });
+    const first = await page.goto(login(owner, "StaleOwner", "/profile?lang=en"), { waitUntil: "domcontentloaded" });
+    assert(first.ok(), "requires loopback test-auth");
+    await page.waitForFunction(() => window.__deleteAccountHydrated);
+    assert.equal(await page.$eval(selector + " strong", element => element.textContent), "StaleOwner");
+    await page.click(selector + " label");
+    await page.waitForSelector(selector + " button:enabled");
+    const second = await other.goto(login(replacement, "NewOwner", "/api/v1/current_user"));
+    assert.equal((await second.json()).id, replacement);
+    assert.equal(await page.evaluate(async () => (await (await fetch("/api/v1/current_user")).json()).id), replacement);
+    await page.click(selector + " button");
+    await page.waitForSelector(selector + ' [role="alert"] a[href="/profile"]');
+    assert.deepEqual(requests, [{ url: new URL("/api/v1/current_user", base).href, viewer: owner }]);
+    assert.equal(await page.$(selector + " button"), null, "a stale confirmation cannot be retried");
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+      page.click(selector + ' [role="alert"] a'),
+    ]);
+    await page.waitForFunction(() => window.__deleteAccountHydrated);
+    assert.equal(await page.$eval(selector + " strong", element => element.textContent), "NewOwner");
+    assert(await page.$eval(selector + " button", element => element.disabled));
+    console.log("[ok] stale Classic confirmation keeps the displayed identity and requires a fresh confirmation");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const base = process.env.BASE_URL || "http://127.0.0.1:8080";
+  assert(["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname), "requires an isolated loopback test-auth server");
   const timeout = Number(process.env.TIMEOUT_MS || 30000);
   const args = ["--no-sandbox"];
   if (process.env.E2E_BLOCK_EXTERNAL === "1") {
     args.push("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost");
   }
   const browser = await puppeteer.launch({ headless: true, args });
+  try {
+    await staleConfirmation(browser, base, timeout);
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+  if (process.argv.includes("--stale-only")) return browser.close();
   const context = await browser.createBrowserContext();
   const page = await context.newPage();
   page.setDefaultTimeout(timeout);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.setCookie(
+    { name: "TOPCOAT", value: "0", url: base, path: "/" },
     { name: "HIDE_ADS", value: "true", url: base, path: "/" },
     { name: "i18n_pref_locale", value: "en", url: base, path: "/" },
   );

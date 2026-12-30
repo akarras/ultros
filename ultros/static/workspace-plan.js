@@ -21,28 +21,75 @@ const fmtNum = (n, opts) => {
 };
 const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 
+const pair=row=>row.item+':'+row.id;
+const positive=n=>Number.isInteger(n)&&n>0&&n<=2147483647;
+function readRows(raw){
+    if(raw===null)return [];
+    const rows=JSON.parse(raw);
+    if(!Array.isArray(rows)||rows.length>512)throw new Error();
+    return rows.map(({id,item,world,quantity,price,hq=false})=>{
+        // Never round a listing ID or send unrelated browser data to pricing.
+        if(typeof id!=='string'||!/^[1-9]\d{0,18}$/.test(id)||BigInt(id)>9223372036854775807n||
+            !positive(item)||!positive(world)||!positive(quantity)||quantity>9999||
+            !positive(price)||typeof hq!=='boolean')throw new Error();
+        return {id,item,world,quantity,price,hq};
+    });
+}
+
+// Use the quoted starting world, even if the form already has unsaved edits.
+// Changing the search for remaining materials doesn't change what was paid.
+export function purchaseStore({recipe,world,buy,inputHq,outputHq}) {
+    const quality=buy==='true'?outputHq:inputHq;
+    const key=['ultros.recipe.purchases.v2',recipe,world,buy,quality].join('.');
+    const legacy=['world','datacenter','region'].map(scope=>
+        ['ultros.recipe.purchases.v1',recipe,world+'-'+scope,buy,quality].join('.'));
+    return {
+        read(storage){
+            // A saved edit (even an empty array) supersedes all scope-specific
+            // receipts. Keep exact listing IDs so overlapping snapshots count once.
+            const saved=storage.getItem(key);
+            const rows=saved===null?legacy.flatMap(k=>readRows(storage.getItem(k))):readRows(saved);
+            const paid=new Map(rows.map(row=>[pair(row),row]));
+            if(paid.size>512)throw new Error();
+            return paid;
+        },
+        save(storage,rows){
+            if(rows.size>512)throw new Error();
+            storage.setItem(key,JSON.stringify([...rows.values()]));
+        },
+        clear(storage){
+            for(const k of [...legacy,key])storage.removeItem(k);
+        }
+    };
+}
+
 export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) {
     const panel=one('#tc-plan');
     const note=one('#tc-plan-message');
     const options=one('#tc-plan-options');
     const privateTarget=one('#tc-plan-private');
-    const {recipe,stock,purchases,inputHq,outputHq,buy,endpoint}=panel.dataset;
-    // Keep purchases tied to the quoted scope even if the player changes
-    // a select before this module finishes loading.
-    const identity=[recipe,panel.dataset.market,buy,buy==='true'?outputHq:inputHq].join('.');
-    const key='ultros.recipe.purchases.v1.'+identity;
+    const share=one('#tc-plan-share');
+    const {stock,purchases,buy,endpoint}=panel.dataset;
+    const receipts=purchaseStore(panel.dataset);
     const useStock=stock==='true';
     const held=signal(new Map());
-    const pair=row=>row.item+':'+row.id;
-    let canStore=true;
-    try{
-        if(purchases==='true'){
-            const previous=JSON.parse(sessionStorage.getItem(key)||'[]');
-            held.set(new Map(previous.map(row=>[pair(row),row])));
+    if(purchases==='true'){
+        try{
+            held.set(receipts.read(sessionStorage));
+        }catch{
+            // An empty replacement quote could send the player to buy these again.
+            notice(t('error', 'Unable to read saved purchases. Check tab storage or reset private inputs to continue.'));
+            return;
         }
-    }catch{ canStore=false; }
+    }
     function planUrl(changes,anchor='tc-plan-results'){
         const url=new URL(location.href);
+        // A bare recipe URL can rely on a home-world cookie. Keep its quoted
+        // market when a private reload follows a change in another tab.
+        if(changes.purchases||changes.stock){
+            const market=new URL(share.href).searchParams;
+            for(const key of ['world','buy-scope'])url.searchParams.set(key,market.get(key));
+        }
         url.hash=anchor;
         for(const [k,v] of Object.entries(changes)){
             if(v)url.searchParams.set(k,v);
@@ -76,6 +123,15 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
         refresh();
     }
     watchDraft(options);
+    // A changed source, starting world or relevant quality opens a different
+    // receipt. Let the player choose to resume it, as on the comparison links.
+    options?.addEventListener('formdata',({formData:data})=>{
+        if(!data.has('purchases'))return;
+        const finished=buy==='true';
+        const quality=data.get(finished?'output-hq':'require-hq')??'false';
+        if(data.get('world')!==panel.dataset.world||(data.get('output-source')==='buy')!==finished||
+            quality!==(finished?panel.dataset.outputHq:panel.dataset.inputHq))data.delete('purchases');
+    },{signal:lifetime});
 
     function replan(changes,anchor) {
         // Changing just the fragment navigates in-page, skipping the quote.
@@ -90,7 +146,6 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
         replan({purchases:committed(),project:'',save:''},'tc-plan-results');
     });
 
-    const share=one('#tc-plan-share');
     if(navigator.clipboard?.writeText) {
         share.addEventListener('click',async e=>{
             if(e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
@@ -111,26 +166,48 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
         const clear=one('#tc-unlock');
         const text=one('[data-plan-copy]');
         const checks=all('[data-listing] input[type=checkbox]',report);
-        if((checks.length||held().size)&&canStore){
+        clear?.addEventListener('click',()=>{
+            try{receipts.clear(sessionStorage);}catch{notice('Could not clear saved purchases.');return;}
+            replan({purchases:''},'tc-stops');
+        });
+        // A public quote must not silently send an older receipt, or replace
+        // it with the first stack checked after returning to this plan.
+        const marker=options?.elements.purchases;
+        if(marker){
+            const refreshLabel=refresh?.textContent;
+            const pending=signal(0);
+            function syncReceipt(){
+                try{
+                    const saved=receipts.read(sessionStorage);
+                    if(held().size){
+                        held.set(saved);
+                        pending.set(0);
+                    }else pending.set(saved.size);
+                }catch{pending.set(-1);}
+            }
+            if(purchases!=='true')syncReceipt();
+            // Back can restore a quote frozen before a later purchase or undo
+            // in this tab. The next edit must use the latest paid snapshots.
+            addEventListener('pageshow',event=>{
+                if(event.persisted)syncReceipt();
+            },{signal:lifetime});
             const summary=one('#tc-paid-balance',report);
-            const marker=options.elements.purchases;
+            const missing=purchases==='true'&&!held().size;
             const problem=signal('');
             const entries=new Map(checks.map(check=>{
                 const {listing,item,stop,quantity,price,hq}=check.closest('[data-listing]').dataset;
                 const row={id:listing,item:Number(item),world:Number(stop),quantity:Number(quantity),price:Number(price),hq:hq==='true'};
-                check.hidden=false;
                 return [check,row];
             }));
             report.addEventListener('change',({target:check})=>{
                 const row=entries.get(check);
-                if(!row)return;
+                if(!row||pending())return;
                 const id=pair(row);
                 const next=new Map(held());
                 if(check.checked)next.set(id,row);
                 else next.delete(id);
                 try {
-                    if(next.size>512)throw new Error();
-                    sessionStorage.setItem(key,JSON.stringify([...next.values()]));
+                    receipts.save(sessionStorage,next);
                 } catch {
                     check.checked=held().has(id);
                     problem.set('Could not save this stack. Check tab storage or reduce the number of purchases.');
@@ -140,26 +217,35 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
                 held.set(next);
             });
             effect(()=>{
-                const count=held().size;
-                if(refresh)refresh.hidden=!count && purchases!=='true';
-                if(clear)clear.hidden=!count;
-                status.textContent=problem() || (count
-                    ? (loc() === 'en'
-                        ? fmtNum(count)+(count===1?' stack':' stacks')+' marked bought. Saved in this tab at the price paid.'
-                        : t('bought', 'Bought')+': '+fmtNum(count))
-                    : checks.length?(loc() === 'en' ? 'Check a stack when you buy it to keep its price while replanning.' : ''):'');
-            });
-            effect(()=>{
-                const paid=held();
+                const paid=held(),waiting=pending();
                 // Use the stacks actually included in the displayed quote.
-                let spent=0n;
+                let spent=0n,count=0;
                 for(const [check,row] of entries){
-                    check.checked=paid.has(pair(row));
+                    check.hidden=!!waiting;
+                    check.checked=!waiting&&paid.has(pair(row));
                     if(check.checked){
+                        count++;
                         const {quantity,price}=check.closest('[data-listing]').dataset;
                         spent+=BigInt(quantity)*BigInt(price);
                     }
                 }
+                if(refresh){
+                    refresh.hidden=waiting<0||(!waiting&&!paid.size&&purchases!=='true');
+                    refresh.textContent=waiting>0?t('resume','Resume purchases')+' ('+fmtNum(waiting)+')':refreshLabel;
+                }
+                if(clear)clear.hidden=!waiting&&!paid.size;
+                if(waiting)status.textContent=waiting>0
+                    ? 'Saved purchases for this plan are not included. Resume or clear them before marking new stacks.'
+                    : 'Unable to read saved purchases. Check tab storage or clear purchases to start again.';
+                else if(problem())status.textContent=problem();
+                else if(paid.size!==count)status.textContent=loc()==='en'
+                    ? 'Applied '+fmtNum(count)+' of '+fmtNum(paid.size)+' saved '+(paid.size===1?'stack.':'stacks.')+' Other purchases stay saved in this tab.'
+                    : t('bought','Bought')+' '+fmtNum(count)+' / '+fmtNum(paid.size);
+                else if(count)status.textContent=loc()==='en'
+                    ? fmtNum(count)+(count===1?' stack':' stacks')+' marked bought. Saved in this tab at the price paid.'
+                    : t('bought','Bought')+': '+fmtNum(count);
+                else if(missing)status.textContent='No saved purchases found in this tab. This quote assumes nothing has been bought.';
+                else status.textContent=checks.length&&loc()==='en'?'Check a stack when you buy it to keep its price while replanning.':'';
                 if(summary){
                     summary.hidden=!spent;
                     if(spent){
@@ -186,10 +272,9 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
                 }
                 if(adjust)adjust.action=mark(new URL(adjust.action)).href;
             });
-            refresh?.addEventListener('click',()=>replan({purchases:committed(),route:'',visits:''},'tc-stops'));
-            clear?.addEventListener('click',()=>{
-                try{sessionStorage.removeItem(key);}catch{notice('Could not clear saved purchases.');return;}
-                replan({purchases:''},'tc-stops');
+            refresh?.addEventListener('click',()=>{
+                if(pending()>0)replan({purchases:'1'},'tc-stops');
+                else if(!pending())replan({purchases:committed(),route:'',visits:''},'tc-stops');
             });
         }
         if(text&&navigator.clipboard?.writeText){
@@ -214,12 +299,28 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
     }
 
     if (privateTarget) {
+        let stockChanged=false;
+        function refreshStock(){
+            // A reload would discard an unfinished allocation or stock edit.
+            if(!one('dialog[open],.tc-plan-pending:not([hidden])')){
+                location.reload();
+                return;
+            }
+            if(stockChanged)return;
+            stockChanged=true;
+            notice('');
+            const warning=el('p','Stock changed. Refresh prices to use the latest quantities.','tc-note');
+            warning.setAttribute('role','status');
+            privateTarget.before(warning);
+        }
         async function load(saved) {
+            if(stockChanged||lifetime.aborted)return;
             notice(t('refreshing', 'Recalculating purchases…'));
             try{
                 const doc=await snapshot('tc-pricing',endpoint,JSON.stringify({
                     purchases:[...held().values()],stock:saved
                 }),lifetime);
+                if(stockChanged||lifetime.aborted)return;
                 const section=doc.querySelector('#tc-plan-results');
                 if(!section)throw new Error();
                 privateTarget.replaceChildren(section);
@@ -231,7 +332,19 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
         }
         if(!useStock)void load({});
         else import('./workspace-inventory.js'+revision).then(api=>{
+            if(lifetime.aborted)return;
             const data=api.read();
+            addEventListener('ultros:stock',refreshStock,{signal:lifetime});
+            addEventListener('storage',event=>{
+                if(event.key===null||event.key==='ultros.craft.on_hand.v1')refreshStock();
+            },{signal:lifetime});
+            // Back can restore a frozen quote after stock was edited in this
+            // same tab, where the browser doesn't deliver a storage event.
+            addEventListener('pageshow',event=>{
+                if(!event.persisted)return;
+                try{if(JSON.stringify(api.read())===JSON.stringify(data))return;}catch{}
+                refreshStock();
+            },{signal:lifetime});
             if(api.allowed())void load(data);
             else{
                 const action=el('button',t('on_hand', 'Review on-hand items'),'tc-button');
@@ -251,5 +364,4 @@ export function enable({one,all,el,revision,lifetime},{signal,effect,snapshot}) 
             api.consent(data,()=>location.assign(planUrl({stock:'1',purchases:committed()})),notice);
         }).catch(()=>notice('Could not read your saved materials.')));
     }
-    addEventListener('ultros:stock',()=>{if(useStock)location.reload();},{signal:lifetime});
 }

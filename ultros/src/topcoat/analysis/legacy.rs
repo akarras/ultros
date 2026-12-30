@@ -10,12 +10,17 @@ const FLIPS: &[Pair] = &[
     ("hq", "quality"),
     ("profit", "profit"),
     ("profit_per_day", "profit_per_day"),
-    ("tax", "tax"),
     ("roi", "roi"),
+    ("tax", "tax"),
     ("drift", "drift"),
     ("confidence", "confidence"),
     ("buy_price", "cost"),
     ("sale_estimate", "price"),
+    ("market-sale-median", "market-sale-median"),
+    ("market-sale-avg", "market-sale-avg"),
+    ("market-sale-min", "market-sale-min"),
+    ("market-units", "market-units"),
+    ("market-gil", "market-gil"),
     ("world", "source"),
     ("datacenter", "dc"),
     ("trend", "market-trend-7"),
@@ -38,7 +43,7 @@ const RECIPES: &[Pair] = &[
     ("roi", "roi"),
     ("cost", "cost"),
     ("price", "price"),
-    ("velocity", "daily_sales"),
+    ("daily-sales", "daily_sales"),
     ("avg-price", "average"),
     ("confidence", "confidence"),
     ("last-sold", "last_sale"),
@@ -66,7 +71,7 @@ const RECIPES: &[Pair] = &[
     ("rev-gil", "rev_gil"),
     ("cost-gil", "cost_gil"),
 ];
-const RECIPE_FIXED: &[&str] = &["profit", "roi", "cost", "price", "velocity", "avg-price"];
+const RECIPE_FIXED: &[&str] = &["profit", "roi", "cost", "price", "daily-sales", "avg-price"];
 const VENTURES: &[Pair] = &[
     ("profit", "value"),
     ("unit-price", "price"),
@@ -135,6 +140,9 @@ fn map_column(tool: &str, key: &str) -> Option<&'static str> {
     if key == "item" {
         return Some("item");
     }
+    if tool == "recipe-analyzer" && key == "velocity" {
+        return Some("daily_sales");
+    }
     if let Some((_, key)) = pairs(tool).iter().find(|(id, _)| *id == key) {
         return (!key.is_empty()).then_some(*key);
     }
@@ -162,7 +170,6 @@ pub(super) fn classic_filter_map(tool: &str, q: &Query) -> MetricFilters {
         let id = match (tool, key.as_str()) {
             ("recipe-analyzer", "trip_stops") => Some("hop-worlds"),
             ("recipe-analyzer", "trip_worlds") => None, // A count, not a set of stops.
-            ("recipe-analyzer", "daily_sales") => Some("daily-sales"),
             _ => classic_column(tool, &key),
         };
         if let Some(id) = id {
@@ -182,9 +189,28 @@ fn classic_rules(tool: &str, q: &Query) -> Option<String> {
 }
 
 fn translate_columns(tool: &str, q: &mut Query) -> Option<()> {
+    const LAYOUT_KEYS: [&str; 7] = [
+        "cols",
+        "show-cols",
+        "hide-cols",
+        "col-order",
+        "col-widths",
+        "l",
+        "layout",
+    ];
     let known = pairs(tool);
     if known.is_empty() || !q.get("metrics").is_empty() {
         return None;
+    }
+    // Previous Topcoat links used the recipe sort token as the column ID.
+    if tool == "recipe-analyzer" {
+        for key in LAYOUT_KEYS {
+            if let Some(raw) = q.0.get_mut(key)
+                && raw.contains("velocity")
+            {
+                *raw = raw.replace("velocity", "daily-sales");
+            }
+        }
     }
     let mut schema = known.to_vec();
     for (key, _) in report::columns() {
@@ -201,7 +227,9 @@ fn translate_columns(tool: &str, q: &mut Query) -> Option<()> {
         "recipe-analyzer" => fixed.contains(&key) || key == "confidence",
         "flip-finder" => {
             key == "market-sale-median"
-                || (known.iter().any(|(id, _)| *id == key) && !matches!(key, "tax" | "volume_30d"))
+                || (!key.starts_with("market-")
+                    && !matches!(key, "tax" | "volume_30d")
+                    && known.iter().any(|(id, _)| *id == key))
         }
         _ => known.iter().any(|(id, _)| *id == key) && !(tool == "trends" && key == "sales"),
     };
@@ -211,7 +239,7 @@ fn translate_columns(tool: &str, q: &mut Query) -> Option<()> {
         .map(|c| c.0)
         .collect::<Vec<_>>();
     let mut layout = fields::columns(q, &schema, &defaults, fixed, visible)?;
-    let widths = fields::layout(q, &mut layout);
+    let widths = fields::layout_with_hidden(q, &mut layout, schema.into_iter());
     let mut seen = std::collections::HashSet::new();
     if layout.is_empty()
         || layout
@@ -225,15 +253,7 @@ fn translate_columns(tool: &str, q: &mut Query) -> Option<()> {
         .filter_map(|(k, v)| Some(format!("{}.{v:.0}", map_column(tool, &k)?)))
         .collect::<Vec<_>>()
         .join(".");
-    for key in [
-        "cols",
-        "show-cols",
-        "hide-cols",
-        "col-order",
-        "col-widths",
-        "l",
-        "layout",
-    ] {
+    for key in LAYOUT_KEYS {
         q.0.remove(key);
     }
     q.0.insert(
@@ -289,6 +309,58 @@ fn ranked(tool: &str, key: &str) -> Option<&'static str> {
     }
 }
 
+// Shortcuts whose names also occur on native forms. Match against the
+// original Classic metric IDs, before e.g. venture profit becomes value.
+fn shared_shortcuts(tool: &str) -> &'static [Pair] {
+    match tool {
+        "vendor-sell" | "leve-analyzer" | "venture-analyzer" => &[("profit", "profit")],
+        "fc-crafting-analyzer" | "recipe-analyzer" | "vendor-resale" => {
+            &[("profit", "profit"), ("roi", "roi")]
+        }
+        "scrip-sources" => &[("scrip", "scrip-type")],
+        "flip-finder" => &[
+            ("profit", "profit"),
+            ("quality", "hq"),
+            ("vel", "sales_per_day"),
+        ],
+        _ => &[],
+    }
+}
+
+fn filter_column(tool: &str, key: &str) -> Option<&'static str> {
+    match (tool, key) {
+        ("recipe-analyzer", "hop-worlds") => Some("trip_stops"),
+        _ => map_column(tool, key),
+    }
+}
+
+// Only infer Classic grid IDs or shortcut precedence when the other
+// controls could also come from a pre-version Classic bookmark.
+fn unversioned_grid(tool: &str, q: &Query) -> bool {
+    let controls: &[&str] = match tool {
+        "vendor-sell" => &["profit", "category"],
+        "vendor-resale" => &["profit", "roi", "category", "sales", "revenue"],
+        "venture-analyzer" => &["profit", "item", "revenue"],
+        "leve-analyzer" => &["profit", "job", "cost-basis", "revenue"],
+        "fc-crafting-analyzer" => &["profit", "roi", "cost-basis", "revenue"],
+        "recipe-analyzer" => &[
+            "profit",
+            "roi",
+            "job",
+            "cost-basis",
+            "revenue",
+            "sell-scope",
+            "last-sold",
+        ],
+        "scrip-sources" => &["scrip", "job", "item", "cost-basis"],
+        "trends" => &["category"],
+        // A different buy world beside a path world was already recognized.
+        "flip-finder" if q.get("world").is_empty() => &["profit", "sales", "quality", "vel"],
+        _ => return false,
+    };
+    q.supports_with(&["gf", "world", "dir", "window"], controls)
+}
+
 /// Normalize once on the GET path. The form, pager, stock calculation and
 /// download then all post the same canonical keys. On any ambiguity, the
 /// caller falls back with the original URI unchanged. `path_world` is the
@@ -315,7 +387,11 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
             && ["min_sales", "min_price", "show_suspicious"]
                 .iter()
                 .any(|k| q.0.contains_key(*k))
-        || tool == "recipe-analyzer" && (q.0.contains_key("sold") || classic_bool("subcrafts"))
+        || tool == "recipe-analyzer"
+            && (q.0.contains_key("sold")
+                || classic_bool("subcrafts")
+                || q.0.contains_key("scope")
+                || q.get("revenue") == "world-min")
         || matches!(tool, "recipe-analyzer" | "fc-crafting-analyzer") && classic_bool("on-hand")
         || matches!(tool, "vendor-resale" | "venture-analyzer" | "flip-finder")
             && classic_bool("tax")
@@ -339,7 +415,7 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
         ]
         .iter()
         .any(|&k| q.0.contains_key(k));
-    let classic = classic
+    let mut classic = classic
         || buy_world
         || tool == "flip-finder"
             && !already_full
@@ -361,6 +437,67 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
             ]
             .iter()
             .any(|&key| q.0.contains_key(key));
+    let shortcuts = shared_shortcuts(tool);
+    if !classic && (q.get("gf").is_empty() || !unversioned_grid(tool, q)) {
+        return Some(());
+    }
+    let mut rules: MetricFilters = match q.get("gf") {
+        "" => MetricFilters::new(),
+        raw if raw.len() <= 16_384 => serde_json::from_str(raw).ok()?,
+        _ => return None,
+    };
+    // FilterAlias::integer accepts a signed ROI. Topcoat's minimum input
+    // only accepts nonnegative values, but a grid rule can express a loss.
+    if q.get("v") == "1"
+        && matches!(
+            tool,
+            "flip-finder" | "recipe-analyzer" | "vendor-resale" | "fc-crafting-analyzer"
+        )
+        && let Ok(roi) = q.get("roi").parse::<i32>()
+        && roi < 0
+    {
+        rules.entry("roi".into()).or_insert_with(|| MetricFilter {
+            op: FilterOp::Gte,
+            value: roi.to_string(),
+        });
+    }
+    // Classic's name alias matches one phrase in the displayed item name.
+    // Native q matches separate words and can also match the English name.
+    if tool == "flip-finder"
+        && let Some(name) = q.0.remove("name")
+    {
+        if q.0.contains_key("q") {
+            return None;
+        }
+        let name = name.trim();
+        if !name.is_empty() {
+            rules.entry("item".into()).or_insert_with(|| MetricFilter {
+                op: FilterOp::Contains,
+                value: name.into(),
+            });
+        }
+    }
+    if rules.len() > 128 {
+        return None;
+    }
+    if !classic {
+        for key in rules.keys() {
+            // Server-only fields identify a native query even without a rank.
+            let Some(id) = filter_column(tool, key) else {
+                return Some(());
+            };
+            // A renamed field can identify Classic even without a shortcut.
+            // Shared IDs such as market-listing are valid on either grid.
+            if id != key.as_str() && !report::columns().any(|(shared, _)| shared == key.as_str()) {
+                classic = true;
+            }
+        }
+    }
+    for &(shortcut, column) in shortcuts {
+        if rules.contains_key(column) && q.0.remove(shortcut).is_some() {
+            classic = true;
+        }
+    }
     if !classic {
         return Some(());
     }
@@ -389,11 +526,7 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
                 rename(q, from, to)?;
             }
         }
-        for (from, to) in [
-            ("name", "q"),
-            ("next-sale", "next"),
-            ("max-price", "max-cost"),
-        ] {
+        for (from, to) in [("next-sale", "next"), ("max-price", "max-cost")] {
             rename(q, from, to)?;
         }
     }
@@ -407,6 +540,11 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
         if q.0.insert("rank".into(), rank.into()).is_some() {
             return None;
         }
+        // FilterRegistry::sort_ascending defaults every grid: link to
+        // descending, even when the native token starts ascending.
+        if q.get("dir").is_empty() && raw.starts_with("grid:") {
+            q.0.insert("dir".into(), "desc".into());
+        }
         if q.get("dir").is_empty()
             && tool == "vendor-sell"
             && matches!(rank, "tax" | "listing" | "market-world")
@@ -414,24 +552,15 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
             q.0.insert("dir".into(), "asc".into());
         }
     }
-    if !q.get("gf").is_empty()
+    if !rules.is_empty()
         || tool == "trends" && (q.0.contains_key("min_sales") || q.0.contains_key("min_price"))
         || tool == "vendor-resale" && !q.get("next-sale").is_empty()
         || tool == "recipe-analyzer"
             && (!q.get("listing-world").is_empty() || !q.get("listing-dc").is_empty())
     {
-        let raw = q.0.remove("gf").unwrap_or_else(|| "{}".into());
-        if raw.len() > 16_384 {
-            return None;
-        }
-        let rules: MetricFilters = serde_json::from_str(&raw).ok()?;
         let mut translated = MetricFilters::new();
         for (key, filter) in rules {
-            let id = match (tool, key.as_str()) {
-                ("recipe-analyzer", "hop-worlds") => "trip_stops",
-                ("recipe-analyzer", "daily-sales") => "daily_sales",
-                _ => map_column(tool, &key)?,
-            };
+            let id = filter_column(tool, &key)?;
             if translated.insert(id.into(), filter).is_some() {
                 return None;
             }
@@ -455,16 +584,12 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
         if tool == "flip-finder" {
             // A grid predicate supersedes either (or both) aliases for the field.
             for (column, shortcut) in [
-                ("profit", "profit"),
                 ("profit_per_day", "ppd"),
                 ("cost", "min-buy"),
                 ("cost", "max-cost"),
-                ("item", "q"),
-                ("daily_sales", "vel"),
                 ("drift", "drift"),
                 ("volume_30d", "min-volume"),
                 ("roi", "roi"),
-                ("quality", "quality"),
                 ("sold", "last-sold"),
             ] {
                 if translated.contains_key(column) {
@@ -472,34 +597,24 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
                 }
             }
         }
-        if tool == "vendor-resale" {
-            if let Some(value) = q.0.remove("next-sale")
-                && !translated.contains_key("sale_time")
-            {
-                translated.insert(
-                    "sale_time".into(),
-                    MetricFilter {
-                        op: FilterOp::Lt,
-                        value: ultros_app::sale_interval(&value)?.to_string(),
-                    },
-                );
-            }
-            for key in ["profit", "roi"] {
-                if translated.contains_key(key) {
-                    q.0.remove(key);
-                }
-            }
+        if tool == "vendor-resale"
+            && let Some(value) = q.0.remove("next-sale")
+            && !translated.contains_key("sale_time")
+        {
+            translated.insert(
+                "sale_time".into(),
+                MetricFilter {
+                    op: FilterOp::Lt,
+                    value: ultros_app::sale_interval(&value)?.to_string(),
+                },
+            );
+        }
+        if matches!(tool, "recipe-analyzer" | "fc-crafting-analyzer")
+            && translated.contains_key("daily_sales")
+        {
+            q.0.remove("min-sales");
         }
         if tool == "recipe-analyzer" {
-            for (column, shortcut) in [
-                ("profit", "profit"),
-                ("roi", "roi"),
-                ("daily_sales", "min-sales"),
-            ] {
-                if translated.contains_key(column) {
-                    q.0.remove(shortcut);
-                }
-            }
             for key in ["listing-world", "listing-dc"] {
                 if let Some(value) = q.0.remove(key)
                     && !value.is_empty()
@@ -519,6 +634,11 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
         rename(q, "buy-scope", "buy")?;
     }
     if tool == "recipe-analyzer" {
+        // Match Classic's migrate_legacy_params for pre-market-model links.
+        rename(q, "scope", "buy")?;
+        if q.get("revenue") == "world-min" {
+            q.0.remove("revenue");
+        }
         rename(q, "min-sales", "vel")?;
         for (from, to, inverse) in [
             ("require-hq", "hq", false),
@@ -529,6 +649,16 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
             ("sold", "sold-only", false),
         ] {
             flag(q, from, to, inverse)?;
+        }
+        // Classic shows flagged and partially priced rows unless filtered.
+        // The two crafting switches default off even with saved preferences.
+        for (key, value) in [
+            ("suspicious", "1"),
+            ("partial", "1"),
+            ("hq", "0"),
+            ("subcrafts", "0"),
+        ] {
+            q.0.entry(key.into()).or_insert_with(|| value.into());
         }
     }
     // Classic prices these tools across the home region unless the
@@ -604,6 +734,8 @@ pub(super) fn translate(tool: &str, q: &mut Query, path_world: Option<&str>) -> 
     if tool == "trends" {
         flag(q, "show_suspicious", "suspicious", false)?;
         q.0.entry("suspicious".into()).or_insert_with(|| "1".into());
+        q.0.entry("rank".into())
+            .or_insert_with(|| "unit_volume".into());
     }
     Some(())
 }
@@ -672,7 +804,18 @@ pub(super) fn widths(q: &Query, cols: &[Column]) -> std::collections::BTreeMap<S
         return Default::default();
     }
     let mut columns = cols.iter().map(|c| (c.key, c.label)).collect::<Vec<_>>();
-    fields::layout(q, &mut columns)
+    // The picker can receive just the visible headers. Preserve translated
+    // widths for hidden columns when submitting a new selection as well.
+    let hidden = q.get("col-widths").split('.').step_by(2).filter_map(|key| {
+        if key.starts_with("market-") {
+            return report::columns().find(|c| c.0 == key);
+        }
+        TOOLS
+            .iter()
+            .flat_map(|(tool, _)| pairs(tool))
+            .find_map(|&(_, id)| (id == key).then_some((id, id)))
+    });
+    fields::layout_with_hidden(q, &mut columns, hidden)
 }
 
 #[cfg(test)]
@@ -688,7 +831,10 @@ mod tests {
         let tool = "recipe-analyzer";
         for (input, show) in [
             ("", false),
-            ("v=1", false),
+            ("v=1", true),
+            ("sort=profit", true),
+            ("rank=profit", false),
+            ("hide-suspicious=true", false),
             ("v=1&hide-suspicious=false", true),
             ("v=1&hide-suspicious=true", false),
             ("suspicious=1", true),
@@ -711,6 +857,41 @@ mod tests {
     }
 
     #[test]
+    fn recipe_bookmarks_migrate_old_scopes_and_respect_explicit_craft_choices() {
+        let tool = "recipe-analyzer";
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "CRAFT_OPTIONS=%7B%22require_hq%22%3Atrue%2C%22include_subcrafts%22%3Atrue%7D"
+                .parse()
+                .unwrap(),
+        );
+        for (link, buy) in [
+            ("scope=datacenter", "datacenter"),
+            ("revenue=world-min", ""),
+            ("v=1&scope=region&revenue=world-min", "region"),
+        ] {
+            let mut q = read(tool, link).unwrap();
+            recipes::preferences(tool, &mut q, &headers);
+            assert_eq!(q.get("buy"), buy);
+            assert_eq!(q.get("revenue"), "");
+            assert_eq!(q.get("hq"), "0");
+            assert_eq!(q.get("subcrafts"), "0");
+            assert!(table_filter(tool, &q).model.partial);
+        }
+        let q = read(tool, "v=1&require-hq=true&subcrafts=true&partial=0").unwrap();
+        assert_eq!(q.get("hq"), "1");
+        assert_eq!(q.get("subcrafts"), "1");
+        assert!(!table_filter(tool, &q).model.partial);
+        let mut native = read(tool, "rank=profit").unwrap();
+        recipes::preferences(tool, &mut native, &headers);
+        assert_eq!(native.get("hq"), "1");
+        assert_eq!(native.get("subcrafts"), "1");
+        assert!(!table_filter(tool, &native).model.partial);
+        assert!(read(tool, "scope=datacenter&buy-scope=region").is_none());
+    }
+
+    #[test]
     fn every_shared_preset_is_an_explicit_supported_view() {
         let mut count = 0;
         for (tool, _) in TOOLS {
@@ -723,6 +904,12 @@ mod tests {
                 assert_eq!(q.get("v"), "1");
                 translate(tool, &mut q, Some("Gilgamesh"))
                     .unwrap_or_else(|| panic!("{tool} {label} {query}"));
+                if tool == "trends" {
+                    assert_eq!(active_rank(tool, &q), "unit_volume");
+                }
+                if tool == "recipe-analyzer" {
+                    assert!(table_filter(tool, &q).model.partial, "{label}");
+                }
                 let columns = columns::menu(tool, &q);
                 let fields = columns::specs(&columns);
                 let applied = fields::Filters::read(&q, &fields, &[])
@@ -735,10 +922,12 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, 28);
+        assert_eq!(count, 33);
     }
     #[test]
     fn trend_aliases_use_exact_window_sales_and_observed_price() {
+        let native = read("trends", "window=7").unwrap();
+        assert_eq!(active_rank("trends", &native), "gil_volume");
         let q = read(
             "trends",
             "min_price=250&min_sales=5&sort=spd&show_suspicious=false",
@@ -752,7 +941,253 @@ mod tests {
         let explicit=read("trends","v=1&min_sales=40&gf=%7B%22sales%22%3A%7B%22op%22%3A%22lte%22%2C%22value%22%3A%2210%22%7D%7D").unwrap();
         let filters: MetricFilters = serde_json::from_str(explicit.get("gf")).unwrap();
         assert_eq!(filters["sales_count"].value, "10");
+        assert_eq!(explicit.get("rank"), "unit_volume");
     }
+
+    #[test]
+    fn grid_sorts_descend_even_when_the_native_token_ascends() {
+        for (tool, column, token, rank) in [
+            (
+                "scrip-sources",
+                "cost-per-scrip",
+                "efficiency",
+                "efficiency",
+            ),
+            ("scrip-sources", "cost", "cost", "cost"),
+            ("leve-analyzer", "cost", "cost", "cost"),
+            ("fc-crafting-analyzer", "cost", "cost", "cost"),
+            ("recipe-analyzer", "cost", "cost", "cost"),
+            ("vendor-sell", "listing", "listing", "listing"),
+            ("vendor-sell", "tax", "tax", "tax"),
+            ("vendor-sell", "world", "world", "market-world"),
+            ("vendor-resale", "vendor-price", "vendor-price", "cost"),
+            ("vendor-resale", "sale-time", "sale-time", "sale_time"),
+            ("flip-finder", "buy_price", "buy-price", "cost"),
+            ("flip-finder", "last_sold", "last-sold", "sold"),
+        ] {
+            for (sort, asc) in [
+                (format!("grid:{column}"), false),
+                (format!("grid:{column}&dir=asc"), true),
+                (token.to_owned(), true),
+                (format!("{token}&dir=desc"), false),
+            ] {
+                let q = read(tool, &format!("sort={sort}")).unwrap();
+                assert_eq!(q.get("rank"), rank, "{tool} {sort}");
+                assert_eq!(ascending(rank, &q), asc, "{tool} {sort}");
+                if matches!(tool, "leve-analyzer" | "scrip-sources") {
+                    assert_eq!(table_filter(tool, &q).reverse, !asc, "{tool} {sort}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_classic_grid_filters_override_only_their_own_shortcuts() {
+        let profit = r#"{"profit":{"op":"lte","value":"10000"}}"#;
+        let roi = r#"{"roi":{"op":"lte","value":"5"}}"#;
+        let daily = r#"{"daily-sales":{"op":"lte","value":"0.5"}}"#;
+        let quality = r#"{"hq":{"op":"eq","value":"HQ"}}"#;
+        let velocity = r#"{"sales_per_day":{"op":"lte","value":"0.5"}}"#;
+        let currency = r#"{"scrip-type":{"op":"eq","value":"PurpleCrafters"}}"#;
+        for (tool, shortcut, value, gf) in [
+            ("venture-analyzer", "profit", "50000", profit),
+            ("leve-analyzer", "profit", "50000", profit),
+            ("scrip-sources", "scrip", "OrangeCrafters", currency),
+            ("vendor-sell", "profit", "50000", profit),
+            ("fc-crafting-analyzer", "profit", "50000", profit),
+            ("fc-crafting-analyzer", "roi", "30", roi),
+            ("fc-crafting-analyzer", "min-sales", "2", daily),
+            ("recipe-analyzer", "profit", "50000", profit),
+            ("recipe-analyzer", "roi", "30", roi),
+            ("recipe-analyzer", "min-sales", "2", daily),
+            ("vendor-resale", "profit", "50000", profit),
+            ("vendor-resale", "roi", "30", roi),
+            ("flip-finder", "profit", "50000", profit),
+            ("flip-finder", "quality", "nq", quality),
+            ("flip-finder", "vel", "2", velocity),
+        ] {
+            let key = if shortcut == "min-sales" {
+                "vel"
+            } else {
+                shortcut
+            };
+            for prefix in ["v=1&", ""] {
+                let with_rule = |rule: &str| {
+                    let query = form_urlencoded::Serializer::new(String::new())
+                        .append_pair(shortcut, value)
+                        .append_pair("gf", rule)
+                        .finish();
+                    read(tool, &format!("{prefix}{query}")).unwrap()
+                };
+                let q = with_rule(gf);
+                assert_eq!(q.get(key), "", "{tool} {prefix}{shortcut}");
+                if key == "profit"
+                    && matches!(
+                        tool,
+                        "vendor-sell" | "vendor-resale" | "fc-crafting-analyzer"
+                    )
+                {
+                    // An absent key restores Topcoat's minimum of one gil.
+                    assert!(q.0.contains_key("profit"), "{tool}");
+                }
+                assert_eq!(classic_rules(tool, &q).as_deref(), Some(gf), "{tool}");
+                let other = with_rule(r#"{"item":{"op":"contains","value":"ore"}}"#);
+                assert_eq!(other.get(key), value, "{tool} {prefix}{shortcut}");
+            }
+        }
+    }
+
+    #[test]
+    fn versioned_negative_roi_stays_a_signed_grid_threshold() {
+        for tool in [
+            "flip-finder",
+            "recipe-analyzer",
+            "vendor-resale",
+            "fc-crafting-analyzer",
+        ] {
+            let q = read(tool, "v=1&roi=-5&profit=-100").unwrap();
+            assert!(!q.0.contains_key("roi"));
+            assert_eq!(q.get("profit"), "-100");
+            let rules: MetricFilters = serde_json::from_str(q.get("gf")).unwrap();
+            assert_eq!(rules["roi"].op, FilterOp::Gte);
+            assert_eq!(rules["roi"].value, "-5");
+            let explicit = form_urlencoded::Serializer::new(String::new())
+                .append_pair("gf", r#"{"roi":{"op":"lte","value":"-20"}}"#)
+                .finish();
+            let q = read(tool, &format!("v=1&roi=-5&{explicit}")).unwrap();
+            let rules: MetricFilters = serde_json::from_str(q.get("gf")).unwrap();
+            assert_eq!(rules["roi"].op, FilterOp::Lte);
+            assert_eq!(rules["roi"].value, "-20");
+        }
+    }
+
+    #[test]
+    fn pre_version_filters_with_classic_column_ids_work_without_shortcuts() {
+        for (tool, old, new) in [
+            ("flip-finder", "buy_price", "cost"),
+            ("recipe-analyzer", "daily-sales", "daily_sales"),
+            ("leve-analyzer", "revenue", "reward"),
+            ("venture-analyzer", "unit-price", "price"),
+            ("fc-crafting-analyzer", "daily-sales", "daily_sales"),
+            ("vendor-sell", "margin", "roi"),
+            ("vendor-resale", "vendor-price", "cost"),
+            ("scrip-sources", "cost-per-scrip", "efficiency"),
+            ("trends", "units", "unit_volume"),
+        ] {
+            let input = form_urlencoded::Serializer::new(String::new())
+                .append_pair("gf", &format!(r#"{{"{old}":{{"op":"lte","value":"42"}}}}"#))
+                .finish();
+            let q = read(tool, &input).unwrap_or_else(|| panic!("{tool} {input}"));
+            let rules: MetricFilters = serde_json::from_str(q.get("gf")).unwrap();
+            assert_eq!(rules[new].value, "42", "{tool}");
+            assert!(!rules.contains_key(old), "{tool}");
+            if tool == "flip-finder" {
+                assert_eq!(q.get("scan"), "all");
+            }
+        }
+    }
+
+    #[test]
+    fn unversioned_conflicts_preserve_native_controls_and_classic_scope() {
+        let shared = form_urlencoded::Serializer::new(String::new())
+            .append_pair("gf", r#"{"market-listing":{"op":"lte","value":"500"}}"#)
+            .finish();
+        let native = read("trends", &shared).unwrap();
+        assert_eq!(native.get("rank"), "");
+        assert!(native.get("gf").contains("market-listing"));
+        let classic = read("trends", &format!("v=1&{shared}")).unwrap();
+        let rules: MetricFilters = serde_json::from_str(classic.get("gf")).unwrap();
+        assert_eq!(rules["price"].value, "500");
+        assert_eq!(classic.get("rank"), "unit_volume");
+        let filters = form_urlencoded::Serializer::new(String::new())
+            .append_pair("profit", "50000")
+            .append_pair("gf", r#"{"profit":{"op":"lte","value":"10000"}}"#)
+            .finish();
+        let leve = read("leve-analyzer", &format!("job=BSM&{filters}")).unwrap();
+        assert_eq!(leve.get("buy"), "region");
+        assert_eq!(leve.get("method"), "market");
+        assert_eq!(leve.get("job"), "BSM");
+        assert!(!leve.0.contains_key("profit"));
+        let native_grid = form_urlencoded::Serializer::new(String::new())
+            .append_pair("profit", "50000")
+            .append_pair(
+                "gf",
+                r#"{"profit":{"op":"lte","value":"10000"},"roi":{"op":"gte","value":"5"}}"#,
+            )
+            .finish();
+        let native = read("vendor-sell", &native_grid).unwrap();
+        assert_eq!(native.get("profit"), "50000");
+        assert_eq!(native.get("buy"), "");
+        for (tool, native) in [
+            ("vendor-sell", "rank=listing"),
+            ("leve-analyzer", "method=craft"),
+            ("fc-crafting-analyzer", "buy=world"),
+            ("recipe-analyzer", "page=1"),
+            ("recipe-analyzer", "subcrafts=1"),
+            ("flip-finder", "world=Gilgamesh"),
+            ("flip-finder", "scan=all"),
+        ] {
+            let query = format!("{native}&{filters}");
+            let original = Query::parse(&format!("/?{query}").parse().unwrap());
+            let q = read(tool, &query).unwrap();
+            assert_eq!(q.0, original.0, "{tool} {native}");
+        }
+    }
+
+    #[test]
+    fn flip_grid_keeps_window_columns_between_prices_and_locations() {
+        let tool = "flip-finder";
+        let q = read(tool, "show-cols=tax,market-units,market-sale-min").unwrap();
+        assert_eq!(
+            q.get("metrics"),
+            "quality,profit,profit_per_day,roi,tax,drift,confidence,cost,price,market-sale-median,market-sale-min,market-units,source,dc,market-trend-7,daily_sales,sold"
+        );
+        let ordered = read(
+            tool,
+            "cols=market-gil,market-sale-avg,world&col-order=world.market-gil",
+        )
+        .unwrap();
+        assert_eq!(
+            ordered.get("metrics"),
+            "source,market-gil,quality,profit,cost,market-sale-avg"
+        );
+    }
+
+    #[test]
+    fn flip_name_is_a_phrase_unless_the_item_column_has_an_explicit_rule() {
+        for input in ["v=1&name=Ore%20Iron", "name=+Ore+Iron+"] {
+            let q = read("flip-finder", input).unwrap();
+            assert_eq!(q.get("scan"), "all");
+            assert!(!q.0.contains_key("name") && !q.0.contains_key("q"));
+            let rules: MetricFilters = serde_json::from_str(q.get("gf")).unwrap();
+            let item = &rules["item"];
+            assert_eq!(item.op, FilterOp::Contains);
+            for (text, expected) in [("Iron Ore", false), ("MORE IRON", true)] {
+                assert_eq!(
+                    item.matches(&GridValue::Text(text.into()), false),
+                    Some(expected)
+                );
+            }
+        }
+        let input = form_urlencoded::Serializer::new(String::new())
+            .append_pair("v", "1")
+            .append_pair("name", "Ore Iron")
+            .append_pair("gf", r#"{"item":{"op":"eq","value":"Copper Ore"}}"#)
+            .finish();
+        let q = read("flip-finder", &input).unwrap();
+        assert!(!q.0.contains_key("name") && !q.0.contains_key("q"));
+        let rules: MetricFilters = serde_json::from_str(q.get("gf")).unwrap();
+        assert_eq!(rules["item"].op, FilterOp::Eq);
+        assert_eq!(rules["item"].value, "Copper Ore");
+        // A native word search is independent of the item predicate.
+        let native = read("flip-finder", &input.replace("name=", "q=")).unwrap();
+        assert_eq!(native.get("q"), "Ore Iron");
+        assert_eq!(native.get("gf"), q.get("gf"));
+        let empty = read("flip-finder", "v=1&name=+").unwrap();
+        assert!(!empty.0.contains_key("gf"));
+        assert!(read("flip-finder", "v=1&name=ore&q=ingot").is_none());
+    }
+
     #[test]
     fn flip_views_keep_buy_filters_separate_from_the_sell_world() {
         let q = read("flip-finder","v=1&world=Cactuar&cross=true&Oceania=false&next-sale=7d&last-sold=2d&cols=roi,world,sale_estimate&tax=false&min-buy=500&max-price=5000&ppd=50&sort=profit-per-day").unwrap();
@@ -776,6 +1211,24 @@ mod tests {
     }
 
     #[test]
+    fn hidden_vendor_margin_width_survives_import_picker_and_classic_link() {
+        for raw in [
+            "v=1&cols=profit&col-widths=margin.180",
+            "v=1&cols=profit&l=3~margin.profit~margin.180",
+        ] {
+            let q = read("vendor-sell", raw).unwrap();
+            assert_eq!(q.get("metrics"), "profit");
+            assert_eq!(q.get("col-widths"), "roi.180");
+            let visible = columns::select(columns::VENDOR, &q).unwrap();
+            assert_eq!(widths(&q, &visible)["roi"], 180.);
+            let href = advanced::url("vendor-sell", "Gilgamesh", &q);
+            let classic = Query::parse(&href.parse().unwrap());
+            assert_eq!(classic.get("cols"), "profit");
+            assert_eq!(classic.get("col-widths"), "margin.180");
+        }
+    }
+
+    #[test]
     fn vendor_layout_translates_order_width_and_default_direction() {
         let q=read("vendor-sell","v=1&cols=profit,margin,listing,vendor-price&sort=listing&col-order=margin.profit&col-widths=vendor-price.155.item.320").unwrap();
         assert_eq!(q.get("metrics"), "roi,profit,listing,price");
@@ -787,6 +1240,30 @@ mod tests {
         assert_eq!(q.get("v"), "");
         assert!(!q.0.contains_key("col-order"));
     }
+    #[test]
+    fn recipe_sales_rate_uses_the_grid_id_for_layout_and_the_sort_token_for_ranking() {
+        let tool = "recipe-analyzer";
+        for (column, sort) in [
+            ("daily-sales", "grid:daily-sales"),
+            ("daily-sales", "velocity"),
+            ("velocity", "grid:velocity"),
+        ] {
+            let q = read(tool, &format!(
+                "v=1&sort={sort}&cols={column},avg-price&col-order={column}.profit&col-widths={column}.172"
+            )).unwrap();
+            assert_eq!(q.get("rank"), "daily_sales");
+            assert_eq!(
+                q.get("metrics"),
+                "daily_sales,profit,roi,cost,price,average"
+            );
+            assert_eq!(q.get("col-widths"), "daily_sales.172");
+            let full = advanced::url(tool, "Gilgamesh", &q);
+            let classic = Query::parse(&full.parse().unwrap());
+            assert_eq!(classic.get("sort"), "velocity");
+            assert!(classic.get("col-order").contains("daily-sales"));
+        }
+    }
+
     #[test]
     fn recipe_view_keeps_fixed_columns_and_economics() {
         let q=read("recipe-analyzer","v=1&cols=profit-per-day,rev-sale-median&buy-scope=region&sell-scope=datacenter&require-hq=true&shards-exclude=true&min-sales=3.5&hide-suspicious=false&sort=grid:market-sale-median&dir=desc").unwrap();

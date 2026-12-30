@@ -13,6 +13,8 @@ async function checkGil(tab,visit) {
     const report=await tab.evaluate(()=>({
         total:document.querySelector('#tc-balances .tc-verdict strong')?.textContent,
         events:[...document.querySelectorAll('#tc-ledger tr[data-category]')].map(r=>r.dataset.category),
+        quantities:[...document.querySelectorAll('#tc-ledger tr[data-category]')].map(r=>
+            r.querySelector('th a > span')?.textContent.match(/ × ([0-9,]+)/)?.[1] ?? null),
         people:document.querySelectorAll('#tc-characters tr[data-character]').length,
         next:!!document.querySelector('#tc-ledger a[rel=next]'),
         noindex:document.querySelector('meta[name=robots]')?.content
@@ -21,6 +23,9 @@ async function checkGil(tab,visit) {
     assert.equal(report.people,summary.characters.length);
     assert.equal(report.next,summary.has_more_events);
     assert.deepEqual(report.events,summary.events.map(e=>e.category));
+    assert.deepEqual(report.quantities,summary.events.map(e=>
+        e.item_id != null && e.quantity != null ? e.quantity.toLocaleString('en-US') : null),
+        'Known single-item sales must stay distinct from sales with an unknown quantity');
     if (!report.people) {
         assert.ok(await tab.$('#tc-ledger a[href="/plugin"]'));
         assert.equal(await tab.$('#tc-balances form, #tc-ledger form'),null);
@@ -46,6 +51,15 @@ async function checkGil(tab,visit) {
             await visit('/profile/gil'+href);
             assert.ok(await tab.$('#tc-wallet-charts [data-series=total][data-hidden=true]'));
             assert.equal(await tab.$('#tc-wallet-charts polyline.tc-alt-total'),null);
+            await tab.click('#tc-balances input[name=include_transfers]');
+            await require('./topcoat-follow.cjs').landed(tab,()=>tab.click('#tc-balances button'),'hidden series');
+            assert.equal(new URL(tab.url()).searchParams.get('hide'),'total');
+            assert.ok(await tab.$('#tc-wallet-charts [data-series=total][data-hidden=true]'));
+            // A native submission can carry the account filter into a chart
+            // with one line and no legend controls.
+            const character=summary.character_series.find(c=>c.points.length);
+            await visit('/profile/gil?hide=total&character_id='+character.character_id);
+            assert.ok(await tab.$('#tc-wallet-charts polyline.tc-alt-total'));
         }
     }
     if (summary.characters.length) {
@@ -80,7 +94,8 @@ async function checkGil(tab,visit) {
         const categories=await tab.$$eval('#tc-ledger tr[data-category]',rows=>rows.map(n=>n.dataset.category));
         assert.ok(categories.length && categories.every(value=>value===category));
         const event=summary.events[0];
-        await visit('/profile/gil?category='+category+'&q='+encodeURIComponent(event.character_name)+'&page=2');
+        await visit('/profile/gil?category='+category+'&q='+encodeURIComponent(event.character_name)+'&page=2&hide=total');
+        await tab.waitForSelector('[data-consent=delete]',{visible:true});
         await tab.select('#tc-balances select[name=character_id]',event.character_id);
         await tab.click('#tc-balances input[name=include_transfers]');
         await require('./topcoat-follow.cjs').landed(tab,()=>tab.click('#tc-balances button'),'balances');
@@ -90,6 +105,7 @@ async function checkGil(tab,visit) {
         assert.equal(scope.get('character_id'),event.character_id);
         assert.equal(scope.get('include_transfers'),'true');
         assert.equal(scope.has('page'),false);
+        assert.equal(scope.has('hide'),false);
         assert.ok(await tab.$('#tc-ledger tr[data-category]'));
         await visit('/profile/gil?category=retainer_transfer#tc-ledger');
         assert.ok(await tab.$('#tc-ledger a[href*="include_transfers=true"]'));

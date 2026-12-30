@@ -49,6 +49,13 @@ use crate::error::{AppError, AppResult};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use ultros_changelog::ChangelogEntry;
 
+/// Decimal Discord ID displayed when the player confirmed account deletion.
+/// This is a precondition only. The session still determines the account.
+///
+/// Kept out of `ultros-api-types`: the Dalamud plugin compiles that crate, so
+/// any edit there needs a plugin release.
+pub const EXPECTED_VIEWER_HEADER: &str = "x-ultros-expected-viewer";
+
 pub async fn search(query: &str) -> AppResult<Vec<SearchResult>> {
     let encoded_query = utf8_percent_encode(query, NON_ALPHANUMERIC).to_string();
     fetch_api(&format!("/api/v1/search?q={encoded_query}")).await
@@ -284,8 +291,8 @@ pub async fn get_login_fresh() -> AppResult<UserData> {
     fetch_api("/api/v1/current_user").await
 }
 
-pub async fn delete_user() -> AppResult<()> {
-    delete_api("/api/v1/current_user").await
+pub async fn delete_user(viewer: u64) -> AppResult<()> {
+    delete_api_with_viewer("/api/v1/current_user", Some(viewer)).await
 }
 
 /// Cheapest listing per `(item, hq)` for a world/DC/region. Fetches the
@@ -653,6 +660,19 @@ pub async fn get_gil_dashboard(
     limit: i64,
     offset: i64,
 ) -> AppResult<GilDashboardResponse> {
+    get_gil_dashboard_with_viewer(None, range, character_id, include_transfers, limit, offset).await
+}
+
+// The Classic dashboard pins each read and write to the account that opened
+// it. Older callers can continue to omit the viewer on these endpoints.
+pub async fn get_gil_dashboard_with_viewer(
+    viewer: Option<u64>,
+    range: GilTimeframe,
+    character_id: Option<i64>,
+    include_transfers: bool,
+    limit: i64,
+    offset: i64,
+) -> AppResult<GilDashboardResponse> {
     let mut url = format!(
         "/api/v1/user/gil/dashboard?range={}&include_transfers={}&limit={}&offset={}",
         range.as_str(),
@@ -663,6 +683,9 @@ pub async fn get_gil_dashboard(
     if let Some(cid) = character_id {
         url.push_str(&format!("&character_id={cid}"));
     }
+    if let Some(id) = viewer {
+        url.push_str(&format!("&viewer={id}"));
+    }
     fetch_api(&url).await
 }
 
@@ -670,15 +693,31 @@ pub async fn update_gil_character_consent(
     character_id: i64,
     update: GilConsentUpdate,
 ) -> AppResult<GilOverview> {
-    post_api(
-        &format!("/api/v1/user/gil/characters/{character_id}/consent"),
-        update,
-    )
-    .await
+    update_gil_character_consent_with_viewer(None, character_id, update).await
+}
+
+pub async fn update_gil_character_consent_with_viewer(
+    viewer: Option<u64>,
+    character_id: i64,
+    update: GilConsentUpdate,
+) -> AppResult<GilOverview> {
+    let mut url = format!("/api/v1/user/gil/characters/{character_id}/consent");
+    if let Some(id) = viewer {
+        url.push_str(&format!("?viewer={id}"));
+    }
+    post_api(&url, update).await
 }
 
 pub async fn delete_all_gil_history() -> AppResult<GilOverview> {
-    delete_api("/api/v1/user/gil").await
+    delete_all_gil_history_with_viewer(None).await
+}
+
+pub async fn delete_all_gil_history_with_viewer(viewer: Option<u64>) -> AppResult<GilOverview> {
+    let mut url = "/api/v1/user/gil".to_owned();
+    if let Some(id) = viewer {
+        url.push_str(&format!("?viewer={id}"));
+    }
+    delete_api(&url).await
 }
 
 /// Claims the given character for the logged-in user.
@@ -1200,9 +1239,13 @@ fn report_server_commit(response: &gloo_net::http::Response) {
     crate::global_state::app_update::observe_server_commit(header.as_deref());
 }
 
+pub async fn delete_api<T: DeserializeOwned>(path: &str) -> AppResult<T> {
+    delete_api_with_viewer(path, None).await
+}
+
 #[cfg(not(feature = "ssr"))]
-#[instrument(skip())]
-pub async fn delete_api<T>(path: &str) -> AppResult<T>
+#[instrument(skip(viewer))]
+async fn delete_api_with_viewer<T>(path: &str, viewer: Option<u64>) -> AppResult<T>
 where
     T: DeserializeOwned,
 {
@@ -1211,13 +1254,14 @@ where
     let path = path.to_string();
     spawn_local(async move {
         let inner_impl = async move || -> AppResult<String> {
-            let response = gloo_net::http::Request::delete(&path)
-                .credentials(web_sys::RequestCredentials::Include)
-                .send()
-                .await
-                .inspect_err(|e| {
-                    error!("{}", e);
-                })?;
+            let mut request = gloo_net::http::Request::delete(&path)
+                .credentials(web_sys::RequestCredentials::Include);
+            if let Some(id) = viewer {
+                request = request.header(EXPECTED_VIEWER_HEADER, &id.to_string());
+            }
+            let response = request.send().await.inspect_err(|e| {
+                error!("{}", e);
+            })?;
             report_server_commit(&response);
             let json: String = response.text().await?;
             Ok(json)
@@ -1233,8 +1277,11 @@ where
 }
 
 #[cfg(feature = "ssr")]
-pub async fn delete_api<T: DeserializeOwned>(path: &str) -> AppResult<T> {
-    request_api(axum::http::Method::DELETE, path, None).await
+async fn delete_api_with_viewer<T: DeserializeOwned>(
+    path: &str,
+    viewer: Option<u64>,
+) -> AppResult<T> {
+    request_api_with_viewer(axum::http::Method::DELETE, path, None, viewer).await
 }
 
 #[cfg(not(feature = "ssr"))]
@@ -1286,6 +1333,16 @@ async fn request_api<T: DeserializeOwned>(
     path: &str,
     json: Option<String>,
 ) -> AppResult<T> {
+    request_api_with_viewer(method, path, json, None).await
+}
+
+#[cfg(feature = "ssr")]
+async fn request_api_with_viewer<T: DeserializeOwned>(
+    method: axum::http::Method,
+    path: &str,
+    json: Option<String>,
+    viewer: Option<u64>,
+) -> AppResult<T> {
     use axum::http::{StatusCode, request::Parts};
     use leptos::prelude::use_context;
 
@@ -1293,6 +1350,9 @@ async fn request_api<T: DeserializeOwned>(
     let mut headers = use_context::<Parts>()
         .ok_or(AppError::ParamMissing)?
         .headers;
+    if let Some(id) = viewer {
+        headers.insert(EXPECTED_VIEWER_HEADER, id.into());
+    }
     headers.insert(
         "x-ultros-capabilities",
         "in-game-endpoints-v1".parse().expect("static header"),
@@ -1421,6 +1481,66 @@ mod ssr_response_tests {
     use ultros_api_types::result::{ApiError, JsonErrorWrapper};
 
     #[test]
+    fn gil_dashboard_and_consent_send_the_displayed_viewer_after_a_session_change() {
+        use crate::ssr_api::SsrApi;
+        use axum::{
+            Json, Router,
+            extract::Query,
+            http::{HeaderMap, Request},
+            routing::{delete, get, post},
+        };
+        use leptos::prelude::{Owner, provide_context};
+        use ultros_api_types::gil::{GilConsentUpdate, GilTimeframe};
+
+        // A completely local stand-in for the three endpoints. No database
+        // or real deletion handler is attached.
+        async fn switched_account(
+            headers: HeaderMap,
+            Query(query): Query<std::collections::HashMap<String, String>>,
+        ) -> (StatusCode, Json<JsonErrorWrapper>) {
+            assert_eq!(headers["cookie"], "session=bob");
+            assert_eq!(query["viewer"], "9007199254740993");
+            (
+                StatusCode::BAD_REQUEST,
+                Json(JsonErrorWrapper::ApiError(ApiError::BadRequest(
+                    "account changed".into(),
+                ))),
+            )
+        }
+        let router = Router::new()
+            .route("/api/v1/user/gil/dashboard", get(switched_account))
+            .route(
+                "/api/v1/user/gil/characters/42/consent",
+                post(switched_account),
+            )
+            .route("/api/v1/user/gil", delete(switched_account));
+        let (parts, _) = Request::builder()
+            .header("cookie", "session=bob")
+            .body(())
+            .unwrap()
+            .into_parts();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        Owner::new().with(|| {
+            provide_context(SsrApi::new(router));
+            provide_context(parts);
+            runtime.block_on(async {
+                let alice = Some(9_007_199_254_740_993);
+                let update = GilConsentUpdate { enabled: false, delete_history: true };
+                for error in [
+                    super::get_gil_dashboard_with_viewer(alice, GilTimeframe::Month, Some(42), true, 50, 0).await.unwrap_err(),
+                    super::update_gil_character_consent_with_viewer(alice, 42, update).await.unwrap_err(),
+                    super::delete_all_gil_history_with_viewer(alice).await.unwrap_err(),
+                ] {
+                    assert!(matches!(error, AppError::ApiError(ApiError::BadRequest(message)) if message == "account changed"));
+                }
+            });
+        });
+    }
+
+    #[test]
     fn all_transport_helpers_use_the_request_context_and_shared_router() {
         use crate::ssr_api::SsrApi;
         use axum::{
@@ -1435,16 +1555,28 @@ mod ssr_response_tests {
             .enable_all()
             .build()
             .unwrap();
-        let router = Router::new().route(
-            "/api/v1/value",
-            get(|headers: HeaderMap| async move {
-                assert_eq!(headers["cookie"], "session=alice");
-                Json(42)
-            })
-            .post(|Json(value): Json<u32>| async move { Json(value + 1) })
-            .patch(|Json(value): Json<u32>| async move { Json(value + 2) })
-            .delete(|| async { Json(()) }),
-        );
+        let router = Router::new()
+            .route(
+                "/api/v1/value",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["cookie"], "session=alice");
+                    Json(42)
+                })
+                .post(|Json(value): Json<u32>| async move { Json(value + 1) })
+                .patch(|Json(value): Json<u32>| async move { Json(value + 2) })
+                .delete(|headers: HeaderMap| async move {
+                    assert!(!headers.contains_key(super::EXPECTED_VIEWER_HEADER));
+                    Json(())
+                }),
+            )
+            .route(
+                "/api/v1/current_user",
+                axum::routing::delete(|headers: HeaderMap, uri: axum::http::Uri| async move {
+                    assert_eq!(headers[super::EXPECTED_VIEWER_HEADER], "9007199254740993");
+                    assert!(uri.query().is_none());
+                    Json(())
+                }),
+            );
         let (parts, _) = Request::builder()
             .uri("/page/old-path")
             .header("cookie", "session=alice")
@@ -1469,6 +1601,7 @@ mod ssr_response_tests {
                     44
                 );
                 super::delete_api::<()>("/api/v1/value").await.unwrap();
+                super::delete_user(9_007_199_254_740_993).await.unwrap();
                 let error = super::fetch_api::<u32>("/missing").await.unwrap_err();
                 assert!(error.is_api_response());
             });

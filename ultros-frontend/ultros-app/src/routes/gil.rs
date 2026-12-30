@@ -6,7 +6,7 @@ use thousands::Separable;
 use ultros_api_types::{
     gil::{
         GilCategory, GilCharacterSummary, GilConsentUpdate, GilDashboardResponse, GilLedgerEvent,
-        GilSaleSource, GilTimeframe,
+        GilOverview, GilSaleSource, GilTimeframe,
     },
     world_helper::AnySelector,
 };
@@ -18,8 +18,8 @@ use xiv_gen::ItemId;
 
 use crate::{
     api::{
-        delete_all_gil_history, get_gil_dashboard, get_gil_overview, get_login,
-        update_gil_character_consent,
+        delete_all_gil_history_with_viewer, get_gil_dashboard_with_viewer, get_gil_overview,
+        get_login, update_gil_character_consent_with_viewer,
     },
     components::{
         app_link::AppLink,
@@ -197,6 +197,8 @@ pub fn ProfileGilSummaryCard() -> impl IntoView {
     }
 }
 
+type ConsentAction = Action<(u64, i64, GilConsentUpdate), crate::error::AppResult<GilOverview>>;
+
 #[component]
 pub fn GilDashboard() -> impl IntoView {
     let i18n = use_i18n();
@@ -216,13 +218,15 @@ pub fn GilDashboard() -> impl IntoView {
     let ledger_search = RwSignal::new(String::new());
     let action_error = RwSignal::<Option<String>>::new(None);
 
-    let consent_action = Action::new(move |(char_id, update): &(i64, GilConsentUpdate)| {
-        let char_id = *char_id;
-        let update = update.clone();
-        async move { update_gil_character_consent(char_id, update).await }
+    // Use the viewer captured by the rendered controls. A different tab may
+    // have changed the session since the player opened the confirmation.
+    let consent_action = Action::new(move |input: &(u64, i64, GilConsentUpdate)| {
+        let (viewer, char_id, update) = input.clone();
+        async move { update_gil_character_consent_with_viewer(Some(viewer), char_id, update).await }
     });
-    let delete_all_action =
-        Action::new(move |_: &()| async move { delete_all_gil_history().await });
+    let delete_all_action = Action::new(move |&viewer: &u64| async move {
+        delete_all_gil_history_with_viewer(Some(viewer)).await
+    });
 
     Effect::new(move |_| {
         if let Some(res) = consent_action.value().get() {
@@ -252,9 +256,8 @@ pub fn GilDashboard() -> impl IntoView {
 
     let dashboard = Resource::new(
         move || {
-            let signed_in = login.get().flatten().is_some();
             (
-                signed_in,
+                login.get().flatten().map(|user| user.id),
                 range.get(),
                 selected_character.get(),
                 include_transfers.get(),
@@ -262,11 +265,12 @@ pub fn GilDashboard() -> impl IntoView {
                 refresh_tick.get(),
             )
         },
-        move |(signed_in, range, char_id, transfers, limit, _)| async move {
-            if !signed_in {
-                return None;
-            }
-            Some(get_gil_dashboard(range, char_id, transfers, limit, 0).await)
+        move |(viewer, range, char_id, transfers, limit, _)| async move {
+            let viewer = viewer?;
+            Some(
+                get_gil_dashboard_with_viewer(Some(viewer), range, char_id, transfers, limit, 0)
+                    .await,
+            )
         },
     );
 
@@ -297,7 +301,7 @@ pub fn GilDashboard() -> impl IntoView {
                             />
                         }
                         .into_any(),
-                        Some(Some(_)) => view! {
+                        Some(Some(user)) => view! {
                             <Transition fallback=move || view! { <BoxSkeleton rows=5 /> }>
                                 {move || match dashboard.get().flatten() {
                                     None => view! { <BoxSkeleton rows=5 /> }.into_any(),
@@ -319,6 +323,7 @@ pub fn GilDashboard() -> impl IntoView {
                                     .into_any(),
                                     Some(Ok(data)) => render_dashboard_body(
                                         i18n,
+                                        user.id,
                                         data,
                                         range,
                                         selected_character,
@@ -351,6 +356,7 @@ pub fn GilDashboard() -> impl IntoView {
 #[allow(clippy::too_many_arguments)]
 fn render_dashboard_body(
     i18n: I18nContext<Locale, I18nKeys>,
+    viewer: u64,
     data: GilDashboardResponse,
     range: RwSignal<GilTimeframe>,
     selected_character: RwSignal<Option<i64>>,
@@ -365,11 +371,8 @@ fn render_dashboard_body(
     ledger_category_filter: RwSignal<Option<GilCategory>>,
     ledger_search: RwSignal<String>,
     action_error: RwSignal<Option<String>>,
-    consent_action: Action<
-        (i64, GilConsentUpdate),
-        crate::error::AppResult<ultros_api_types::gil::GilOverview>,
-    >,
-    delete_all_action: Action<(), crate::error::AppResult<ultros_api_types::gil::GilOverview>>,
+    consent_action: ConsentAction,
+    delete_all_action: Action<u64, crate::error::AppResult<GilOverview>>,
 ) -> impl IntoView {
     let characters_for_select = data.characters.clone();
     let characters_for_table = data.characters.clone();
@@ -697,6 +700,7 @@ fn render_dashboard_body(
                             {characters_for_table.into_iter().map(|ch| {
                                 render_character_row(
                                     i18n,
+                                    viewer,
                                     ch,
                                     expanded_chars,
                                     confirming_delete_char,
@@ -822,7 +826,7 @@ fn render_dashboard_body(
                                 type="button"
                                 class="px-3 py-1.5 rounded-lg bg-red-800 hover:bg-red-700 text-white text-xs font-semibold"
                                 disabled=move || delete_all_action.pending().get()
-                                on:click=move |_| { delete_all_action.dispatch(()); }
+                                on:click=move |_| { delete_all_action.dispatch(viewer); }
                             >
                                 {t!(i18n, gil_action_confirm_delete)}
                             </button>
@@ -855,13 +859,11 @@ fn render_dashboard_body(
 
 fn render_character_row(
     i18n: I18nContext<Locale, I18nKeys>,
+    viewer: u64,
     ch: GilCharacterSummary,
     expanded_chars: RwSignal<HashSet<String>>,
     confirming_delete_char: RwSignal<Option<String>>,
-    consent_action: Action<
-        (i64, GilConsentUpdate),
-        crate::error::AppResult<ultros_api_types::gil::GilOverview>,
-    >,
+    consent_action: ConsentAction,
 ) -> impl IntoView {
     let char_id = ch.id.clone();
     let char_id_expand = ch.id.clone();
@@ -924,6 +926,7 @@ fn render_character_row(
                         disabled=move || consent_action.pending().get() || char_id_num <= 0
                         on:click=move |_| {
                             consent_action.dispatch((
+                                viewer,
                                 char_id_num,
                                 GilConsentUpdate {
                                     enabled: !enabled,
@@ -946,6 +949,7 @@ fn render_character_row(
                                 disabled=move || consent_action.pending().get() || char_id_num <= 0
                                 on:click=move |_| {
                                     consent_action.dispatch((
+                                        viewer,
                                         char_id_num,
                                         GilConsentUpdate {
                                             enabled: false,

@@ -233,8 +233,20 @@ pub(crate) async fn item_card_preview(
 #[component]
 pub(super) async fn search_panel(cx: &Cx) -> Result<impl View> {
     let query = signal(cx, String::new);
+    // Some translated titles (e.g. German "Flip-Finder") also match the
+    // English catalog. Let the client recognize them before normalizing.
+    let locale = suggestion_locale(cx);
+    let tool_names = (locale != Locale::en).then(|| {
+        STATIC_TOOLS
+            .iter()
+            .map(|&(title, url, _, _)| tool_nav_title(locale, url, title))
+            .filter(|title| title.is_ascii())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_ascii_lowercase()
+    });
     Ok(HoistView::new(view! {
-        <div @suggest=$(|e: Event| query.set(e.data))>
+        <div data-tool-names=(tool_names) @suggest=$(|e: Event| query.set(e.data))>
             suggestions(query: $(query.get()))
         </div>
     }))
@@ -273,7 +285,7 @@ pub(super) const STATIC_TOOLS: &[(&str, &str, &str, &str)] = &[
         "FC Crafting",
         "/fc-crafting-analyzer",
         "Analyzer",
-        "free company workshop submarine airship",
+        "free company workshop submarine airship fc crafting analyzer",
     ),
     (
         "Leve Analyzer",
@@ -315,7 +327,7 @@ pub(super) const STATIC_TOOLS: &[(&str, &str, &str, &str)] = &[
         "Shopping Lists",
         "/list",
         "Account",
-        "shopping list cart planner",
+        "shopping list cart planner my lists",
     ),
     (
         "Retainers",
@@ -355,15 +367,11 @@ pub(super) const STATIC_TOOLS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-fn localized_tool_title(
+fn tool_nav_title(
     locale: ultros_app::i18n::Locale,
     url: &str,
     en_title: &'static str,
 ) -> &'static str {
-    use ultros_app::i18n::{Locale, td_string};
-    if locale == Locale::en {
-        return en_title;
-    }
     match url {
         "/flip-finder" => td_string!(locale, flip_finder),
         "/recipe-analyzer" => td_string!(locale, recipe_analyzer),
@@ -405,47 +413,81 @@ fn localized_tool_kind(locale: ultros_app::i18n::Locale, en_kind: &'static str) 
 fn tool_matches(
     term: &str,
     locale: ultros_app::i18n::Locale,
-) -> Vec<ultros_api_types::search::SearchResult> {
+) -> (Vec<ultros_api_types::search::SearchResult>, bool) {
     let needle = term.to_lowercase();
-    let mut out = Vec::new();
+    let mut exact = Vec::new();
+    let mut prefix = Vec::new();
+    let mut related = Vec::new();
     for &(en_title, url, en_kind, keywords) in STATIC_TOOLS {
-        let title = localized_tool_title(locale, url, en_title);
-        if title.to_lowercase().contains(&needle)
-            || en_title.to_ascii_lowercase().contains(&needle)
-            || keywords.contains(&needle)
+        let title = if locale == Locale::en {
+            en_title
+        } else {
+            tool_nav_title(locale, url, en_title)
+        };
+        let local = title.to_lowercase();
+        let english = en_title.to_ascii_lowercase();
+        let alias = tool_nav_title(Locale::en, url, en_title).eq_ignore_ascii_case(term)
+            || matches!(
+                (url, needle.as_str()),
+                ("/list", "my lists") | ("/fc-crafting-analyzer", "fc crafting analyzer")
+            );
+        let bucket = if alias || local == needle || english == needle {
+            &mut exact
+        } else if local.starts_with(&needle) || english.starts_with(&needle) {
+            &mut prefix
+        } else if local.contains(&needle) || english.contains(&needle) || keywords.contains(&needle)
         {
-            out.push(ultros_api_types::search::SearchResult {
-                title: title.to_owned(),
-                url: url.to_owned(),
-                result_type: "tool".to_owned(),
-                icon_id: None,
-                category: Some(localized_tool_kind(locale, en_kind).to_owned()),
-                score: 0.0,
-            });
-            if out.len() >= 3 {
-                break;
-            }
-        }
+            &mut related
+        } else {
+            continue;
+        };
+        bucket.push(ultros_api_types::search::SearchResult {
+            title: title.to_owned(),
+            url: url.to_owned(),
+            result_type: "tool".to_owned(),
+            icon_id: None,
+            category: Some(localized_tool_kind(locale, en_kind).to_owned()),
+            score: 0.0,
+        });
     }
-    if out.len() < 3 {
-        let guide_kind = localized_tool_kind(locale, "Guide");
-        for topic in ultros_app::HELP_TOPICS {
-            if topic.title.to_ascii_lowercase().contains(&needle) {
-                out.push(ultros_api_types::search::SearchResult {
-                    title: topic.title.to_owned(),
-                    url: format!("/help/{}", topic.slug),
-                    result_type: "guide".to_owned(),
-                    icon_id: None,
-                    category: Some(guide_kind.to_owned()),
-                    score: 0.0,
-                });
-                if out.len() >= 3 {
-                    break;
-                }
-            }
+    let guide_kind = localized_tool_kind(locale, "Guide");
+    for topic in ultros_app::HELP_TOPICS {
+        let mut title = topic.title.to_ascii_lowercase();
+        let exact_match = title == needle || needle.strip_suffix(" help") == Some(title.as_str());
+        // Classic indexes these three guides as "<tool> Help", including partial matches.
+        if matches!(
+            topic.slug,
+            "flip-finder" | "recipe-analyzer" | "venture-analyzer"
+        ) {
+            title.push_str(" help");
         }
+        let bucket = if exact_match {
+            &mut exact
+        } else if title.starts_with(&needle) {
+            &mut prefix
+        } else if title.contains(&needle) {
+            &mut related
+        } else {
+            continue;
+        };
+        bucket.push(ultros_api_types::search::SearchResult {
+            title: topic.title.to_owned(),
+            url: format!("/help/{}", topic.slug),
+            result_type: "guide".to_owned(),
+            icon_id: None,
+            category: Some(guide_kind.to_owned()),
+            score: 0.0,
+        });
     }
-    out
+    // Rank before truncating. German "Hilfe" also occurs in "Gehilfen".
+    let lead = !exact.is_empty() || !prefix.is_empty();
+    let hits = exact
+        .into_iter()
+        .chain(prefix)
+        .chain(related)
+        .take(3)
+        .collect();
+    (hits, lead)
 }
 
 /// Every page renders this shard once inside its toolbar, outside any router
@@ -487,15 +529,11 @@ async fn suggestions(cx: &Cx, query: String) -> Result<impl View> {
                 crate::search_service::DEFAULT_SEARCH_LIMIT,
             )
             .await;
-        let tools = tool_matches(term, locale);
+        let (tools, lead) = tool_matches(term, locale);
         if !tools.is_empty() {
             // Put direct tool/guide matches ahead when query strongly matches a tool name,
             // or blend up to 2 tools alongside item matches so 8 total slots stay rich.
-            let needle = term.to_lowercase();
-            let exact_tool = tools
-                .iter()
-                .any(|t| t.title.to_lowercase().starts_with(&needle));
-            if exact_tool {
+            if lead {
                 let mut merged = tools;
                 merged.extend(results);
                 results = merged;
@@ -532,8 +570,11 @@ async fn suggestion_options(
             let link_mode = super::discovery::result_intent(&hit.result_type)
                 .or_else(|| matches!(hit.result_type.as_str(), "tool" | "guide").then_some("intent"))
                 .filter(|_| !matches!(hit.url.as_str(), "/list" | "/retainers" | "/alerts" | "/settings"));
+            let tool_title = if hit.result_type == "tool" {
+                STATIC_TOOLS.iter().find_map(|&(title, url, _, _)| (hit.url == url).then_some(title))
+            } else { None };
             <a id=(format!("tc-hit-{i}")) role="option" tabindex="-1" aria-selected="false"
-                data-query=(&term) href=(&hit.url) data-topcoat-link=(link_mode)>
+                data-query=(&term) href=(&hit.url) data-tool-title=(tool_title) data-topcoat-link=(link_mode)>
                 <span class="tc-hit-main">
                     if let Some(icon_id) = hit.icon_id.filter(|id| *id > 0) {
                         <img width="24" height="24" alt="" src=(super::icon(icon_id))>
@@ -558,7 +599,7 @@ async fn synced(cx: &Cx, expected: String, id: i32, since: String) -> Result<boo
     let Some(viewer) = *context::<Option<u64>>(cx) else {
         return Ok(false);
     };
-    let Ok(since) = since.parse::<i64>() else {
+    let Some(target) = super::community::SyncTarget::parse_poll(&since) else {
         return Ok(false);
     };
     if id <= 0 || viewer.to_string() != expected {
@@ -572,8 +613,7 @@ async fn synced(cx: &Cx, expected: String, id: i32, since: String) -> Result<boo
     Ok(roles.is_ok_and(|rows| {
         rows.into_iter()
             .map(GroupRole::from)
-            .filter_map(|role| role.last_synced_at)
-            .any(|time| time.timestamp_micros() > since)
+            .any(|role| target.completed_by(&role))
     }))
 }
 
@@ -595,7 +635,8 @@ pub(super) async fn sync_notice(
             })
             @expire=$(|_e| expired.set(true))>
             <span :hidden=$(done.get())>$(if expired.get() { "No new sync time yet. Refresh this page later to check." } else { status })</span>
-            <span :hidden=$(!done.get())>"Discord sync complete. "<a href=(href)>"Refresh roles"</a></span>
+            <span :hidden=$(!done.get())>"Discord sync complete."</span>
+            " "<a href=(href)>"Refresh roles"</a>
         </p>
     }))
 }
@@ -723,12 +764,88 @@ mod tests {
         assert_eq!(suggestion_locale(cx), Locale::ja);
         let html = view! { search_panel() }.single().await.unwrap().render(cx);
         assert!(html.contains("suggest"), "{html}");
+        let cx = &Cx::new().with(Locale::de);
+        let html = view! { search_panel() }.single().await.unwrap().render(cx);
+        assert!(
+            html.contains("data-tool-names=") && html.contains("flip-finder"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn classic_titles_find_the_same_destination_while_the_catalog_is_cold() {
+        for locale in i18n::ALL_LOCALES {
+            for &(english, url, _, _) in STATIC_TOOLS {
+                for term in [
+                    english,
+                    tool_nav_title(locale, url, english),
+                    tool_nav_title(Locale::en, url, english),
+                ] {
+                    let (hits, lead) = tool_matches(term, locale);
+                    assert!(lead, "{term} must precede item matches");
+                    assert_eq!(hits.first().map(|h| h.url.as_str()), Some(url), "{term}");
+                }
+            }
+        }
+        for (term, url) in [
+            ("My Lists", "/list"),
+            ("Alerts", "/alerts"),
+            ("History", "/history"),
+            ("Help", "/help"),
+            ("FC Crafting Analyzer", "/fc-crafting-analyzer"),
+            ("Flip Finder Help", "/help/flip-finder"),
+            ("Recipe Analyzer Help", "/help/recipe-analyzer"),
+            ("Venture Analyzer Help", "/help/venture-analyzer"),
+        ] {
+            for locale in i18n::ALL_LOCALES {
+                let (hits, lead) = tool_matches(term, locale);
+                assert!(lead, "{term} must precede item matches");
+                assert_eq!(hits.first().map(|h| h.url.as_str()), Some(url), "{term}");
+            }
+        }
+    }
+
+    #[test]
+    fn partial_classic_help_titles_match_guides_while_the_catalog_is_cold() {
+        for (term, prefix, paths) in [
+            ("Flip Finder H", true, vec!["/help/flip-finder"]),
+            ("Finder Help", false, vec!["/help/flip-finder"]),
+            (
+                "Analyzer Help",
+                false,
+                vec!["/help/recipe-analyzer", "/help/venture-analyzer"],
+            ),
+        ] {
+            let (hits, lead) = tool_matches(term, Locale::en);
+            assert_eq!(lead, prefix, "{term}");
+            let urls: Vec<_> = hits.iter().map(|hit| hit.url.as_str()).collect();
+            assert_eq!(urls, paths, "{term}");
+        }
+    }
+
+    #[tokio::test]
+    async fn translated_tools_retain_their_english_title_for_keyboard_activation() {
+        let cx = &Cx::new();
+        let (hits, _) = tool_matches("Vendor Resale", Locale::ja);
+        let html = view! {
+            suggestion_options(query:"Vendor Resale".to_owned(),hits:hits,locale:Locale::ja)
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert!(
+            html.contains(r#"data-tool-title="Vendor Resale""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"href="/vendor-resale""#), "{html}");
+        assert!(html.contains("NPC転売"), "{html}");
     }
 
     #[tokio::test]
     async fn tool_matches_and_empty_suggestions_localize_by_locale() {
         use ultros_app::i18n::{Locale, td_string};
-        let ja_tools = tool_matches("フリップ", Locale::ja);
+        let (ja_tools, _) = tool_matches("フリップ", Locale::ja);
         assert!(
             ja_tools
                 .iter()
@@ -785,7 +902,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_sync_checks_the_viewer_and_target_before_loading_roles() {
+        let path = "/market-beta/group-synced";
+        // Topcoat procedures send typed integers. A bare JSON number is
+        // rejected by the decoder before the viewer or target is checked.
+        let args = |id: i32, since: &str| {
+            serde_json::json!(["123", {"t":"i32","bits":32,"v":id.to_string()}, since]).to_string()
+        };
+        for user in [None, Some(456)] {
+            assert_eq!(post(path, &args(7, "import.6"), user).await, "false");
+        }
+        for invalid in [args(7, "import.0"), args(0, "sync.0")] {
+            assert_eq!(post(path, &invalid, Some(123)).await, "false");
+        }
+    }
+
+    #[tokio::test]
     async fn controls_reject_changed_viewers_and_invalid_arguments_before_reads() {
+        // A malformed rule can be skipped while the same account remains signed in.
+        assert_eq!(
+            post("/market-beta/alerts/transfer", r#"["123","{}"]"#, Some(123)).await,
+            r#""""#
+        );
         for user in [None, Some(456)] {
             assert_eq!(
                 post("/market-beta/notification-count", r#"["123"]"#, user).await,
@@ -793,7 +931,7 @@ mod tests {
             );
             assert_eq!(
                 post("/market-beta/alerts/transfer", r#"["123","{}"]"#, user).await,
-                r#""""#
+                r#""changed""#
             );
             for (path, address, options) in [
                 (

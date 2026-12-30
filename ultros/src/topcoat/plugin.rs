@@ -39,17 +39,18 @@ pub(super) async fn info(site: &Site<'_>) -> Option<PluginWebsiteInfo> {
 }
 
 pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<Page> {
-    let header_region = crate::web::country_code_decoder::Region::from_headers(site.headers);
-    let region = header_region
-        .as_ref()
-        .map_or(site.zone.as_str(), AsRef::as_ref);
-    let locale = super::i18n::resolve_locale(&site.query, site.headers, region);
+    let locale = site.locale;
     let guide_path = matches!(site.path, "/plugin" | "/plugin/");
     let verify = site.path == "/plugin/verify";
     let devices = site.path == "/plugin/devices";
     let labs = cookie(site.headers, DALAMUD_COOKIE).as_deref() == Some("true");
-    let info = if labs { info(site).await } else { None };
-    let available = info.as_ref().is_some_and(setup_available);
+    // Opting out hides setup and pairing, but existing clients can still be revoked.
+    let info = if labs || devices {
+        info(site).await
+    } else {
+        None
+    };
+    let available = labs && info.as_ref().is_some_and(setup_available);
     let title = match site.path {
         "/plugin" | "/plugin/" => label!(locale, plugin_guide_title),
         "/plugin/verify" => label!(locale, plugin_verify_title),
@@ -81,10 +82,10 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
             }
             if !guide_path && !verify && !devices {
                 <p>(label!(locale, plugin_not_found_body))" "<a href="/plugin">(label!(locale, plugin_not_found_link))</a></p>
-            } else if !labs {
+            } else if !labs && !devices {
                 <div class="tc-plugin-card" data-testid="plugin-labs-required">
                     <p>(label!(locale, plugin_labs_required))</p>
-                    <a href="/settings#labs">(label!(locale, plugin_labs_settings))" →"</a>
+                    <a href=(site.query.nav("/settings#labs"))>(label!(locale, plugin_labs_settings))" →"</a>
                 </div>
             } else if guide_path {
                 if let Some(config) = info.as_ref() {
@@ -92,7 +93,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                         guide(config: config, user: user, locale: locale)
                     } else {
                         <p role="status" data-testid="plugin-unavailable">(label!(locale, plugin_guide_unavailable))</p>
-                        <a href="/">(label!(locale, home))</a>
+                        <a href=(site.query.nav("/"))>(label!(locale, home))</a>
                     }
                 } else {
                     <p role="status">(label!(locale, plugin_guide_retry))</p>

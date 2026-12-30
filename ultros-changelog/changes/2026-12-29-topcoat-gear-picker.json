@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Find Beastmaster in the job picker",
+  "blurb": "Choose Beastmaster in the Item Explorer and add individual pieces of gear to a list directly from the job page.",
+  "link": "/items",
+  "labs": true
+}

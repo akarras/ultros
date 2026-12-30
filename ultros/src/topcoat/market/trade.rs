@@ -228,7 +228,7 @@ impl Check<'_> {
                     </h2>
                     <div class="tc-links">
                         <a data-topcoat-link="never" href=(format!("{history}#market-history"))>(compare_cta)</a>
-                        <a data-topcoat-link="never" href=(reverse)>"Reverse"</a>
+                        <a data-topcoat-link="never" href=(q.nav(reverse))>"Reverse"</a>
                         <a data-topcoat-link="never" href=(dismiss) aria-label=(dismiss_aria)>(dismiss_label)</a>
                     </div>
                 </div>
@@ -243,7 +243,7 @@ impl Check<'_> {
                         )
                     };
                     <dl class="tc-stats">
-                        <div><dt><a data-topcoat-link="never" href=(format!("/item/{world}/{id}?quality={filter}#listings"))>(buy_on_label)" "(world)" ↗︎"</a></dt><dd class="tc-gil">(i18n::gil_in(locale, listing.price_per_unit))</dd></div>
+                        <div><dt><a data-topcoat-link="never" href=(q.nav(format!("/item/{world}/{id}?quality={filter}#listings")))>(buy_on_label)" "(world)" ↗︎"</a></dt><dd class="tc-gil">(i18n::gil_in(locale, listing.price_per_unit))</dd></div>
                         <div><dt>(stack_label)</dt><dd class="tc-gil">(i18n::gil_in(locale, i64::from(listing.quantity)*i64::from(listing.price_per_unit)))</dd></div>
                         if let Some(v)=trade {
                             <div><dt>(&est_sale_label)</dt><dd class="tc-gil">(i18n::gil_in(locale, v.estimated_sale_price))</dd></div>

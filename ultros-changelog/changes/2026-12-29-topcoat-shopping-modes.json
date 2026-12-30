@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Sort a shopping list by cost, quantity or name",
+  "blurb": "Sort your cart in either direction and switch back to All to see completed rows. Trip links from Classic now open the route planner with your travel limits intact.",
+  "link": "/list",
+  "labs": true
+}

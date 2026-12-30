@@ -199,6 +199,18 @@ pub(super) struct Field<T> {
 }
 
 impl<T> Field<T> {
+    pub(super) fn members(
+        &self,
+        row: &T,
+        locale: Locale,
+        data: &'static xiv_gen::Data,
+    ) -> Option<Vec<String>> {
+        match (self.read)(row, locale, data).grid_in(locale) {
+            GridValue::Set(values) => Some(values),
+            _ => None,
+        }
+    }
+
     /// The amount behind a cell, for ordering text such as "2h".
     pub fn number(&self, row: &T, locale: Locale, data: &'static xiv_gen::Data) -> Option<f64> {
         match (self.read)(row, locale, data) {
@@ -661,7 +673,16 @@ pub(super) const RECIPES: &[Field<RecipeQuote>] = &[
         optional(r.travel_worlds.as_ref().map(|v| v.len() as u64))
     }),
     field("confidence", "Confidence", Text, |r, locale, _| {
-        Cell::Label(confidence_band_in(locale, r.confidence).to_owned())
+        Cell::Confidence(
+            match r.confidence {
+                ConfidenceBand::Unknown => 0,
+                ConfidenceBand::Unusable => 1,
+                ConfidenceBand::Low => 2,
+                ConfidenceBand::Medium => 3,
+                ConfidenceBand::High => 4,
+            },
+            confidence_band_in(locale, r.confidence),
+        )
     }),
     field("vwap", "7d VWAP", Gil, |r, _, _| {
         optional((r.vwap > 0).then_some(r.vwap))
@@ -742,7 +763,7 @@ pub(super) const VENTURES: &[Field<PublicVentureRow>] = &[
     shown("qty", "Qty", Number, |r, _, _| number(r.quantity)),
     shown("price", "Unit price", Gil, |r, _, _| number(r.unit_price)),
     shown("daily_sales", "Sales/day", Velocity, |r, _, _| {
-        if r.recent_sales_count == 0 {
+        if r.recent_sales_count.is_none_or(|n| n == 0) {
             Cell::Missing
         } else {
             decimal(r.daily_sales)
@@ -757,7 +778,7 @@ pub(super) const VENTURES: &[Field<PublicVentureRow>] = &[
         Cell::Label(quality_in(locale, r.hq).to_owned())
     }),
     field("sales", "Recent sales", Number, |r, _, _| {
-        number(r.recent_sales_count as u64)
+        optional(r.recent_sales_count.map(|n| n as u64))
     }),
     field("level", "Level", Number, |r, _, _| number(r.level)),
     field("job", "Job", Text, |r, _, data| {
@@ -830,7 +851,17 @@ pub(super) const TRENDS: &[Field<PublicTrendRow>] = &[
         number(r.sales_in_window)
     }),
     field("confidence", "Confidence", Text, |r, locale, _| {
-        Cell::Label(confidence_band_in(locale, r.confidence_band).to_owned())
+        match r.confidence_band {
+            ConfidenceBand::High => Cell::Confidence(3, td_string!(locale, confidence_band_high)),
+            ConfidenceBand::Medium => {
+                Cell::Confidence(2, td_string!(locale, confidence_band_medium))
+            }
+            ConfidenceBand::Low => Cell::Confidence(1, td_string!(locale, confidence_band_low)),
+            ConfidenceBand::Unusable => {
+                Cell::Confidence(0, td_string!(locale, confidence_band_unusable))
+            }
+            ConfidenceBand::Unknown => Cell::Missing,
+        }
     }),
     field("quality", "Quality", Text, |r, locale, _| {
         Cell::Label(quality_in(locale, r.hq).to_owned())
@@ -1087,6 +1118,24 @@ pub(super) fn request<T: market::Reference>(
     })
 }
 
+fn item_extractor<T: 'static>(
+    fields: &'static [Field<T>],
+    locale: Locale,
+    data: &'static xiv_gen::Data,
+    id: fn(&T) -> i32,
+) -> ValueExtractor<T> {
+    // Classic's leve item metric joins the quest and turn-in names, even
+    // when the separate Leve column is hidden in the server table.
+    let leve = fields.iter().find(|field| field.column.key == "leve");
+    std::sync::Arc::new(move |row| {
+        let item = i18n::item_name_in(data, id(row));
+        GridValue::Text(match leve {
+            Some(field) => format!("{} {item}", field.format_in(locale, data, row)),
+            None => item.to_owned(),
+        })
+    })
+}
+
 pub(super) fn grid<T: market::Reference>(
     fields: &'static [Field<T>],
     q: &market::Scan,
@@ -1097,9 +1146,7 @@ pub(super) fn grid<T: market::Reference>(
     let data = q.data;
     let read = |key: &str, predicate: bool| -> Option<ValueExtractor<T>> {
         if key == "item" {
-            return Some(std::sync::Arc::new(move |row| {
-                GridValue::Text(i18n::item_name_in(data, id(row)).to_owned())
-            }));
+            return Some(item_extractor(fields, locale, data, id));
         }
         if key.starts_with("market-") {
             return q.extractor(key);
@@ -1131,6 +1178,132 @@ pub(super) fn grid<T: market::Reference>(
 mod tests {
     use super::*;
     use ultros_grid_core::metrics::{FilterOp, MetricFilter};
+
+    fn trend(confidence_band: ConfidenceBand) -> PublicTrendRow {
+        PublicTrendRow {
+            item_id: 1,
+            item_name: String::new(),
+            category: None,
+            hq: false,
+            current_price: 100,
+            vwap_window: 100,
+            sparkline_24h: Vec::new(),
+            sales_in_window: 1,
+            pct_change_window: 0.,
+            sales_per_day: 1.,
+            unit_volume_window: 1,
+            gil_volume_window: 100,
+            confidence_band,
+            item_url: String::new(),
+        }
+    }
+
+    #[test]
+    fn trends_confidence_sorts_by_strength_with_unknown_last_even_when_hidden() {
+        use ConfidenceBand::{High, Low, Medium, Unknown, Unusable};
+
+        let data = i18n::data_for_locale(Locale::en);
+        for (dir, metrics, expected) in [
+            ("desc", "confidence", [High, Medium, Low, Unusable, Unknown]),
+            ("asc", "price", [Unusable, Low, Medium, High, Unknown]),
+        ] {
+            let url = format!("/trends?rank=confidence&dir={dir}&metrics={metrics}");
+            let q = Query::parse(&url.parse().unwrap());
+            assert!(supports("trends", &q));
+            assert_eq!(select(TRENDS, &q).unwrap()[0].key, metrics);
+            let rank = active_rank("trends", &q);
+            let column = extra_sort_in(Locale::en, "trends", rank, &q).unwrap();
+            let field = TRENDS.iter().find(|f| f.column.key == column.key).unwrap();
+            let value = |band| (field.read)(&trend(band), Locale::en, data).grid();
+            let asc = ascending(rank, &q);
+            let mut bands = [Unknown, Medium, High, Unusable, Low];
+            bands.sort_by(|&a, &b| {
+                ultros_grid_core::metrics::compare_values(&value(a), &value(b), asc)
+            });
+            assert_eq!(bands, expected);
+        }
+    }
+
+    #[test]
+    fn trends_confidence_filters_by_localized_text_and_treats_unknown_as_missing() {
+        let field = TRENDS
+            .iter()
+            .find(|f| f.column.key == "confidence")
+            .unwrap();
+        assert_eq!(field.column.value_kind(), ValueKind::Text);
+        let missing = MetricFilter {
+            op: FilterOp::Missing,
+            value: String::new(),
+        };
+        for (locale, band, label, rank) in [
+            (Locale::en, ConfidenceBand::Unusable, "Suspicious", Some(0.)),
+            (Locale::de, ConfidenceBand::Low, "Niedrig", Some(1.)),
+            (Locale::en, ConfidenceBand::Unknown, "—", None),
+        ] {
+            let data = i18n::data_for_locale(locale);
+            let row = trend(band);
+            assert_eq!(field.number(&row, locale, data), rank);
+            assert_eq!(field.format_in(locale, data, &row), label);
+            let value = (field.read)(&row, locale, data).filter_value_in(locale);
+            let exact = MetricFilter {
+                op: FilterOp::Eq,
+                value: label.into(),
+            };
+            assert_eq!(exact.matches(&value, false), Some(rank.is_some()));
+            assert_eq!(missing.matches(&value, false), Some(rank.is_none()));
+        }
+    }
+
+    #[test]
+    fn leve_item_metric_contains_both_localized_names_in_classic_order() {
+        let data = i18n::data_for_locale(Locale::ja);
+        let (delivery, quest, item) = data
+            .craft_leves
+            .values()
+            .find_map(|delivery| {
+                let quest = data.leves.get(&xiv_gen::LeveId(delivery.leve))?;
+                let item = data.items.get(&xiv_gen::ItemId(delivery.item_0))?;
+                (!quest.name.trim().is_empty() && !item.name.trim().is_empty())
+                    .then_some((delivery, quest, item))
+            })
+            .unwrap();
+        let row = PublicLeveRow {
+            leve_id: delivery.leve,
+            leve_name: "English quest".into(),
+            item_id: delivery.item_0,
+            item_name: "English item".into(),
+            job: String::new(),
+            level: 1,
+            quantity_required: 1,
+            hq: false,
+            listing: None,
+            average: None,
+            daily_sales: None,
+            price_fallback: false,
+            gil_reward: 0,
+            expected_item_reward_value: 0,
+            total_revenue: 0,
+            market_buy_cost: None,
+            craft_batch_cost: None,
+            best_cost: 0,
+            best_method: "buy_nq",
+            profit: 0,
+            item_url: String::new(),
+        };
+        let read = item_extractor(LEVES, Locale::ja, data, |row| row.item_id);
+        let value = read(&row);
+        assert_eq!(
+            value,
+            GridValue::Text(format!("{} {}", quest.name, item.name))
+        );
+        for name in [&quest.name, &item.name] {
+            let rule = MetricFilter {
+                op: FilterOp::Contains,
+                value: name.clone(),
+            };
+            assert_eq!(rule.matches(&value, false), Some(true));
+        }
+    }
 
     #[test]
     fn required_travel_is_a_known_status_but_never_a_numeric_saving() {

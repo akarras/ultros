@@ -830,16 +830,46 @@ impl UltrosDb {
         cooldown_seconds: i32,
         endpoint_ids: &[i32],
     ) -> Result<alert::Model> {
+        self.insert_list_threshold_alert(owner, list_id, cooldown_seconds, endpoint_ids, false)
+            .await
+    }
+
+    /// A list shortcut subscribes once per owner. Explicit price-target rules
+    /// may coexist, so the table cannot have an owner/list uniqueness constraint.
+    /// The caller checks Read permission in either case.
+    pub async fn insert_list_threshold_alert(
+        &self,
+        owner: i64,
+        list_id: i32,
+        cooldown_seconds: i32,
+        endpoint_ids: &[i32],
+        require_absent: bool,
+    ) -> Result<alert::Model> {
         use sea_orm::TransactionTrait;
         // Ownership check on every endpoint id before we open a transaction.
         for &eid in endpoint_ids {
-            notification_endpoint::Entity::find_by_id(eid)
-                .filter(notification_endpoint::Column::UserId.eq(owner))
-                .one(&self.db)
-                .await?
-                .ok_or_else(|| anyhow::Error::msg(format!("endpoint {eid} not owned by user")))?;
+            self.get_endpoint_owned_by(owner, eid).await?;
         }
         let txn = self.db.begin().await?;
+        if require_absent {
+            // Two tabs may both have seen an empty subscription. Serialize
+            // the final check and insertion on the referenced list row.
+            list::Entity::find_by_id(list_id)
+                .lock_exclusive()
+                .one(&txn)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("list not found"))?;
+            let existing = alert_list_threshold::Entity::find()
+                .inner_join(alert::Entity)
+                .filter(alert::Column::Owner.eq(owner))
+                .filter(alert_list_threshold::Column::ListId.eq(list_id))
+                .one(&txn)
+                .await?;
+            anyhow::ensure!(
+                existing.is_none(),
+                "list target subscription already exists"
+            );
+        }
         let alert = alert::Entity::insert(alert::ActiveModel {
             id: ActiveValue::default(),
             owner: Set(owner),
@@ -1071,9 +1101,36 @@ impl UltrosDb {
         ))
     }
 
-    /// Create an alert that fires whenever the referenced list or one of its
-    /// rows changes. Caller MUST have already checked Read permission.
+    /// Create or replace the owner's list-change subscription. Caller MUST
+    /// have already checked Read permission.
     pub async fn create_list_update_alert(
+        &self,
+        owner: i64,
+        list_id: i32,
+        cooldown_seconds: i32,
+        endpoint_ids: &[i32],
+    ) -> Result<alert::Model> {
+        if let Some((existing, _)) = self.get_list_update_alert(owner, list_id).await? {
+            return self
+                .update_owned_alert(
+                    owner,
+                    existing.id,
+                    &ultros_api_types::alert::UpdateAlertRequest {
+                        enabled: Some(true),
+                        cooldown_seconds: Some(cooldown_seconds),
+                        endpoint_ids: Some(endpoint_ids.to_vec()),
+                        price_threshold: None,
+                    },
+                )
+                .await;
+        }
+        self.insert_list_update_alert(owner, list_id, cooldown_seconds, endpoint_ids)
+            .await
+    }
+
+    /// Insert only. The unique (owner, list_id) index rolls back a racing
+    /// creation without changing the winner's settings. Caller checks Read.
+    pub async fn insert_list_update_alert(
         &self,
         owner: i64,
         list_id: i32,
@@ -1087,15 +1144,6 @@ impl UltrosDb {
                 .one(&self.db)
                 .await?
                 .ok_or_else(|| anyhow::Error::msg(format!("endpoint {eid} not owned by user")))?;
-        }
-
-        if let Some((existing_alert, _)) = self.get_list_update_alert(owner, list_id).await? {
-            let mut active: alert::ActiveModel = existing_alert.into();
-            active.enabled = Set(true);
-            active.cooldown_seconds = Set(cooldown_seconds);
-            let alert = active.update(&self.db).await?;
-            self.set_alert_rules(owner, alert.id, endpoint_ids).await?;
-            return Ok(alert);
         }
 
         let txn = self.db.begin().await?;
@@ -1850,6 +1898,81 @@ mod inbox_tests {
             body: "Test alert body".to_string(),
             click_url: "/item/1".to_string(),
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL via MIGRATION_TEST_DATABASE_URL"]
+    async fn racing_list_target_shortcuts_create_once_but_allow_explicit_extra_rules() {
+        let db = test_db().await;
+        let owner = unique_owner(24);
+        let user = db
+            .get_or_create_discord_user(owner as u64, format!("TargetUser{owner}"))
+            .await
+            .unwrap();
+        let list = db.create_list(user, "Targets".into(), None).await.unwrap();
+        let ids = [db
+            .get_or_create_inapp_endpoint(owner, "Inbox")
+            .await
+            .unwrap()];
+        let (first, second) = tokio::join!(
+            db.insert_list_threshold_alert(owner, list.id, 900, &ids, true),
+            db.insert_list_threshold_alert(owner, list.id, 3600, &ids, true)
+        );
+        let (winner, rejected) = match (first, second) {
+            (Ok(rule), Err(err)) | (Err(err), Ok(rule)) => (rule, err),
+            result => panic!("expected one subscription and one rejection: {result:?}"),
+        };
+        assert!(rejected.to_string().contains("already exists"));
+        let rows = db.get_user_list_threshold_alerts(owner).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, winner);
+        let extra = db
+            .create_list_threshold_alert(owner, list.id, 600, &ids)
+            .await
+            .unwrap();
+        assert_ne!(extra.id, winner.id);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL via MIGRATION_TEST_DATABASE_URL"]
+    async fn list_update_insert_preserves_a_subscription_created_by_another_tab() {
+        let db = test_db().await;
+        let owner = unique_owner(23);
+        let user = db
+            .get_or_create_discord_user(owner as u64, format!("ListUser{owner}"))
+            .await
+            .unwrap();
+        let list = db.create_list(user, "Test".into(), None).await.unwrap();
+        let dm = db.get_or_create_dm_endpoint(owner, "DM").await.unwrap();
+        let inbox = db
+            .get_or_create_inapp_endpoint(owner, "Inbox")
+            .await
+            .unwrap();
+        let first = db
+            .insert_list_update_alert(owner, list.id, 5400, &[dm])
+            .await
+            .unwrap();
+        assert!(
+            db.insert_list_update_alert(owner, list.id, 3600, &[inbox])
+                .await
+                .is_err()
+        );
+        assert_eq!(db.get_alert(first.id).await.unwrap(), Some(first.clone()));
+        assert_eq!(
+            db.list_endpoint_ids_for_alert(first.id).await.unwrap(),
+            [dm]
+        );
+        // The public API and Discord still support changing an existing subscription.
+        let edited = db
+            .create_list_update_alert(owner, list.id, 3600, &[inbox])
+            .await
+            .unwrap();
+        assert_eq!(edited.id, first.id);
+        assert_eq!(edited.cooldown_seconds, 3600);
+        assert_eq!(
+            db.list_endpoint_ids_for_alert(first.id).await.unwrap(),
+            [inbox]
+        );
     }
 
     #[tokio::test]

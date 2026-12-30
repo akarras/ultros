@@ -75,7 +75,7 @@ use ultros_api_types::{
     ActiveListing, CompactSale, CurrentlyShownItem, ExtendedSaleHistory, FfxivCharacter, Retainer,
     WorldItemLastUpdated,
 };
-use ultros_app::{LocalWorldData, shell_with_ads};
+use ultros_app::{LocalWorldData, api::EXPECTED_VIEWER_HEADER, shell_with_ads};
 use ultros_charts::data::buckets::{
     bucket_seconds_for_span, narrow_bucket_for_actual_span, snap_bucket_seconds, widen_bucket,
 };
@@ -1995,6 +1995,8 @@ async fn user_game_retainers(
 #[derive(Deserialize)]
 struct UserGilDashboardQuery {
     #[serde(default)]
+    viewer: Option<i64>,
+    #[serde(default)]
     range: Option<String>,
     #[serde(default)]
     character_id: Option<i64>,
@@ -2052,6 +2054,12 @@ async fn user_gil_dashboard(
     user: AuthDiscordUser,
     Query(query): Query<UserGilDashboardQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
+    // A filter change in a stale tab must not put the new account's data
+    // under the previous account's consent controls.
+    ExpectedViewer {
+        viewer: query.viewer,
+    }
+    .check(user.id as i64)?;
     let range = query
         .range
         .as_deref()
@@ -2109,6 +2117,43 @@ async fn user_gil_delete_all(
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(overview),
     ))
+}
+
+#[cfg(test)]
+mod gil_viewer_tests {
+    use super::*;
+
+    #[test]
+    fn gil_requests_reject_an_account_switch_and_accept_legacy_clients() {
+        let alice = 9_007_199_254_740_993_i64;
+        let bob = alice - 1;
+        for (path, guarded) in [
+            (
+                "/api/v1/user/gil/dashboard?range=30d&viewer=9007199254740993",
+                true,
+            ),
+            (
+                "/api/v1/user/gil/characters/42/consent?viewer=9007199254740993",
+                true,
+            ),
+            ("/api/v1/user/gil?viewer=9007199254740993", true),
+            ("/api/v1/user/gil/dashboard?range=30d", false),
+            ("/api/v1/user/gil/characters/42/consent", false),
+            ("/api/v1/user/gil", false),
+        ] {
+            let uri = path.parse::<axum::http::Uri>().unwrap();
+            let expected = if uri.path().ends_with("/dashboard") {
+                let Query(query) = Query::<UserGilDashboardQuery>::try_from_uri(&uri).unwrap();
+                ExpectedViewer {
+                    viewer: query.viewer,
+                }
+            } else {
+                Query::<ExpectedViewer>::try_from_uri(&uri).unwrap().0
+            };
+            assert!(expected.check(alice).is_ok());
+            assert_eq!(expected.check(bob).is_err(), guarded, "{path}");
+        }
+    }
 }
 
 pub(crate) async fn user_retainer_listings(
@@ -2691,9 +2736,9 @@ pub(crate) async fn edit_list_item(
             || before.hq != item.hq
             || before.quantity.unwrap_or(1) != item.quantity.unwrap_or(1)
             || before.acquired.unwrap_or(0) != expected
-            || !item
-                .acquired
-                .is_some_and(|qty| (0..=before.quantity.unwrap_or(1)).contains(&qty))
+            // A full stack can exceed demand. Quantity still identifies
+            // the original order, independent of the owned count.
+            || item.acquired.is_none_or(|qty| qty < 0)
         {
             return Err(ApiError::BadRequest(
                 "list changed; reload before saving progress",
@@ -4254,6 +4299,60 @@ async fn assign_retainer_character(
     Ok(Json(()))
 }
 
+fn check_delete_viewer(headers: &axum::http::HeaderMap, user_id: u64) -> Result<(), ApiError> {
+    let mut values = headers.get_all(EXPECTED_VIEWER_HEADER).iter();
+    // Older API clients omit this precondition. When supplied, require one
+    // exact decimal ID, including for snowflakes above JS's integer range.
+    if let Some(viewer) = values.next()
+        && (values.next().is_some() || viewer.as_bytes() != user_id.to_string().as_bytes())
+    {
+        return Err(ApiError::BadRequest(
+            "signed-in account changed; reload to continue",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod delete_viewer_tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn deletion_accepts_a_matching_viewer_and_legacy_requests_without_a_guard() {
+        let mut headers = HeaderMap::new();
+        let owner = 9_007_199_254_740_993_u64;
+        assert!(check_delete_viewer(&headers, owner).is_ok());
+        headers.insert(EXPECTED_VIEWER_HEADER, owner.into());
+        assert!(check_delete_viewer(&headers, owner).is_ok());
+        // Switching to an adjacent ID must fail even when JS numbers would round both to it.
+        let error = check_delete_viewer(&headers, owner - 1).unwrap_err();
+        assert_eq!(
+            error.into_response().status(),
+            axum::http::StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn deletion_rejects_ambiguous_or_malformed_viewer_headers() {
+        let mut headers = HeaderMap::new();
+        for value in [
+            "",
+            "+42",
+            "042",
+            "42,42",
+            "not-a-number",
+            "18446744073709551616",
+        ] {
+            headers.insert(EXPECTED_VIEWER_HEADER, HeaderValue::from_static(value));
+            assert!(check_delete_viewer(&headers, 42).is_err());
+        }
+        headers.insert(EXPECTED_VIEWER_HEADER, HeaderValue::from_static("42"));
+        headers.append(EXPECTED_VIEWER_HEADER, HeaderValue::from_static("42"));
+        assert!(check_delete_viewer(&headers, 42).is_err());
+    }
+}
+
 pub(crate) async fn delete_user(
     user: AuthDiscordUser,
     State(cache): State<AuthUserCache>,
@@ -4261,8 +4360,10 @@ pub(crate) async fn delete_user(
     State(db): State<UltrosDb>,
     State(senders): State<EventSenders>,
     cookie_jar: PrivateCookieJar,
+    headers: axum::http::HeaderMap,
 ) -> Result<(PrivateCookieJar, Json<()>), ApiError> {
     let id = user.id;
+    check_delete_viewer(&headers, id)?;
     let current_token = cookie_jar
         .get(oauth::DISCORD_AUTH_COOKIE)
         .map(|cookie| cookie.value().to_string());
@@ -4443,8 +4544,20 @@ fn item_page_path(world: &str, item_id: i32) -> String {
     format!("/item/{}/{item_id}", encode_path_segment(world))
 }
 
-async fn listings_redirect(Path((world, id)): Path<(String, i32)>) -> Redirect {
-    Redirect::permanent(&item_page_path(&world, id))
+async fn listings_redirect(
+    Path((world, id)): Path<(String, i32)>,
+    uri: axum::http::Uri,
+) -> Redirect {
+    // The legacy listing URL can contain unrelated parameters. Only a
+    // recognized locale belongs on the replacement item page.
+    let lang = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == "lang")
+        .last()
+        .and_then(|(_, value)| ultros_app::social_card::parse_locale(&value));
+    Redirect::permanent(&crate::topcoat::shell::nav_href(
+        item_page_path(&world, id),
+        lang,
+    ))
 }
 
 fn redirect_with_query(path: &str, uri: &axum::http::Uri) -> Redirect {
@@ -5623,6 +5736,14 @@ mod item_page_redirect_tests {
     async fn old_listings_links_redirect_for_every_world_name() {
         for (from, to) in [
             ("/listings/Siren/5057", "/item/Siren/5057"),
+            (
+                "/listings/Siren/5057?lang=ja&secret=1",
+                "/item/Siren/5057?lang=ja",
+            ),
+            (
+                "/listings/Siren/5057?lang=ja%26secret%3D1",
+                "/item/Siren/5057",
+            ),
             ("/listings/North-America/5057", "/item/North-America/5057"),
             (
                 "/listings/%E5%BB%B6%E5%A4%8F/26152",

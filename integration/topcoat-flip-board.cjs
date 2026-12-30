@@ -27,7 +27,7 @@ function ranking(charts) {
 
 function page(pack) {
     const view = 'world=Gilgamesh&scan=all&rank=best&metrics=' + pack.cols.map(c => c.key).join(',');
-    return `<!doctype html><html lang="en"><style>
+    return `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><style>
     #tc-table-page{height:320px;overflow:auto}tbody tr{height:44px}td,th{white-space:nowrap}
     .tc-sizer{visibility:collapse}.tc-space td{padding:0}.tc-spark{width:100px;height:25px}
     </style><div id="tc-page"><section id="tc-results" data-tool="flip-finder" data-page="1" data-board="/board?${view}">
@@ -35,7 +35,7 @@ function page(pack) {
     <button id="tc-live-flips" hidden data-world="Gilgamesh">Live prices</button><a class="tc-export-all" href="/export.csv?${view}"></a></div>
     <div id="tc-flip-status" hidden><span></span></div>
     <div id="tc-flip-menu" popover><button value="fit">Fit</button><button value="right">Right</button></div>
-    <div id="tc-table-page"><table id="tc-trades"><thead><tr>
+    <div id="tc-table-page" tabindex="0"><table id="tc-trades"><thead><tr>
     <th data-width-key="item"><a href="?rank=item">Item</a></th>
     ${pack.cols.map(c => '<th data-width-key="'+c.key+'" data-rank-label="'+c.label+'">'+(c.unit === 'none' ? c.label : '<a href="?rank='+c.key+'">'+c.label+'</a>')+'</th>').join('')}
     <th>Details</th></tr></thead><tbody>
@@ -131,12 +131,52 @@ async function run() {
         await loaded();
         await tab.waitForSelector('tbody svg[data-daily]');
         assert.equal(await tab.$eval('tbody td[data-field=market-drift-7]',td => td.textContent),'-20.0%');
+        await tab.focus('tbody tr');
+        await tab.keyboard.press('ArrowRight');
+        await tab.waitForSelector('tr:has(th[data-list-item="1"]) td[data-field=best]:focus');
         await tab.$eval('#tc-table-page', el => el.scrollTop=el.scrollHeight);
         await tab.waitForSelector('tr:has(th[data-list-item="400"]) svg');
         assert.ok(batches.filter(batch => batch.charts).length >= 2);
         assert.ok(batches.every(batch => (batch.charts || batch.quotes).length < 20));
+        await tab.waitForSelector('#tc-table-page:focus');
+        await tab.keyboard.press('ArrowRight');
+        await tab.waitForSelector('tr:has(th[data-list-item="1"]) td[data-field=cost]:focus');
+
+        // Force the server's secondary keys to disagree with the incoming
+        // score order. The high and low confidence bands both have ties.
+        pack = ranking(false);
+        pack.tie = item.map(n => item.length - n);
+        await loaded();
+        for (const first of ['399','398']) {
+            await tab.click('th[data-width-key="confidence"] a');
+            assert.equal(await tab.$eval('tbody tr th', th => th.dataset.listItem), first);
+        }
+
+        // A long touch may deliver a contextmenu and a compatibility click.
+        // Neither may trigger the ordinary header sort after the menu opens.
+        pack = ranking(false);
+        await tab.setViewport({width:390,height:812,isMobile:true,hasTouch:true});
+        await loaded();
+        const before = tab.url();
+        const buy = 'th[data-width-key="cost"] a';
+        const {x,y} = await tab.$eval(buy, el => {
+            el.scrollIntoView({block:'nearest',inline:'center'});
+            const r = el.getBoundingClientRect();
+            return {x:r.x + r.width / 2, y:r.y + r.height / 2};
+        });
+        const session = await tab.createCDPSession();
+        try {
+            await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+            await tab.waitForSelector('#tc-flip-menu:popover-open[aria-label="Buy"]',{visible:true});
+            await session.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+            await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.equal(tab.url(),before);
+            assert.equal(await tab.$eval('tbody th[data-list-item]',th=>th.dataset.listItem),'1');
+        } finally {
+            await session.detach();
+        }
         assert.deepEqual(errors,[]);
-        console.log('Passed lazy loading, ordering, column controls, keyboard, live quotes and virtual history');
+        console.log('Passed lazy loading, ordering, column controls, touch hold, keyboard, live quotes and virtual history');
     } finally { await browser.close(); }
 }
 run().catch(e => {console.error(e);process.exitCode=1;});

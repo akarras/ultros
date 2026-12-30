@@ -282,7 +282,9 @@
 #tc-shopping .tc-shopping-bar form { flex:1 1 16rem; max-width:25rem; }
 #tc-shopping .tc-shopping-bar label { min-width:6rem; flex:1; }
 #tc-shopping .tc-shopping-bar label input { width:100%; max-width:100%; }
-#tc-shopping #tc-shop-find { scroll-margin-top: 5rem; }
+#tc-shopping #tc-shop-find { scroll-margin-top: 5rem; flex-wrap:wrap; }
+#tc-shopping #tc-shop-find label { flex:1 1 9rem; min-width:0; }
+#tc-shopping #tc-shop-find select { width:100%; max-width:100%; }
 #tc-shopping .tc-shop-filter { display:flex; align-items:center; gap:.4rem .85rem; flex-wrap:wrap; }
 #tc-shopping .tc-shop-filter a { font-weight:600; text-decoration:underline; text-underline-offset:.2em; }
 #tc-pending-progress { scroll-margin-top: 5rem; }

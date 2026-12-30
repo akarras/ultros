@@ -46,6 +46,7 @@ export function setupRule(form, {runtime,lifetime}) {
         if(!shortcut)return;
         bound.value=shortcut.value;
         upper.value='';
+        updatePreview();
         submit.focus();
     }, {signal:lifetime});
     function change(){
@@ -101,28 +102,30 @@ export function setupRule(form, {runtime,lifetime}) {
         return node;
     })();
     const fmt = n => fmtNum(n, { maximumFractionDigits: 2 });
-    function parseShorthand(raw, kind) {
+    // Match ultros_grid_core::units::parse_input. Both amounts and durations can
+    // be numeric fields, but only amounts accept million/billion suffixes.
+    function parseShorthand(raw, {kind, unit}) {
         const s = raw.trim();
-        if (!s || editingDates || kind === 'text') return '';
-        const dur = s.match(/^(-?\d+(?:\.\d+)?)\s*(m|min|h|hr|hrs|d|day|days|w|wk)$/i);
-        if (dur) {
-            const val = Number(dur[1]);
-            const u = dur[2].toLowerCase()[0];
-            const unit = u === 'm' ? 'min' : u === 'h' ? 'hr' : u === 'd' ? 'day' : 'wk';
-            const abs = Math.abs(val);
-            return fmt(abs) + ' ' + unit + (abs === 1 ? '' : 's') + (val < 0 ? ' ago' : '');
-        }
-        const num = s.match(/^([+-]?\d+(?:\.\d+)?)\s*([kmb])?$/i);
-        if (num && num[2]) {
+        if (!s || kind === 'text' || !['range','lt','eq','ne'].includes(op.value)) return '';
+        if (unit === 'gil' || unit === 'plain') {
+            const num = s.replace(/[, _\u00a0]/g, '').match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))([kmb])$/i);
+            if (!num) return '';
             const mult = { k: 1e3, m: 1e6, b: 1e9 }[num[2].toLowerCase()];
             return fmt(Number(num[1]) * mult);
         }
-        return '';
+        if (!['seconds','hours','timestamp'].includes(unit)) return '';
+        const relative = unit === 'timestamp';
+        const duration = relative ? s.replace(/^-\s*/, '') : s;
+        const dur = duration.match(/^(\d+(?:\.\d*)?|\.\d+)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?)$/i);
+        if (!dur) return '';
+        const val = Number(dur[1]);
+        const label = {s:'sec', m:'min', h:'hr', d:'day', w:'wk'}[dur[2][0].toLowerCase()];
+        return fmt(val) + ' ' + label + (val === 1 ? '' : 's') + (relative ? ' ago' : '');
     }
     function updatePreview() {
-        const kind = field.selectedOptions[0]?.dataset.kind || '';
-        const a = parseShorthand(bound.value, kind);
-        const b = !upper.disabled ? parseShorthand(upper.value, kind) : '';
+        const data = field.selectedOptions[0]?.dataset || {};
+        const a = parseShorthand(bound.value, data);
+        const b = op.value === 'range' ? parseShorthand(upper.value, data) : '';
         const prefix = loc() === 'en' ? 'Interpreted: ' : t('preview', 'Preview') + ': ';
         if (a && b) preview.textContent = prefix + a + ' – ' + b;
         else if (a) preview.textContent = prefix + a;

@@ -15,10 +15,14 @@ fn world_is_context(path: &str) -> bool {
     analyzer(path).is_some_and(|tool| tool != "flip-finder")
 }
 
+fn is_context(path: &str, key: &str) -> bool {
+    key == "lang" || (key == "world" && world_is_context(path))
+}
+
 pub fn is_bare(path: &str, query: &str) -> bool {
     parse(query)
         .into_iter()
-        .all(|(key, _)| key == "lang" || (key == "world" && world_is_context(path)))
+        .all(|(key, _)| is_context(path, &key))
 }
 
 /// A new bare entry has not chosen a view yet. Recording it before the route
@@ -26,10 +30,14 @@ pub fn is_bare(path: &str, query: &str) -> bool {
 /// In-place Clear is different: remember that deliberately empty view.
 #[cfg(any(feature = "hydrate", test))]
 fn should_remember_view(path: &str, query: &str, entering: bool) -> bool {
-    !entering || !is_bare(path, query)
+    // Opening Classic alone must not replace a preference with an empty view.
+    !entering
+        || parse(query)
+            .into_iter()
+            .any(|(key, _)| key != "full" && !is_context(path, &key))
 }
 
-fn saved_query(path: &str, query: &str) -> Option<String> {
+fn view_params(path: &str, query: &str) -> Option<ParamsMap> {
     if query.len() > MAX_QUERY_BYTES {
         return None;
     }
@@ -40,8 +48,16 @@ fn saved_query(path: &str, query: &str) -> Option<String> {
     }
     // An explicitly empty view is still a preference. This also prevents
     // landing defaults and the restore redirect from running a second time.
-    map.remove("v");
-    map.insert("v", "1".to_string());
+    map.replace("v", "1".to_string());
+    Some(map)
+}
+
+#[cfg(any(feature = "hydrate", test))]
+fn saved_query(path: &str, query: &str) -> Option<String> {
+    let mut map = view_params(path, query)?;
+    // The renderer switch belongs to this visit. Strip it only on write so
+    // Topcoat can still detect and reject old cookies that contain it.
+    map.remove("full");
     Some(map.to_query_string())
 }
 
@@ -49,7 +65,7 @@ fn restore(path: &str, current: &str, saved: &str) -> Option<String> {
     if !is_bare(path, current) {
         return None;
     }
-    let mut map = parse(&saved_query(path, saved)?);
+    let mut map = view_params(path, saved)?;
     for (key, value) in parse(current) {
         map.insert(key, Url::escape(&value));
     }
@@ -181,6 +197,49 @@ pub fn track_last_view() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_renderer_choice_is_explicit_but_never_saved_as_a_filter() {
+        let path = "/flip-finder/Gilgamesh";
+        let query = "?full=1&world=Cactuar&profit=123&lang=de";
+        assert!(should_remember_view(path, query, true));
+        let saved = saved_query(path, query).unwrap();
+        assert!(parse(&saved).get("full").is_none());
+        assert_eq!(saved_query(path, &saved).as_deref(), Some(saved.as_str()));
+        let cookie = preference_cookie("flip-finder", &saved)
+            .encoded()
+            .to_string();
+        let target = cookie_redirect(path, "lang=ja", &cookie).unwrap();
+        let restored = parse(target.split_once('?').unwrap().1);
+        assert_eq!(restored.get("profit").as_deref(), Some("123"));
+        assert_eq!(restored.get("world").as_deref(), Some("Cactuar"));
+        assert_eq!(restored.get("lang").as_deref(), Some("ja"));
+        assert!(restored.get("full").is_none());
+        assert!(cookie_redirect(path, "full=1", &cookie).is_none());
+        assert!(!should_remember_view(path, "?full=1&lang=de", true));
+        assert!(should_remember_view(path, "?full=1&v=1", true));
+        assert_eq!(saved_query(path, "?full=1").as_deref(), Some("?v=1"));
+    }
+
+    #[test]
+    fn classic_make_default_restores_filters_without_selecting_a_renderer() {
+        let tool = "recipe-analyzer";
+        let path = "/recipe-analyzer/Gilgamesh";
+        let saved = ultros_ui_grid::view_policy::explicit_query(
+            tool,
+            "?full=1&profit=123&world=Goblin&lang=de",
+        );
+        let header = format!("ultros_default_{tool}={}", Url::escape(&saved));
+        let target = cookie_redirect(path, "lang=ja", &header).unwrap();
+        assert_eq!(restore(path, "lang=ja", &saved).unwrap(), target);
+        let restored = parse(target.split_once('?').unwrap().1);
+        assert_eq!(restored.get("profit").as_deref(), Some("123"));
+        assert_eq!(restored.get("lang").as_deref(), Some("ja"));
+        assert!(restored.get("world").is_none());
+        assert!(restored.get("full").is_none());
+        assert!(cookie_redirect(path, "full=1", &header).is_none());
+    }
+
     #[test]
     fn saved_percent_literals_survive_cookie_restore_and_context_copying() {
         let query = "?name=%2520%20%2526";

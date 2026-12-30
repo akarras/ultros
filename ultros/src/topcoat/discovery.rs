@@ -219,7 +219,7 @@ pub(super) async fn guide(cx: &Cx, site: &Site<'_>, slug: Option<&str>) -> Optio
         ];
         let content = view! {
             <article class="tc-guide">
-                <a (intent(cx, href!(routes::guides)))>(all_guides)</a>
+                <a (intent(cx, site.query.nav(href!(routes::guides).resolve(cx))))>(all_guides)</a>
                 <div class="tc-title"><h1>(topic.title)</h1><small>(topic.category)</small></div>
                 <p>(topic.summary)</p><p>(topic.purpose)</p>
                 if let Some(image)=topic.image {
@@ -246,7 +246,7 @@ pub(super) async fn guide(cx: &Cx, site: &Site<'_>, slug: Option<&str>) -> Optio
         let content = view! {
             <section><div class="tc-title"><h1>(heading)</h1></div><div class="tc-guide-grid">
                 for topic in ultros_app::HELP_TOPICS {
-                    <a (intent(cx, href!(routes::guide, topic: topic.slug)))><small>(topic.category)</small><h2>(topic.title)</h2><p>(topic.summary)</p></a>
+                    <a (intent(cx, site.query.nav(href!(routes::guide, topic: topic.slug).resolve(cx))))><small>(topic.category)</small><h2>(topic.title)</h2><p>(topic.summary)</p></a>
                 }
             </div></section>
         }.single().await.ok()?.render(cx);
@@ -300,15 +300,19 @@ pub(super) async fn search(site: &Site<'_>, zone: &str) -> Option<Page> {
     let compare = q.url(&[("search", ""), ("page", ""), ("q", term)]);
     let browse = q.url(&[("search", ""), ("page", "1")]);
     let page = q.page(count, 40);
+    let requested_market = q.get("world");
     let market = site
         .state
         .world_helper
-        .lookup_world_by_name(if q.get("world").is_empty() {
+        .lookup_world_by_name(if requested_market.is_empty() {
             zone
         } else {
-            q.get("world")
+            requested_market
         })
         .map(|scope| scope.get_name().to_owned());
+    // Plain item links already follow the viewer's default. Keep an explicit
+    // market pinned even when the price lookup below times out.
+    let link_market = market.as_deref().filter(|_| !requested_market.is_empty());
     let listed = results
         .iter()
         .skip((page - 1) * 40)
@@ -355,7 +359,7 @@ pub(super) async fn search(site: &Site<'_>, zone: &str) -> Option<Page> {
             )
         )
     };
-    let search_summary = match market.filter(|_| prices.is_some()) {
+    let search_summary = match market.as_deref().filter(|_| prices.is_some()) {
         Some(market) => format!(
             "{search_summary} · {} {}",
             td_string!(locale, topcoat_price_scope),
@@ -438,7 +442,11 @@ pub(super) async fn search(site: &Site<'_>, zone: &str) -> Option<Page> {
                         let cheapest = (hit.result_type == "item")
                             .then(|| price(hit.icon_id?))
                             .flatten();
-                        <li><a href=(&hit.url) data-topcoat-link=(result_intent(&hit.result_type))>
+                        let url = match (hit.result_type.as_str(), link_market, hit.icon_id) {
+                            ("item", Some(market), Some(id)) if id > 0 => format!("/item/{market}/{id}"),
+                            _ => hit.url,
+                        };
+                        <li><a href=(q.nav(url)) data-topcoat-link=(result_intent(&hit.result_type))>
                             if let Some(id)=hit.icon_id.filter(|id|*id>0) {
                                 <img loading="lazy" alt="" width="28" height="28" src=(icon(id))>
                             }
@@ -543,9 +551,12 @@ pub(super) async fn history(site: &Site<'_>) -> Option<Page> {
         format!("{} →", td_string!(locale, item_explorer_title_main))
     };
     let content = markup! {
-        <section id="tc-history" data-lang=(lang) data-version=(xiv_gen_db::pack_version(lang)) data-block=(crate::web::static_files::ITEM_NAME_BLOCK)>
+        <section id="tc-history" data-lang=(lang) data-version=(xiv_gen_db::pack_version(lang)) data-block=(crate::web::static_files::ITEM_NAME_BLOCK)
+            data-world=(site.home.unwrap_or_default()) data-sale-label=(home::recent_sale_label(locale))
+            data-item-label=(td_string!(locale, item)) data-confirm-clear=(td_string!(locale, recently_viewed_confirm_clear))
+            data-newer=(td_string!(locale, not_found_go_back)) data-older=(td_string!(locale, item_explorer_load_next_page))>
             <div class="tc-title">
-                <div><small>(eyebrow)</small><h1>(heading)</h1></div>
+                <div><small>(eyebrow) if let Some(world) = site.home { " · " (world) }</small><h1>(heading)</h1></div>
                 <div class="tc-controls">
                     <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-clear">(clear_btn)</button>
                     <button hidden="hidden" type="button" class="tc-secondary" id="tc-history-cancel">(cancel_btn)</button>
@@ -554,7 +565,7 @@ pub(super) async fn history(site: &Site<'_>) -> Option<Page> {
             <p id="tc-history-status" class="tc-dim" role="status">(status_text)</p>
             <ol id="tc-history-items"></ol>
             <nav class="tc-pager" aria-label=(pager_aria)></nav>
-            <div class="tc-links"><a href="/items">(browse_link)</a></div>
+            <div class="tc-links"><a href=(site.query.nav("/items"))>(browse_link)</a></div>
         </section>
     };
     let page_desc = if is_en {

@@ -44,7 +44,9 @@ module.exports = async function trips({ page, create, load, checked, market, own
   };
   page.on("request", watch);
   await page.setViewport({ width: 1280, height: 900 });
-  await load(path);
+  // Classic bookmarks must mount the same live repricing controls as Routes.
+  await load("/list/" + list.id + "?buy=true&travel=dc");
+  assert(await page.$("#tc-reprice"));
   await page.waitForSelector(".tc-list-live .tc-online");
   const lock = ".tc-route[open] [data-lock-trip]";
   await page.waitForSelector(lock, { visible: true });
@@ -73,6 +75,19 @@ module.exports = async function trips({ page, create, load, checked, market, own
   assert.equal((await row()).acquired ?? 0, 0, "marking unavailable never records a purchase");
   console.log("[PASS] Lock, world order, preview without adoption and accessible trip layout");
 
+  const travel = "#tc-travel select";
+  const before = page.url();
+  await page.click("#tc-travel summary");
+  await page.select(travel, "world");
+  await page.click("#tc-travel button[type=submit]");
+  await page.waitForSelector(use, {visible:true});
+  assert.equal(await page.$eval(".tc-trip-preview [open] .tc-route-totals strong", n => n.textContent), "36");
+  await page.click(previous);
+  assert.equal(await total(), "56");
+  assert.equal(page.url(), before, "Keep preserves the adopted policy and Classic bookmark");
+  await page.click(review);
+  await page.waitForSelector(use, {visible:true});
+
   // Exercise the regular companion fallback and its real cross-window callback.
   await page.evaluate(() => Object.defineProperty(window, "documentPictureInPicture", {value: undefined, configurable:true}));
   const opening = page.browser().waitForTarget(target => target.opener() === page.target(), {timeout:15000});
@@ -87,9 +102,24 @@ module.exports = async function trips({ page, create, load, checked, market, own
   await popup.close();
   await page.bringToFront();
   await count(1);
+  await page.waitForSelector(".tc-trip-preview[data-stale] [data-lock-trip]:enabled", {visible:true});
+  assert.equal(await page.$eval(use, n => n.textContent), "Refresh proposal");
+  assert.equal(await page.$eval(travel, n => n.value), "world", "the proposed limit survives count updates");
+  await page.click(use);
+  await page.waitForSelector(".tc-trip-preview:not([data-stale]):not([hidden])");
+  assert.equal(await total(), "56", "refreshing a stale proposal leaves the recorded trip in place");
+  assert.equal(page.url(), before);
+  assert.deepEqual(quotes.at(-1), [first]);
+  assert.equal(await page.$(use), null, "the only home stack was partially purchased");
   assert.equal(await page.$eval(".tc-trip-order input", n => n.value), "2");
   await page.click(undo);
   await count(0);
+  await page.click(".tc-trip-preview[data-stale] > button:last-child:enabled");
+  await page.waitForSelector(use, {visible:true});
+  assert.deepEqual(quotes.at(-1), [], "undo refreshes the previous proposal without a spent home stack");
+  await page.click(previous);
+  await page.select(travel, "dc");
+  await page.click("#tc-travel summary");
   assert.equal(await page.$eval(".tc-trip-order input", n => n.value), "3");
   console.log("[PASS] Companion purchase, count-only update and guarded undo");
 
@@ -132,6 +162,9 @@ module.exports = async function trips({ page, create, load, checked, market, own
   await page.waitForSelector("#tc-pending-progress[hidden]");
   await page.click(panel + " > button");
   assert.match(await page.$eval(panel + " h2", n => n.textContent), /Stop 2 of 2/);
+  await page.click("#tc-travel summary");
+  await page.select(travel, "scope");
+  await page.click(`#tc-travel input[name="excluded-worlds"][value="${home.id}"]`);
   await page.click(review);
   await page.waitForSelector(use, { visible: true });
   assert.deepEqual(quotes.at(-1), [first], "a purchased stack is not recommended again");
@@ -144,16 +177,31 @@ module.exports = async function trips({ page, create, load, checked, market, own
   assert.equal(await total(), "56", "never silently replace a route under review");
   await page.click(use);
   await page.waitForSelector(".tc-trip-preview[hidden]");
+  await page.waitForFunction(id => document.querySelector("#tc-shopping").dataset.trip === "&excluded-worlds=" + id, {}, home.id);
+  const adopted = new URL(page.url()).searchParams;
+  assert.equal(adopted.get("buy"), "true");
+  assert.equal(adopted.get("travel"), null);
+  assert.equal(adopted.get("excluded-worlds"), String(home.id));
   assert.equal(await total(), "40");
   await page.click(buy);
   await count(5);
   assert.match(await page.$eval(panel + " > p", n => n.textContent), /Trip complete/);
   await page.click(undo);
   await count(3);
+  // The original three units came from two offline purchases of one stack.
+  await page.click(undo);
+  await count(1);
+  await page.click(undo);
+  await count(0);
+  await page.click(review);
+  await page.waitForSelector(previous, {visible:true});
+  assert.deepEqual(quotes.at(-1), [], "undo across adoption releases the old physical listing");
+  await page.click(previous);
   console.log("[PASS] Offline receipts, reprice, stale quote review, adoption and completion");
 
   const item = await row();
   await checked("POST", "/api/v1/list/item/edit?viewer=" + owner, {...item,quantity:7});
+  await page.waitForFunction(() => JSON.parse(document.querySelector("#tc-trip-data").dataset.rows)[0][3] === 7);
   await page.waitForSelector(".tc-trip-line[data-state=changed]");
   assert.equal(await page.$(buy), null);
   assert(await page.$(undo + ":disabled"));
@@ -237,16 +285,21 @@ module.exports = async function trips({ page, create, load, checked, market, own
     await member.click(lock);
     await member.waitForSelector(buy+":enabled");
     const version = await member.$eval("#tc-list-watch",n=>n.dataset.version);
-    const request = (viewer,stamp,ids=[]) => member.evaluate(async (id,viewer,stamp,ids) => {
+    const request = (viewer,stamp,ids=[],proposed) => member.evaluate(async (id,viewer,stamp,ids,proposed) => {
       const result = await fetch("/market-beta/list/itinerary",{
         method:"POST",headers:{"Content-Type":"application/json","X-Topcoat-Identity":"A".repeat(22), Accept:"application/x-ndjson"},
-        body:JSON.stringify({args:["/list/"+id+"?mode=routes&travel=dc",JSON.stringify({viewer:String(viewer),version:stamp,skip:ids})],signals:{}})
+        body:JSON.stringify({args:["/list/"+id+"?mode=routes&travel=dc",JSON.stringify({viewer:String(viewer),version:stamp,skip:ids,proposed})],signals:{}})
       });
       if (!result.ok) throw Error("Itinerary request failed");
       const {html}=await result.json();
       return html.match(/data-snapshot="([^"]+)"/)?.[1];
-    },shared.id,viewer,stamp,ids);
+    },shared.id,viewer,stamp,ids,proposed);
     assert.equal(await request(memberId,version),"ready");
+    const policy = {travel:"world","excluded-worlds":"","excluded-datacenters":""};
+    assert.equal(await request(memberId,version,[],policy),"ready");
+    assert.equal(await request(memberId,version,[],{...policy,travel:"anywhere"}),"invalid");
+    assert.equal(await request(memberId,"old",[],policy),"changed");
+    assert.equal(await request(owner,version,[],policy),"denied");
     assert.equal(await request(owner,version),"denied");
     assert.equal(await request(memberId,"old"),"changed");
     assert.equal(await request(memberId,version,["9223372036854775808"]),"invalid");
@@ -330,8 +383,22 @@ module.exports = async function trips({ page, create, load, checked, market, own
     await page.waitForFunction(() => document.querySelector("#dl-progress").textContent === "3 / 5");
   } finally { await page.setOfflineMode(false); }
   await page.waitForSelector(review+":enabled");
+  await page.select("#dl-trips select","world");
+  await page.click("#dl-trips button[type=submit]");
+  await page.waitForSelector(previous,{visible:true});
+  assert.equal(await page.$(use),null,"the private proposal excludes the purchased home stack");
+  await page.click(previous);
+  assert.equal(await total(),"56");
+  await page.select("#dl-trips select","scope");
   await page.click(review);
   await page.waitForSelector(use, {visible:true});
+  await page.click(undo);
+  await page.waitForSelector(buy+":enabled");
+  await page.click(buy);
+  await page.waitForSelector(".tc-trip-preview[data-stale] [data-lock-trip]:enabled",{visible:true});
+  await page.click(use);
+  await page.waitForSelector(".tc-trip-preview:not([data-stale]) [data-lock-trip]:enabled",{visible:true});
+  assert.equal(await total(), "56", "an identical refreshed device route still needs confirmation");
   await page.click(use);
   await page.waitForSelector(".tc-trip-preview[hidden]");
   assert.equal(await total(), "20");

@@ -167,42 +167,93 @@ module.exports = async (browser,base,world,artifacts) => {
         await progress('3 / 22');
         assert.notEqual(new URL(tab.url()).pathname,path,'Restore creates a separate document');
         assert.equal(await tab.$eval('#tc-device h1',h=>h.textContent),title);
+        const other=await context.newPage();
+        other.on('pageerror',error=>errors.push(error.message));
+        const editIngot=async page=>{
+            const edit='tr:has(a[href^="/item/5057"]) .dl-edit';
+            await page.waitForSelector(edit,{visible:true});
+            await page.click(edit);
+            await page.$eval('#dl-change [name=acquired]',input=>input.value='4');
+        };
+        const submit='#dl-change button[type=submit]';
+        const draft='#dl-status [aria-label="Back up this unsaved edit"]';
+        const restored=decodeURIComponent(new URL(tab.url()).pathname.split('/').pop());
+        await other.goto(tab.url(),{waitUntil:'domcontentloaded'});
+        await editIngot(other);
+        await tab.bringToFront();
         await tab.click('.dl-options > summary');
         await tab.click('#dl-trash > summary');
         await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('#dl-delete')]);
         await visible('#tc-devices a[href*="device%3A"]');
         assert.deepEqual(await tab.$$eval('#tc-devices a',nodes=>nodes.map(n=>n.pathname)),[path]);
+        await other.bringToFront();
+        await other.click(submit);
+        await other.waitForSelector(draft,{visible:true});
+        assert.equal(await other.evaluate(async id=>
+            (await import('/static/guest-list-store.mjs')).guestLoad(id),restored),null);
 
-        // Simulate a second tab saving after this one opened, and a concurrent
-        // account continuation that does not advance the revision.
+        // Leave an edit open across another tab's commit. The stale save must
+        // merge both rows, and undo must reverse only this tab's contribution.
+        await tab.bringToFront();
         await visit(path);
         await progress('3 / 22');
-        const revise=async bind=>tab.evaluate(async(id,bind)=>{
+        await editIngot(tab);
+        await other.bringToFront();
+        await other.goto(origin+path,{waitUntil:'domcontentloaded'});
+        await other.waitForSelector('.dl-quantity');
+        await other.type('#dl-filter','Iron Ore');
+        disconnected=true;
+        proxy.closeIdleConnections();
+        await other.click('.dl-quantity button:first-child');
+        await other.waitForFunction(()=>document.querySelector('#dl-progress').textContent==='2 / 22');
+        await tab.bringToFront();
+        await tab.click(submit);
+        await progress('4 / 22');
+        await other.waitForFunction(()=>document.querySelector('#dl-progress').textContent==='4 / 22',{polling:100});
+        await other.close();
+        await tab.click('#dl-undo');
+        await progress('2 / 22');
+        await tab.click('#dl-redo');
+        await progress('4 / 22');
+        disconnected=false;
+        await visit(path);
+        await progress('4 / 22');
+        assert.deepEqual(await tab.$$eval('.dl-quantity span',nodes=>nodes.map(n=>n.textContent).sort()),['0 / 1','4 / 21']);
+
+        // Connecting does not bump the revision. A pending edit must stop
+        // without importing the bound snapshot or changing its receipt.
+        await editIngot(tab);
+        await tab.$eval('#dl-change [name=acquired]',input=>input.value='5');
+        const revision=await tab.evaluate(async id=>{
             const store=await import('/static/guest-list-store.mjs');
-            let row=await store.guestLoad(id);
-            if(bind)row=await store.guestConnect(id,'42',JSON.stringify({World:63}));
-            else row=await store.guestSave(id,row.revision,row.name,row.snapshot);
+            const row=await store.guestConnect(id,'42',JSON.stringify({World:63}));
             return row.revision;
-        },id,bind);
-        for(const bind of [false,true]){
-            const revision=await revise(bind);
-            await tab.click('.dl-quantity button:last-child:enabled');
-            await visible('#dl-status [aria-label="Back up this unsaved edit"]');
-            assert.match(await tab.$eval('#dl-status',n=>n.textContent),/Another tab/);
-            assert.equal(await tab.evaluate(async id=>{
-                const store=await import('/static/guest-list-store.mjs');
-                return (await store.guestLoad(id)).revision;
-            },id),revision);
-            if(!bind){
-                await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),
-                    tab.click('#dl-status [aria-label="Reload latest saved copy"]')]);
-                await progress('3 / 22');
-            }
-        }
+        },id);
+        await tab.click(submit);
+        await visible(draft);
+        assert.match(await tab.$eval('#dl-status',n=>n.textContent),/Another tab/);
+        assert.deepEqual(await tab.evaluate(async id=>{
+            const {revision,online}=await (await import('/static/guest-list-store.mjs')).guestLoad(id);
+            return [revision,online.owner,online.acknowledged];
+        },id),[revision,'42',0]);
         const disconnect=value=>{
             disconnected=value;
             if(disconnected)proxy.closeIdleConnections();
         };
+        // The other tab connected this record to account 42. Neither the
+        // signed-out editor nor the cached shell may expose that copy.
+        for(const offline of [false,true]){
+            disconnect(offline);
+            await visit(path);
+            await visible('#tc-device .tc-controls a[href="/list"]');
+            assert.equal(await tab.$eval('#tc-device',node=>node.textContent.includes(title)),false);
+            assert.equal(await tab.$('#tc-device button,#tc-device a[href*="full=1"]'),null);
+            await visit('/list');
+            const directory=offline?'[data-offline-editor] .tc-char-list':'#tc-devices';
+            await tab.waitForSelector(offline?directory:directory+' p');
+            assert.equal(await tab.$(directory+' a'),null);
+        }
+        disconnect(false);
         await require('./topcoat-device-project.cjs')({
             tab,world,visit,visible,progress,tools,shot,origin,requests,disconnect
         });

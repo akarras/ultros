@@ -197,13 +197,28 @@ struct ListRead {
     version: Option<String>,
 }
 
-async fn list_view(cx: &Cx, raw: &str, options: &str) -> Option<String> {
+fn list_access_denied(permission: anyhow::Result<ultros_api_types::list::ListPermission>) -> bool {
+    use ultros_api_types::list::ListPermission;
+    use ultros_db::lists::ListError;
+    match permission {
+        Ok(value) => value < ListPermission::Read,
+        Err(error) => matches!(
+            error.downcast_ref::<ListError>(),
+            Some(ListError::NotFound | ListError::Forbidden(_))
+        ),
+    }
+}
+
+async fn list_view(cx: &Cx, raw: &str, options: &str, denied: &mut bool) -> Option<String> {
     let uri = address(raw)?;
     let opts: ListRead = serde_json::from_str(options).ok()?;
-    let user = context::<Option<UserData>>(cx).as_ref()?;
-    if opts.viewer != user.id.to_string() {
+    let Some(user) = context::<Option<UserData>>(cx)
+        .as_ref()
+        .filter(|user| opts.viewer == user.id.to_string())
+    else {
+        *denied = true;
         return None;
-    }
+    };
     let mut h = request::headers(cx).clone();
     h.insert("x-ultros-list", "snapshot".parse().ok()?);
     h.insert("x-ultros-viewer", opts.viewer.parse().ok()?);
@@ -220,13 +235,25 @@ async fn list_view(cx: &Cx, raw: &str, options: &str) -> Option<String> {
     }
     let id = uri.path().trim_end_matches('/').strip_prefix("/list/")?;
     let site = site(cx, &uri, &h);
-    live_list::content(Box::pin(lists::detail(&site, user, id)).await).await
+    let html = live_list::content(Box::pin(lists::detail(&site, user, id)).await).await;
+    if html.is_none() {
+        // The same missing render can mean revoked access or failed pricing.
+        // Probe only on failure. An inconclusive lookup must retry the draft.
+        *denied = list_access_denied(
+            site.state
+                .db
+                .get_permission(id.parse().ok()?, user.id as i64)
+                .await,
+        );
+    }
+    html
 }
 
 #[shard("/market-beta/list/snapshot")]
 pub(super) async fn shopping(cx: &Cx, address: String, options: String) -> Result<impl View> {
-    let html = Box::pin(list_view(cx, &address, &options)).await;
-    Ok(view! {if !address.is_empty(){snapshot(html:html,denied:true)}})
+    let mut denied = false;
+    let html = Box::pin(list_view(cx, &address, &options, &mut denied)).await;
+    Ok(view! {if !address.is_empty(){snapshot(html:html,denied:denied)}})
 }
 
 #[shard("/market-beta/retainers/report")]
@@ -341,6 +368,7 @@ struct Review {
     viewer: String,
     version: String,
     skip: Vec<String>,
+    proposed: Option<live_list::TravelProposal>,
 }
 
 async fn review(
@@ -360,6 +388,7 @@ async fn review(
         viewer,
         version,
         skip,
+        proposed,
     } = serde_json::from_str(options).map_err(|_| StatusCode::BAD_REQUEST)?;
     let user = context::<Option<u64>>(cx)
         .filter(|id| id.to_string() == viewer)
@@ -373,6 +402,7 @@ async fn review(
         request::headers(cx),
         &version,
         skip,
+        proposed,
         locale,
     )
     .await
@@ -399,6 +429,23 @@ pub(super) async fn itinerary(cx: &Cx, address: String, options: String) -> Resu
 mod tests {
     use super::*;
     use ultros_api_types::{alert::BELOW_MEDIAN_MIN_SAMPLES, trends::ConfidenceBand};
+
+    #[test]
+    fn missing_list_render_requires_a_definitive_denial() {
+        use ultros_api_types::list::ListPermission;
+        use ultros_db::lists::ListError;
+        for permission in [
+            ListPermission::Read,
+            ListPermission::Write,
+            ListPermission::Owner,
+        ] {
+            assert!(!list_access_denied(Ok(permission)));
+        }
+        assert!(!list_access_denied(Err(anyhow::anyhow!("pool timeout"))));
+        assert!(list_access_denied(Ok(ListPermission::None)));
+        assert!(list_access_denied(Err(ListError::NotFound.into())));
+        assert!(list_access_denied(Err(ListError::Forbidden("read").into())));
+    }
 
     #[test]
     fn preview_requires_a_reliable_baseline_of_the_same_quality() {

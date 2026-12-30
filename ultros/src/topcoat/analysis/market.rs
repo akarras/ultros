@@ -165,6 +165,11 @@ pub(super) fn toggle(q: &Query, selected: &[Column]) -> String {
 
 pub(super) trait Reference: 'static {
     fn reference(&self, world: i32) -> Option<Subject>;
+
+    /// Secondary sort used by the server in both directions, even for hidden columns.
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        None
+    }
 }
 
 fn listing(item_id: i32, hq: bool, world: Option<i32>, price: Option<i32>) -> Subject {
@@ -178,6 +183,10 @@ fn listing(item_id: i32, hq: bool, world: Option<i32>, price: Option<i32>) -> Su
 }
 
 impl Reference for Quote {
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        Some(self.order())
+    }
+
     fn reference(&self, _: i32) -> Option<Subject> {
         Some(listing(
             self.item,
@@ -188,6 +197,10 @@ impl Reference for Quote {
     }
 }
 impl Reference for PublicFlipRow {
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        Some((self.item_id, self.buy_world_id, self.hq))
+    }
+
     fn reference(&self, _: i32) -> Option<Subject> {
         Some(listing(
             self.item_id,
@@ -198,6 +211,10 @@ impl Reference for PublicFlipRow {
     }
 }
 impl Reference for PublicVendorResaleRow {
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        Some((self.item_id, 0, false))
+    }
+
     fn reference(&self, world: i32) -> Option<Subject> {
         Some(listing(
             self.item_id,
@@ -208,6 +225,10 @@ impl Reference for PublicVendorResaleRow {
     }
 }
 impl Reference for PublicVentureRow {
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        Some((self.task_id, self.item_id, false))
+    }
+
     fn reference(&self, _: i32) -> Option<Subject> {
         Some(listing(
             self.item_id,
@@ -228,6 +249,10 @@ impl Reference for RecipeQuote {
     }
 }
 impl Reference for PublicLeveRow {
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        Some((self.leve_id, self.item_id, false))
+    }
+
     fn reference(&self, _: i32) -> Option<Subject> {
         Some(listing(
             self.item_id,
@@ -249,6 +274,10 @@ impl Reference for PublicScripRow {
     }
 }
 impl Reference for PublicTrendRow {
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        Some((self.item_id, 0, self.hq))
+    }
+
     fn reference(&self, world: i32) -> Option<Subject> {
         Some(listing(
             self.item_id,

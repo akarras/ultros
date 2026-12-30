@@ -22,6 +22,31 @@ export function enableAccess(signal) {
         });
     }
 
+    // The GET picker and the two grant forms are independent. Only the
+    // group whose options were rendered can use either grant.
+    const changeGroup=document.querySelector('#tc-change-group');
+    if(changeGroup){
+        const picker=document.querySelector('#tc-team select[name=group]');
+        const rendered=document.querySelector('#tc-team input[name=group]').value;
+        const role=document.querySelector('#tc-team select[name=role]');
+        const grants=document.querySelectorAll('#tc-team form[method=post]');
+        const sync=()=>{
+            const stale=picker.value!==rendered;
+            if(stale && role)role.value='';
+            for(const form of grants)for(const field of form.elements)field.disabled=stale;
+            return !stale;
+        };
+        picker.addEventListener('input',sync,{signal});
+        picker.addEventListener('change',sync,{signal});
+        window.addEventListener('pageshow',sync,{signal});
+        for(const form of grants)form.addEventListener('submit',event=>{
+            if(!sync())event.preventDefault();
+        },{signal});
+        sync();
+        changeGroup.hidden=true;
+        picker.form.hidden=false;
+    }
+
     // Do not reload over a name typed while reconciliation is running.
     const notice=document.querySelector('#tc-sync');
     if(notice){
@@ -29,17 +54,25 @@ export function enableAccess(signal) {
         url.searchParams.delete('status');
         // Keep the runtime's own entry, so Back still restores this page.
         history.replaceState(history.state,'',url);
+    }
+    if(notice && notice.dataset.done!=='true'){
         import('./workspace-runtime.js'+new URL(import.meta.url).search).then(({mount})=>{
-            if(signal.aborted)return;
+            if(signal.aborted || !notice.isConnected)return;
             mount(notice.parentElement,signal);
+            const sync=document.querySelector('#tc-group button[value="sync"]');
+            if(sync)sync.disabled=true;
             let attempts=0;
+            function stop(){
+                clearInterval(timer);
+                if(sync)sync.disabled=false;
+            }
             const timer=setInterval(()=>{
-                if (notice.dataset.done === 'true' || !notice.isConnected) return clearInterval(timer);
+                if (notice.dataset.done === 'true' || !notice.isConnected) return stop();
                 if (document.hidden) return;
                 notice.dispatchEvent(new Event(++attempts <= 10 ? 'poll' : 'expire'));
-                if (attempts > 10) clearInterval(timer);
+                if (attempts > 10) stop();
             },3000);
-            signal.addEventListener('abort',()=>clearInterval(timer),{once:true});
+            signal.addEventListener('abort',stop,{once:true});
         }).catch(()=>{ /* The original status and manual refresh still work. */ });
     }
 

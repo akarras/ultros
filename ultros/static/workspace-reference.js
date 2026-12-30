@@ -26,15 +26,16 @@ const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i
 export function requestPath(template, fields) {
     const params = new URLSearchParams();
     let path = template;
-    for (const {dataset, value} of fields) {
+    for (const {dataset, value, required} of fields) {
         const name = dataset.param;
         const raw = value.trim();
         if (dataset.in === 'path') {
             if (!raw || raw === '.' || raw === '..') throw new Error('Enter a valid ' + name + '.');
             const part = encodeURIComponent(raw).replaceAll('%2C', ',');
             path = path.replace('{'+name+'}', () => part);
-        } else if (dataset.in === 'query' && raw) {
-            params.append(name, raw);
+        } else if (dataset.in === 'query') {
+            if (required && !raw) throw new Error('Enter a valid ' + name + '.');
+            if (raw) params.append(name, raw);
         }
     }
     if (!path.startsWith('/api/v1/') || /[{}\\?#\s]/.test(path) || /\/\.{1,2}(?:\/|$)/.test(path)) {
@@ -83,17 +84,27 @@ export function enable(form) {
     const {method, template, base} = form.dataset;
     const one = s => form.querySelector(s);
     const command = one('#tc-command code');
+    let content = '', preview = '', copyResponse, fullResponse;
     for (const button of form.querySelectorAll('[data-copy-code]')) {
         if (!navigator.clipboard?.writeText) continue;
-        button.hidden = false;
+        const response = button.dataset.copyCode === 'tc-payload';
+        if (response) copyResponse = button;
+        else button.hidden = false;
         button.addEventListener('click', async () => {
             const status = one('#tc-copy-status');
             const previous = button.innerText;
             try {
-                await navigator.clipboard.writeText(one('#'+button.dataset.copyCode).textContent);
+                // Copy the original response, never the ellipsis in the collapsed preview.
+                if (response && fullResponse && navigator.clipboard.write && globalThis.ClipboardItem) {
+                    const plain = fullResponse.slice(0, fullResponse.size, 'text/plain');
+                    await navigator.clipboard.write([new ClipboardItem({'text/plain':plain})]);
+                } else {
+                    const text = response && fullResponse ? await fullResponse.text() : content;
+                    await navigator.clipboard.writeText(response ? text : command.textContent);
+                }
                 status.textContent = button.textContent = t('copied', 'Copied');
             } catch {
-                status.textContent = button.textContent = t('copy', 'Select text to copy');
+                status.textContent = button.textContent = form.dataset.copyFailed || 'Select text to copy';
             }
             button.disabled = true;
             setTimeout(()=>{ button.disabled=false; button.textContent=previous; status.textContent=''; }, 2000);
@@ -109,23 +120,27 @@ export function enable(form) {
     const status = one('#tc-result-status');
     const expand = one('[data-expand]');
     const showMoreLabel = expand.textContent.trim() || t('show_more', 'Show more');
-    let active, expanded = false, content = '';
+    let active, expanded = false, summary = '', notice = '';
     const path = () => requestPath(template, fields);
     function reset() {
         if (active) active.abort();
         result.hidden = true;
         status.textContent = '';
-        payload.textContent = content = '';
+        payload.textContent = content = preview = '';
+        fullResponse = null;
+        if (copyResponse) copyResponse.hidden = true;
         expanded = false;
         try { command.textContent = example(base + path(),method,editor?.value || ''); }
         catch(error) { command.textContent = error.message; }
     }
     function show() {
-        const short = !expanded && content.length > PREVIEW;
-        const boundary = /[\uD800-\uDBFF]/.test(content[PREVIEW-1]) ? PREVIEW-1 : PREVIEW;
-        payload.textContent = short ? content.slice(0,boundary) + '\n…' : content;
-        expand.hidden = content.length <= PREVIEW;
-        expand.textContent = short ? showMoreLabel : t('close', 'Show less');
+        const short = !expanded && preview !== content;
+        const limit = short ? PREVIEW : LIMIT;
+        status.textContent = summary + (short || fullResponse ?
+            notice.replace('{shown}',fmtNum(limit/1024)+' KiB') : '');
+        payload.textContent = short ? preview + '\n…' : content;
+        expand.hidden = preview === content;
+        expand.textContent = short ? showMoreLabel : form.dataset.showLess || 'Show less';
         expand.setAttribute('aria-expanded',String(expanded));
         result.hidden = false;
     }
@@ -141,7 +156,7 @@ export function enable(form) {
             if (url.origin!==location.origin) throw new Error('The request must stay on this site.');
             if (method === 'POST') {
                 body = editor?.value.trim();
-                if (body) {
+                if (body || editor?.required) {
                     try { JSON.parse(body); }
                     catch { throw new Error('Enter valid JSON for the request body.'); }
                 }
@@ -151,20 +166,32 @@ export function enable(form) {
         let expired = false;
         const timer = setTimeout(()=>{expired=true;active.abort();},30000);
         submit.textContent = t('cancel', 'Cancel');
-        status.textContent = t('loading', 'Requesting data…');
+        status.textContent = form.dataset.sending || 'Requesting data…';
         const start = performance.now();
         try {
             const headers = {Accept:'application/json, text/plain;q=0.9'};
             if (body) headers['Content-Type']='application/json';
             const response = await fetch(url,{method,headers,body,signal:active.signal,
                 credentials:'omit',mode:'same-origin',redirect:'error'});
-            const {text,size,truncated} = await boundedResponse(response);
+            // Keep the original bytes in a browser-managed Blob only when the
+            // user can copy them. Decode at most the expanded preview here.
+            const blob = copyResponse ? await response.blob() : null;
+            const {text,size,truncated} = await boundedResponse(
+                blob ? new Response(blob.slice(0,LIMIT+1)) : response);
             if (active.signal.aborted) return;
+            fullResponse = truncated ? blob : null;
             const type = response.headers.get('content-type')?.split(';')[0] || 'Unknown type';
-            status.textContent = [response.status,response.statusText].join(' ').trim() +
+            const bytes = n => fmtNum(n,{style:'unit',unit:'byte',unitDisplay:'short'});
+            notice = blob && form.dataset.truncated
+                ? ' · ' + form.dataset.truncated.replace('{total}',bytes(blob.size))
+                : '';
+            summary = [response.status,response.statusText].join(' ').trim() +
                 ' · ' + type + ' · '+fmtNum(Math.round(performance.now()-start))+' ms · ' +
-                (truncated ? 'Preview limited to 256 KiB' : fmtNum(size)+' bytes');
+                (truncated && !blob ? 'Preview limited to 256 KiB' : bytes(blob?.size ?? size));
             content = text || '(empty response)';
+            preview = size <= PREVIEW ? content : new TextDecoder().decode(
+                new TextEncoder().encode(text.slice(0,PREVIEW+1)).subarray(0,PREVIEW), {stream:true});
+            if (copyResponse) copyResponse.hidden = !text;
             show();
         } catch {
             status.textContent = expired ? 'Request timed out.' : active.signal.aborted ?

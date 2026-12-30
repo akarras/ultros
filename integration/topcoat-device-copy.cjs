@@ -23,12 +23,13 @@ module.exports=async({tab,visit,visible,shot,progress,world,requests,disconnect}
     try{
         const items=Array.from({length:52},(_,i)=>({
             id:0,list_id:id,item_id:5056+i,hq:i===1?true:null,quantity:3,
-            acquired:i===0?3:i===1?1:0,target_price:i===1?988:null
+            acquired:i===0?3:i===1?1:0,target_price:i===0?0:i===1?988:null
         }));
         await api(endpoint+'/add/items','POST',items);
         const [entry,before]=await api(endpoint);
         assert.equal(entry.permission,'Owner');
         assert.equal(before.length,items.length);
+        assert.equal(before.find(row=>row.item_id===5056).target_price,0);
         const acquired=before.reduce((n,r)=>n+(r.acquired||0),0);
         assert.equal(acquired,4);
         const first=requests.length;
@@ -79,6 +80,11 @@ module.exports=async({tab,visit,visible,shot,progress,world,requests,disconnect}
         assert.ok(response.fromServiceWorker());
         await visible('#tc-device[data-offline-editor] .dl-quantity');
         assert.equal(await tab.$$eval('#tc-device tbody tr',rows=>rows.length),52);
+        const zero='tr:has(a[href="/item/5056"])';
+        assert.equal(await tab.$eval(zero+' [data-column="Target"]',cell=>cell.textContent),'0');
+        await tab.click(zero+' .dl-edit');
+        assert.equal(await tab.$eval('#dl-change [name=target_price]',input=>input.value==='0' && input.checkValidity()),true);
+        await tab.keyboard.press('Escape');
         assert.match(await tab.$eval('a[href="/item/5057?quality=hq"]',a=>a.closest('tr').textContent),/988/);
         await tab.click('tr:has(a[href="/item/5057?quality=hq"]) .dl-quantity button:last-child');
         await progress('5 / 156');

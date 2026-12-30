@@ -1,5 +1,5 @@
 // Delegated desktop previews for item links and price sparklines inside #tc-page.
-// Lazy-loaded on the first mouse hover. Touch interactions keep their normal behavior.
+// Lazy-loaded on the first mouse hover or keyboard focus.
 const CACHE = new Map();
 const MAX_CACHE = 120;
 const TTL_MS = 45_000;
@@ -192,6 +192,8 @@ export function enableTooltips(root, signal, initialAnchor, initialX) {
     let timer = 0;
     let positionFrame = 0;
     let activeAnchor = null;
+    let focused = false;
+    let description;
     let inflight = null;
     let spark;
 
@@ -206,12 +208,18 @@ export function enableTooltips(root, signal, initialAnchor, initialX) {
         inflight = null;
         spark?.remove();
         spark = null;
+        if (activeAnchor && !card.hidden) {
+            if (description == null) activeAnchor.removeAttribute('aria-describedby');
+            else activeAnchor.setAttribute('aria-describedby', description);
+        }
+        focused = false;
         activeAnchor = null;
         card.hidden = true;
     };
 
     const showFor = (anchor, clientX) => {
-        const svg = anchor.dataset.spark ? anchor : anchor.querySelector('svg[data-spark]');
+        // A focused link previews the item even when it wraps a sparkline.
+        const svg = clientX != null && (anchor.dataset.spark ? anchor : anchor.querySelector('svg[data-spark]'));
         if (svg) {
             hide();
             activeAnchor = anchor;
@@ -221,14 +229,19 @@ export function enableTooltips(root, signal, initialAnchor, initialX) {
         }
         const info = parseItemLink(anchor);
         if (!info) return;
-        if (activeAnchor === anchor && !card.hidden) return;
+        if (activeAnchor === anchor && !card.hidden) {
+            focused = clientX == null;
+            return;
+        }
         hide();
         activeAnchor = anchor;
-        timer = setTimeout(async () => {
+        focused = clientX == null;
+        const open = async () => {
             if (signal.aborted || !anchor.isConnected || activeAnchor !== anchor) return;
             inflight = new AbortController();
-            const data = await getCard(info.world, info.id, inflight.signal);
-            if (signal.aborted || !data || activeAnchor !== anchor || !anchor.isConnected) return;
+            const request = inflight.signal;
+            const data = await getCard(info.world, info.id, request);
+            if (request.aborted || !data || activeAnchor !== anchor || !anchor.isConnected) return;
             // Read anchor geometry before mutating card DOM so we never force a sync reflow.
             const rect = anchor.getBoundingClientRect();
             const estWidth = Math.min(304, innerWidth - 24);
@@ -236,17 +249,30 @@ export function enableTooltips(root, signal, initialAnchor, initialX) {
             renderCard(card, data, info.world);
             placeCard(card, rect, estWidth, estHeight);
             card.hidden = false;
+            description = anchor.getAttribute('aria-describedby');
+            anchor.setAttribute('aria-describedby', description ? description + ' ' + card.id : card.id);
             positionFrame = requestAnimationFrame(() => {
                 positionFrame = 0;
                 if (signal.aborted || activeAnchor !== anchor || card.hidden) return;
                 const width = card.offsetWidth || estWidth;
                 const height = card.offsetHeight || estHeight;
-                if (width !== estWidth || height !== estHeight) {
-                    placeCard(card, rect, width, height);
+                // The browser can scroll a newly focused link before this frame.
+                if (focused || width !== estWidth || height !== estHeight) {
+                    placeCard(card, focused ? anchor.getBoundingClientRect() : rect, width, height);
                 }
             });
-        }, 280);
+        };
+        if (focused) open();
+        else timer = setTimeout(open, 280);
     };
+
+    root.addEventListener('focusin', e => {
+        const anchor = e.target.closest?.('a[href*="/item/"]:focus-visible');
+        if (anchor) showFor(anchor);
+    }, { signal });
+    root.addEventListener('focusout', e => {
+        if (focused && e.target === activeAnchor) hide();
+    }, { signal });
 
     root.addEventListener('pointerover', e => {
         if (e.pointerType !== 'mouse') return;
@@ -259,13 +285,20 @@ export function enableTooltips(root, signal, initialAnchor, initialX) {
     }, { signal });
 
     root.addEventListener('pointerout', e => {
-        if (!activeAnchor) return;
+        if (!activeAnchor || focused) return;
         if (activeAnchor.contains(e.relatedTarget)) return;
         hide();
     }, { signal });
 
     root.addEventListener('pointerdown', hide, { signal });
-    window.addEventListener('scroll', hide, { signal, passive: true, capture: true });
+    window.addEventListener('scroll', () => {
+        if (!focused || !activeAnchor?.isConnected) return hide();
+        if (card.hidden || positionFrame) return;
+        positionFrame = requestAnimationFrame(() => {
+            positionFrame = 0;
+            placeCard(card, activeAnchor.getBoundingClientRect(), card.offsetWidth, card.offsetHeight);
+        });
+    }, { signal, passive: true, capture: true });
     window.addEventListener('resize', hide, { signal });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); }, { signal });
     signal.addEventListener('abort', hide, { once: true });

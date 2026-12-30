@@ -21,18 +21,41 @@ const fmtDate = (d, opts) => {
     if (!f) { if (_df.size > 16) _df.clear(); _df.set(k, f = new Intl.DateTimeFormat(tag, opts)); }
     return f.format(v);
 };
-const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
+const t = (key, fallback, vars) => i18n()?.t?.(key, vars, '') || fallback;
 
-class ConsentError extends Error {}
+// A fast approval response may beat the locale preload. Update only the
+// original text, without holding up link capture or repeating any requests.
+function translated(node, key, fallback, vars) {
+    node.textContent = t(key, fallback, vars);
+    if (loc() !== 'en' && !i18n()?.ready?.()) {
+        document.addEventListener('ultros:translations', () => {
+            if (node.isConnected && node.textContent === fallback) node.textContent = t(key, fallback, vars);
+        }, {once:true});
+    }
+}
 
-function message(status, code) {
-    if (status === 401) return 'Your sign-in has expired. Sign in again, then start a new connection.';
-    if (status === 429) return 'Too many attempts. Wait a few minutes before trying again.';
-    if (code === 'invalid_or_expired_code') return 'That code is incorrect or has expired. Check the code in your game, or start a new connection there.';
-    if (code === 'invalid_or_expired_link') return 'This connection link is invalid or has expired. Start a new connection in game, or enter its short code.';
-    if (status === 403 || code === 'expired_token') return 'This connection request has expired or your account changed. Start again and compare the code in your game.';
-    if (code === 'invalid_approved_scopes') return 'Choose at least one permission. Changes to lists, retainers or gil require the matching read permission.';
-    return 'The request could not be completed. Start again to retry.';
+class ConsentError extends Error {
+    constructor(key, fallback) {
+        super(fallback);
+        this.key = key;
+    }
+}
+class InvalidLinkError extends ConsentError {}
+
+function requestError(status, code) {
+    if (status === 401) return new ConsentError('plugin_session_expired', 'Your sign-in has expired. Sign in again, then start a new connection.');
+    if (status === 429) return new ConsentError('plugin_rate_limit', 'Too many attempts. Wait a few minutes before trying again.');
+    if (code === 'invalid_or_expired_code') return new ConsentError('plugin_invalid_code', 'That code is incorrect or has expired. Check the code in your game, or start a new connection there.');
+    if (status === 403 || code === 'expired_token') return new ConsentError('plugin_expired_request', 'This connection request has expired or your account changed. Start again and compare the code in your game.');
+    if (code === 'invalid_approved_scopes') return new ConsentError('plugin_invalid_scopes', 'Choose at least one permission. Changes to lists, retainers or gil require the matching read permission.');
+    return new ConsentError('plugin_retry_request', 'The request could not be completed. Start again to retry.');
+}
+
+// The shared pre-startup script resolves with one of three public messages.
+function linkError(text) {
+    const key = text.startsWith('Too many link attempts') ? 'plugin_rate_limit' :
+        text.startsWith('This connection link is invalid') ? 'plugin_invalid_link' : 'plugin_link_failed';
+    return new ConsentError(key, text);
 }
 
 async function request(path, fields) {
@@ -41,7 +64,10 @@ async function request(path, fields) {
         ...(fields && {body: new URLSearchParams(fields)}),
     });
     const data = await response.json().catch(() => null);
-    if (!response.ok || data == null) throw new ConsentError(message(response.status, data?.error));
+    if (response.status === 400 && data?.error === 'invalid_or_expired_link') {
+        throw new InvalidLinkError('plugin_invalid_link', 'This connection link is invalid or has expired. Start a new connection in game, or enter its short code.');
+    }
+    if (!response.ok || data == null) throw requestError(response.status, data?.error);
     return data;
 }
 
@@ -56,45 +82,61 @@ const grouped = scopes => new Set(scopes.map(s => s.startsWith('notifications:')
 export async function enable({one, all}) {
     if (!one('meta#ultros-plugin-document') || !['/plugin/verify', '/plugin/devices'].includes(location.pathname)) return;
     const root = one('#tc-plugin [data-plugin-controls]');
+    if (!root) return;
     const status = one('#tc-plugin-status'), error = one('#tc-plugin-error'), retry = one('#tc-plugin-retry');
     const mode = root.dataset.pluginControls;
     const clone = key => one('#tc-plugin-' + key, root).content.firstElementChild.cloneNode(true);
-    const reset = (text = '') => { status.textContent = text; error.textContent = ''; };
+    const reset = (key, fallback) => {
+        if (key) translated(status, key, fallback);
+        else status.textContent = '';
+        error.textContent = '';
+    };
     const fail = reason => {
         reset();
-        error.textContent = reason instanceof ConsentError ? reason.message : 'Could not reach Ultros. Check your connection and try again.';
+        if (reason instanceof ConsentError) translated(error, reason.key, reason.message);
+        else translated(error, 'plugin_unreachable', 'Could not reach Ultros. Check your connection and try again.');
         retry.hidden = false;
     };
     // Never resume a stale review after leaving the consent document.
     addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
     try {
         if (mode === 'devices') return await devices();
-        if (typeof window.__ULTROS_CAPTURE_PLUGIN_LINK__ !== 'function') throw new ConsentError('Open the connection page again.');
+        if (typeof window.__ULTROS_CAPTURE_PLUGIN_LINK__ !== 'function') throw new ConsentError('plugin_link_failed', 'Open the connection page again.');
         window.__ULTROS_CAPTURE_PLUGIN_LINK__();
         const captureError = await window.__ULTROS_PLUGIN_LINK_CAPTURE__;
-        if (captureError) throw new ConsentError(captureError);
-        reset();
         if (mode === 'signin') {
+            if (captureError) throw linkError(captureError);
+            reset();
             retry.before(clone('signin'));
             return;
         }
-        if (mode === 'verify') await verify();
+        if (mode === 'verify') await verify(captureError);
     } catch (reason) { fail(reason); }
 
-    async function verify() {
-        reset(t('loading', 'Checking your account…'));
+    async function verify(captureError) {
+        const captured = !captureError && window.__ULTROS_TAKE_PLUGIN_LINK__?.();
+        reset('plugin_checking_account', 'Checking your account…');
         const session = await request('browser/approval');
-        if (session.has_pending_link) {
-            reset(t('loading', 'Opening request…'));
-            return review(await request('browser/link/select', {csrf: session.csrf}));
+        reset();
+        if (captureError) {
+            // A failed capture may have left an older pending cookie. Never select it.
+            fail(linkError(captureError));
+        } else if (captured && session.has_pending_link) {
+            reset('plugin_opening_request', 'Opening request…');
+            try {
+                return review(await request('browser/link/select', {csrf: session.csrf}));
+            } catch (reason) {
+                // Only an invalid link leaves this approval usable for manual selection.
+                if (!(reason instanceof InvalidLinkError)) throw reason;
+                fail(reason);
+            }
         }
         const form = one('#tc-plugin-select'), input = one('#plugin-code'), button = one('button', form);
-        one('#tc-plugin-account').textContent = 'Connecting as ' + session.account_name + '.';
-        reset();
+        translated(one('#tc-plugin-account'), 'plugin_connecting_as', 'Connecting as ' + session.account_name + '.', {name: session.account_name});
         form.addEventListener('submit', async event => {
             event.preventDefault();
             if (button.disabled) return;
-            reset(t('loading', 'Opening request…'));
+            reset('plugin_opening_request', 'Opening request…');
             button.disabled = input.disabled = true;
             try {
                 const selection = await request('pairings/select', {csrf: session.csrf, user_code: input.value.trim()});
@@ -115,7 +157,7 @@ export async function enable({one, all}) {
         one('#tc-plugin-select').remove();
         const panel = clone('review');
         const fieldset = one('fieldset', panel), approve = one('[value=approve]', panel), deny = one('[value=deny]', panel);
-        one('.tc-plugin-prompt', panel).textContent = 'Connect ' + label + ' to ' + account_name + '?';
+        translated(one('.tc-plugin-prompt', panel), 'plugin_review_prompt', 'Connect ' + label + ' to ' + account_name + '?', {label, account: account_name});
         // The selection returns the normalized code. Match the grouping shown in game.
         one('code', panel).textContent = code.replace(/^([A-Z0-9]{4})([A-Z0-9]{4})$/, '$1-$2');
         const requested = grouped(scopes);
@@ -144,7 +186,7 @@ export async function enable({one, all}) {
             const fields = new URLSearchParams({csrf, nonce, decision: button.value});
             if (button === approve) for (const scope of selected()) fields.append('scope', scope);
             fieldset.disabled = approve.disabled = deny.disabled = true;
-            reset(t('loading', 'Saving…'));
+            reset('plugin_saving', 'Saving…');
             try {
                 const result = await request('pairings/approve', fields);
                 const decision = clone(result.approved ? 'approved' : 'declined');
@@ -184,29 +226,30 @@ export async function enable({one, all}) {
             if (busy) return;
             busy = true;
             all('button', panel).forEach(button => { button.disabled = true; });
-            reset(fields ? t('loading', 'Disconnecting…') : t('loading', 'Loading connected clients…'));
+            if (fields) reset('plugin_disconnecting', 'Disconnecting…');
+            else reset('plugin_devices_loading', 'Loading connected clients…');
             try {
                 if (fields) await request('browser/devices/revoke', fields);
                 const data = await request('browser/devices');
-                one('#tc-plugin-account').textContent = 'Connections for ' + data.account_name + '.';
+                translated(one('#tc-plugin-account'), 'plugin_devices_for', 'Connections for ' + data.account_name + '.', {name: data.account_name});
                 one('#tc-plugin-empty').hidden = data.sessions.length > 0;
                 list.replaceChildren(...data.sessions.map(session => {
                     const item = clone('device');
                     item.dataset.device = session.id;
                     one('h3', item).textContent = session.label;
                     one('.tc-plugin-access', item).textContent = [...grouped(session.scopes)]
-                        .map(scope => names.get(scope) || 'Unknown permission').join(' · ');
-                    one('.tc-plugin-dates', item).textContent = loc() === 'en'
-                        ? 'Connected ' + date(session.created_at) + ' · Last used ' + date(session.last_seen_at, true)
-                        : date(session.created_at) + ' · ' + date(session.last_seen_at, true);
+                        .map(scope => names.get(scope) || t('plugin_scope_unknown_label', 'Unknown permission')).join(' · ');
+                    const created = date(session.created_at), last_seen = date(session.last_seen_at, true);
+                    translated(one('.tc-plugin-dates', item), 'plugin_devices_meta', 'Connected ' + created + ' · Last used ' + last_seen, {created, last_seen});
                     const disconnect = one('button', item);
-                    disconnect.setAttribute('aria-label', 'Disconnect client ' + session.label);
+                    disconnect.setAttribute('aria-label', (disconnect.textContent.trim() || t('plugin_devices_disconnect', 'Disconnect client')) + ' ' + session.label);
                     disconnect.addEventListener('click', () => load({csrf: data.csrf, device: session.id}));
                     return item;
                 }));
                 panel.hidden = false;
                 retry.hidden = true;
-                reset(fields ? 'Client disconnected.' : '');
+                if (fields) reset('plugin_devices_disconnected', 'Client disconnected.');
+                else reset();
             } catch (reason) {
                 panel.hidden = true;
                 fail(reason);

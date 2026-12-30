@@ -10,7 +10,7 @@ use axum::{
     Form,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
 use ultros_api_types::{
     cheapest_listings::{CheapestListingData, CheapestListingsMap},
@@ -198,7 +198,7 @@ pub(super) async fn detail(
             <div class="tc-title">
                 <div>
                     <small>
-                        <a href=(format!("/items/jobset/{abbr}?market={market}"))>(back_label)</a>
+                        <a href=(q.nav(format!("/items/jobset/{abbr}?market={market}")))>(back_label)</a>
                         " · "(market)
                     </small>
                     <h1>(heading)</h1>
@@ -209,7 +209,7 @@ pub(super) async fn detail(
                     </p>
                 </div>
                 <form method="get" class="tc-controls">
-                    if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
+                    (q.lang_field())
                     <label>(market_label)<select name="market" data-place="true">
                         (::topcoat::view::Unescaped::new_unchecked(market_options))
                     </select></label>
@@ -229,9 +229,10 @@ pub(super) async fn detail(
                     <p>(create_targets_desc)</p>
                     if !q.get("status").is_empty(){<p role="alert">(add_targets_error)</p>}
                     if let Some(account)=viewer{
-                        if lists.is_empty(){<a href="/list">(create_list_label)</a>}
+                        if lists.is_empty(){<a href=(q.nav("/list"))>(create_list_label)</a>}
                         else{
                             <form class="tc-controls" method="post" action=(format!("/market-beta/gear/{abbr}/{level}/save"))>
+                                (q.lang_field())
                                 <input type="hidden" name="viewer" value=(account.id)>
                                 <input type="hidden" name="market" value=(market)>
                                 <label>(account_list_label)<select name="list" required="required">
@@ -243,7 +244,7 @@ pub(super) async fn detail(
                             </form>
                         }
                     }else{
-                        <a href=(format!("/login?next=/items/jobset/{abbr}/set/{level}"))>(sign_in_save_label)</a>
+                        <a href=(q.login_to(&format!("/items/jobset/{abbr}/set/{level}")))>(sign_in_save_label)</a>
                     }
                     if let Some(input)=local_request{
                         <div class="tc-device-targets" data-craft-request=(input)>
@@ -261,6 +262,7 @@ pub(super) async fn detail(
         td_string!(locale, job_set_detail_desc).replace("%set%", &group.stem)
     };
     let mut page = site.page(title, page_desc, content);
+    page.classic_href = q.url(&[("full", "1"), ("market", ""), ("world", market)]);
     page.styles = &["gear"];
     page.placement = Placement::Gear;
     let state = site.state.clone();
@@ -274,10 +276,11 @@ pub(super) async fn detail(
         html.push_str("</p>");
         html
     };
+    let lang = q.explicit_lang();
     page.deferred = Some(
         async move {
             render(
-                &state, locale, data, group, targets, materials, market, home,
+                &state, locale, lang, data, group, targets, materials, market, home,
             )
             .await
             .unwrap_or(fallback_error)
@@ -330,6 +333,7 @@ async fn cost(cx: &Cx, value: String, label: String) -> ::topcoat::Result<impl V
 async fn render(
     state: &WebState,
     locale: Locale,
+    lang: Option<Locale>,
     data: &'static xiv_gen::Data,
     group: JobSetGroup,
     targets: Vec<(i32, i32)>,
@@ -522,7 +526,7 @@ async fn render(
                                     .unwrap_or("—")
                             };
                             <tr><th scope="row" data-list-item=(piece.id.0) data-list-quality=(list_quality(piece.id.0,None))>
-                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",piece.id.0))><img alt="" width="28" height="28" loading="lazy" src=(icon(piece.id.0))>(piece_name)</a><button (crate::topcoat::add_action_in(cx, locale, data, piece.id.0))></button></div>
+                                <div class="tc-list-choice"><a href=(shell::nav_href(format!("/item/{market}/{}",piece.id.0),lang))><img alt="" width="28" height="28" loading="lazy" src=(icon(piece.id.0))>(piece_name)</a><button (crate::topcoat::add_action_in(cx, locale, data, piece.id.0))></button></div>
                             </th>
                             <td data-column=(slot_col)>(slot)</td>
                             <td data-column=(world_col)>(prices.best(piece.id.0,false).map(|v|world_name_by_id(&state.world_helper,v.world_id)).unwrap_or("—".into()))</td>
@@ -530,7 +534,7 @@ async fn render(
                                 for hq in [false,true]{cost(label:format!("{} · {}",book.name,if hq{hq_col}else{best_col}),value:book.total(locale, std::iter::once((piece.id.0,1)),hq))}
                             }
                             <td data-column=(recipe_col)>
-                                if let Some(id)=recipes.get(&piece.id.0){<a href=(format!("/recipe/{id}?world={market}"))>"#"(id)</a>}
+                                if let Some(id)=recipes.get(&piece.id.0){<a href=(shell::nav_href(format!("/recipe/{id}?world={market}"),lang))>"#"(id)</a>}
                                 else{"—"}
                             </td></tr>
                         }
@@ -568,7 +572,7 @@ async fn render(
                                     for m in materials.iter().filter(|v|v.is_shard==include_shards){
                                         <tr data-amount=(m.amount)>
                                             <th scope="row" data-list-item=(m.id.0) data-list-quantity=(m.amount) data-list-quality=(list_quality(m.id.0,None))>
-                                                <div class="tc-list-choice"><a href=(format!("/item/{market}/{}",m.id.0))><img alt="" width="28" height="28" loading="lazy" src=(icon(m.id.0))>(&m.name)</a><button (crate::topcoat::add_action_in(cx, locale, data, m.id.0))></button></div>
+                                                <div class="tc-list-choice"><a href=(shell::nav_href(format!("/item/{market}/{}",m.id.0),lang))><img alt="" width="28" height="28" loading="lazy" src=(icon(m.id.0))>(&m.name)</a><button (crate::topcoat::add_action_in(cx, locale, data, m.id.0))></button></div>
                                             </th>
                                             <td data-column=(need_col)>(i18n::gil_in(locale, m.amount))</td><td data-column=(to_buy_col) data-remaining="true">(i18n::gil_in(locale, m.amount))</td>
                                             for book in &columns{
@@ -615,6 +619,7 @@ fn request(targets: &[(i32, i32)]) -> AddCraftTargetsRequest {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Save {
+    lang: Option<String>,
     viewer: u64,
     list: i32,
     market: String,
@@ -659,14 +664,18 @@ pub(crate) async fn save(
         .await
         .is_ok()
     {
-        return Redirect::to(&format!("/list/{}?mode=build&status=saved", input.list))
-            .into_response();
+        return shell::form_redirect(
+            &format!("/list/{}?mode=build&status=saved", input.list),
+            input.lang.as_deref(),
+        )
+        .into_response();
     }
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("market", scope.get_name())
         .finish();
-    Redirect::to(&format!(
-        "/items/jobset/{abbr}/set/{level}?{query}&save=1&status=failed#tc-set-save"
-    ))
+    shell::form_redirect(
+        &format!("/items/jobset/{abbr}/set/{level}?{query}&save=1&status=failed#tc-set-save"),
+        input.lang.as_deref(),
+    )
     .into_response()
 }

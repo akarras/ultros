@@ -86,8 +86,39 @@ module.exports=async function analyzerDefaults(browser,base,world,artifacts){
         assert.equal((await tab.cookies(url(path))).find(c=>c.name===legacy.name).value,legacy.value);
         await bare();
         assert.equal(await value(),'200');
+        // Without either default, an applied change survives a new world.
+        // Saving a large default reserves the bare entry for a local restore.
+        await tab.deleteCookie({name:legacy.name,url:url(path),path:tool});
+        const last='ultros_tc_last_vendor-sell';
+        const captured=profit=>tab.waitForFunction((name,expected)=>{
+            const entry=document.cookie.split('; ').find(c=>c.startsWith(name+'='));
+            if(!entry)return false;
+            const query=new URLSearchParams(decodeURIComponent(entry.slice(name.length+1)));
+            return query.get('profit')===expected && query.get('page')==='1';
+        },{},last,profit);
+        await visit(path+'?profit=123&buy=world&page=3');
+        await captured('123');
+        assert.equal((await visit(tool+'/'+other)).request().redirectChain().length,1);
+        assert.equal(await value(),'123');
+        await visit(path+'?page=1');
+        await captured(null);
+        await bare();
+        assert.equal(new URL(tab.url()).searchParams.get('profit'),null);
+        const wide='0'.repeat(4096)+'234';
+        await visit(path+'?profit='+wide+'&buy=world');
+        await open();
+        await tab.click('.tc-default-view button:first-child');
+        await tab.waitForFunction(name=>document.cookie.includes(name+'=local-storage'),{},key);
+        await visit(path+'?profit=345');
+        await captured('345');
+        await visit(tool+'/'+other+'?lang=de');
+        await tab.waitForFunction(expected=>new URL(location.href).searchParams.get('profit')===expected,{},wide);
+        const restored=new URL(tab.url());
+        assert.equal(restored.pathname,tool+'/'+other);
+        assert.equal(restored.searchParams.get('lang'),'de');
+        assert.equal(restored.searchParams.get('page'),'1');
         for(const [grid,start,target,nonGrid,field,expected,local] of [
-            ['items','/items?category=Metal&min-ilvl=130','/items/category/48','/items/jobset/SAM','min-ilvl','130','category'],
+            ['items','/items?category=Metal&min-ilvl=130','/items/category/48','/items/jobset/SAM/set/770','min-ilvl','130','category'],
             ['currency-exchange','/currency-exchange/25?currency_amount=2345&show=all','/currency-exchange/25','/currency-exchange','show','all','currency_amount']
         ]){
             await tab.setCookie({name:'ultros_default_'+grid,value:encodeURIComponent('?v=1&window=30&metrics=market-listing'),url:base.href,path:'/'+grid});

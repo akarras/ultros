@@ -3,7 +3,7 @@
 import init, {DeviceList,online_payload,online_receipt} from './device_lists.js';
 import {
     guestCreate, guestLoad, guestSave, guestRemove, guestListRecords, guestConnect, guestAcknowledge,
-    encodeGuestListBackup, decodeGuestListBackup
+    encodeGuestListBackup, decodeGuestListBackup, guestWatch
 } from './guest-list-store.mjs';
 
 const i18n = () => globalThis.__ultrosI18n;
@@ -93,6 +93,38 @@ function editable(record) {
     return DeviceList.open(record.snapshot);
 }
 
+// Only independent lists can advance the base revision. A binding can appear
+// without a revision bump. Never import its bytes, even for a draft backup.
+function mergeRevision(doc,base,latest) {
+    if(!latest || latest.id!==base.id || latest.online || latest.revision<=base.revision){
+        throw Object.assign(Error('This list is no longer editable here.'),{code:'conflict'});
+    }
+    doc.merge(base.snapshot,latest.snapshot);
+}
+
+// The edit is already in the live peer. Retry only the revision-checked write,
+// preserving the local undo stack and the exact operations across every race.
+async function saveDocument(doc,base,onMerge) {
+    for(let attempt=1;;attempt++){
+        const next=read(doc),snapshot=doc.snapshot();
+        try{
+            const record=await guestSave(base.id,base.revision,next.name,snapshot,true);
+            return {record,next};
+        }catch(error){
+            if(error?.code==='conflict'){
+                const latest=await guestLoad(base.id);
+                mergeRevision(doc,base,latest);
+                base=latest;
+                onMerge?.(base);
+                if(attempt<16)continue;
+            }else if(['missing','invalid','corrupt','account'].includes(error?.code))throw error;
+            throw Object.assign(Error('Unable to save this revision.',{cause:error}),{
+                code:error?.code,retryable:true
+            });
+        }
+    }
+}
+
 export async function addProject(id,name,request) {
     return addToDevice(id,name,[],[],request);
 }
@@ -105,9 +137,8 @@ export async function addToDevice(id,name,items,labels,request) {
     const doc=creating ? DeviceList.create(name) : editable(record);
     try{
         doc.change(JSON.stringify(request?{action:'add_targets',request}:{action:'add',items}));
-        const next=read(doc);
-        const result=creating ? await guestCreate(next.name,doc.snapshot()) :
-            await guestSave(id,record.revision,next.name,doc.snapshot(),true);
+        const result=creating ? await guestCreate(read(doc).name,doc.snapshot()) :
+            (await saveDocument(doc,record)).record;
         remember(labels.map(item=>({
             id:item.id,name:item.name,canHq:!['plain','nq-only'].includes(item.quality)
         })));
@@ -149,14 +180,15 @@ async function directory(root) {
 // Device operations above never upload a snapshot. This is reached only
 // through a separate action that names the destination account.
 const account=()=>document.querySelector('.tc-tools')?.dataset.viewer;
-const onlineLink=id=>'/login?next='+encodeURIComponent(path(id)+'?make_online=1');
+const signIn=next=>'/login?next='+encodeURIComponent(next);
 
 async function destination(viewer){
+    if(!viewer || account()!==viewer || navigator.onLine===false)throw Error('Sign in again');
     const response=await fetch('/api/v1/current_user',{cache:'no-store',redirect:'error'});
-    if(!response.ok)throw Error('Sign in again');
+    if(!response.ok || response.redirected)throw Error('Sign in again');
     // The current-user endpoint already encodes its ID as a string.
     const {id,username}=await response.json();
-    if(id!==viewer)throw Error('Account changed');
+    if(id!==viewer || account()!==viewer || navigator.onLine===false)throw Error('Account changed');
     return username;
 }
 
@@ -176,11 +208,10 @@ function payload(record,viewer,scope){
     return online_payload(viewer,record.id,String(record.revision),scope,record.snapshot);
 }
 
-function continuation(root,record,full,offline){
+function continuation(root,record,full,offline,navHref){
     const {online,id}=record;
     const viewer=account();
     const heading=document.createElement('h1');
-    heading.textContent=record.name;
     const message=document.createElement('p');
     message.setAttribute('role','status');
     const actions=document.createElement('div');
@@ -194,55 +225,107 @@ function continuation(root,record,full,offline){
         actions.append(button);
         return button;
     };
-    if(offline)message.textContent='Reconnect to sync this list. Its last device copy remains here.';
-    else if(viewer!==online.owner){
-        message.textContent='Sign in with the account that connected this list.';
-        actions.append(documentLink(onlineLink(id),'Sign in'));
-    }else if(online.list_id && online.acknowledged>=record.revision){
-        location.replace('/list/'+online.list_id);
-        return;
-    }else if(online.legacy){
-        message.textContent='Open the full editor to manage the original device and account copies.';
-    }else{
-        message.textContent='An earlier sync is unfinished. Resume to send the saved changes to the same private account list.';
-        const retry=action('Resume sync',async()=>{
-            retry.disabled=true;
-            message.textContent='Checking account…';
-            try{
-                await destination(viewer);
-                const current=await guestLoad(id);
-                if(!current||current.online?.owner!==viewer||current.online.legacy)throw Error();
-                if(current.revision!==record.revision){location.reload();return;}
-                message.textContent=loc()==='en'?'Syncing…':t('loading','Loading…');
-                location.replace(await upload(current,viewer,payload(current,viewer,JSON.stringify(current.online.scope))));
-            }catch{
-                message.textContent='Couldn’t sync. Check your connection and account, then retry. Your saved list is still here.';
-                retry.disabled=false;
-            }
-        });
-        retry.id='dl-resume';
+    const back=documentLink(navHref('/list'),loc()==='en'?'All lists':t('lists','Lists'));
+    const lifetime=new AbortController();
+    let generation=0;
+    let syncing=false;
+    function lock(){
+        generation++;
+        heading.textContent=loc()==='en'?'Device list':t('lists','Lists');
+        actions.replaceChildren(back);
+        if(offline || navigator.onLine===false){
+            message.textContent='Reconnect and reload to verify the account connected to this list.';
+        }else{
+            message.textContent=t('online_account_required','Sign in with the account that connected this list.');
+            actions.prepend(documentLink(signIn(navHref(path(id))),t('lists_device_sign_in','Sign in')));
+        }
     }
-    action(loc()==='en'?'Back up local copy':t('export_backup','Export backup'),()=>backup(record));
-    if(!offline)actions.append(documentLink(full,'Full editor'));
-    actions.append(documentLink('/list',loc()==='en'?'All lists':t('lists','Lists')));
+    // The page's viewer may be stale after a login in another tab. Check the
+    // live session before exposing even the name, and again on every export.
+    async function verified(){
+        const request=generation;
+        try{
+            await destination(viewer);
+            return request===generation && heading.isConnected;
+        }catch{
+            if(request===generation)lock();
+            return false;
+        }
+    }
+    async function resume(event){
+        if(syncing)return;
+        syncing=true;
+        const retry=event.currentTarget;
+        retry.disabled=true;
+        message.textContent='Checking account…';
+        try{
+            if(!await verified())return;
+            const current=await guestLoad(id);
+            if(!current||current.online?.owner!==viewer||current.online.legacy)throw Error();
+            if(!retry.isConnected)return;
+            if(current.revision!==record.revision){location.reload();return;}
+            message.textContent=loc()==='en'?'Syncing…':t('loading','Loading…');
+            const url=await upload(current,viewer,payload(current,viewer,JSON.stringify(current.online.scope)));
+            if(await verified())location.replace(navHref(url));
+        }catch{
+            if(await verified())message.textContent='Couldn’t sync. Check your connection and account, then retry. Your saved list is still here.';
+        }finally{syncing=false;retry.disabled=false;}
+    }
+    async function refresh(){
+        if(!heading.isConnected){lifetime.abort();return;}
+        lock();
+        if(offline || navigator.onLine===false || !viewer || viewer!==online.owner || document.hidden)return;
+        actions.replaceChildren(back);
+        message.textContent='Checking account…';
+        if(!await verified())return;
+        if(online.list_id && online.acknowledged>=record.revision){
+            location.replace(navHref('/list/'+online.list_id));
+            return;
+        }
+        heading.textContent=record.name;
+        if(online.legacy){
+            message.textContent='Open the full editor to manage the original device and account copies.';
+        }else{
+            message.textContent='An earlier sync is unfinished. Resume to send the saved changes to the same private account list.';
+            action('Resume sync',resume).id='dl-resume';
+        }
+        action(loc()==='en'?'Back up local copy':t('export_backup','Export backup'),async()=>{
+            if(await verified())backup(record);
+        });
+        actions.append(documentLink(full,'Full editor'),back);
+    }
+    if(!offline && viewer && viewer===online.owner){
+        for(const event of ['online','offline','focus'])window.addEventListener(event,refresh,{signal:lifetime.signal});
+        document.addEventListener('visibilitychange',refresh,{signal:lifetime.signal});
+    }
+    return refresh();
 }
 
-export async function openDevice(root) {
+export async function openDevice(root, navHref = href => href) {
     const message=root.querySelector('[role=status]');
     const id=decodeURIComponent(location.pathname.replace(/\/$/,'').split('/').pop());
     if (id==='list') return directory(root);
-    const full=path(id)+'?full=1';
+    const full=navHref(path(id)+'?full=1');
     try {
-        const [record,,view]=await Promise.all([guestLoad(id),start(),import('./device-view.js')]);
+        const record=await guestLoad(id);
         if (!record) {
-            message.replaceChildren(
-                loc()==='en'?'This list is missing from this browser. ':t('device_missing','This device list no longer exists.')+' ',
-                documentLink('/list',loc()==='en'?'Manage lists':t('lists','Lists'))
-            );
+            const language=loc();
+            const notice=document.createTextNode('');
+            const recovery=documentLink(navHref('/list'),'');
+            const describe=()=>{
+                notice.textContent=language==='en'?'This list is missing from this browser. ':t('device_missing','This device list no longer exists.')+' ';
+                recovery.textContent=language==='en'?'Manage lists':t('lists','Lists');
+            };
+            describe();
+            message.replaceChildren(notice,recovery);
+            if(language!=='en'&&!i18n()?.ready?.())document.addEventListener('ultros:translations',()=>{
+                if(notice.isConnected && recovery.isConnected && loc()===language)describe();
+            },{once:true});
             return;
         }
         const offline=root.hasAttribute('data-offline-editor');
-        if(record.online)return continuation(root,record,full,offline);
+        if(record.online)return continuation(root,record,full,offline,navHref);
+        const [,view]=await Promise.all([start(),import('./device-view.js')]);
         const doc=editable(record);
         const viewer=account();
         const project=()=>import('./device-crafting.js');
@@ -257,46 +340,86 @@ export async function openDevice(root) {
         }
         const current=await workspace(read(doc));
         let saved=record;
-        let stopped=false;
+        let stopped=false,draft=false,retryable=false,unwatch;
+        function close(){
+            stopped=true;
+            unwatch?.();
+        }
+        async function persist(change){
+            draft=true;
+            retryable=false;
+            try{
+                if(change)doc.change(JSON.stringify(change));
+                // Keep the last durable base for export and an explicit retry.
+                const result=await saveDocument(doc,saved,base=>{saved=base;});
+                saved=result.record;
+                draft=false;
+                return workspace(result.next);
+            }catch(error){
+                if(error?.retryable)retryable=true;
+                else close();
+                throw error;
+            }
+        }
         const session={
-            current,full,viewer,login:onlineLink(id),
+            current,full,viewer,directory:navHref('/list'),login:signIn(navHref(path(id)+'?make_online=1')),
+            watch(update){
+                const check=async()=>{
+                    if(!root.isConnected){close();return;}
+                    if(stopped || draft)return;
+                    let latest;
+                    try{latest=await guestLoad(id);}catch{return;}
+                    if(stopped || draft || !root.isConnected)return;
+                    if(!latest || latest.online || latest.revision>saved.revision)await update(latest);
+                };
+                unwatch=guestWatch(id,()=>saved.revision,check);
+                void check(); // Cover changes made while loading the editor.
+                return check;
+            },
+            async refresh(latest){
+                if(!latest || latest.online){
+                    close();
+                    message.replaceChildren('This list was connected or removed in another tab. ',
+                        documentLink(navHref('/list'),t('lists','All lists')));
+                    root.replaceChildren(message);
+                    return;
+                }
+                mergeRevision(doc,saved,latest);
+                const next=read(doc);
+                saved=latest;
+                return workspace(next);
+            },
             async destination(){return destination(viewer);},
             async connect(scope){
-                if(stopped||offline||!viewer)throw Error();
+                if(stopped||draft||offline||!viewer)throw Error();
                 // Check the account again at commit time. Assemble and
                 // validate the request before marking the list as connected.
                 await destination(viewer);
                 const body=payload(saved,viewer,scope);
                 saved=await guestConnect(id,viewer,scope,saved.revision);
-                stopped=true;
-                try{return await upload(saved,viewer,body);}
-                catch{continuation(root,saved,full,offline);}
+                close();
+                message.textContent=loc()==='en'?'Syncing…':t('loading','Loading…');
+                root.replaceChildren(message);
+                try{return navHref(await upload(saved,viewer,body));}
+                catch{return continuation(root,saved,full,offline,navHref);}
             },
             async price(state,market) {
                 return (await project()).quote(doc,state,market);
             },
             async change(change){
-                if(stopped) throw new Error(loc()==='en'?'Reopen the list to continue.':t('device_closed','This list is closed. Reopen it to edit.'));
-                try {
-                    doc.change(JSON.stringify(change));
-                    const next=read(doc);
-                    // The storage transaction checks the revision and clones
-                    // the bytes. Only publish after its commit succeeds.
-                    saved=await guestSave(id,saved.revision,next.name,doc.snapshot(),true);
-                    return workspace(next);
-                } catch(error) {
-                    // The document may already include this edit. Never retry
-                    // it, overwrite a newer revision, or pretend it was saved.
-                    stopped=true;
-                    throw error;
-                }
+                if(stopped || draft) throw new Error(loc()==='en'?'Reopen the list to continue.':t('device_closed','This list is closed. Reopen it to edit.'));
+                return persist(change);
             },
-            exportSaved:()=>backup(saved),
+            async retry(){
+                if(stopped || !retryable)throw Error();
+                return persist();
+            },
+            exportSaved:()=>{if(!saved.online)backup(saved);},
             exportDraft:()=>backup({name:read(doc).name,snapshot:doc.snapshot()}),
             remove:async()=>{
-                if(stopped) return;
+                if(stopped || draft)throw Error();
                 await guestRemove(id,saved.revision,true);
-                stopped=true;
+                close();
             }
         };
         view.mount(root,session);

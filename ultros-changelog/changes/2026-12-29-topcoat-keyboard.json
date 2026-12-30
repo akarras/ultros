@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Inspect items and columns from the keyboard",
+  "blurb": "Focus an item link to preview it. In market tables, press Shift+F10 to open a column menu or F2 to use the buttons in a cell.",
+  "link": "/flip-finder",
+  "labs": true
+}

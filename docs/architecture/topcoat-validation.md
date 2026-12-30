@@ -8,7 +8,9 @@ On a simulated 10 Mbps connection, a cold desktop Iron Ingot visit transferred *
 
 The [market controls follow-up](../qa/topcoat-market-controls/README.md) covers the revised item page, hierarchical world picker, in-place updates and newer release measurements. Its local network timings use different conditions from the throttled measurements below.
 
-## Where parity stands
+## Parity at the December 16 evaluation
+
+The [December 29 feature audit](topcoat-parity.md) supersedes this section for route counts, translated pages, presets and remaining gaps. The figures and behaviors below belong to the earlier build.
 
 The [route inventory](topcoat-routes.md) covers all 56 patterns in the site router. Topcoat handles 49 English defaults, five informational pages use shared server markup without hydration and two older analyzer URLs redirect. This is route coverage. **Full feature parity remains open.** A route can contain multiple documents, saved layouts, market modes, permission levels and client-side states.
 
