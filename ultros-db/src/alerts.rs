@@ -1862,12 +1862,12 @@ mod inbox_tests {
     /// A discord user id that is unlikely to collide with another test run
     /// (or another test in this module), so repeated/parallel runs against
     /// the same scratch database never see each other's leftover rows.
-    fn unique_owner(salt: i64) -> i64 {
+    fn unique_owner(offset: i64) -> i64 {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos() as i64;
-        (nanos % 1_000_000_000_000) + salt
+        (nanos % 1_000_000_000_000) + offset
     }
 
     async fn owned_alert(db: &UltrosDb, owner: i64) -> alert::Model {
@@ -2280,12 +2280,12 @@ mod market_trigger_tests {
         UltrosDb::from_connection(conn)
     }
 
-    fn unique(salt: i64) -> i64 {
+    fn unique(offset: i64) -> i64 {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos() as i64;
-        (nanos % 1_000_000_000) + salt
+        (nanos % 1_000_000_000) + offset
     }
 
     #[tokio::test]
