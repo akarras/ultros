@@ -38,6 +38,7 @@ async function staleConfirmation(browser, base, timeout) {
     await page.evaluateOnNewDocument(() => {
       window.addEventListener("ultros:hydrated", () => { window.__deleteAccountHydrated = true; });
     });
+    await page.bringToFront();
     const first = await page.goto(login(owner, "StaleOwner", "/profile?lang=en"), { waitUntil: "domcontentloaded" });
     assert(first.ok(), "requires loopback test-auth");
     await page.waitForFunction(() => window.__deleteAccountHydrated);
@@ -47,6 +48,7 @@ async function staleConfirmation(browser, base, timeout) {
     const second = await other.goto(login(replacement, "NewOwner", "/api/v1/current_user"));
     assert.equal((await second.json()).id, replacement);
     assert.equal(await page.evaluate(async () => (await (await fetch("/api/v1/current_user")).json()).id), replacement);
+    await page.bringToFront();
     await page.click(selector + " button");
     await page.waitForSelector(selector + ' [role="alert"] a[href="/profile"]');
     assert.deepEqual(requests, [{ url: new URL("/api/v1/current_user", base).href, viewer: owner }]);
