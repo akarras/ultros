@@ -363,6 +363,8 @@ impl UltrosDb {
             ],
         )
         .await?;
+        self.notify_retainer_snapshot_on(&txn, principal.owner)
+            .await?;
         txn.commit().await?;
         Ok(result)
     }

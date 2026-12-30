@@ -61,6 +61,8 @@ pub(super) struct Ranked {
     pub hidden_estimates: usize,
     /// Rows that match everything but were left out for a flagged price.
     pub hidden_flagged: usize,
+    /// A change in filter or ranking can change which recipe costs get priced.
+    pub capped_costs: bool,
     total: usize,
     /// Approximate bytes.
     size: usize,
@@ -120,6 +122,7 @@ impl Ranked {
             notice: None,
             hidden_estimates: 0,
             hidden_flagged: 0,
+            capped_costs: false,
             total,
             size: rows.len() * (size_of::<T>() + HEAP),
             scan: q.clone(),
@@ -133,11 +136,22 @@ impl Ranked {
         }
     }
 
+    /// Recent sales only describe a row unless the view filters or ranks by
+    /// them, so losing them costs a notice and some blank cells.
+    pub fn sampled(mut self, available: bool) -> Self {
+        if !available {
+            let locale = self.scan.locale;
+            self.notice = Some(td_string!(locale, analyzer_recent_sample_unavailable).to_owned());
+        }
+        self
+    }
+
     fn print(&self, scan: &market::Scan, range: Range<usize>) -> Option<Table> {
         let mut table = self.rows.print(scan, self.total, range)?;
         table.notice.clone_from(&self.notice);
         table.hidden_estimates = self.hidden_estimates;
         table.hidden_flagged = self.hidden_flagged;
+        table.capped_costs = self.capped_costs;
         Some(table)
     }
 
@@ -298,7 +312,7 @@ mod tests {
                 average: None,
                 total_value: 0,
                 daily_sales: 1.,
-                recent_sales_count: 1,
+                recent_sales_count: Some(1),
                 item_url: String::new(),
             })
             .collect();
@@ -311,12 +325,14 @@ mod tests {
             |r, values, q| Row {
                 item: r.item_id,
                 hq: None,
+                list_quantity: None,
                 meta: q.get("metrics").to_owned(),
                 warning: String::new(),
                 values,
                 detail: String::new(),
                 listing_world: None,
                 action: None,
+                batch: None,
                 trace: None,
             },
         )
@@ -363,7 +379,7 @@ mod tests {
             assert_eq!(a.values[1..2], b.values);
             assert_eq!(a.meta, b.meta);
         }
-        assert_eq!(part.order[3], [Some(997.)]);
+        assert_eq!(part.order[3].amounts, [Some(997.)]);
     }
 
     #[test]

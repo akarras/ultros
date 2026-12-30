@@ -3,10 +3,7 @@ use crate::columnar_wire::columnar_resource;
 use crate::components::app_link::AppLink;
 use crate::components::term_badge::TermRole;
 use crate::components::virtual_grid::{metrics::with_units, units::Unit};
-use std::cmp::Ordering;
-use std::collections::HashMap;
-use std::hash::Hash;
-use std::hash::Hasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::analyzer_kit::filters::register_filters;
@@ -22,14 +19,16 @@ use crate::components::meta::MetaCanonical;
 use crate::components::meta::MetaDescription;
 use crate::components::meta::MetaTitle;
 use crate::components::skeleton::{SkeletonCell, SkeletonColumn, TableSkeleton};
-use crate::components::sort_header::{SortColumn, SortDir, SortHeader};
+use crate::components::sort_header::{SortColumn, SortDir, SortHeader, cmp_none_last};
 use crate::components::tool_help::ToolHeader;
-use crate::components::virtual_grid::GridColumn;
 use crate::components::virtual_grid::metrics::{FilterOp, GridMetric, GridValue};
-use crate::components::virtual_grid::registry::FilterAlias;
+use crate::components::virtual_grid::query_grid::MetricSortHeader;
+use crate::components::virtual_grid::registry::{FilterAlias, column_query};
 use crate::components::virtual_grid::saved_views::{GridSavedViews, provide_grid_saved_views};
+use crate::components::virtual_grid::{ColumnFilter, GridColumn};
 use crate::components::world_picker::WorldOnlyPicker;
 use crate::error::AppError;
+use crate::game_sources::exchange::Trade;
 use crate::global_state::home_world::use_home_world;
 use crate::global_state::xiv_data::{resolve_item_id, tracked_data};
 use crate::i18n::*;
@@ -47,203 +46,136 @@ use leptos_router::hooks::*;
 use crate::query_defaults::query_signal;
 #[cfg(test)]
 use leptos_router::params::ParamsMap;
+#[cfg(test)]
 use ultros_api_types::cheapest_listings::CheapestListingItem;
 use ultros_api_types::icon_size::IconSize;
+#[cfg(test)]
 use ultros_api_types::recent_sales::SaleData;
 use ultros_api_types::world::World;
 use ultros_api_types::world_helper::WorldHelper;
-use xiv_gen::Item;
-use xiv_gen::{ItemId, ItemUiCategoryId, SpecialShop};
-
-#[derive(Copy, Clone, PartialEq, Debug)]
-struct ItemAmount {
-    item: &'static Item,
-    amount: u32,
-}
-
-impl Hash for ItemAmount {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.item.key_id.hash(state);
-        self.amount.hash(state);
-    }
-}
-
-impl PartialOrd for ItemAmount {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Eq for ItemAmount {}
-
-impl Ord for ItemAmount {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.item
-            .name
-            .cmp(&other.item.name)
-            .then_with(|| self.amount.cmp(&other.amount))
-    }
-}
+use xiv_gen::{ItemId, ItemUiCategoryId, SpecialShop, SpecialShopEntry};
 
 #[component]
-fn ItemAmount(#[prop(into)] item_amount: Option<ItemAmount>) -> impl IntoView {
+fn ItemAmount(
+    id: i32,
+    name: &'static str,
+    amount: u32,
+    #[prop(optional)] reward_market: Option<Signal<String>>,
+) -> impl IntoView {
     let i18n = use_i18n();
-    item_amount
-        .map(|item_amount| {
-            view! {
-                <div class="flex flex-row items-center gap-1 min-w-0">
-                    <AppLink
-                        attr:class="flex flex-row gap-1 min-w-0"
-                        href=format!("/item/{}", item_amount.item.key_id.0)
-                    >
-                        <ItemIcon item_id=item_amount.item.key_id.0 icon_size=IconSize::Small />
-                        <span class="truncate" title=item_amount.item.name.as_str()>{item_amount.item.name.as_str()}</span>
-                    </AppLink>
-                    <div>{t!(i18n, currency_exchange_quantity_x)} {item_amount.amount}</div>
-                    <ItemActions item_id=item_amount.item.key_id.0 item_name=item_amount.item.name.as_str() quantity=i32::try_from(item_amount.amount).unwrap_or(i32::MAX) />
-                </div>
-            }
-        })
-        .into_any()
-}
-
-struct ShopItems {
-    recv: Vec<ItemAmount>,
-    cost: Vec<ItemAmount>,
-}
-
-fn from_lists(
-    item: impl Iterator<Item = u16>,
-    amount: impl Iterator<Item = u32>,
-) -> impl Iterator<Item = Option<ItemAmount>> {
-    let items = &tracked_data().items;
-    item.zip(amount).map(|(item_id, amount)| {
-        if item_id == 0 || amount == 0 {
-            return None;
+    let href = move || match reward_market.map(|scope| scope.get()) {
+        Some(world) if !world.is_empty() => {
+            crate::routes::item_view_scope::item_href(&world, id, "quality=nq")
         }
-
-        let item_id = ItemId(item_id as i32);
-        let item = items.get(&item_id)?;
-        Some(ItemAmount { item, amount })
-    })
+        _ => format!("/item/{id}"),
+    };
+    view! {
+        <div class="flex flex-row items-center gap-1 min-w-0">
+            <AppLink attr:class="flex flex-row gap-1 min-w-0" href=href>
+                <ItemIcon item_id=id icon_size=IconSize::Small />
+                <span class="truncate" title=name>{name}</span>
+            </AppLink>
+            <div>{t!(i18n, currency_exchange_quantity_x)} {amount}</div>
+            <ItemActions item_id=id item_name=name quantity=i32::try_from(amount).unwrap_or(i32::MAX) />
+        </div>
+    }
 }
 
-fn shop_items(special_shop: &SpecialShop) -> impl Iterator<Item = ShopItems> + '_ {
-    let SpecialShop {
-        item_receive_0,
-        count_receive_0,
-        item_receive_1,
-        count_receive_1,
-        item_cost_0,
-        count_cost_0,
-        item_cost_1,
-        count_cost_1,
-        item_cost_2,
-        count_cost_2,
-        ..
-    } = special_shop;
+#[derive(Clone, PartialEq)]
+struct Offer {
+    key: Arc<Trade>,
+    currency_name: &'static str,
+    reward_name: &'static str,
+    shops: Arc<[&'static str]>,
+}
 
-    let recv_0 = from_lists(
-        item_receive_0.iter().copied(),
-        count_receive_0.iter().copied(),
-    );
-    let recv_1 = from_lists(
-        item_receive_1.iter().copied(),
-        count_receive_1.iter().copied(),
-    );
-    let cost_0 = from_lists(item_cost_0.iter().copied(), count_cost_0.iter().copied());
-    let cost_1 = from_lists(item_cost_1.iter().copied(), count_cost_1.iter().copied());
-    let cost_2 = from_lists(item_cost_2.iter().copied(), count_cost_2.iter().copied());
-
-    recv_0
-        .zip(recv_1)
-        .zip(
-            cost_0
-                .zip(cost_1.zip(cost_2))
-                .map(|(cost_0, (cost_1, cost_2))| (cost_0, cost_1, cost_2)),
-        )
-        .map(|((recv_0, recv_1), (cost_0, cost_1, cost_2))| ShopItems {
-            recv: [recv_0, recv_1].into_iter().flatten().collect(),
-            cost: [cost_0, cost_1, cost_2].into_iter().flatten().collect(),
+fn group_offers(
+    data: &'static xiv_gen::Data,
+    currency: ItemId,
+    entries: impl IntoIterator<Item = (SpecialShopEntry, &'static str)>,
+) -> Vec<Offer> {
+    let Some(token) = data.items.get(&currency) else {
+        return Vec::new();
+    };
+    let mut groups = BTreeMap::<Trade, BTreeSet<&str>>::new();
+    for (entry, shop) in entries {
+        if !entry.cost.iter().any(|&(id, n)| id == currency && n > 0) {
+            continue;
+        }
+        let Some(key) = Trade::from_entry(&entry, currency.0, |id| {
+            data.items
+                .get(&id)
+                .is_some_and(|i| i.item_search_category > 0)
+        }) else {
+            continue;
+        };
+        let shops = groups.entry(key).or_default();
+        if !shop.is_empty() {
+            shops.insert(shop);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, shops)| Offer {
+            currency_name: &token.name,
+            reward_name: &data.items[&ItemId(key.item)].name,
+            key: Arc::new(key),
+            shops: shops.into_iter().collect(),
         })
+        .collect()
 }
 
 /// Keep native exchange revenue and recent-sale cadence independent of the
 /// selectable market-history window.
 fn compute_prices(
-    shops_with_item: &[(ShopItems, &SpecialShop)],
+    offers: &[Offer],
     sales: Option<&ultros_api_types::recent_sales::RecentSales>,
     listings: Option<&ultros_api_types::cheapest_listings::CheapestListings>,
     quantity: i32,
+    show: &str,
     now: chrono::NaiveDateTime,
 ) -> Option<Vec<CurrencyTrade>> {
-    let sales: HashMap<(bool, i32), SaleData> = sales?
+    let amount = quantity.max(0) as u32;
+    let sales: HashMap<_, _> = sales?
         .sales
         .iter()
-        .map(|sale| ((sale.hq, sale.item_id), sale.clone()))
+        .filter(|sale| !sale.hq)
+        .map(|sale| (sale.item_id, &sale.sales))
         .collect();
-    let world_listings: HashMap<(bool, i32), CheapestListingItem> = listings?
+    let world_listings: HashMap<_, _> = listings?
         .cheapest_listings
         .iter()
-        .map(|cheapest| ((cheapest.hq, cheapest.item_id), cheapest.clone()))
+        .filter(|listing| !listing.hq)
+        .map(|listing| (listing.item_id, listing.cheapest_price))
         .collect();
-    let rows = shops_with_item
+    let rows = offers
         .iter()
-        .filter_map(|(item, shop)| {
-            let cost = item.cost[0];
-            let recv = item.recv.iter().find(|i| i.item.item_search_category > 0)?;
-            let item_key = (false, recv.item.key_id.0);
-            let sales = &sales.get(&item_key)?.sales;
-            let quote = exchange_quote(
-                quantity,
-                cost.amount,
-                recv.amount,
-                sales,
-                world_listings.get(&item_key).map(|l| l.cheapest_price),
-                now,
-            )?;
-            Some((
-                (
-                    cost,
-                    *recv,
-                    quote.unit,
-                    quote.total,
-                    quote.revenue,
-                    quote.hours,
-                ),
-                shop.name.to_string(),
-            ))
+        .filter_map(|offer| {
+            let key = &offer.key;
+            let trades = amount.checked_div(key.currency)?;
+            let listing_price = world_listings.get(&key.item).copied();
+            let quote = sales.get(&key.item).and_then(|sample| {
+                exchange_quote(
+                    quantity,
+                    key.currency,
+                    key.receives,
+                    sample,
+                    listing_price,
+                    now,
+                )
+            });
+            if !ExchangeQuote::visible(show, quote.is_some(), trades > 0) {
+                return None;
+            }
+            Some(CurrencyTrade {
+                offer: offer.clone(),
+                listing_price,
+                trades,
+                leftover: amount % key.currency,
+                number_received: i64::from(trades) * i64::from(key.receives),
+                quote,
+            })
         })
-        .into_group_map()
-        .into_iter()
-        .map(
-            |(
-                (
-                    cost,
-                    recv,
-                    guessed_price_per_item,
-                    number_received,
-                    total_profit,
-                    hours_between_sales,
-                ),
-                shop_names,
-            )| {
-                CurrencyTrade {
-                    shop_names: ShopNames {
-                        shops: shop_names.into_iter().unique().collect(),
-                    },
-                    cost_item: Some(cost),
-                    receive_item: Some(recv),
-                    listing_price: world_listings
-                        .get(&(false, recv.item.key_id.0))
-                        .map(|l| l.cheapest_price),
-                    price_per_item: guessed_price_per_item,
-                    number_received,
-                    total_profit,
-                    hours_between_sales,
-                }
-            },
-        )
         .collect::<Vec<_>>();
     Some(rows)
 }
@@ -252,10 +184,21 @@ fn compute_prices(
 /// recent-sale sample, excluding any additional rewards and exchange costs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExchangeQuote {
-    pub total: i32,
+    pub total: i64,
     pub unit: i32,
     pub revenue: i64,
     pub hours: i16,
+}
+
+impl ExchangeQuote {
+    pub fn visible(show: &str, priced: bool, affordable: bool) -> bool {
+        show == "all" || (priced && (show != "affordable" || affordable))
+    }
+
+    /// A per-trade rate is meaningful even when the balance buys nothing.
+    pub fn gil_per_token(self, cost: u32, receives: u32) -> Option<f64> {
+        (cost != 0).then(|| f64::from(self.unit) * f64::from(receives) / f64::from(cost))
+    }
 }
 
 pub fn exchange_quote(
@@ -272,13 +215,13 @@ pub fn exchange_quote(
     }
     let sale = recent.price_per_unit;
     let unit = listing.map_or(sale, |l| l.saturating_sub(1).min(sale));
-    let trades = amount.checked_div(i32::try_from(cost).ok()?)?;
-    let total = i32::try_from(receives).ok()?.checked_mul(trades)?;
+    let trades = (amount.max(0) as u32).checked_div(cost)?;
+    let total = i64::from(trades) * i64::from(receives);
     let step = (now - sales.last()?.sale_date) / i32::try_from(sales.len()).ok()?;
     Some(ExchangeQuote {
         total,
         unit,
-        revenue: i64::from(unit) * i64::from(total),
+        revenue: i64::from(unit).checked_mul(total)?,
         hours: i16::try_from(step.num_hours().max(0)).unwrap_or(i16::MAX),
     })
 }
@@ -288,6 +231,9 @@ const COL_PRICE_PER_ITEM: &str = "price_per_item";
 const COL_SHOPS: &str = "shops";
 const COL_COST: &str = "cost";
 const COL_HOURS: &str = "hours_between_sales";
+const COL_TRADES: &str = "trades";
+const COL_LEFTOVER: &str = "leftover";
+const COL_RATE: &str = "rate";
 
 fn exchange_filter_aliases() -> Vec<FilterAlias> {
     [
@@ -307,17 +253,39 @@ fn exchange_filter_aliases() -> Vec<FilterAlias> {
 
 fn exchange_metrics() -> Vec<GridMetric<CurrencyTrade>> {
     vec![
+        GridMetric::text("item", |t: &CurrencyTrade| {
+            GridValue::Text(t.offer.reward_name.to_owned())
+        }),
+        GridMetric::text(COL_SHOPS, |t: &CurrencyTrade| {
+            GridValue::Text(t.offer.shops.join(" · "))
+        }),
+        GridMetric::number(COL_COST, |t: &CurrencyTrade| {
+            GridValue::Number(f64::from(t.offer.key.currency))
+        }),
         GridMetric::number(COL_PRICE_PER_ITEM, |t: &CurrencyTrade| {
-            GridValue::Number(t.price_per_item as f64)
+            t.quote
+                .map_or(GridValue::Missing, |q| GridValue::Number(f64::from(q.unit)))
         }),
         GridMetric::number("number_received", |t: &CurrencyTrade| {
             GridValue::Number(t.number_received as f64)
         }),
         GridMetric::number("total_profit", |t: &CurrencyTrade| {
-            GridValue::Number(t.total_profit as f64)
+            t.quote
+                .map_or(GridValue::Missing, |q| GridValue::Number(q.revenue as f64))
         }),
         GridMetric::number(COL_HOURS, |t: &CurrencyTrade| {
-            GridValue::Number(t.hours_between_sales as f64)
+            t.quote.map_or(GridValue::Missing, |q| {
+                GridValue::Number(f64::from(q.hours))
+            })
+        }),
+        GridMetric::number(COL_TRADES, |t: &CurrencyTrade| {
+            GridValue::Number(f64::from(t.trades))
+        }),
+        GridMetric::number(COL_LEFTOVER, |t: &CurrencyTrade| {
+            GridValue::Number(f64::from(t.leftover))
+        }),
+        GridMetric::number(COL_RATE, |t: &CurrencyTrade| {
+            t.rate().map_or(GridValue::Missing, GridValue::Number)
         }),
     ]
 }
@@ -375,18 +343,13 @@ impl SortColumn for SortMode {
 }
 
 fn sort_trades(rows: &mut [CurrencyTrade], mode: SortMode, dir: SortDir) {
-    let key = |t: &CurrencyTrade| -> i64 {
-        match mode {
-            SortMode::Profit => t.total_profit,
-            SortMode::PricePerItem => t.price_per_item as i64,
-            SortMode::QtyReceived => t.number_received as i64,
-            SortMode::HoursBetweenSales => t.hours_between_sales as i64,
-        }
+    let key = |t: &CurrencyTrade| match mode {
+        SortMode::Profit => t.quote.map(|q| q.revenue),
+        SortMode::PricePerItem => t.quote.map(|q| i64::from(q.unit)),
+        SortMode::QtyReceived => Some(t.number_received),
+        SortMode::HoursBetweenSales => t.quote.map(|q| i64::from(q.hours)),
     };
-    match dir {
-        SortDir::Desc => rows.sort_by_key(|t| std::cmp::Reverse(key(t))),
-        SortDir::Asc => rows.sort_by_key(key),
-    }
+    rows.sort_by(|a, b| cmp_none_last(key(a), key(b), dir, Ord::cmp));
 }
 
 #[cfg(test)]
@@ -516,40 +479,57 @@ fn ExchangeItemContent() -> impl IntoView {
     let item = move || data.items.get(&item_id());
     let currency_quantity = Memo::new(move |_| {
         if let Some(quantity) = currency_quantity() {
-            return quantity;
+            return quantity.max(0);
         }
         let Some(item) = item() else {
             return 0;
         };
         item.stack_size as i32
     });
-    let shop_data = move || {
-        let item = item_id();
-        data.special_shops
+    // Only a currency or locale change needs to regroup the static trades.
+    let shop_data = Memo::new(move |_| {
+        let currency = item_id();
+        let data = tracked_data();
+        let entries = data
+            .special_shops
             .values()
-            .flat_map(move |shop| {
-                shop_items(shop)
-                    .filter_map(move |mut items| {
-                        // make sure the item is valid on the marketboard before we lookup prices for it
-                        let has_marketable_item =
-                            items.recv.iter().any(|i| i.item.item_search_category != 0);
-                        items.cost.retain(|i| i.item.key_id.0 == item.0);
-
-                        (!items.cost.is_empty() && has_marketable_item).then_some(items)
-                    })
-                    .map(move |items| (items, shop))
-            })
-            .collect::<Vec<_>>()
-    };
+            .filter(|shop| item_cost_iter(shop).any(|id| id == currency))
+            .flat_map(|shop| shop.entries().map(move |entry| (entry, shop.name.as_str())));
+        group_offers(data, currency, entries)
+    });
 
     let (sort_param, _) = query_signal::<String>("sort");
     let (dir_param, _) = query_signal::<String>("dir");
+    let (show, _) = query_signal::<String>("show");
     let sort_mode = Memo::new(move |_| sort_param().and_then(|s| s.parse::<SortMode>().ok()));
     let sort_dir = Memo::new(move |_| dir_param().and_then(|s| s.parse::<SortDir>().ok()));
     let market = use_market_data(Signal::derive(move || {
         selected_world.get().map(|w| w.name).unwrap_or_default()
     }));
-    let filters = register_filters(exchange_filter_aliases(), Signal::derive(Vec::new));
+    let filters = register_filters(
+        exchange_filter_aliases(),
+        Signal::derive(move || {
+            let mut mode = ColumnFilter::new("show", t_string!(i18n, options).to_string(), false);
+            mode.options = if i18n.get_locale() == Locale::en {
+                vec![
+                    ("all", "All offers".into()),
+                    ("affordable", "Within budget".into()),
+                ]
+            } else {
+                vec![
+                    (
+                        "all",
+                        t_string!(i18n, currency_exchange_full_results).to_string(),
+                    ),
+                    (
+                        "affordable",
+                        t_string!(i18n, analyzer_maximum_budget).to_string(),
+                    ),
+                ]
+            };
+            vec![mode]
+        }),
+    );
     provide_grid_saved_views("currency-exchange-grid");
     let calculation = Calculation::provide(
         filters,
@@ -584,6 +564,12 @@ fn ExchangeItemContent() -> impl IntoView {
             COL_SHOPS => t_string!(i18n, currency_exchange_table_shops).to_string(),
             COL_COST => t_string!(i18n, currency_exchange_table_cost).to_string(),
             COL_HOURS => t_string!(i18n, currency_exchange_table_hours_per_sale).to_string(),
+            COL_TRADES if i18n.get_locale() == Locale::en => "Trades".into(),
+            COL_LEFTOVER if i18n.get_locale() == Locale::en => "Unspent".into(),
+            COL_RATE if i18n.get_locale() == Locale::en => "Gil per token".into(),
+            COL_TRADES => t_string!(i18n, gil_cat_trade).to_string(),
+            COL_LEFTOVER => t_string!(i18n, list_view_remaining).to_string(),
+            COL_RATE => t_string!(i18n, calculation_price_per_item).to_string(),
             _ => String::new(),
         }
     };
@@ -594,19 +580,32 @@ fn ExchangeItemContent() -> impl IntoView {
         COL_HOURS => Some(SortMode::HoursBetweenSales),
         _ => None,
     };
+    let query = crate::components::app_link::use_location_or_default().query;
     let columns = Signal::derive(move || {
+        // Legacy cols links always retain the two totals. A custom exchange
+        // view can explicitly hide either one and restore it from the picker.
+        let hidden = |key| {
+            query.with(|q| {
+                let selection = column_query(q);
+                selection.cols.is_none() && !selection.visible(key, true)
+            })
+        };
         [
             ("item", 320.0, false),
-            ("number_received", 130.0, false),
-            ("total_profit", 130.0, false),
+            ("number_received", 130.0, hidden("number_received")),
+            ("total_profit", 130.0, hidden("total_profit")),
             (COL_PRICE_PER_ITEM, 150.0, true),
             (COL_SHOPS, 240.0, true),
             (COL_COST, 320.0, true),
             (COL_HOURS, 180.0, true),
+            (COL_TRADES, 120.0, true),
+            (COL_LEFTOVER, 130.0, true),
+            (COL_RATE, 150.0, true),
         ]
         .into_iter()
         .map(|(id, width, optional)| {
-            let column = GridColumn::new(id, column_label(id), width, optional, true);
+            let visible = !matches!(id, COL_TRADES | COL_LEFTOVER | COL_RATE);
+            let column = GridColumn::new(id, column_label(id), width, optional, visible);
             let column = if matches!(id, "item" | COL_COST) {
                 column.fixed_width()
             } else {
@@ -620,7 +619,7 @@ fn ExchangeItemContent() -> impl IntoView {
                         sort_dir.get().unwrap_or_else(|| mode.default_dir()) == SortDir::Asc,
                     )
             } else {
-                column
+                column.native_sort(id, matches!(id, "item" | COL_SHOPS | COL_COST))
             }
         })
         .collect::<Vec<_>>()
@@ -637,14 +636,18 @@ fn ExchangeItemContent() -> impl IntoView {
     let rows = Memo::new(move |_| {
         let sales = s_getter_2.get();
         let listings = l_getter_2.get();
-        let mut rows = compute_prices(
-            &shop_data(),
-            sales.as_ref().and_then(|r| r.as_ref().ok()),
-            listings.as_ref().and_then(|r| r.as_ref().ok()),
-            currency_quantity.get(),
-            Utc::now().naive_utc(),
-        )
-        .unwrap_or_default();
+        let mut rows = shop_data
+            .with(|offers| {
+                compute_prices(
+                    offers,
+                    sales.as_ref().and_then(|r| r.as_ref().ok()),
+                    listings.as_ref().and_then(|r| r.as_ref().ok()),
+                    currency_quantity.get(),
+                    show.get().as_deref().unwrap_or_default(),
+                    Utc::now().naive_utc(),
+                )
+            })
+            .unwrap_or_default();
         let mode = sort_mode.get().unwrap_or_else(SortMode::fallback);
         sort_trades(
             &mut rows,
@@ -724,23 +727,22 @@ fn ExchangeItemContent() -> impl IntoView {
                                         label=t_string!(i18n, currency_exchange_full_results).to_string()
                                         each=rows columns market
                                         row_height=72.0
-                                        key=|t: &CurrencyTrade| (
-                                            t.cost_item.map(|item| (item.item.key_id.0, item.amount)),
-                                            t.receive_item.map(|item| (item.item.key_id.0, item.amount)),
-                                        )
-                                        metrics=with_units(exchange_metrics(), &[("total_profit", Unit::Gil), (COL_HOURS, Unit::Hours)])
+                                        key=CurrencyTrade::row_key
+                                        metrics=with_units(exchange_metrics(), &[("total_profit", Unit::Gil), (COL_PRICE_PER_ITEM, Unit::Gil), (COL_RATE, Unit::Gil), (COL_HOURS, Unit::Hours)])
                                         subject=Arc::new(move |t: &CurrencyTrade| t.market_subject(selected_world.get().map(|w| w.id).unwrap_or_default()))
-                                        header=move |id| {
-                                            let label = column_label(id);
+                                        header=move |id: &'static str| {
                                             if let Some(mode) = column_sort(id) {
+                                                let label = column_label(id);
                                                 view! { <SortHeader mode label sort_mode sort_dir /> }.into_any()
-                                            } else { label.into_any() }
+                                            } else {
+                                                view! { <MetricSortHeader column=id label=Signal::derive(move || column_label(id)) /> }.into_any()
+                                            }
                                         }
                                         view=move |trade: CurrencyTrade, id| {
                                             let content = match id {
-                                            "item" => view! { <ItemAmount item_amount=trade.receive_item /> }.into_any(),
-                                            COL_COST => view! { <ItemAmount item_amount=trade.cost_item /> }.into_any(),
-                                            COL_SHOPS => view! { <div class="max-h-full overflow-y-auto"><ShopNames shop_names=trade.shop_names /></div> }.into_any(),
+                                            "item" => view! { <Reward offer=trade.offer market=market.scope /> }.into_any(),
+                                            COL_COST => view! { <ItemAmount id=trade.offer.key.currency_id name=trade.offer.currency_name amount=trade.offer.key.currency /> }.into_any(),
+                                            COL_SHOPS => view! { <div class="max-h-full overflow-y-auto"><ShopNames shops=trade.offer.shops /></div> }.into_any(),
                                             _ => view! { <div class="text-right tabular-nums w-full">{trade.cell_text(id)}</div> }.into_any(),
                                         };
                                         view! { <div class="px-3 flex h-full items-center min-w-0">{content}</div> }.into_any()
@@ -770,7 +772,6 @@ fn ExchangeItemContent() -> impl IntoView {
     }.into_any()
 }
 
-#[allow(dead_code)]
 fn item_cost_iter(shop: &SpecialShop) -> impl Iterator<Item = ItemId> + '_ {
     shop.item_cost_0
         .iter()
@@ -783,76 +784,122 @@ fn item_cost_iter(shop: &SpecialShop) -> impl Iterator<Item = ItemId> + '_ {
 
 #[derive(Clone, PartialEq)]
 pub struct CurrencyTrade {
-    shop_names: ShopNames,
-    cost_item: Option<ItemAmount>,
-    receive_item: Option<ItemAmount>,
+    offer: Offer,
     /// Actual NQ listing; the native revenue estimate may be lower.
     listing_price: Option<i32>,
-    price_per_item: i32,
-    number_received: i32,
-    total_profit: i64,
-    hours_between_sales: i16,
+    trades: u32,
+    leftover: u32,
+    number_received: i64,
+    quote: Option<ExchangeQuote>,
 }
 
 impl CurrencyTrade {
+    fn row_key(&self) -> Arc<Trade> {
+        Arc::clone(&self.offer.key)
+    }
+
+    fn rate(&self) -> Option<f64> {
+        self.quote?
+            .gil_per_token(self.offer.key.currency, self.offer.key.receives)
+    }
+
     fn market_subject(&self, world_id: i32) -> MarketSubject {
         MarketSubject {
-            item_id: self
-                .receive_item
-                .map(|i| i.item.key_id.0)
-                .unwrap_or_default(),
+            item_id: self.offer.key.item,
             hq: false,
             world_id,
-            label: self
-                .receive_item
-                .map(|i| i.item.name.clone())
-                .unwrap_or_default(),
+            label: self.offer.reward_name.to_owned(),
             listing_price: self.listing_price,
         }
     }
 
     fn cell_text(&self, id: &str) -> String {
         match id {
-            "item" | COL_COST => {
-                let item = if id == "item" {
-                    self.receive_item
-                } else {
-                    self.cost_item
-                };
-                item.map(|i| format!("{} ×{}", i.item.name, i.amount))
-                    .unwrap_or_default()
-            }
+            "item" => format!("{} ×{}", self.offer.reward_name, self.offer.key.receives),
+            COL_COST => format!("{} ×{}", self.offer.currency_name, self.offer.key.currency),
             COL_SHOPS => self
-                .shop_names
+                .offer
                 .shops
                 .iter()
                 .max_by_key(|s| s.len())
-                .cloned()
-                .unwrap_or_default(),
-            COL_PRICE_PER_ITEM => self.price_per_item.to_string(),
+                .copied()
+                .unwrap_or_default()
+                .to_owned(),
+            COL_TRADES => self.trades.to_string(),
+            COL_LEFTOVER => self.leftover.to_string(),
+            COL_RATE => self
+                .rate()
+                .map_or_else(|| "—".into(), |rate| format!("{rate:.2}")),
             "number_received" => self.number_received.to_string(),
-            "total_profit" => self.total_profit.to_string(),
-            COL_HOURS => self.hours_between_sales.to_string(),
+            COL_PRICE_PER_ITEM | "total_profit" | COL_HOURS => {
+                let Some(quote) = self.quote else {
+                    return "—".into();
+                };
+                match id {
+                    COL_PRICE_PER_ITEM => quote.unit.to_string(),
+                    "total_profit" => quote.revenue.to_string(),
+                    _ => quote.hours.to_string(),
+                }
+            }
             _ => String::new(),
         }
     }
 }
-#[derive(PartialEq, Eq, Clone, PartialOrd, Ord, Debug)]
-pub struct ShopNames {
-    shops: Vec<String>,
+
+fn side_items(data: &xiv_gen::Data, items: &[(i32, u32)]) -> String {
+    items
+        .iter()
+        .map(|&(id, n)| {
+            let name = data.items.get(&ItemId(id)).map(|i| i.name.as_str());
+            match name {
+                Some(name) if !name.trim().is_empty() => format!("{n} × {name}"),
+                _ => format!("{n} × #{id}"),
+            }
+        })
+        .join(" · ")
+}
+
+// Show both sides alongside the reward even when the cost column is hidden.
+#[component]
+fn Reward(offer: Offer, market: Signal<String>) -> impl IntoView {
+    let i18n = use_i18n();
+    let key = &offer.key;
+    let detail = |text: String| {
+        let title = text.clone();
+        view! { <small class="truncate text-xs" title=title>{text}</small> }
+    };
+    let costs = (!key.extras.is_empty()).then(|| {
+        let items = side_items(tracked_data(), &key.extras);
+        detail(if i18n.get_locale() == Locale::en {
+            format!("Also pay {items} per trade")
+        } else {
+            format!("{} {items}", t_string!(i18n, related_exchange_costs))
+        })
+    });
+    let bonus = (!key.bonus.is_empty()).then(|| {
+        let items = side_items(tracked_data(), &key.bonus);
+        detail(if i18n.get_locale() == Locale::en {
+            format!("Also get {items} per trade")
+        } else {
+            format!("+ {items}")
+        })
+    });
+    view! {
+        <div class="flex flex-col min-w-0">
+            <ItemAmount id=key.item name=offer.reward_name amount=key.receives reward_market=market />
+            {costs}
+            {bonus}
+        </div>
+    }
 }
 
 #[component]
-fn ShopNames(#[prop(into)] shop_names: ShopNames) -> impl IntoView {
+fn ShopNames(shops: Arc<[&'static str]>) -> impl IntoView {
     view! {
         <div class="flex flex-col">
-            {shop_names
-                .shops
-                .into_iter()
-                .map(|shop| {
-                    let title = shop.clone();
-                    view! { <div class="truncate" title=title>{shop}</div> }
-                })
+            {shops
+                .iter()
+                .map(|&shop| view! { <div class="truncate" title=shop>{shop}</div> })
                 .collect::<Vec<_>>()}
         </div>
     }
@@ -1009,14 +1056,29 @@ mod tests {
 
     fn trade(value: i32) -> CurrencyTrade {
         CurrencyTrade {
-            shop_names: ShopNames { shops: vec![] },
-            cost_item: None,
-            receive_item: None,
+            offer: Offer {
+                key: Arc::new(Trade {
+                    currency_id: 1,
+                    currency: 5,
+                    item: 2,
+                    receives: 1,
+                    extras: vec![],
+                    bonus: vec![],
+                }),
+                currency_name: "Currency",
+                reward_name: "Reward",
+                shops: Arc::default(),
+            },
             listing_price: Some(200),
-            price_per_item: value,
-            number_received: value,
-            total_profit: value as i64,
-            hours_between_sales: value as i16,
+            trades: 0,
+            leftover: 0,
+            number_received: i64::from(value),
+            quote: Some(ExchangeQuote {
+                total: i64::from(value),
+                unit: value,
+                revenue: i64::from(value),
+                hours: value as i16,
+            }),
         }
     }
 
@@ -1078,27 +1140,112 @@ mod tests {
     }
 
     #[test]
+    fn mixed_offers_keep_distinct_grid_keys_across_shops_and_repricing() {
+        use ultros_api_types::cheapest_listings::CheapestListings;
+        use ultros_api_types::recent_sales::{RecentSales, Sales};
+        let data = xiv_gen_db::data();
+        let reward = data
+            .items
+            .values()
+            .find(|i| i.key_id.0 > 3 && i.item_search_category > 0)
+            .unwrap()
+            .key_id;
+        let entry = |cost, bonus| SpecialShopEntry {
+            slot: 0,
+            cost: vec![(ItemId(1), 5), (ItemId(2), cost)],
+            receive: vec![(reward, 2), (ItemId(3), bonus)],
+        };
+        let equivalent = SpecialShopEntry {
+            slot: 7,
+            cost: vec![(ItemId(2), 1), (ItemId(1), 5), (ItemId(2), 2)],
+            ..entry(3, 1)
+        };
+        let offers = group_offers(
+            data,
+            ItemId(1),
+            [
+                (entry(3, 1), "Beta"),
+                (equivalent, "Alpha"),
+                (entry(4, 1), "Other cost"),
+                (entry(3, 2), "Other reward"),
+            ],
+        );
+        assert_eq!(offers.len(), 3);
+        assert_eq!(&*offers[0].shops, &["Alpha", "Beta"]);
+        assert_eq!(&*offers[1].shops, &["Other reward"]);
+        assert_eq!(&*offers[2].shops, &["Other cost"]);
+
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let price = |offers: &[Offer], quantity, unit| {
+            let sales = RecentSales {
+                sales: vec![SaleData {
+                    item_id: reward.0,
+                    hq: false,
+                    sales: vec![Sales {
+                        price_per_unit: unit,
+                        sale_date: now,
+                    }],
+                }],
+            };
+            let listings = CheapestListings {
+                cheapest_listings: vec![],
+            };
+            compute_prices(offers, Some(&sales), Some(&listings), quantity, "", now).unwrap()
+        };
+        let rows = price(&offers, 10, 100);
+        let keys = rows
+            .iter()
+            .map(CurrencyTrade::row_key)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(keys.len(), 3);
+        assert!(rows.iter().all(|r| r.quote.unwrap().revenue == 400));
+        let renamed = group_offers(data, ItemId(1), [(entry(3, 1), "New name")]);
+        let updated = price(&renamed, 20, 90);
+        assert_eq!(updated[0].row_key(), rows[0].row_key());
+        assert_eq!(updated[0].quote.unwrap().revenue, 720);
+    }
+
+    #[test]
+    fn large_balances_keep_multi_unit_rewards_priced_until_revenue_overflows() {
+        use ultros_api_types::recent_sales::Sales;
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let sales = [Sales {
+            price_per_unit: 79,
+            sale_date: now,
+        }];
+        let quote = |cost, receives| exchange_quote(i32::MAX, cost, receives, &sales, None, now);
+        let pair = quote(1, 2).unwrap();
+        assert_eq!(pair.total, 4_294_967_294);
+        assert_eq!(pair.revenue, 339_302_416_226);
+        assert!(quote(1, u32::MAX).is_none());
+        assert!(quote(0, 1).is_none());
+    }
+
+    #[test]
     fn pricing_quantity_grouping_and_recent_cadence_stay_independent_of_market_stats() {
         use ultros_api_types::cheapest_listings::CheapestListings;
         use ultros_api_types::recent_sales::{RecentSales, Sales};
         let data = xiv_gen_db::data();
-        let shop = data.special_shops.values().next().unwrap();
+        let shop = "Test shop";
         let received = data
             .items
             .values()
             .find(|i| i.item_search_category > 0)
             .unwrap();
-        let shop_items = || ShopItems {
-            recv: vec![ItemAmount {
-                item: received,
-                amount: 3,
-            }],
-            cost: vec![ItemAmount {
-                item: &data.items[&ItemId(1)],
-                amount: 5,
-            }],
+        let shop_items = || SpecialShopEntry {
+            slot: 0,
+            receive: vec![(received.key_id, 3)],
+            cost: vec![(ItemId(1), 2), (ItemId(1), 3)],
         };
-        let shops = vec![(shop_items(), shop), (shop_items(), shop)];
+        let shops = group_offers(
+            data,
+            ItemId(1),
+            [(shop_items(), shop), (shop_items(), shop)],
+        );
         let now = chrono::DateTime::from_timestamp(1_800_000_000, 0)
             .unwrap()
             .naive_utc();
@@ -1126,36 +1273,154 @@ mod tests {
                 world_id: 21,
             }],
         };
+        // A cheaper HQ row follows NQ in the wire data. It must never
+        // replace the reward's sale sample or raw listing.
+        sales.sales.push(SaleData {
+            item_id: received.key_id.0,
+            hq: true,
+            sales: vec![Sales {
+                price_per_unit: 2,
+                sale_date: now,
+            }],
+        });
+        listings.cheapest_listings.push(CheapestListingItem {
+            item_id: received.key_id.0,
+            hq: true,
+            cheapest_price: 1,
+            world_id: 21,
+        });
+        let zero = compute_prices(&shops, Some(&sales), Some(&listings), 0, "", now).unwrap();
+        assert_eq!(zero[0].offer.key.currency, 5);
+        assert_eq!(zero[0].number_received, 0);
+        assert_eq!(zero[0].quote.unwrap().revenue, 0);
+        assert_eq!(zero[0].cell_text(COL_RATE), "47.40");
+        assert!(
+            compute_prices(&shops, Some(&sales), Some(&listings), 4, "affordable", now)
+                .unwrap()
+                .is_empty()
+        );
+        let mut repeated = shop_items();
+        repeated.receive.insert(0, (received.key_id, 2));
+        let repeated = group_offers(data, ItemId(1), [(repeated, shop)]);
+        let exact = compute_prices(
+            &repeated,
+            Some(&sales),
+            Some(&listings),
+            10,
+            "affordable",
+            now,
+        )
+        .unwrap();
+        assert_eq!((exact[0].trades, exact[0].leftover), (2, 0));
+        assert_eq!(exact[0].offer.key.receives, 5);
+        assert_eq!(exact[0].number_received, 10);
+        assert_eq!(exact[0].quote.unwrap().revenue, 790);
         for (listing, expected) in [(80, 79), (200, 100)] {
             listings.cheapest_listings[0].cheapest_price = listing;
-            let rows = compute_prices(&shops, Some(&sales), Some(&listings), 12, now).unwrap();
+            let rows = compute_prices(&shops, Some(&sales), Some(&listings), 12, "", now).unwrap();
             assert_eq!(rows.len(), 1, "identical shop offers stay grouped");
-            assert_eq!(rows[0].shop_names.shops.len(), 1);
-            assert_eq!(rows[0].price_per_item, expected);
+            assert_eq!(rows[0].offer.shops.len(), 1);
+            let quote = rows[0].quote.unwrap();
+            assert_eq!(quote.unit, expected);
             assert_eq!(rows[0].listing_price, Some(listing));
+            assert_eq!((rows[0].trades, rows[0].leftover), (2, 2));
             assert_eq!(rows[0].number_received, 6, "only complete trades count");
-            assert_eq!(rows[0].total_profit, i64::from(expected) * 6);
-            assert_eq!(rows[0].hours_between_sales, 6);
+            assert_eq!(quote.revenue, i64::from(expected) * 6);
+            assert_eq!(quote.hours, 6);
         }
-        listings.cheapest_listings.clear();
-        let rows = compute_prices(&shops, Some(&sales), Some(&listings), 12, now).unwrap();
+        listings.cheapest_listings.remove(0);
+        let rows = compute_prices(&shops, Some(&sales), Some(&listings), 12, "", now).unwrap();
         assert_eq!(
-            rows[0].price_per_item, 100,
-            "missing listings fall back to latest sale"
+            rows[0].quote.unwrap().unit,
+            100,
+            "only HQ listings remain, so use the latest NQ sale"
         );
         assert_eq!(rows[0].listing_price, None);
         sales.sales[0].sales[0].sale_date = now - TimeDelta::days(60);
         assert_eq!(
-            compute_prices(&shops, Some(&sales), Some(&listings), 12, now)
+            compute_prices(&shops, Some(&sales), Some(&listings), 12, "", now)
                 .unwrap()
                 .len(),
             1
         );
         sales.sales[0].sales[0].sale_date -= TimeDelta::seconds(1);
         assert!(
-            compute_prices(&shops, Some(&sales), Some(&listings), 12, now)
+            compute_prices(&shops, Some(&sales), Some(&listings), 12, "", now)
                 .unwrap()
                 .is_empty()
+        );
+        let all = compute_prices(&shops, Some(&sales), Some(&listings), 12, "all", now).unwrap();
+        assert_eq!(all[0].number_received, 6);
+        assert_eq!(all[0].cell_text(COL_TRADES), "2");
+        assert_eq!(all[0].cell_text(COL_LEFTOVER), "2");
+        for id in [COL_PRICE_PER_ITEM, "total_profit", COL_HOURS, COL_RATE] {
+            assert_eq!(all[0].cell_text(id), "—");
+        }
+    }
+
+    #[test]
+    fn cost_filter_and_sort_use_currency_per_trade() {
+        use crate::components::virtual_grid::metrics::{parse_filters, query_rows};
+        let rows = [7, 9, 3].map(|amount| {
+            let mut row = trade(100);
+            Arc::make_mut(&mut row.offer.key).currency = amount;
+            row
+        });
+        let filters = parse_filters(Some(r#"{"cost":{"op":"range","value":",7"}}"#));
+        let result = query_rows(&rows, &exchange_metrics(), &filters, Some(COL_COST), true);
+        let costs = result
+            .rows
+            .unwrap()
+            .into_iter()
+            .map(|row| row.offer.key.currency)
+            .collect::<Vec<_>>();
+        assert_eq!(costs, [3, 7]);
+    }
+
+    #[test]
+    fn hidden_balance_metrics_filter_and_sort_without_rounding_or_pricing_missing_sales() {
+        use crate::components::virtual_grid::metrics::{parse_filters, query_rows};
+        let mut rows = [3, 4, 7].map(|amount| {
+            let mut row = trade(1);
+            Arc::make_mut(&mut row.offer.key).currency = amount;
+            row.trades = 10 / amount;
+            row.leftover = 10 % amount;
+            row
+        });
+        rows[2].quote = None;
+        assert_eq!(rows[0].cell_text(COL_RATE), "0.33");
+        let metrics = exchange_metrics();
+        let costs = |rules: &str, sort, asc| {
+            let filters = parse_filters(Some(rules));
+            query_rows(&rows, &metrics, &filters, Some(sort), asc)
+                .rows
+                .unwrap()
+                .into_iter()
+                .map(|row| row.offer.key.currency)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(costs("{}", COL_RATE, true), [4, 3, 7]);
+        assert_eq!(costs("{}", COL_RATE, false), [3, 4, 7]);
+        assert_eq!(
+            costs(r#"{"rate":{"op":"gte","value":"0.333"}}"#, COL_TRADES, true),
+            [3]
+        );
+        assert_eq!(costs(r#"{"rate":{"op":"missing"}}"#, COL_RATE, true), [7]);
+        assert_eq!(
+            costs(
+                r#"{"trades":{"op":"gte","value":"2"}}"#,
+                COL_LEFTOVER,
+                false
+            ),
+            [4, 3]
+        );
+        assert_eq!(
+            costs(
+                r#"{"leftover":{"op":"range","value":"2,"}}"#,
+                COL_TRADES,
+                true
+            ),
+            [7, 4]
         );
     }
 
@@ -1189,8 +1454,8 @@ mod tests {
                 let filters = resolve_filters(&query, &aliases);
                 let expected: Vec<_> = rows
                     .iter()
-                    .filter(|r| is_in_range(r.price_per_item, field, &query))
-                    .map(|r| r.price_per_item)
+                    .filter(|r| is_in_range(r.quote.unwrap().unit, field, &query))
+                    .map(|r| r.quote.unwrap().unit)
                     .collect();
                 let result = query_rows(&rows, &exchange_metrics(), &filters, None, false);
                 assert_eq!(
@@ -1199,7 +1464,7 @@ mod tests {
                         .as_ref()
                         .unwrap_or(&rows)
                         .iter()
-                        .map(|r| r.price_per_item)
+                        .map(|r| r.quote.unwrap().unit)
                         .collect::<Vec<_>>(),
                     expected
                 );
@@ -1213,23 +1478,14 @@ mod tests {
 
     #[test]
     fn market_subject_uses_received_nq_item_and_raw_listing_on_home_world() {
-        let data = xiv_gen_db::data();
         let mut row = trade(100);
-        row.cost_item = Some(ItemAmount {
-            item: &data.items[&ItemId(1)],
-            amount: 5,
-        });
-        row.receive_item = Some(ItemAmount {
-            item: &data.items[&ItemId(2)],
-            amount: 1,
-        });
         for world_id in [21, 74] {
             let subject = row.market_subject(world_id);
             assert_eq!(subject.item_id, 2);
             assert!(!subject.hq);
             assert_eq!(subject.world_id, world_id);
             assert_eq!(subject.listing_price, Some(200));
-            assert_ne!(subject.listing_price, Some(row.price_per_item));
+            assert_ne!(subject.listing_price, row.quote.map(|q| q.unit));
         }
         row.listing_price = None;
         assert_eq!(row.market_subject(21).listing_price, None);
@@ -1344,28 +1600,29 @@ mod tests {
 
     #[test]
     fn sort_trades_orders_by_the_requested_column() {
-        let trade = |profit: i64, hours: i16| CurrencyTrade {
-            shop_names: ShopNames { shops: vec![] },
-            cost_item: None,
-            receive_item: None,
-            listing_price: None,
-            price_per_item: 0,
-            number_received: 0,
-            total_profit: profit,
-            hours_between_sales: hours,
+        let priced = |profit: i32, hours: i16| {
+            let mut row = trade(profit);
+            row.quote.as_mut().unwrap().hours = hours;
+            row
         };
-        let mut rows = vec![trade(10, 5), trade(30, 1), trade(20, 9)];
+        let unpriced = CurrencyTrade {
+            quote: None,
+            ..trade(0)
+        };
+        let mut rows = vec![priced(10, 5), unpriced, priced(30, 1), priced(20, 9)];
         sort_trades(&mut rows, SortMode::Profit, SortDir::Desc);
         assert_eq!(
-            rows.iter().map(|t| t.total_profit).collect::<Vec<_>>(),
-            [30, 20, 10]
+            rows.iter()
+                .map(|t| t.quote.map(|q| q.revenue))
+                .collect::<Vec<_>>(),
+            [Some(30), Some(20), Some(10), None]
         );
         sort_trades(&mut rows, SortMode::HoursBetweenSales, SortDir::Asc);
         assert_eq!(
             rows.iter()
-                .map(|t| t.hours_between_sales)
+                .map(|t| t.quote.map(|q| q.hours))
                 .collect::<Vec<_>>(),
-            [1, 5, 9]
+            [Some(1), Some(5), Some(9), None]
         );
     }
 

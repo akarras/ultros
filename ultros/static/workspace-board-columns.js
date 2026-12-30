@@ -127,7 +127,7 @@ function show(grid, keys, next = {}) {
 // one whole. The rows on screen and the reader's selection follow their trade.
 function replace(grid, pack) {
     const {rows, numbers, at, build} = grid;
-    const name = (source, row) => [source.item[row], at(source.quality, row), at(source.meta, row), at(source.action, row)].join('|');
+    const name = (source, row) => [source.item[row], at(source.quality, row), at(source.meta, row), at(source.action, row), source.qty?.[row]].join('|');
     const wanted = new Map();
     for (const [index, tr] of rows) if (tr.isConnected || tr.matches('.tc-selected,.tc-pinned')) wanted.set(name(grid.pack, index), tr);
     const found = new Map();
@@ -155,7 +155,8 @@ function merge(grid, part) {
     const moved = JSON.stringify(part.warning) !== JSON.stringify(pack.warning);
     const byKey = new Map([['item', pack.byKey.get('item')], ...cols.map(col => [col.key, col])]);
     // Leave the first pack as it is. Back and forward may open it again.
-    grid.use({pack:{...pack, cols, byKey, warning:part.warning, trace:part.trace ?? pack.trace}});
+    grid.use({pack:{...pack, cols, byKey, warning:part.warning, trace:part.trace ?? pack.trace,
+        ingredient:part.ingredient ?? pack.ingredient}});
     show(grid, grid.cols.map(col => col.key));
     // A score adds its own cautions beside the names.
     if (moved) for (const [row, tr] of rows) build(row, tr);

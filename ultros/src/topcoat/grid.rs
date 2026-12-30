@@ -222,6 +222,7 @@ async fn draw(cx: &Cx, id: String, address: &str) -> Option<String> {
         ["items", "category", category] => {
             explorer::browse(&site, Some(category), &site.zone).await
         }
+        ["items", "jobset", job] => catalog::gear(&site, site.user, job, None, &site.zone).await,
         ["currency-exchange", currency] => exchange::render(&site, currency).await,
         _ => None,
     };

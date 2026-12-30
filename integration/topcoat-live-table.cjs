@@ -1,5 +1,5 @@
-// Exercise the server-drawn tables of Item Explorer and Currency Exchange in
-// Chrome with the real Topcoat runtime. The markup is what topcoat/grid.rs
+// Exercise the server-drawn tables of Item Explorer, a job's other gear and
+// Currency Exchange in Chrome with the real Topcoat runtime. The markup is what topcoat/grid.rs
 // prints. No database, external assets or running application required.
 'use strict';
 const assert = require('node:assert/strict');
@@ -27,8 +27,8 @@ const query = (params, changes) => {
     return '?' + escaped(String(next));
 };
 
-function table(params, id) {
-    const {metrics, widths, page} = layout(params), columns = ['item', ...metrics];
+function table(params, id, job) {
+    const {metrics:asked, widths, page} = layout(params), metrics = asked.filter(key => !job || key !== 'world'), columns = ['item', ...metrics];
     const heads = columns.map((key, i) => {
         const chart = key.startsWith('market-trend'), label = LABELS[key] || 'Item';
         return '<th scope="col" role="columnheader" data-width-key="' + key + '" data-rank-label="' + label + '"' +
@@ -49,29 +49,33 @@ function table(params, id) {
 let opened = 0;
 function document(url) {
     const id = String(++opened);
-    const params = url.searchParams, {metrics} = layout(params), packed = params.get('col-widths') || '';
-    const picks = [...metrics, ...Object.keys(LABELS).filter(key => !metrics.includes(key))];
+    const params = url.searchParams, asked = layout(params).metrics, packed = params.get('col-widths') || '';
+    // One world has no best world to name, so a job keeps that choice unseen.
+    const job = url.pathname.startsWith('/items/jobset/'), metrics = asked.filter(key => !job || key !== 'world');
+    const fixed = key => job && ['price','world'].includes(key) ? ' disabled' : '';
+    const picks = [...asked, ...Object.keys(LABELS).filter(key => !asked.includes(key))];
     const hidden = [...params].filter(([name]) => name !== 'q').map(([name, value]) => '<input type="hidden" name="' + name + '" value="' + escaped(value) + '">').join('');
-    const drawn = '<div data-drawn="">' + table(params, id) + '</div>';
+    const drawn = '<div data-drawn="">' + table(params, id, job) + '</div>';
     return `<!doctype html><html lang="en"><head><title>Items</title><link rel="stylesheet" href="/workspace-grid.css">
     <style>#tc-columns{margin:auto 0 auto auto}#tc-columns:not(.tc-sizing) .tc-size-field{display:none}td,th{white-space:nowrap}body{min-height:3000px}</style>
-    <template id="tc-runtime" data-browse="/items"></template></head><body><main id="main-content"><div id="tc-page"><section id="tc-explorer">
+    <template id="tc-runtime" data-browse="/items"></template></head><body><main id="main-content"><div id="tc-page">${job ? '<section id="tc-jobset"><a id="back" href="/items?world=Siren">Items</a><a id="toggle" href="' + query(params, {'show-non-market':'true'}) + '">All gear</a><section id="tc-jobset-other"><div id="tc-explorer">' : '<section id="tc-explorer">'}
     <div class="tc-title"><h1>Items</h1><button type="button" class="tc-pick" popovertarget="tc-columns">Columns</button></div>
     <form id="tc-filters" method="get" data-tc-browse="true">${hidden}<input name="q" value="${escaped(params.get('q') || '')}"><button>Show</button></form>
     <p class="tc-rule-chips"><a id="rule" href="${query(params, {'min-ilvl':''})}">Remove</a><a id="preset" href="?metrics=price&amp;world=Siren">Preset</a><a id="item" href="/item/Siren/1?quality=hq">Item</a></p>
-    <div class="tc-column-panel"><form id="tc-columns" method="get" data-tc-browse="true" popover="auto">
+    <div class="tc-column-panel"><form id="tc-columns" method="get"${job ? ' action="#tc-jobset-other"' : ''} data-tc-browse="true" popover="auto">
     <input type="hidden" name="world" value="Siren"><input type="hidden" name="col-widths" value="${packed}"${packed ? '' : ' disabled'}>
     <button type="button" id="tc-size-toggle" onclick="this.form.classList.toggle('tc-sizing')">Widths</button><input type="search" id="tc-col-find">
     <template id="tc-col-move"><button type="button" data-move="up">Up</button><button type="button" data-move="down">Down</button></template>
     <template id="tc-width-input"><input type="number" min="60" max="800" class="tc-size-field"></template>
     <button type="button" id="tc-size-reset">Reset all</button><button type="button" id="tc-adjust-widths" hidden>Resize on table</button>
     <div class="tc-col tc-size-first"><label for="tc-size-item">Item</label></div>
-    <div class="tc-col-choices">${picks.map(key => '<div class="tc-col"><label><input type="checkbox" name="metrics" value="' + key + '"' + (metrics.includes(key) ? ' checked' : '') + '>' + LABELS[key] + '</label></div>').join('')}</div>
+    <div class="tc-col-choices">${picks.map(key => '<div class="tc-col"><label><input type="checkbox" name="metrics" value="' + key + '"' + (asked.includes(key) ? ' checked' : '') + fixed(key) + '>' + LABELS[key] + '</label>' +
+        (fixed(key) && asked.includes(key) ? '<input type="hidden" name="metrics" value="' + key + '">' : '') + '</div>').join('')}</div>
     <a id="defaults" href="?world=Siren&amp;metrics=price">Defaults</a><span role="status" id="tc-col-status"></span><button type="submit">Apply</button></form>
     <div id="tc-column-menu" popover="auto" role="group"><button type="button" value="fit">Fit</button><button type="button" value="left">Left</button><button type="button" value="right">Right</button><button type="button" value="hide">Hide</button></div></div>
     ${declare(shown(id), ',' + metrics.join() + ',')}${declare(address(id), '')}<div id="tc-grid" data-topcoat-on:shown="${set(shown(id))}" data-topcoat-on:address="${set(address(id))}">
     <!--::topcoat::shard::start("/market-beta/table", "ident", ["${escaped('cx.hydrate("' + id + '")')}", "${escaped(read(address(id)) + '.get()')}"])-->${drawn}<!--::topcoat::shard::end("ident")--></div>
-    </section></div></main><script type="module">
+    ${job ? '</div></section></section>' : '</section>'}</div></main><script type="module">
     import * as runtime from '/workspace-runtime.js';
     import {setupTables} from '/workspace-tables.js';
     const one = (s,root=document) => root.querySelector(s), all = (s,root=document) => [...root.querySelectorAll(s)];
@@ -91,6 +95,10 @@ async function run() {
         await tab.setViewport({width:1400, height:800});
         tab.on('pageerror', error => errors.push(error.message));
         let answer = respond => respond(), rows = table;
+        const drawn = (address, id) => {
+            const {searchParams, pathname} = new URL(address, 'http://items.test');
+            return rows(searchParams, id, pathname.startsWith('/items/jobset/'));
+        };
         await tab.setRequestInterception(true);
         tab.on('request', req => {
             const url = new URL(req.url()), {pathname} = url;
@@ -99,7 +107,7 @@ async function run() {
                 body:fs.readFileSync(join(__dirname,'../ultros/static',pathname),'utf8'),
             });
             const frame = html => req.respond({contentType:'application/x-ndjson', body:JSON.stringify({t:'snapshot',html}) + '\n'}).catch(() => {});
-            if (pathname === '/items') {
+            if (pathname === '/items' || pathname === '/items/jobset/SAM') {
                 // Pointing at a heading already fetches the page it sorts.
                 if (!url.searchParams.has('sort')) pages.push(url.search);
                 return req.method() === 'POST' ? frame(document(url)) : req.respond({contentType:'text/html', body:document(url)});
@@ -108,11 +116,11 @@ async function run() {
             const {args:[id, address]} = JSON.parse(req.postData());
             tables.push({id, address, identity:req.headers()['x-topcoat-identity']});
             // A request that a newer one replaced can no longer be answered.
-            answer(() => frame('<div data-drawn="' + escaped(address) + '">' + rows(new URL(address, 'http://items.test').searchParams, id) + '</div>'),
+            answer(() => frame('<div data-drawn="' + escaped(address) + '">' + drawn(address, id) + '</div>'),
                 () => req.respond({status:503}));
         });
-        const open = async (search = '?world=Siren&q=iron') => {
-            await tab.goto('http://items.test/items' + search);
+        const open = async (search = '?world=Siren&q=iron', path = '/items') => {
+            await tab.goto('http://items.test' + path + search);
             await tab.waitForFunction(() => window.mounted);
             await tab.evaluate(() => { window.page = document.querySelector('#tc-page'); });
             tables.length = pages.length = 0;
@@ -289,6 +297,45 @@ async function run() {
         await agrees(['price','vendor']);
         assert.deepEqual(await query(),{world:'Siren',metrics:'price,vendor'});
 
+        // A table drawn again keeps its cell navigation, and its first cell
+        // stays in the tab order.
+        assert.equal(await tab.$eval('#tc-table-page tbody th', th => th.tabIndex),0);
+        await tab.focus('#tc-table-page tbody th');
+        await tab.keyboard.press('ArrowRight');
+        await tab.waitForSelector('tbody tr:first-child td[data-field=price]:focus');
+        await tab.keyboard.press('ArrowDown');
+        await tab.waitForSelector('tbody tr:nth-child(2) td[data-field=price]:focus');
+
+        // A job's other gear is the same table inside another page. A choice
+        // without a heading keeps its place and its width.
+        await open('?world=Siren&metrics=world,price,vendor&col-widths=world.170','/items/jobset/SAM');
+        await tab.click('.tc-pick');
+        await tab.waitForSelector('#tc-columns[data-enhanced][data-live]');
+        await tab.keyboard.press('Escape');
+        assert.equal(tables.length,0,'Opening the picker changes nothing');
+        await tab.click('th[data-width-key=price]',{button:'right'});
+        await tab.waitForSelector('#tc-column-menu:popover-open');
+        assert.ok(await tab.$eval('#tc-column-menu [value=hide]', button => button.disabled));
+        await tab.click('#tc-column-menu .tc-insert [value=after]');
+        await tab.click('#tc-insert-picker button[value=hq]');
+        await tab.waitForFunction(() => new URLSearchParams(location.search).get('metrics') === 'world,price,hq,vendor');
+        await settled();
+        assert.deepEqual(await seen(),Array(2).fill('price,hq,vendor'));
+        assert.equal((await query())['col-widths'],'world.170');
+        assert.deepEqual(pages,[]);
+        assert.equal(tables.length,1);
+        assert.match(tables[0].address,/^\/items\/jobset\/SAM\?/);
+        assert.deepEqual(await tab.$$eval('#tc-columns input:checked', boxes => boxes.map(box => box.value)),['world','price','hq','vendor']);
+        assert.equal((await target('#toggle')).metrics,'world,price,hq,vendor');
+        assert.deepEqual(await target('#back'),{world:'Siren'});
+        await open('?world=Siren','/items/jobset/SAM');
+        await menu('hq','hide');
+        await agrees(['price','vendor']);
+        assert.deepEqual(await target('#back'),{world:'Siren'},'Item Explorer keeps its own columns');
+        await open('?world=Siren&hide-cols=world&col-order=hq');
+        await menu('hq','hide');
+        await agrees(['price','vendor']);
+
         // Without an answer to use, the address opens as a page.
         rows = () => '';
         await menu('vendor','hide');
@@ -306,7 +353,7 @@ async function run() {
         await tab.waitForFunction(() => document.querySelectorAll('#tc-table-page thead th').length === 3);
         assert.deepEqual(await seen(),['price,vendor','price,vendor']);
         assert.ok(errors.every(message => /503/.test(message)),errors.join());
-        console.log('Passed hiding, drawing, picker, menu, dragging, widths, links, Back and fallbacks');
+        console.log('Passed hiding, drawing, picker, menu, insertion, dragging, widths, links, keyboard, job gear, Back and fallbacks');
     } finally { await browser.close(); }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

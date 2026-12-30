@@ -1,6 +1,6 @@
 use crate::components::app_link::{AppLink, use_location_or_default};
 use crate::components::virtual_grid::{metrics::with_units, units::Unit};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Display;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -20,8 +20,8 @@ use crate::components::loading::Loading;
 use crate::components::related_items::get_vendor_price;
 use crate::components::sort_header::{SortColumn, SortDir, SortHeader, cmp_none_last};
 use crate::components::toggle::Toggle;
-use crate::components::virtual_grid::GridColumn;
 use crate::components::virtual_grid::metrics::{GridMetric, GridValue};
+use crate::components::virtual_grid::{ColumnFilter, GridColumn};
 use crate::components::world_name::WorldName;
 use crate::components::{add_to_list::*, item_icon::*, meta::*};
 use crate::global_state::local_world_data::use_world_helper;
@@ -501,7 +501,7 @@ pub fn JobItems() -> impl IntoView {
             }
         }}
 
-        <ItemList items=ungrouped_items />
+        <ItemList items=ungrouped_items jobset=true />
     }
     .into_any()
 }
@@ -797,8 +797,41 @@ fn price_cell(price: Option<i32>, loaded: bool) -> AnyView {
     }
 }
 
+// Topcoat's job-set picker uses localized ItemUI category names. The
+// /items/category/:category route uses a separate ItemSearchCategory id.
+fn job_piece_category(
+    data: &'static xiv_gen::Data,
+    item: &Item,
+    other: &'static str,
+) -> &'static str {
+    let key = xiv_gen::ItemUiCategoryId(item.item_ui_category);
+    let name = |data: &'static xiv_gen::Data| {
+        data.item_ui_categorys
+            .get(&key)
+            .map(|category| category.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+    };
+    name(data)
+        .or_else(|| name(xiv_gen_db::data()))
+        .unwrap_or(other)
+}
+
+fn filter_job_pieces(
+    pieces: &mut Vec<(&ItemId, &Item)>,
+    data: &'static xiv_gen::Data,
+    other: &'static str,
+    category: &str,
+) {
+    if !category.is_empty() {
+        pieces.retain(|(_, item)| job_piece_category(data, item, other) == category);
+    }
+}
+
 #[component]
-fn ItemList(items: Memo<Vec<(&'static ItemId, &'static Item)>>) -> impl IntoView {
+fn ItemList(
+    items: Memo<Vec<(&'static ItemId, &'static Item)>>,
+    #[prop(optional)] jobset: bool,
+) -> impl IntoView {
     let i18n = use_i18n();
     let location = use_location_or_default();
     let grid_sort = Memo::new(move |_| {
@@ -815,9 +848,9 @@ fn ItemList(items: Memo<Vec<(&'static ItemId, &'static Item)>>) -> impl IntoView
     });
     let (direction, _set_direction) = query_signal::<SortDir>("dir");
     let (sort, _set_sort) = query_signal::<ItemSortOption>("sort");
-    // The one legacy filter that is not a grid metric (see
-    // `item_explorer_filters`): applied here, before the rows reach the grid.
+    // Sheet filters apply before the rows reach the grid.
     let (hq_only, _set_hq_only) = filter_query_signal::<bool>(FILTER_HQ);
+    let job_category = jobset.then(|| filter_query_signal::<String>("category").0);
 
     let cheapest_prices = use_context::<CheapestPrices>().unwrap();
     let listings_resource = cheapest_prices.demand();
@@ -913,7 +946,13 @@ fn ItemList(items: Memo<Vec<(&'static ItemId, &'static Item)>>) -> impl IntoView
         let filters = ExplorerFilters {
             hq_only: hq_only().unwrap_or_default(),
         };
-        let mut rows = items()
+        let mut pieces = items();
+        if let Some(category) = job_category.and_then(|category| category()) {
+            let locale = i18n.get_locale();
+            let other = td_string!(locale, market_heat_cat_other);
+            filter_job_pieces(&mut pieces, tracked_data(), other, &category);
+        }
+        let mut rows = pieces
             .into_iter()
             .filter(|(_, item)| filters.matches(item))
             .map(|(id, item)| {
@@ -933,10 +972,31 @@ fn ItemList(items: Memo<Vec<(&'static ItemId, &'static Item)>>) -> impl IntoView
     let filters = register_filters(
         explorer_filter_aliases(),
         Signal::derive(move || {
-            vec![toggle_control(
+            let mut controls = vec![toggle_control(
                 FILTER_HQ,
                 t_string!(i18n, item_explorer_filter_hq_only).to_string(),
-            )]
+            )];
+            if jobset {
+                let data = tracked_data();
+                let locale = i18n.get_locale();
+                let other = td_string!(locale, market_heat_cat_other);
+                let mut category = ColumnFilter::new(
+                    "category",
+                    t_string!(i18n, item_category).to_string(),
+                    false,
+                );
+                category.options = items.with(|pieces| {
+                    pieces
+                        .iter()
+                        .map(|(_, item)| job_piece_category(data, item, other))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .map(|name| (name, name.to_string()))
+                        .collect()
+                });
+                controls.push(category);
+            }
+            controls
         }),
     );
 
@@ -1426,7 +1486,8 @@ mod tests {
     use super::{
         COL_ACTIONS, COL_ITEM, ItemSortOption, OPTIONAL_COLUMNS, SORT_OPTIONS,
         canonical_job_acronym, collect_job_items_sorted, effective_default_direction,
-        effective_native_sort, resolve_category_param, resolve_jobset_param, sort_rows,
+        effective_native_sort, filter_job_pieces, resolve_category_param, resolve_jobset_param,
+        sort_rows,
     };
     use crate::components::sort_header::{SortColumn, SortDir};
     use crate::routes::item_explorer_filters::{CheapestListing, ColumnAvailability, ExplorerRow};
@@ -1899,6 +1960,36 @@ mod tests {
             Some(lowest),
             "duplicate name {name:?} must resolve deterministically to the lowest id",
         );
+    }
+
+    #[test]
+    fn job_piece_category_accepts_topcoat_localized_body_links() {
+        let en = xiv_gen_db::data_for(Language::En);
+        let body = en
+            .item_ui_categorys
+            .iter()
+            .find(|(_, category)| category.name == "Body")
+            .map(|(id, _)| *id)
+            .expect("Body UI category");
+        for lang in [Language::En, Language::Ja] {
+            let data = xiv_gen_db::data_for(lang);
+            let label = &data.item_ui_categorys.get(&body).unwrap().name;
+            let mut pieces = collect_job_items_sorted(data, "SAM", true);
+            let total = pieces.len();
+            filter_job_pieces(&mut pieces, data, "Other", "");
+            assert_eq!(pieces.len(), total);
+            let expected = pieces
+                .iter()
+                .filter(|(_, item)| item.item_ui_category == body.0)
+                .map(|(id, _)| id.0)
+                .collect::<Vec<_>>();
+            assert!(!expected.is_empty() && expected.len() < total);
+            filter_job_pieces(&mut pieces, data, "Other", label);
+            assert_eq!(
+                pieces.iter().map(|(id, _)| id.0).collect::<Vec<_>>(),
+                expected,
+            );
+        }
     }
 
     #[test]

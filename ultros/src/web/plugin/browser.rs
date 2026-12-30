@@ -4,7 +4,7 @@ use axum::body::Body;
 
 const LINK_COOKIE: &str = "ultros_game_link";
 
-fn clear_link_cookie() -> Cookie<'static> {
+pub(in crate::web) fn clear_link_cookie() -> Cookie<'static> {
     Cookie::build((LINK_COOKIE, "")).path("/").build()
 }
 

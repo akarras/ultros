@@ -8,9 +8,11 @@ use ::topcoat::{
 };
 use ultros_app::i18n::{Locale, td_string};
 
+use super::i18n::count_parts;
+
 #[component]
 pub(super) async fn shopping_templates(cx: &Cx, account: bool) -> Result<impl View> {
-    Ok(view! { shopping_templates_in(account: account, locale: Locale::en) })
+    Ok(view! { shopping_templates_in(account: account, account_trips: false, locale: Locale::en) })
 }
 
 #[allow(dead_code)]
@@ -18,6 +20,7 @@ pub(super) async fn shopping_templates(cx: &Cx, account: bool) -> Result<impl Vi
 pub(super) async fn shopping_templates_in(
     cx: &Cx,
     account: bool,
+    account_trips: bool,
     locale: Locale,
 ) -> Result<impl View> {
     let is_en = locale == Locale::en;
@@ -43,7 +46,7 @@ pub(super) async fn shopping_templates_in(
     let sync_full = if is_en {
         "Sync changes in the full editor"
     } else {
-        td_string!(locale, list_recovery_retry)
+        td_string!(locale, topcoat_progress_sync_first)
     };
     Ok(view! {
         <template id="tc-trip-panel">trip(locale: locale)</template>
@@ -83,8 +86,9 @@ pub(super) async fn shopping_templates_in(
                     <a hidden="hidden">(reload)</a><a hidden="hidden">(sync_full)</a>
                 </div>
             </template>
-        } else {
-            device_comparison(locale: locale)
+        }
+        if !account || account_trips {
+            device_comparison(locale: locale, account: account)
         }
     })
 }
@@ -92,7 +96,7 @@ pub(super) async fn shopping_templates_in(
 // Only the layout is sent to the browser. Quotes, order names and travel
 // preferences are populated locally from the device solver.
 #[component]
-async fn device_comparison(cx: &Cx, locale: Locale) -> Result<impl View> {
+async fn device_comparison(cx: &Cx, locale: Locale, account: bool) -> Result<impl View> {
     let is_en = locale == Locale::en;
     let units_needed = if is_en {
         "Units needed"
@@ -128,7 +132,9 @@ async fn device_comparison(cx: &Cx, locale: Locale) -> Result<impl View> {
     };
     let col_total = td_string!(locale, retainers_total);
     Ok(view! {
-        <template id="tc-device-controls">device_form(locale: locale)</template>
+        if !account {
+            <template id="tc-device-controls">device_form(locale: locale)</template>
+        }
         <template id="tc-device-results">
             <section id="tc-route-results" class="tc-project">
                 <dl class="tc-stats">
@@ -139,7 +145,7 @@ async fn device_comparison(cx: &Cx, locale: Locale) -> Result<impl View> {
                 </dl>
             </section>
         </template>
-        <template id="tc-device-route">device_route(locale: locale)</template>
+        <template id="tc-device-route">device_route(locale: locale, account: account)</template>
         <template id="tc-device-stop">
             <div class="tc-title"><h3></h3><strong class="tc-gil"></strong></div>
             <div class="tc-scroll">
@@ -216,7 +222,7 @@ async fn device_form(cx: &Cx, locale: Locale) -> Result<impl View> {
 }
 
 #[component]
-async fn device_route(cx: &Cx, locale: Locale) -> Result<impl View> {
+async fn device_route(cx: &Cx, locale: Locale, account: bool) -> Result<impl View> {
     let title = signal(cx, String::new);
     let approximate = signal(cx, || false);
     let cost = signal(cx, String::new);
@@ -239,7 +245,13 @@ async fn device_route(cx: &Cx, locale: Locale) -> Result<impl View> {
     } else {
         td_string!(locale, lists_shop_confirm_route)
     };
-    let record_note = if is_en {
+    let record_note = if account {
+        if is_en {
+            "Check off purchases on this list"
+        } else {
+            td_string!(locale, list_view_acquired)
+        }
+    } else if is_en {
         "Record purchases on this device"
     } else {
         td_string!(locale, guest_workspace_saved)
@@ -364,51 +376,112 @@ async fn pending_count(cx: &Cx, locale: Locale) -> Result<impl View> {
     let state = signal(cx, String::new);
     let current = signal(cx, String::new);
     let desired = signal(cx, String::new);
+    let shown = signal(cx, String::new);
     let quantity = signal(cx, String::new);
     let saving = signal(cx, || false);
-    let is_en = locale == Locale::en;
-    let queued_msg = if is_en {
-        "Waiting to sync."
-    } else {
-        td_string!(locale, online_pending)
-    };
-    let review_row = if is_en {
+    let queued_msg = td_string!(locale, topcoat_progress_queued).to_owned();
+    let locked_msg = td_string!(locale, topcoat_progress_locked).to_owned();
+    let check_msg = td_string!(locale, topcoat_progress_check_save).to_owned();
+    let changed_msg = td_string!(locale, topcoat_progress_row_changed).to_owned();
+    let (confirmed_prefix, confirmed_suffix) = count_parts(&td_string!(
+        locale,
+        topcoat_progress_row_confirmed,
+        count = "\0"
+    ));
+    let review_row = if locale == Locale::en {
         "Review row"
     } else {
-        td_string!(locale, list_recovery_title)
+        td_string!(locale, topcoat_progress_review)
     };
-    let discard_label = if is_en {
-        "Discard"
-    } else {
-        td_string!(locale, cancel)
-    };
-    let keep_prefix = if is_en {
-        "Keep "
-    } else {
-        td_string!(locale, guest_workspace_keep)
-    };
+    let discard_label = td_string!(locale, topcoat_progress_discard).to_owned();
+    let (keep_prefix, keep_suffix) = count_parts(&td_string!(
+        locale,
+        topcoat_progress_keep_count,
+        count = "\0"
+    ));
+    let (set_prefix, set_suffix) = count_parts(&td_string!(
+        locale,
+        topcoat_progress_set_count,
+        count = "\0"
+    ));
     Ok(HoistView::new(view! {
         <li aria-live="polite" @phase=$(|e:Event|state.set(e.data)) @confirmed=$(|e:Event|current.set(e.data))
-            @desired=$(|e:Event|desired.set(e.data)) @quantity=$(|e:Event|quantity.set(e.data)) @saving=$(|e:Event|saving.set(e.data=="true"))>
+            @desired=$(|e:Event|desired.set(e.data)) @shown=$(|e:Event|shown.set(e.data))
+            @quantity=$(|e:Event|quantity.set(e.data)) @saving=$(|e:Event|saving.set(e.data=="true"))>
             <span></span>
             <small>
-                $(if state.get()=="locked" {"Check access before retrying."}
-                    else if state.get()=="check" {"Save unconfirmed. Check before retrying."}
+                $(if state.get()=="locked" {locked_msg}
+                    else if state.get()=="check" {check_msg}
                     else if state.get()=="queued" {queued_msg}
-                    else if current.get().is_empty() {"List changed. Review the row before entering a new count."}
-                    else {"List changed. "})
+                    else if current.get().is_empty() {changed_msg}
+                    else {confirmed_prefix})
                 $(current.get())$(if current.get().is_empty(){""}else{" / "})
-                $(if current.get().is_empty(){"".to_owned()}else{quantity.get()})$(if current.get().is_empty(){""}else{" confirmed."})
+                $(if current.get().is_empty(){"".to_owned()}else{quantity.get()})$(if current.get().is_empty(){"".to_owned()}else{confirmed_suffix})
             </small>
             <div class="tc-queue-actions">
                 <a class="tc-view-button">(review_row)</a>
-                <button type="button" class="tc-view-button" data-resolve="" :disabled=$(saving.get())>"Set to "$(desired.get())</button>
+                <button type="button" class="tc-view-button" data-resolve="" :disabled=$(saving.get())>(set_prefix)$(shown.get())(set_suffix)</button>
                 <button type="button" class="tc-view-button" data-step="-1" :disabled=$(desired.get()=="0")>"−"</button>
-                <button type="button" class="tc-view-button" data-step="1" :disabled=$(desired.get()==quantity.get())>"+"</button>
+                <button type="button" class="tc-view-button" data-step="1" :disabled=$(desired.get()=="2147483647")>"+"</button>
                 <button type="button" class="tc-view-button" data-discard="" :disabled=$(saving.get())>
-                    $(if current.get().is_empty(){discard_label}else{keep_prefix})$(current.get())
+                    $(if current.get().is_empty(){discard_label}else{keep_prefix})$(current.get())$(if current.get().is_empty(){"".to_owned()}else{keep_suffix})
                 </button>
             </div>
         </li>
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::topcoat::view::ViewExt;
+
+    #[tokio::test]
+    async fn account_trip_cards_keep_account_controls_and_stay_off_other_list_pages() {
+        for enabled in [false, true] {
+            let cx = &Cx::new();
+            let html = view! {
+                shopping_templates_in(account:true,account_trips:enabled,locale:Locale::en)
+            }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+            assert!(html.contains("tc-progress-panel"));
+            assert!(!html.contains("tc-device-controls"));
+            assert!(!html.contains("Record purchases on this device"));
+            for id in [
+                "tc-device-results",
+                "tc-device-route",
+                "tc-device-stop",
+                "tc-device-stack",
+            ] {
+                assert_eq!(html.contains(id), enabled, "{id}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_controls_put_counts_in_the_localized_position() {
+        for locale in super::super::i18n::ALL_LOCALES {
+            let cx = &Cx::new();
+            let html = view! { pending_count(locale:locale) }
+                .single()
+                .await
+                .unwrap()
+                .render(cx);
+            assert!(html.contains(td_string!(locale, topcoat_progress_row_changed)));
+            assert!(html.contains(td_string!(locale, topcoat_progress_discard)));
+            let (before, after) = count_parts(&td_string!(
+                locale,
+                topcoat_progress_set_count,
+                count = "\0"
+            ));
+            assert!(html.contains(&before) && html.contains(&after));
+            assert_eq!(
+                format!("{before}12{after}"),
+                td_string!(locale, topcoat_progress_set_count, count = "12")
+            );
+        }
+    }
 }

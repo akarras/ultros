@@ -34,6 +34,16 @@ fn quality_in(locale: Locale, hq: bool) -> &'static str {
     }
 }
 
+pub(super) fn recent_sale_label(locale: Locale) -> String {
+    let price = if locale == Locale::en {
+        "Sale avg."
+    } else {
+        td_string!(locale, market_stat_sale_avg)
+    };
+    let change = td_string!(locale, market_movers_col_change);
+    format!("{} {price} · {change}", quality_in(locale, false))
+}
+
 /// Optional `data-topcoat-link` value for Home's primary shortcut cards.
 ///
 /// `/list` is not a `Browse` route, so it must not be loaded on hover. The
@@ -243,6 +253,7 @@ async fn ticker(state: &WebState, world: &str) -> Option<Ticker> {
 async fn trades(
     cx: &Cx,
     locale: Locale,
+    q: &Query,
     world: &str,
     ticks: Ticker,
 ) -> ::topcoat::Result<impl View> {
@@ -260,7 +271,7 @@ async fn trades(
                 <ol>
                     for (item,hq,sale) in ticks {
                         <li>
-                            <a (super::intent(cx, format!("/item/{world}/{item}?quality={}&view=sales",if hq{"hq"}else{"nq"})))>
+                            <a (super::intent(cx, q.nav(format!("/item/{world}/{item}?quality={}&view=sales",if hq{"hq"}else{"nq"}))))>
                                 <img src=(icon(item)) alt="" width="30" height="30">
                                 <span>(i18n::item_name_in(data, item))<small>" · "(quality_in(locale, hq))</small></span>
                             </a>
@@ -287,8 +298,9 @@ pub(super) async fn recent_in(state: &WebState, market: &str, locale: Locale) ->
     let name = scope.get_name();
     let rows = timeout(BUDGET, ticker(state, name)).await.ok()??;
     let cx = &Cx::new();
+    let query = Query::default();
     Some(
-        view! {trades(locale:locale,world:name,ticks:rows)}
+        view! {trades(locale:locale,q:&query,world:name,ticks:rows)}
             .single()
             .await
             .ok()?
@@ -336,6 +348,7 @@ pub(super) fn sparkline(values: &[u32]) -> String {
 async fn home_navs(
     cx: &Cx,
     locale: Locale,
+    q: &Query,
     name: &str,
     trading_world: Option<&str>,
 ) -> ::topcoat::Result<impl View> {
@@ -421,7 +434,7 @@ async fn home_navs(
                     "items" | "list" => format!("/{key}"),
                     _ => trading_world.map_or_else(||format!("/{key}"),|w|format!("/{key}/{w}")),
                 };
-                <a href=(target) data-topcoat-link=(shortcut_link_mode(key))>
+                <a href=(q.nav(target)) data-topcoat-link=(shortcut_link_mode(key))>
                     <img alt="" width="36" height="36" src=(if art==1{"/static/images/gil.webp".into()}else{icon(art)})>
                     <strong>(title)<span aria-hidden="true">"\u{a0}→"</span></strong><span>(caption)</span>
                 </a>
@@ -434,7 +447,7 @@ async fn home_navs(
                 } else {
                     trading_world.map_or_else(|| format!("/{key}"), |w| format!("/{key}/{w}"))
                 };
-                <a (super::intent(cx, target))>(label)</a>
+                <a (super::intent(cx, q.nav(target)))>(label)</a>
             }
         </nav>
     })
@@ -496,7 +509,7 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
             <div class="tc-title">
                 <div><h1>(heading)</h1></div>
                 <form method="get" data-tc-browse="true" class="tc-bar" id="tc-home-market">
-                    if !q.get("lang").is_empty(){<input type="hidden" name="lang" value=(q.get("lang"))>}
+                    (q.lang_field())
                     if !q.get("panel").is_empty(){<input type="hidden" name="panel" value=(q.get("panel"))>}
                     if !q.get("direction").is_empty(){<input type="hidden" name="direction" value=(direction)>}
                     <label class="tc-pill"><span>(td_string!(locale, topcoat_price_scope))</span><select name="world" data-place="true" autocomplete="off" required="required">
@@ -504,10 +517,10 @@ pub(super) async fn home(site: &Site<'_>, zone: &str) -> Option<Page> {
                         (::topcoat::view::Unescaped::new_unchecked(market_options))
                     </select></label>
                     <button type="submit" class="tc-bar-go" aria-label=(update_aria)>(update_label)</button>
-                    if site.home.is_none(){ <a href="/welcome">(setup_label)</a> }
+                    if site.home.is_none(){ <a href=(q.nav("/welcome"))>(setup_label)</a> }
                 </form>
             </div>
-            home_navs(locale:locale,name:name,trading_world:trading_world)
+            home_navs(locale:locale,q:q,name:name,trading_world:trading_world)
         </section>
     }.single().await.ok()?.render(cx);
     let page_title = if is_en {
@@ -764,9 +777,9 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                 }
             } else {
                 if is_en {
-                    <p class="tc-note">"Choose a market above to see recent trades. " <a href="/settings">"Save a home world"</a>" to use it across all tools."</p>
+                    <p class="tc-note">"Choose a market above to see recent trades. " <a href=(q.nav("/settings"))>"Save a home world"</a>" to use it across all tools."</p>
                 } else {
-                    <p class="tc-note">(td_string!(locale, choose_a_world_to_get_started))" "<a href="/settings">(td_string!(locale, home_world))</a></p>
+                    <p class="tc-note">(td_string!(locale, choose_a_world_to_get_started))" "<a href=(q.nav("/settings"))>(td_string!(locale, home_world))</a></p>
                 }
             }
             if let Some(h)=heat.filter(|h|h.categories.iter().any(|c|c.band!=HeatBand::NoData)) {
@@ -828,7 +841,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                     <p class="tc-dim">(td_string!(locale, unit_price))" · UTC"</p>
                 }
                 if let Some(ticks)=sales {
-                    trades(locale:locale,world:name,ticks:ticks)
+                    trades(locale:locale,q:q,world:name,ticks:ticks)
                 }else{
                     <div id="tc-ticker" data-world=(name)><p class="tc-note">(if is_en{"Sales are unavailable right now."}else{td_string!(locale, market_history_unavailable)})</p></div>
                 }
@@ -841,7 +854,7 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
             } else if panel=="flips" {
                 <div class="tc-title">
                     <h2>(if is_en{"Top opportunities"}else{td_string!(locale, top_opportunities_title)})" · "(name)</h2>
-                    <a (super::intent(cx, format!("/flip-finder/{name}")))>(td_string!(locale, open_flip_finder))" →"</a>
+                    <a (super::intent(cx, q.nav(format!("/flip-finder/{name}"))))>(td_string!(locale, open_flip_finder))" →"</a>
                 </div>
                 <p class="tc-dim">(td_string!(locale, topcoat_flips_basis))</p>
                 if let Some(deals)=opportunities {
@@ -860,9 +873,9 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                     let (buy,far)=buy_place(world_helper,name,deal.world_id);
                                     let url=format!("/item/{name}/{}?quality={}&compare-buy-from={buy}#tc-trade",deal.item_id,if deal.hq{"hq"}else{"nq"});
                                     <tr>
-                                        <th scope="row"><a (super::intent(cx, url))><img src=(icon(deal.item_id)) width="28" height="28" alt="">
+                                        <th scope="row"><a (super::intent(cx, q.nav(url)))><img src=(icon(deal.item_id)) width="28" height="28" alt="">
                                             (i18n::item_name_in(game_data, deal.item_id))" "<span class="tc-grade" data-hq=(if deal.hq{"true"}else{"false"})>(quality_in(locale, deal.hq))</span></a></th>
-                                        <td data-column=(titles[1])><a (super::intent(cx, format!("/item/{buy}/{}",deal.item_id)))>(buy)</a>if let Some(dc)=far {<small class="tc-dim">" "(dc)</small>}</td>
+                                        <td data-column=(titles[1])><a (super::intent(cx, q.nav(format!("/item/{buy}/{}",deal.item_id))))>(buy)</a>if let Some(dc)=far {<small class="tc-dim">" "(dc)</small>}</td>
                                         <td class="tc-gil" data-column=(titles[2])>(i18n::gil_in(locale, deal.buy_price))</td>
                                         <td class="tc-gil" data-column=(titles[3])>(i18n::gil_in(locale, *sell))</td>
                                         <td data-column=(titles[4])>(format!("{daily_sales:.1}"))</td>
@@ -927,10 +940,10 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                                 } else {
                                     format!("{row_item} {row_quality} · {name}")
                                 };
-                                <tr><th scope="row"><a (super::intent(cx, &url))><img loading="lazy" width="28" height="28" alt="" src=(icon(row.item_id))>(row_item) " " <span class="tc-grade" data-hq=(if row.hq{"true"}else{"false"})>(row_quality)</span></a></th>
+                                <tr><th scope="row"><a (super::intent(cx, q.nav(url.clone())))><img loading="lazy" width="28" height="28" alt="" src=(icon(row.item_id))>(row_item) " " <span class="tc-grade" data-hq=(if row.hq{"true"}else{"false"})>(row_quality)</span></a></th>
                                 <td data-column=(price_label) class="tc-gil">(i18n::gil_in(locale, row.price_now))</td>
                                 <td data-column="Trend">if !points.is_empty() {
-                                    <a (super::intent(cx, format!("{url}#market-history"))) class=(color)
+                                    <a (super::intent(cx, q.nav(format!("{url}#market-history")))) class=(color)
                                         aria-label=(spark_aria)>
                                         <svg class="tc-spark" viewBox="0 0 120 28" aria-hidden="true" data-spark=(traces::spark_prices(&row.sparkline))><polyline points=(points) fill="none" stroke="currentColor" stroke-width="1.8"></polyline></svg>
                                     </a>
@@ -945,12 +958,16 @@ async fn render_activity(world_helper: &WorldHelper, data: ActivityRender<'_>) -
                     <h2>(if is_en{"Browse crafting materials"}else{td_string!(locale, job_set_detail_materials_heading)})</h2>
                     <div class="tc-links">
                         for id in [2,3,4,5,6,7,5056,5057]{
-                            <a class="tc-material" (super::intent(cx, if name.is_empty(){format!("/item/{id}")}else{format!("/item/{name}/{id}")}))><img src=(icon(id)) width="26" height="26" alt="">(i18n::item_name_in(game_data, id))</a>
+                            <a class="tc-material" (super::intent(cx, q.nav(if name.is_empty(){format!("/item/{id}")}else{format!("/item/{name}/{id}")})))><img src=(icon(id)) width="26" height="26" alt="">(i18n::item_name_in(game_data, id))</a>
                         }
                     </div>
                 }
             }
-            <div id="tc-recents" data-lang=(leptos_i18n::Locale::as_str(locale)) data-version=(xiv_gen_db::pack_version(leptos_i18n::Locale::as_str(locale))) data-block=(crate::web::static_files::ITEM_NAME_BLOCK) data-market=(name)></div>
+            <div id="tc-recents" data-lang=(leptos_i18n::Locale::as_str(locale)) data-version=(xiv_gen_db::pack_version(leptos_i18n::Locale::as_str(locale))) data-block=(crate::web::static_files::ITEM_NAME_BLOCK)
+                data-market=(name) data-world=(if single {name} else {""}) data-sale-label=(recent_sale_label(locale))
+                data-heading=(td_string!(locale, topcoat_recently_viewed)) data-all-history=(td_string!(locale, topcoat_all_history))
+                data-clear=(td_string!(locale, recently_viewed_clear_all)) data-confirm-clear=(td_string!(locale, recently_viewed_confirm_clear))
+                data-item-label=(td_string!(locale, item)) data-error=(td_string!(locale, error))></div>
         </section>
     }.single().await.ok()?.render(cx);
     Some(secondary)
@@ -1128,10 +1145,11 @@ mod tests {
 
     #[tokio::test]
     async fn home_shortcuts_and_tools_use_intent_and_omit_list() {
+        let query = &Query::default();
         for (name, trading_world) in [("Gilgamesh", Some("Gilgamesh")), ("", None)] {
             let cx = &Cx::new();
             let html = view! {
-                home_navs(locale:Locale::en,name:name,trading_world:trading_world)
+                home_navs(locale:Locale::en,q:query,name:name,trading_world:trading_world)
             }
             .single()
             .await
@@ -1356,6 +1374,7 @@ mod tests {
         .await
         .unwrap();
         let anchors = extract_anchors(&html_no_world);
+        assert!(html_no_world.contains(r#"data-market="" data-world="""#));
         assert!(
             anchors
                 .iter()
@@ -1520,13 +1539,19 @@ mod tests {
         );
 
         let cx = &Cx::new();
+        let query = Query::parse(&"/?lang=ja&panel=sales".parse().unwrap());
         let nav_html = view! {
-            home_navs(locale:Locale::ja,name:"Gilgamesh",trading_world:Some("Gilgamesh"))
+            home_navs(locale:Locale::ja,q:&query,name:"Gilgamesh",trading_world:Some("Gilgamesh"))
         }
         .single()
         .await
         .unwrap()
         .render(cx);
+        for (href, _) in extract_anchors(&nav_html) {
+            let request = Query::parse(&href.parse().unwrap());
+            assert_eq!(request.get("lang"), "ja", "{href}");
+            assert!(request.get("panel").is_empty(), "{href}");
+        }
         assert!(
             nav_html.contains(td_string!(Locale::ja, market_trends)),
             "{nav_html}"
@@ -1565,6 +1590,10 @@ mod tests {
         .await
         .unwrap();
         assert!(sales_html.contains(ja_5057), "{sales_html}");
+        assert!(sales_html.contains(r#"data-market="Gilgamesh" data-world="Gilgamesh""#));
+        assert!(sales_html.contains(&recent_sale_label(Locale::ja)));
+        assert!(sales_html.contains(td_string!(Locale::ja, topcoat_recently_viewed)));
+        assert!(sales_html.contains(td_string!(Locale::ja, recently_viewed_confirm_clear)));
         assert!(sales_html.contains("12/18 12:30"), "{sales_html}");
         assert!(!sales_html.contains("Dec 18"), "{sales_html}");
 

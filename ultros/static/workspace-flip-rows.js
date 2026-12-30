@@ -135,6 +135,11 @@ export function historyRows(table, query, signal) {
     return () => refresh(current);
 }
 
+// Match flip_profit's integer sale tax, including break-even trades.
+export function noMargin(price, floor, tax) {
+    return price == null || floor != null && price >= (tax ? Math.floor(floor * 95 / 100) : floor);
+}
+
 const watches = new WeakMap();
 export async function live(toggle, table, lifetime) {
     if (watches.has(toggle)) {
@@ -205,7 +210,7 @@ export async function live(toggle, table, lifetime) {
                     const buy = price == null ? '—' : amount(price) + ' × ' + amount(quantity);
                     line.textContent = buy + ' → ' + amount(floor);
                     line.title = source + ' → ' + toggle.dataset.world + ' · ' + line.textContent;
-                    line.classList.toggle('tc-loss', price == null || floor != null && price >= floor);
+                    line.classList.toggle('tc-loss', noMargin(price, floor, toggle.dataset.tax !== '0'));
                 }
             },
         });

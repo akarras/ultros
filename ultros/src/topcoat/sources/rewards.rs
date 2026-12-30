@@ -105,6 +105,8 @@ async fn npc_locations(
     locale: Locale,
     data: &'static xiv_gen::Data,
     npc: ENpcResidentId,
+    exchange: Option<(&'static xiv_gen::Data, ItemId)>,
+    q: &Query,
 ) -> ::topcoat::Result<impl View> {
     let en = xiv_gen_db::data();
     let name = data
@@ -128,16 +130,15 @@ async fn npc_locations(
         .unwrap_or_default();
     Ok(view! {
         <div class="tc-reward-npc">
-            <a data-topcoat-link="intent" href=(format!("/npc/{}#tc-locations",npc.0))>(name)" →"</a>
-            for place in places{
-                if let Some(coords)=pin(data,place) {
-                    <details class="tc-map">
-                        <summary>(location_in(locale,data,place))<span>"Map"</span></summary>
-                        map_view(locale:locale,data:data,place:place,coords:coords,name:name)
-                    </details>
-                } else {
-                    <div class="tc-dim">(location_in(locale,data,place))</div>
-                }
+            <a data-topcoat-link="intent" href=(q.nav(format!("/npc/{}#tc-locations",npc.0)))>(name)" →"</a>
+            if let Some((catalog, current)) = exchange {
+                let count = ultros_app::game_sources::other_catalog_item_count(catalog, npc, current);
+                <p class="tc-dim">(td_string!(locale, npc_other_catalog_items, count = count))</p>
+            }
+            if places.is_empty() {
+                <p class="tc-dim">(td_string!(locale, npc_location_unknown))</p>
+            } else {
+                npc_maps(locale:locale,data:data,places:places,name:name)
             }
         </div>
     })
@@ -195,13 +196,17 @@ pub(super) async fn reward_sections(
                 <h2>(exchanges_heading)" · "(shops.len())</h2>
                 <div class="tc-rewards">
                     for trade in shops.iter().skip((trades-1)*PER_PAGE).take(PER_PAGE) {
-                        let vendors = data
+                        // Count against the pack that supplied the shop, even
+                        // if a regional pack hasn't added its vendors yet.
+                        let (catalog, vendors) = data
                             .special_shop_npcs
                             .get(&trade.shop.key_id)
                             .filter(|v| !v.is_empty())
-                            .or_else(|| en.special_shop_npcs.get(&trade.shop.key_id))
-                            .map(Vec::as_slice)
-                            .unwrap_or_default();
+                            .map(|v| (data, v.as_slice()))
+                            .unwrap_or_else(|| {
+                                let vendors = en.special_shop_npcs.get(&trade.shop.key_id);
+                                (en, vendors.map(Vec::as_slice).unwrap_or_default())
+                            });
                         let shop_name = data
                             .special_shops
                             .get(&trade.shop.key_id)
@@ -221,19 +226,21 @@ pub(super) async fn reward_sections(
                             </div>
                             for &(cost,n) in &trade.cost{
                                 <div class="tc-cost-item">
-                                    <a data-topcoat-link="intent" href=(format!("/item/{market}/{}",cost.0))>
+                                    <a data-topcoat-link="intent" href=(q.nav(format!("/item/{market}/{}",cost.0)))>
                                         <img alt="" src=(icon(cost.0)) width="24" height="24" loading="lazy">
                                         (i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, cost.0))
                                     </a>
                                     if exchange::is_currency(cost.0){
-                                        <a data-topcoat-link="intent" href=(format!("/currency-exchange/{}{target}",cost.0))>(&compare_cta)</a>
+                                        <a data-topcoat-link="intent" href=(q.nav(format!("/currency-exchange/{}{target}",cost.0)))>(&compare_cta)</a>
                                     }
                                 </div>
                             }
                             if !vendors.is_empty(){
                                 <details class="tc-issuers">
                                     <summary>(vendor_summary)</summary>
-                                    for &npc in vendors {npc_locations(locale:locale,data:data,npc:npc)}
+                                    for &npc in vendors {
+                                        npc_locations(locale:locale,data:data,npc:npc,exchange:Some((catalog, ItemId(id))),q:q)
+                                    }
                                 </details>
                             }
                         </article>
@@ -286,7 +293,7 @@ pub(super) async fn reward_sections(
                             else{
                                 <details class="tc-issuers">
                                     <summary>(issuer_summary)</summary>
-                                    for &npc in issuers {npc_locations(locale:locale,data:data,npc:npc)}
+                                    for &npc in issuers {npc_locations(locale:locale,data:data,npc:npc,exchange:None,q:q)}
                                 </details>
                             }
                         </article>
@@ -306,4 +313,48 @@ pub(super) async fn reward_sections(
             </section>
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::topcoat::view::ViewExt;
+
+    #[tokio::test]
+    async fn exchange_vendors_show_the_localized_other_item_count_but_issuers_do_not() {
+        let cx = &Cx::new();
+        let q = &Query::default();
+        let npc = ENpcResidentId(1001617);
+        for locale in [Locale::en, Locale::ja] {
+            let data = i18n::data_for_locale(locale);
+            let count =
+                ultros_app::game_sources::other_catalog_item_count(data, npc, ItemId(39595));
+            assert!(count > 100);
+            let label: &str = &td_string!(locale, npc_other_catalog_items, count = count);
+            let html = view! {
+                reward_sections(locale:locale,data:data,id:39595,market:"Gilgamesh",q:q)
+            }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+            let vendor = html
+                .split_once(r#"href="/npc/1001617#tc-locations""#)
+                .expect("scrip exchange vendor")
+                .1
+                .split("</div>")
+                .next()
+                .unwrap();
+            assert!(vendor.contains(label), "{vendor}");
+
+            let issuer = view! {
+                npc_locations(locale:locale,data:data,npc:npc,exchange:None,q:q)
+            }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+            assert!(!issuer.contains(label), "{issuer}");
+        }
+    }
 }

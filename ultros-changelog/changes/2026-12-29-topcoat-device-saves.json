@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Quick taps count on device lists",
+  "blurb": "Mark several purchases in a row on a device list. Each tap now waits for the previous save so your count stays accurate.",
+  "link": "/list",
+  "labs": true
+}

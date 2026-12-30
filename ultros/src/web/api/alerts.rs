@@ -129,9 +129,13 @@ pub(crate) async fn create_alert(
             price_threshold,
             hq_only,
         } => (item_id, world_selector, price_threshold, hq_only),
-        AlertTrigger::ListItemThreshold { list_id } => {
-            return create_list_threshold_alert_handler(
-                &db, &senders, owner, list_id, cooldown, &req,
+        AlertTrigger::ListItemThreshold { .. } | AlertTrigger::ListUpdate { .. } => {
+            return create_list_alert_handler(
+                &db,
+                &senders,
+                owner,
+                &req,
+                ListAlertCreation::AllowExisting,
             )
             .await;
         }
@@ -148,10 +152,6 @@ pub(crate) async fn create_alert(
         }
         AlertTrigger::RetainerSold {} => {
             return create_retainer_sold_alert_handler(&db, &senders, owner, cooldown, &req).await;
-        }
-        AlertTrigger::ListUpdate { list_id } => {
-            return create_list_update_alert_handler(&db, &senders, owner, list_id, cooldown, &req)
-                .await;
         }
         AlertTrigger::BelowMedian { .. } | AlertTrigger::BackInStock { .. } => {
             return create_market_trigger_alert_handler(
@@ -281,24 +281,35 @@ pub(crate) async fn create_alert(
     }))
 }
 
-/// Handle `create_alert` for the `ListItemThreshold` variant. Split out because
-/// the body has its own permission/endpoint flow distinct from the item-scoped
-/// path, and a single big function gets unwieldy.
-async fn create_list_threshold_alert_handler(
+pub(crate) enum ListAlertCreation {
+    /// Explicit new rules may add price targets or replace a list-change rule.
+    AllowExisting,
+    /// A subscription shortcut needs the rule ID to edit anything that exists.
+    RequireAbsent,
+}
+
+pub(crate) async fn create_list_alert_handler(
     db: &UltrosDb,
     senders: &EventSenders,
     owner: i64,
-    list_id: i32,
-    cooldown: i32,
     req: &CreateAlertRequest,
+    mode: ListAlertCreation,
 ) -> Result<Json<Alert>, ApiError> {
+    let (list_id, updates) = match req.trigger {
+        AlertTrigger::ListItemThreshold { list_id } => (list_id, false),
+        AlertTrigger::ListUpdate { list_id } => (list_id, true),
+        _ => return Err(ApiError::BadRequest("list trigger required")),
+    };
     // List-scoped alerts only support the endpoint_ids delivery shape — the
     // legacy `delivery` field doesn't carry enough information to bind a
     // single user to many items.
     if req.endpoint_ids.is_empty() {
-        return Err(ApiError::from(anyhow::anyhow!(
+        let reason = if updates {
+            "list update alerts require endpoint_ids"
+        } else {
             "list-scoped alerts require endpoint_ids"
-        )));
+        };
+        return Err(ApiError::from(anyhow::anyhow!(reason)));
     }
 
     // Permission gate: caller must have at least Read on the list. Sharing a
@@ -314,24 +325,36 @@ async fn create_list_threshold_alert_handler(
         )));
     }
 
-    // Verify all endpoints belong to this user before creating the alert.
-    for &eid in &req.endpoint_ids {
-        db.get_endpoint_owned_by(owner, eid)
-            .await
-            .map_err(ApiError::from)?;
-    }
-
-    let alert = db
-        .create_list_threshold_alert(owner, list_id, cooldown, &req.endpoint_ids)
-        .await
-        .map_err(ApiError::from)?;
+    // Each database path validates endpoint ownership before committing.
+    let cooldown = resolve_cooldown_seconds(req.cooldown_seconds);
+    let alert = if updates {
+        match mode {
+            ListAlertCreation::AllowExisting => {
+                db.create_list_update_alert(owner, list_id, cooldown, &req.endpoint_ids)
+                    .await?
+            }
+            ListAlertCreation::RequireAbsent => {
+                db.insert_list_update_alert(owner, list_id, cooldown, &req.endpoint_ids)
+                    .await?
+            }
+        }
+    } else {
+        db.insert_list_threshold_alert(
+            owner,
+            list_id,
+            cooldown,
+            &req.endpoint_ids,
+            matches!(mode, ListAlertCreation::RequireAbsent),
+        )
+        .await?
+    };
     let _ = senders.alerts.send(EventType::added(alert.clone()));
     db.notify_alert_changed(alert.id, ultros_db::wakeup::AlertWakeupKind::Add, &[])
         .await;
 
     Ok(Json(Alert {
         id: alert.id,
-        trigger: AlertTrigger::ListItemThreshold { list_id },
+        trigger: req.trigger.clone(),
         // Deprecated fallback. Real delivery is endpoint_ids; this field only
         // exists for the older clients that pre-date the endpoints framework.
         delivery: AlertDelivery::DiscordDm,
@@ -405,49 +428,6 @@ async fn create_retainer_sold_alert_handler(
     Ok(Json(Alert {
         id: alert.id,
         trigger: AlertTrigger::RetainerSold {},
-        delivery: AlertDelivery::DiscordDm,
-        endpoint_ids: req.endpoint_ids.clone(),
-        enabled: alert.enabled,
-        cooldown_seconds: alert.cooldown_seconds,
-        last_fired_at: alert.last_fired_at.map(|t| t.with_timezone(&chrono::Utc)),
-    }))
-}
-
-async fn create_list_update_alert_handler(
-    db: &UltrosDb,
-    senders: &EventSenders,
-    owner: i64,
-    list_id: i32,
-    cooldown: i32,
-    req: &CreateAlertRequest,
-) -> Result<Json<Alert>, ApiError> {
-    if req.endpoint_ids.is_empty() {
-        return Err(ApiError::from(anyhow::anyhow!(
-            "list update alerts require endpoint_ids"
-        )));
-    }
-
-    let permission = db
-        .get_permission(list_id, owner)
-        .await
-        .map_err(ApiError::from)?;
-    if permission < ListPermission::Read {
-        return Err(ApiError::from(anyhow::anyhow!(
-            "insufficient permission on list"
-        )));
-    }
-
-    let alert = db
-        .create_list_update_alert(owner, list_id, cooldown, &req.endpoint_ids)
-        .await
-        .map_err(ApiError::from)?;
-    let _ = senders.alerts.send(EventType::added(alert.clone()));
-    db.notify_alert_changed(alert.id, ultros_db::wakeup::AlertWakeupKind::Add, &[])
-        .await;
-
-    Ok(Json(Alert {
-        id: alert.id,
-        trigger: AlertTrigger::ListUpdate { list_id },
         delivery: AlertDelivery::DiscordDm,
         endpoint_ids: req.endpoint_ids.clone(),
         enabled: alert.enabled,

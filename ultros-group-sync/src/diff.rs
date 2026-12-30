@@ -188,9 +188,8 @@ pub fn plan(role_id: i32, desired: &BTreeMap<i64, String>, current: &HashSet<i64
 /// passes a predicate over their current role ids, and a member who left
 /// passes one that is always false, removing them from everything.
 ///
-/// Every synced role gets a plan, including the ones with nothing to do. An
-/// empty plan is not wasted work: `apply_role_sync` stamps `last_synced_at` on
-/// every role it is handed, which is what tells the UI the role is live.
+/// Every synced role gets a plan. Even an already-absent removal fences off
+/// older reconciliation snapshots that might otherwise re-add this member.
 pub fn member_plans(
     roles: &[SyncedRole],
     user_id: i64,
@@ -477,9 +476,7 @@ mod tests {
         );
     }
 
-    /// Every synced role is represented even when the member changes nothing
-    /// about it, because the apply step stamps `last_synced_at` on each role
-    /// it is handed.
+    /// Include every role, even when the member holds just one of them.
     #[test]
     fn every_synced_role_gets_a_plan() {
         let roles = [synced(1, 10, 500), synced(2, 10, 501), synced(3, 10, 502)];

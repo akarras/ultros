@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Reopen market filters from Classic",
+  "blurb": "Vendor links keep the intended market, leve filters match quest names, and scrip cost columns sort the same way as in Classic.",
+  "link": "/vendor-resale",
+  "labs": true
+}

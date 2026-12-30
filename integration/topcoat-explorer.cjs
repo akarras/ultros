@@ -30,6 +30,43 @@ module.exports=async function explorer(tab,visit,world) {
 
     const quotes='#tc-explorer tbody tr:has([data-list-item="5057"])';
     const quoteLink=column=>quotes+' [data-column="'+column+'"] a.tc-gil';
+    // Follow the Classic link's query back through the beta bookmark reader.
+    const metals='/items/category/48?world='+encodeURIComponent(world);
+    await visit(metals+'&q=Iron+Ingot&metrics=price,market-sale-median&sort=market-sale-median&dir=asc'+
+        '&window=30&col-widths=price.165&min-ilvl=999&field=ilvl&op=range&bound=1&upper=999');
+    const classic=new URL(await tab.$eval('.tc-tools .tc-mode',a=>a.href));
+    assert.equal(classic.pathname,'/items/category/48');
+    const query=classic.searchParams;
+    assert.deepEqual(['full','world','q','window','sort','dir','cols','col-order','col-widths'].map(k=>query.get(k)),
+        ['1',world,'Iron Ingot','30','grid:market-sale-median','asc','price,market-sale-median','item.price.market-sale-median','price.165']);
+    for(const key of ['metrics','min-ilvl','field','op','bound','upper'])assert.equal(query.has(key),false,key);
+    assert.deepEqual(JSON.parse(query.get('gf')).ilvl,{op:'range',value:'1,999'});
+    query.delete('full');
+    await visit(classic.pathname+classic.search);
+    assert.ok(await tab.$(quotes));
+    assert.equal(await tab.$eval('#tc-filters select[name=sort]',n=>n.value),'market-sale-median');
+    assert.ok(await tab.$('#tc-table-page th[data-width-key=market-sale-median][aria-sort=ascending]'));
+    assert.equal(await tab.$eval('#tc-table-page th[data-width-key=price]',n=>n.style.minWidth),'165px');
+    await visit('/items/category/75?world=Gilgamesh&sort=grid:ilvl');
+    assert.equal(await tab.$eval('#tc-filters select[name=sort]',n=>n.value),'name');
+    assert.ok(await tab.$('#tc-table-page th[data-width-key=item][aria-sort=ascending]'));
+    for(const key of ['ilvl','lv','hq','world']){
+        assert.equal(await tab.$('#tc-filters select[name=sort] option[value="'+key+'"]'),null);
+        assert.equal(await tab.$('#tc-table-page th[data-width-key="'+key+'"] a'),null);
+    }
+    await visit('/items/jobset/SAM?world='+encodeURIComponent(world));
+    const piece='#tc-jobset-other #tc-table-page tbody > tr:first-child th[data-list-item]';
+    const gear=await tab.$eval(piece,n=>[n.dataset.listItem,n.querySelector('a').pathname,n.querySelector('[data-copy]').dataset.copy]);
+    assert.equal(gear[1],'/item/'+world+'/'+gear[0]);
+    assert.equal((await tab.$$(piece+' .tc-list-pick')).length,1);
+    if(await tab.$('#tc-add-slot')){
+        await tab.waitForSelector(piece+' .tc-list-pick',{visible:true});
+        await tab.click(piece+' .tc-list-pick');
+        await tab.waitForSelector('#tc-add[open]');
+        assert.equal(await tab.$eval('#tc-add-title',n=>n.textContent),'Add '+gear[2]);
+        assert.equal(await tab.$eval('#tc-editor',n=>n.pathname),gear[1]);
+        await tab.keyboard.press('Escape');
+    }
     await visit(path+'&q=Iron+Ingot&min-ilvl=1&metrics=price,hq,vendor&sort=name&dir=asc&page=3');
     await openMetals();
     await submit(metal);

@@ -6,6 +6,10 @@ module.exports=async({tab,visit,origin,progress,visible,loseReceipt})=>{
     const second=first.slice(0,-1)+'2';
     assert.equal(Number(first),Number(second));
     const login=id=>visit('/test/login?user_id='+id+'&username=Crafter'+id+'&redirect=/list');
+    const switchAccount=()=>tab.evaluate(async id=>{
+        const response=await fetch('/test/login?user_id='+id+'&username=Other&redirect=/list');
+        if(!response.ok)throw Error('Login failed');
+    },second);
     const posted=[];
     tab.on('request',request=>{
         const url=new URL(request.url());
@@ -34,10 +38,7 @@ module.exports=async({tab,visit,origin,progress,visible,loseReceipt})=>{
     },id);
     await guard();
     assert.match(await tab.$eval('#dl-connect [role=status]',n=>n.textContent),new RegExp(first));
-    await tab.evaluate(async second=>{
-        const response=await fetch('/test/login?user_id='+second+'&username=Other&redirect=/list');
-        if(!response.ok)throw Error('Login failed');
-    },second);
+    await switchAccount();
     await tab.click('#dl-sync button');
     await tab.waitForFunction(()=>document.querySelector('#dl-sync')?.hidden);
     assert.ok(!(await saved()).online,'A changed account cannot bind the device');
@@ -63,8 +64,18 @@ module.exports=async({tab,visit,origin,progress,visible,loseReceipt})=>{
     await tab.click('#dl-sync button');
     await visible('#dl-resume');
     assert.equal((await saved()).online.acknowledged,0);
+    const name=await tab.$eval('#tc-device h1',h=>h.textContent);
+    await switchAccount();
+    await tab.click('#tc-device .tc-controls button:not(#dl-resume)');
+    await visible('#tc-device a[href^="/login"]');
+    assert.notEqual(await tab.$eval('#tc-device h1',h=>h.textContent),name);
+    assert.equal(await tab.$('#tc-device button,#tc-device a[href*="full=1"]'),null);
+    assert.equal((await saved()).online.owner,first);
     await visit('/list');
-    await visible('#tc-devices a[href*="device%3A"]');
+    await visible('#tc-devices a[href*="device%3A"]'); // independent project
+    assert.equal(await tab.$('#tc-devices a[href="'+path+'"]'),null);
+    await login(first);
+    await visible('#tc-devices a[href="'+path+'"]');
     assert.match(await tab.$eval('#tc-devices',node=>node.textContent),/Finish sync/);
     await visit(path);
     await visible('#dl-resume');

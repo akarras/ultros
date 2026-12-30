@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Keep a group member after a role change",
+  "blurb": "Add a member from a synced Discord role manually to keep them in the group if they lose the role. Fast syncs now show when they finish.",
+  "link": "/groups",
+  "labs": true
+}

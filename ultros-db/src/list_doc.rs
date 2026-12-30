@@ -284,16 +284,6 @@ pub(crate) fn clamp_i32(value: i64) -> i32 {
     value.clamp(0, i32::MAX as i64) as i32
 }
 
-/// `get_permission`'s `anyhow::Result` carries a downcastable `ListError` for
-/// the not-found/forbidden cases; unwrap it so callers see `ListDocError::List`
-/// instead of the catch-all `Other`.
-fn permission_error(e: anyhow::Error) -> ListDocError {
-    match e.downcast::<ListError>() {
-        Ok(list_error) => ListDocError::List(list_error),
-        Err(e) => ListDocError::Other(e),
-    }
-}
-
 async fn lock_row(
     txn: &DatabaseTransaction,
     list_id: i32,
@@ -562,14 +552,11 @@ impl UltrosDb {
         list_id: i32,
         user_id: i64,
     ) -> Result<StoredDoc, ListDocError> {
-        let permission = self
-            .get_permission(list_id, user_id)
-            .await
-            .map_err(permission_error)?;
+        let txn = self.db.begin().await?;
+        let permission = lock_permission(&txn, list_id, user_id).await?;
         if permission < ListPermission::Read {
             return Err(ListError::Forbidden("Insufficient permissions to read list").into());
         }
-        let txn = self.db.begin().await?;
         let stored = load_or_create(&txn, list_id).await?;
         txn.commit().await?;
         Ok(StoredDoc {
@@ -586,14 +573,11 @@ impl UltrosDb {
         user_id: i64,
         update: &[u8],
     ) -> Result<MergeOutcome, ListDocError> {
-        let permission = self
-            .get_permission(list_id, user_id)
-            .await
-            .map_err(permission_error)?;
+        let txn = self.db.begin().await?;
+        let permission = lock_permission(&txn, list_id, user_id).await?;
         if permission < ListPermission::Write {
             return Err(ListError::Forbidden("Insufficient permissions to edit list").into());
         }
-        let txn = self.db.begin().await?;
         match merge(
             &txn,
             list_id,
@@ -622,14 +606,11 @@ impl UltrosDb {
         user_id: i64,
         edit: impl FnOnce(&ListDocument) -> Result<R, DocError>,
     ) -> Result<(R, MergeOutcome), ListDocError> {
-        let permission = self
-            .get_permission(list_id, user_id)
-            .await
-            .map_err(permission_error)?;
+        let txn = self.db.begin().await?;
+        let permission = lock_permission(&txn, list_id, user_id).await?;
         if permission < ListPermission::Write {
             return Err(ListError::Forbidden("Insufficient permissions to edit list").into());
         }
-        let txn = self.db.begin().await?;
         let result = async {
             let stored = load_or_create(&txn, list_id).await?;
             let doc = ListDocument::from_snapshot(&stored.snapshot)?;
@@ -662,8 +643,9 @@ impl UltrosDb {
 }
 
 /// Lock the actual permission evidence so unsharing/membership removal cannot
-/// race an authorized plugin merge. Row locks also conflict with existing deletes.
-async fn plugin_permission(
+/// race a browser, server or plug-in operation. Always lock the list and grants
+/// before loading the document so all three paths use the same lock order.
+async fn lock_permission(
     txn: &DatabaseTransaction,
     list_id: i32,
     user: i64,
@@ -710,7 +692,7 @@ impl UltrosDb {
     ) -> Result<(), ListDocError> {
         let txn = self.db.begin().await?;
         crate::plugin::auth::authorize(&txn, principal, Some("lists:read")).await?;
-        if plugin_permission(&txn, list_id, principal.owner).await? < ListPermission::Read {
+        if lock_permission(&txn, list_id, principal.owner).await? < ListPermission::Read {
             return Err(ListError::Forbidden("Insufficient permissions to read list").into());
         }
         txn.commit().await?;
@@ -724,7 +706,7 @@ impl UltrosDb {
     ) -> Result<StoredDoc, ListDocError> {
         let txn = self.db.begin().await?;
         crate::plugin::auth::authorize(&txn, principal, Some("lists:read")).await?;
-        if plugin_permission(&txn, list_id, principal.owner).await? < ListPermission::Read {
+        if lock_permission(&txn, list_id, principal.owner).await? < ListPermission::Read {
             return Err(ListError::Forbidden("Insufficient permissions to read list").into());
         }
         let stored = load_or_create(&txn, list_id).await?;
@@ -742,7 +724,7 @@ impl UltrosDb {
     ) -> Result<MergeOutcome, ListDocError> {
         let txn = self.db.begin().await?;
         crate::plugin::auth::authorize(&txn, principal, Some("lists:write")).await?;
-        if plugin_permission(&txn, list_id, principal.owner).await? < ListPermission::Write {
+        if lock_permission(&txn, list_id, principal.owner).await? < ListPermission::Write {
             return Err(ListError::Forbidden("Insufficient permissions to edit list").into());
         }
         let outcome = merge(
@@ -791,18 +773,24 @@ mod tests {
     /// NOWAIT proves the row lock directly, without relying on a slow writer
     /// or a sleep. Roll back the probe's transaction even on lock failure.
     async fn row_is_locked(conn: &DatabaseConnection, list_id: i32) -> bool {
-        let txn = conn.begin().await.unwrap();
-        let result = txn
-            .query_one_raw(Statement::from_sql_and_values(
+        lock_probe(
+            conn,
+            Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT list_id FROM list_doc WHERE list_id = $1 FOR UPDATE NOWAIT",
                 [list_id.into()],
-            ))
-            .await;
+            ),
+        )
+        .await
+    }
+
+    async fn lock_probe(conn: &DatabaseConnection, statement: Statement) -> bool {
+        let txn = conn.begin().await.unwrap();
+        let result = txn.query_one_raw(statement).await;
         txn.rollback().await.unwrap();
         match result {
             Ok(row) => {
-                assert!(row.is_some(), "the document must already be published");
+                assert!(row.is_some(), "the row must exist for a lock probe");
                 false
             }
             Err(DbErr::Query(RuntimeErr::SqlxError(error))) => {
@@ -1262,6 +1250,44 @@ mod tests {
             before_doc
         );
         db.delete_list(list_id, OWNER).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL via MIGRATION_TEST_DATABASE_URL"]
+    async fn editor_grant_stays_locked_until_commit_and_revocation_blocks_new_edits() {
+        let db = db().await;
+        let id = scratch_list(&db).await;
+        let conn = db.get_connection();
+        let txn = conn.begin().await.unwrap();
+        assert_eq!(
+            lock_permission(&txn, id, EDITOR).await.unwrap(),
+            ListPermission::Write
+        );
+        // Even while waiting to acquire the document, a concurrent revocation
+        // must serialize with this transaction.
+        assert!(lock_probe(conn, Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT list_id FROM list_shared_user WHERE list_id=$1 AND user_id=$2 FOR UPDATE NOWAIT",
+            [id.into(), EDITOR.into()],
+        )).await);
+        txn.commit().await.unwrap();
+        conn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM list_shared_user WHERE list_id=$1 AND user_id=$2",
+            [id.into(), EDITOR.into()],
+        ))
+        .await
+        .unwrap();
+        let result = db
+            .edit_list_doc(id, EDITOR, |_| -> Result<(), DocError> {
+                panic!("a revoked editor must never run the edit")
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Err(ListDocError::List(ListError::Forbidden(_)))
+        ));
+        db.delete_list(id, OWNER).await.unwrap();
     }
 
     #[tokio::test]

@@ -718,7 +718,11 @@ impl Demo<'_> {
             });
         }
         let crafters = plans[1].role_id;
-        db.apply_role_sync(company, plans).await?;
+        let revision = db.group_sync_revision(company).await?;
+        let summary = db
+            .apply_role_sync_from_snapshot(company, plans, revision)
+            .await?;
+        ensure!(!summary.discarded, "Company changed during demo sync");
 
         let maps = db.create_group("Orsa’s map party".into(), ORSA).await?.id;
         for id in [OWNER, TOBIN] {

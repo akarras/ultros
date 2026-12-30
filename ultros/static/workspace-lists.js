@@ -7,7 +7,7 @@ const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === '
 const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 export async function enableLists(helpers) {
-    const {one, all, el, link, read, storageSet, pendingLocalEdits} = helpers;
+    const {one, all, el, link, read, storageSet, pendingLocalEdits, navHref = href => href} = helpers;
     const menu = one('.tc-dock');
     const container = one('#tc-lists');
     const viewer = one('.tc-tools').dataset.viewer;
@@ -16,7 +16,7 @@ export async function enableLists(helpers) {
     async function deviceLists(continuations=false) {
         const store = await import('/static/guest-list-store.mjs');
         return JSON.parse(await store.guestListRecords()).filter(record =>
-            !record.error && (!record.online || (continuations && record.online.owner===viewer &&
+            !record.error && (!record.online || (continuations && viewer && record.online.owner===viewer &&
                 (!record.online.list_id || record.online.acknowledged < record.revision))));
     }
     if (devices) {
@@ -48,7 +48,7 @@ export async function enableLists(helpers) {
                 try{
                     const {createDevice}=await import(one('.tc-tools').dataset.device);
                     const id=await createDevice(form.elements.title.value.trim(),file);
-                    if(form.isConnected)location.assign('/list/device/'+encodeURIComponent(id));
+                    if(form.isConnected)location.assign(navHref('/list/device/'+encodeURIComponent(id)));
                 }catch{
                     status.textContent=file?'Couldn’t restore this file. Check the backup and your browser storage.':
                         'Couldn’t create a list. Check its name and your browser storage.';
@@ -61,7 +61,7 @@ export async function enableLists(helpers) {
                 if(file) create(file);
             });
         }
-        deviceLists(true).then(records => {
+        function renderDevices(records){
             if (!records.length) devices.replaceChildren(el('p','No lists saved on this device yet.','tc-dim'));
             else devices.replaceChildren(...records.map(record =>{
                 const path='/list/device/'+encodeURIComponent(record.id);
@@ -69,7 +69,34 @@ export async function enableLists(helpers) {
                 if(path===active)item.prepend(el('strong','Active','tc-active-list'));
                 return item;
             }));
-        }).catch(() => { /* Leave the recovery link available. */ });
+        }
+        const {signal}=helpers;
+        const recovery=devices.firstElementChild;
+        let generation=0;
+        async function refresh(){
+            const request=++generation;
+            const current=()=>!signal.aborted && request===generation;
+            // Another tab can connect an independent list without changing
+            // its revision. Discard stale links and reread the bindings.
+            devices.replaceChildren(recovery);
+            if(document.hidden)return;
+            let records;
+            try{records=await deviceLists(true);}
+            catch{return;} // Leave the full editor recovery link available.
+            if(!current())return;
+            const local=records.filter(record=>!record.online);
+            renderDevices(local);
+            // Never block independent lists on a network request.
+            if(local.length===records.length || navigator.onLine===false)return;
+            try{
+                const response=await fetch('/api/v1/current_user',{cache:'no-store',redirect:'error',signal});
+                if(!response.ok || response.redirected || (await response.json()).id!==viewer)return;
+                if(current() && navigator.onLine!==false && one('.tc-tools')?.dataset.viewer===viewer)renderDevices(records);
+            }catch{ /* Signed out or offline. Keep only independent device lists. */ }
+        }
+        for(const event of ['online','offline','focus'])window.addEventListener(event,refresh,{signal});
+        document.addEventListener('visibilitychange',refresh,{signal});
+        void refresh();
     }
     const page = one('#tc-shopping, #tc-project')?.dataset;
     const listId = page?.list;
@@ -79,14 +106,14 @@ export async function enableLists(helpers) {
         document.addEventListener('submit',event=>{
             if(event.target.getAttribute('action')==='/market-beta/list/'+listId+'/project' && pendingLocalEdits()(listId)){
                 event.preventDefault();
-                location.assign('/list/'+listId+'?full=1'+trip);
+                location.assign(navHref('/list/'+listId+'?full=1'+trip));
             }
         },{signal:helpers.signal});
         if (pendingLocalEdits()(listId)) {
             await helpers.checkCopies([listId],one('#tc-list-watch')?.dataset.doc);
             if (helpers.signal.aborted) return;
             if (pendingLocalEdits()(listId)) {
-                location.replace('/list/' + listId + '?full=1'+trip);
+                location.replace(navHref('/list/' + listId + '?full=1'+trip));
                 return;
             }
         }
@@ -136,8 +163,10 @@ export async function enableLists(helpers) {
                             body:JSON.stringify(rows.map(row=>({...row,list_id:Number(listId)})))
                         }).catch(()=>null);
                         if(!response?.ok)throw Error('Save unconfirmed. Check the list before trying again.');
-                        const next=new URL('/list/'+listId+'?status=saved'+trip,location.href);
-                        if(importer.isConnected)helpers.visit(next.href);
+                        if(!importer.isConnected)return;
+                        const next=new URL(location.href);
+                        next.searchParams.set('status','saved');
+                        helpers.visit(next.href);
                     });
                 }catch{importer.textContent=loc()==='en'?'Retry import':t('retry','Retry');}
                 finally{importer.disabled=false;}
@@ -180,7 +209,7 @@ export async function enableLists(helpers) {
                     body = {
                         id:Number(form.dataset.row), list_id:Number(listId), item_id:Number(form.dataset.item),
                         hq:form.dataset.quality ? form.dataset.quality === 'HQ' : null,
-                        acquired:input.valueAsNumber, quantity:Number(input.max)
+                        acquired:input.valueAsNumber, quantity:Number(input.dataset.requested)
                     };
                     if (queued?.offline(form,body)) return;
                 } else {
@@ -295,28 +324,40 @@ export async function enableLists(helpers) {
 // protection and offline/conflict handling as a count typed by the shopper.
 function enableCountShortcut({one,el},form) {
     const input=one('input[type=number]',form);
+    const requested=input.dataset.requested;
+    const complete=()=>Number(input.defaultValue)>=Number(requested);
     const item=one('th a',form.closest('tr')).textContent.trim();
     const name=item+(form.dataset.quality?' '+form.dataset.quality:'');
     const button=el('button','','tc-count-shortcut');
     button.type='button';
     const update=()=>{
         const dirty=input.value!==input.defaultValue;
-        const done=input.defaultValue===input.max;
+        const done=complete();
         form.classList.toggle('tc-count-edited',dirty);
         button.textContent=dirty?t('undo','Undo'):done?'Reset':'Fill';
         const action=dirty?'Undo count edit for '+name:
-            done?'Reset '+name+' to zero':'Fill '+name+' to '+input.max;
+            done?'Reset '+name+' to zero':'Fill '+name+' to '+requested;
         button.title=action+(dirty?'':'. Press Save to confirm.');
         button.setAttribute('aria-label',button.title);
     };
     button.addEventListener('click',()=>{
         if(input.readOnly || form.dataset.sending || form.dataset.queued)return;
-        input.value=input.value!==input.defaultValue ? input.defaultValue : input.defaultValue===input.max?'0':input.max;
+        input.value=input.value!==input.defaultValue ? input.defaultValue : complete()?'0':requested;
         input.dispatchEvent(new Event('input',{bubbles:true}));
     });
     input.addEventListener('input',update);
     one('output',form).before(button);
     update();
+}
+
+// A price target is an i64. Passing it through valueAsNumber would silently
+// round some valid Classic targets when editing an unrelated field.
+export function rowEditPayload(fields,target) {
+    const body=JSON.stringify({...fields,target_price:null});
+    if(target==='')return body;
+    const digits=target.replace(/^0+(?=\d)/,'');
+    if(!/^\d{1,19}$/.test(digits) || BigInt(digits)>9223372036854775807n)return null;
+    return body.replace('"target_price":null','"target_price":'+digits);
 }
 
 // The row and account rendered in this tab must still match on submit.
@@ -361,13 +402,17 @@ function enableRowEditing({one,all,link,pendingLocalEdits,visit},viewer,listId,{
         const path = deleting ? row.row+'/delete' : 'edit';
         const options = deleting ? {method:'DELETE'} : {
             method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({
+            body:rowEditPayload({
                 id:Number(row.row), list_id:Number(listId), item_id:Number(row.item),
                 quantity:quantity.valueAsNumber, acquired:acquired.valueAsNumber,
-                hq:quality.value ? quality.value === 'hq' : null,
-                target_price:target.value ? target.valueAsNumber : null
-            })
+                hq:quality.value ? quality.value === 'hq' : null
+            },target.value)
         };
+        if (!deleting && options.body===null) {
+            status.textContent=target.dataset.invalid;
+            target.focus();
+            return;
+        }
         pending = true;
         send(dialog,'saving','');
         status.textContent = deleting ? (loc()==='en'?'Removing…':t('remove','Remove')+'…') : (loc()==='en'?'Saving…':t('loading','Loading…'));

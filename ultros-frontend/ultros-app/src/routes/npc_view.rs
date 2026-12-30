@@ -147,7 +147,7 @@ pub fn shops_for_npc(
 }
 
 /// Placements grouped by map, in map-id order, permanent spots first.
-fn placements_by_map(placements: &[NpcPlacement]) -> Vec<(MapId, Vec<NpcPlacement>)> {
+pub fn placements_by_map(placements: &[NpcPlacement]) -> Vec<(MapId, Vec<NpcPlacement>)> {
     let mut by_map: BTreeMap<i32, Vec<NpcPlacement>> = BTreeMap::new();
     for p in placements {
         by_map.entry(p.map.0).or_default().push(*p);
@@ -283,7 +283,7 @@ const COLLECTABLES_REWARD_SCRIP: i32 = 1;
 
 /// `/scrip-sources?scrip=` filter key for a scrip item, so a counter's group
 /// can link to the analyzer pre-filtered to what it pays.
-fn scrip_sources_href(scrip: ItemId) -> Option<String> {
+pub fn scrip_sources_href(scrip: ItemId) -> Option<String> {
     let key = match scrip.0 {
         33913 => "PurpleCrafters",
         33914 => "PurpleGatherers",

@@ -55,7 +55,7 @@ module.exports=async function project(browser,base,world,artifacts){
         await tab.$eval(action,n=>n.scrollIntoView({block:'center'}));
         assert.equal(await tab.$eval(action,n=>n.textContent),'Fill');
         await tab.click(action);
-        assert.ok(await tab.$eval(field,n=>n.value===n.max && n.value!==n.defaultValue));
+        assert.ok(await tab.$eval(field,n=>n.value===n.dataset.requested && n.value!==n.defaultValue));
         assert.equal(await tab.$eval(action,n=>n.textContent),'Undo');
         await tab.keyboard.press('Enter');
         assert.ok(await tab.$eval(field,n=>n.value===n.defaultValue));
@@ -176,7 +176,7 @@ module.exports=async function project(browser,base,world,artifacts){
         const initial=await ore();
         assert.ok(initial.quantity>5,'combined ingredients exceed manual demand');
         const line='#tc-line-'+initial.id;
-        await go(member,path+'?buy=true&remaining=1');
+        await go(member,path+'?buy=true&remaining=1&sort=acquired-desc&find=Iron+Ore&lang=en');
         await member.waitForSelector(line);
         assert.equal(await member.$(line+' .tc-edit-row'),null);
         const progress=line+' .tc-doc-progress';
@@ -185,13 +185,18 @@ module.exports=async function project(browser,base,world,artifacts){
         await set(member,progress+' [name=complete]',4);
         await submit(member,progress);
         assert.equal(new URL(member.url()).searchParams.get('remaining'),'1');
+        assert.equal(new URL(member.url()).searchParams.get('find'),'Iron Ore');
+        assert.equal(new URL(member.url()).searchParams.get('sort'),'acquired-desc');
         assert.equal((await ore()).acquired,4);
         assert.equal((await ore()).quantity,initial.quantity);
         await member.click(line+' .tc-manual summary');
         await shot(member,'shop-mobile');
         await set(member,line+' .tc-manual [name=count]',2);
         await submit(member,line+' .tc-manual');
+        assert.equal(new URL(member.url()).searchParams.get('lang'),'en');
         assert.equal(new URL(member.url()).searchParams.get('remaining'),'1');
+        assert.equal(new URL(member.url()).searchParams.get('find'),'Iron Ore');
+        assert.equal(new URL(member.url()).searchParams.get('sort'),'acquired-desc');
         const newOre=await ore();
         assert.equal(newOre.quantity,initial.quantity-3);
         assert.equal(newOre.target_price,42);

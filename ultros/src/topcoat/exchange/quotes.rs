@@ -7,54 +7,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, OnceLock};
 use ultros_api_types::recent_sales::{RecentSalesColumnar, Sales};
 use ultros_app::{ExchangeQuote, exchange_quote, i18n::Locale};
+use ultros_game_sources::exchange::Trade;
+#[cfg(test)]
 use xiv_gen::SpecialShopEntry;
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Trade {
-    pub item: i32,
-    pub currency: u32,
-    pub receives: u32,
-    pub extras: Vec<(i32, u32)>,
-    pub bonus: Vec<(i32, u32)>,
-}
 
 pub(super) struct Offer {
     pub trade: Trade,
     pub shops: String,
     pub vendors: Vec<(i32, &'static str)>,
-}
-
-fn merge(items: &[(ItemId, u32)]) -> Option<BTreeMap<i32, u32>> {
-    let mut values = BTreeMap::<i32, u32>::new();
-    for &(item, n) in items {
-        if item.0 <= 0 || n == 0 {
-            continue;
-        }
-        let amount = values.entry(item.0).or_default();
-        *amount = amount.checked_add(n)?;
-    }
-    Some(values)
-}
-
-fn trade(row: &SpecialShopEntry, key: i32, marketable: impl Fn(ItemId) -> bool) -> Option<Trade> {
-    let mut costs = merge(&row.cost)?;
-    let currency = costs.remove(&key)?;
-    // Use classic's first marketable reward as the revenue basis. Show other
-    // outputs without adding speculative income a second time.
-    let item = row
-        .receive
-        .iter()
-        .find(|(id, count)| *count > 0 && marketable(*id))?
-        .0
-        .0;
-    let mut rewards = merge(&row.receive)?;
-    Some(Trade {
-        item,
-        currency,
-        receives: rewards.remove(&item)?,
-        extras: costs.into_iter().collect(),
-        bonus: rewards.into_iter().collect(),
-    })
 }
 
 #[derive(Default)]
@@ -97,7 +57,7 @@ fn build_offers(locale: Locale) -> BTreeMap<i32, Vec<Offer>> {
                 if *count == 0 || !keys.contains(&key.0) {
                     continue;
                 }
-                let Some(t) = trade(&row, key.0, |item| {
+                let Some(t) = Trade::from_entry(&row, key.0, |item| {
                     english
                         .items
                         .get(&item)
@@ -263,6 +223,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_rewards_use_the_combined_quantity_for_gross_and_rate() {
+        let raw = SpecialShopEntry {
+            slot: 0,
+            cost: vec![(ItemId(50), 5)],
+            receive: vec![(ItemId(70), 2), (ItemId(70), 3)],
+        };
+        let t = Trade::from_entry(&raw, 50, |_| true).unwrap();
+        assert_eq!(t.receives, 5);
+        assert!(t.bonus.is_empty());
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let sales = [Sales {
+            price_per_unit: 100,
+            sale_date: now,
+        }];
+        let quote = exchange_quote(10, t.currency, t.receives, &sales, Some(80), now).unwrap();
+        assert_eq!((quote.total, quote.revenue), (10, 790));
+        assert_eq!(quote.gil_per_token(t.currency, t.receives), Some(79.0));
+        let cheaper = Trade {
+            currency: 4,
+            item: 80,
+            ..t.clone()
+        };
+        assert!(cheaper < t, "equal returns use cost before reward ID");
+    }
+
+    #[test]
     fn mixed_trades_show_all_other_costs_and_rewards_and_combine_repeated_slots() {
         let raw = SpecialShopEntry {
             slot: 0,
@@ -270,14 +258,15 @@ mod tests {
             receive: vec![(ItemId(90), 1), (ItemId(70), 3)],
         };
         let expected = Trade {
+            currency_id: 50,
             item: 70,
             currency: 14,
             receives: 3,
             extras: vec![(80, 7)],
             bonus: vec![(90, 1)],
         };
-        assert_eq!(trade(&raw, 50, |id| id.0 == 70), Some(expected));
-        assert!(trade(&raw, 99, |_| true).is_none());
+        assert_eq!(Trade::from_entry(&raw, 50, |id| id.0 == 70), Some(expected));
+        assert!(Trade::from_entry(&raw, 99, |_| true).is_none());
     }
 
     #[test]

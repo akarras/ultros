@@ -96,7 +96,8 @@ test('a comparison uses displayed numbers and percentage points, leaving absent 
     }
 });
 test('analyzer defaults omit the world and keep their cookie on the tool path',async()=>{
-    const {viewCookie,viewLink}=await views;
+    const {viewLink}=await views;
+    const {viewCookie}=await loadModule('view-state');
     const token=viewCookie('recipe-analyzer','?lang=ja&world=Faerie&page=4&full=1&q=Iron%20Ore&gf=%257B',true);
     assert.match(token,/^ultros_tc_view_recipe-analyzer=.*; Path=\/recipe-analyzer; SameSite=Lax; Max-Age=31536000; Secure$/);
     assert.deepEqual(Object.fromEntries(new URLSearchParams(decodeURIComponent(token.split(';')[0].split('=')[1]))),

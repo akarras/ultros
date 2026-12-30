@@ -41,6 +41,40 @@ export function load(url) {
 // A price being tried survives a live refresh of the plot.
 const tried = new WeakMap();
 
+// Match history::expand_period after an in-place period change. A compact
+// link uses period, a study also needs its range, and Classic reads only
+// the range or the two epoch bounds. Preserve explicit HQ overrides.
+export function setChartWindow(url, period, now, hq = url.searchParams.get('hq')) {
+    const p = url.searchParams;
+    const classic = p.get('full') === '1';
+    for (const key of ['period','range','from','to']) if (p.has(key)) p.delete(key);
+    if (classic && !hq && ['hq','nq'].includes(p.get('quality'))) {
+        if (period) p.set('hq', p.get('quality') === 'hq' ? 'true' : 'nq');
+        else p.delete('hq');
+    }
+    if (!period) return;
+    if (!classic) p.set('period', period);
+    if (!classic && !['overlay','grid'].includes(p.get('view'))) return;
+    if (period === '90') {
+        p.set('from', now - 90 * DAY);
+        p.set('to', now);
+    } else {
+        const preset = {7:'7d', 30:'1mo', 365:'1y'}[period];
+        if (preset) p.set('range', preset);
+    }
+}
+
+// World comparisons and return links carry the destination market in the path.
+export function chartLinkHref(href, address, item, old, period, now) {
+    const relative = href.startsWith('?');
+    const there = new URL(href, address);
+    if (!relative && (there.origin !== address.origin || there.searchParams.has('full')
+        || there.pathname.match(/^\/item\/(?:[^/]+\/)?(\d+)$/)?.[1] !== String(item))) return;
+    if ((there.searchParams.get('period') || '') !== old) return;
+    setChartWindow(there, period, now);
+    return (relative ? '' : there.pathname) + there.search + there.hash;
+}
+
 export function exploreChart(one, all, root = document, signal) {
     const plot = one('.tc-plot', root);
     const box = plot?.closest('#tc-market-series');
@@ -728,7 +762,9 @@ export function exploreChart(one, all, root = document, signal) {
         } finally { if (wanted === next.period) box.removeAttribute('aria-busy'); }
     }, options);
     function change(result, {link, period:next}) {
-        const old = new URLSearchParams(location.search).get('period') || '';
+        // The server may have derived the visible period from Classic's
+        // range or a comparison default. Links use that resolved period.
+        const old = period;
         parts = result;
         period = next;
         zoom = null;
@@ -737,15 +773,22 @@ export function exploreChart(one, all, root = document, signal) {
         index = -1;
         for (const other of all('a', tabs)) other.setAttribute('aria-current', String(other === link));
         const address = new URL(location.href);
-        if (period) address.searchParams.set('period', period); else address.searchParams.delete('period');
+        const end = Math.floor(Date.now() / 1000);
+        setChartWindow(address, period, end);
         window.history.replaceState(window.history.state, '', address);
-        // Other links on the page keep the period they were rendered with.
-        for (const other of all('a[href^="?"]')) {
+        const classic = one('.tc-tools .tc-mode');
+        if (classic) {
+            const url = new URL(classic.href);
+            setChartWindow(url, period, end, address.searchParams.get('hq'));
+            classic.href = url.href;
+        }
+        for (const other of all('a[href^="?"], a[href*="/item/"][href$="#listings"]')) {
             if (tabs.contains(other)) continue;
-            const there = new URL(other.href);
-            if ((there.searchParams.get('period') || '') !== old) continue;
-            if (period) there.searchParams.set('period', period); else there.searchParams.delete('period');
-            other.setAttribute('href', there.search + there.hash);
+            const href = chartLinkHref(other.getAttribute('href'), address, facts.item, old, period, end);
+            if (href !== undefined) other.setAttribute('href', href);
+        }
+        for (const field of all('#overview [name=period], .tc-basket-form [name=period]')) {
+            field.value = field.defaultValue = period;
         }
         const compare = one('.tc-compare [name=period]', root);
         if (compare) compare.value = compare.defaultValue = period || '30';

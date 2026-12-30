@@ -11,8 +11,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
 use futures::{StreamExt, stream};
 use leptos_i18n::Locale as _;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use ultros_app::i18n::{Locale, td_string};
+use ultros_app::social_card::parse_locale;
 use ultros_app::workspace::{
     AD_CLIENT, ADSENSE_LOADER_URL, DALAMUD_COOKIE, DISCORD_INVITE, Frame, ITEM_READY_JS,
     InitialTheme, PLUGIN_LINK_BOOTSTRAP_JS, Page, Placement, SSR_END_SENTINEL_ID,
@@ -120,6 +122,72 @@ fn nav_link_attr(browse_sections: &[&str], section: &str) -> &'static str {
     }
 }
 
+/// Carry an explicit language choice across document loads. Leave a destination's
+/// own language, query encoding and fragment intact.
+pub(crate) fn nav_href<'a>(href: impl Into<Cow<'a, str>>, lang: Option<Locale>) -> Cow<'a, str> {
+    let href = href.into();
+    let Some(lang) = lang else {
+        return href;
+    };
+    let (base, fragment) = href.split_at(href.find('#').unwrap_or(href.len()));
+    let (path, query) = base.split_once('?').unwrap_or((base, ""));
+    if !(path.starts_with('/') || base.starts_with('?'))
+        || path.starts_with("//")
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| matches!(part, "." | ".."))
+        || path.starts_with("/list/invite/")
+        || path.starts_with("/group/invite/")
+        || matches!(
+            section_of(path),
+            "login"
+                | "logout"
+                | "redirect"
+                | "auth"
+                | "oauth"
+                | "invitebot"
+                | "plugin"
+                | "api"
+                | "market-beta"
+                | "static"
+                | "itemcard"
+        )
+        || url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "lang")
+    {
+        return href;
+    }
+    let join = if path == base {
+        "?"
+    } else if query.is_empty() || query.ends_with('&') {
+        ""
+    } else {
+        "&"
+    };
+    Cow::Owned(format!("{base}{join}lang={}{fragment}", lang.as_str()))
+}
+
+/// The handler chooses the destination. A form may supply only a locale
+/// override, even when it also submits tokens or private account fields.
+pub(super) fn form_redirect(target: &str, lang: Option<&str>) -> axum::response::Redirect {
+    axum::response::Redirect::to(&nav_href(target, lang.and_then(parse_locale)))
+}
+
+fn changelog_badge(headers: &HeaderMap, active: &str, locale: Locale) -> String {
+    // Opening the changelog marks it read. First visits start at today's
+    // latest entry, and Labs-only releases never turn on the dot.
+    if active != "changelog"
+        && cookie(headers, "CHANGELOG_SEEN")
+            .is_some_and(|seen| seen.as_str() < ultros_changelog::LATEST_ANNOUNCED_CHANGELOG_DATE)
+    {
+        format!(
+            r#"<span class="side-nav-badge" aria-hidden="true"></span><span class="sr-only">{}</span>"#,
+            escaped(td_string!(locale, changelog_whats_new))
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// Modules `workspace.js` imports for what a page contains. Naming them in the
 /// head lets the browser fetch them alongside it, instead of one after another
 /// once each has run.
@@ -187,6 +255,7 @@ struct NavWriter<'a> {
     out: &'a mut String,
     active: &'a str,
     browse: &'a [&'a str],
+    lang: Option<Locale>,
 }
 
 impl NavWriter<'_> {
@@ -215,7 +284,7 @@ impl NavWriter<'_> {
         };
         let link_attr = nav_link_attr(self.browse, section);
         self.out.push_str(r#"<a href=""#);
-        write_escaped(self.out, href);
+        write_escaped(self.out, &nav_href(href, self.lang));
         let _ = write!(
             self.out,
             r#"" class="{class}"{current}{link_attr}>{}<span class="side-nav-label">"#,
@@ -530,6 +599,8 @@ async fn build_parts(
     );
 
     // SideNav
+    let explicit_lang = query.explicit_lang();
+    let home_href = nav_href("/", explicit_lang);
     let home_link_attr = nav_link_attr(browse, "");
     let sidebar_aria = escaped(if is_en {
         "Sidebar navigation"
@@ -552,7 +623,7 @@ async fn build_parts(
     let ctrl_k = escaped(td_string!(locale, hotkey_ctrl_k));
     let _ = write!(
         prefix,
-        r##"<aside class="side-nav" aria-label="{sidebar_aria}" id="tc-site-nav" tabindex="-1"><div class="side-nav-brand"><a href="/" class="side-nav-brand-link" aria-label="{brand_aria}"{home_link_attr}>{}<span class="side-nav-brand-text">ULTROS</span></a><a href="#main-content" class="tc-menu-return">{back_to_page}</a><button class="side-nav-collapse hidden lg:inline-flex" aria-label="{toggle_sidebar}" aria-pressed="{}">{}</button></div><nav class="side-nav-sections" aria-label="{primary_nav_aria}"><button class="side-nav-item side-nav-item-hero" aria-keyshortcuts="Control+k Meta+k">{}<span class="side-nav-label">{search_label}</span><span class="side-nav-kbd" aria-hidden="true">{ctrl_k}</span></button>"##,
+        r##"<aside class="side-nav" aria-label="{sidebar_aria}" id="tc-site-nav" tabindex="-1"><div class="side-nav-brand"><a href="{home_href}" class="side-nav-brand-link" aria-label="{brand_aria}"{home_link_attr}>{}<span class="side-nav-brand-text">ULTROS</span></a><a href="#main-content" class="tc-menu-return">{back_to_page}</a><button class="side-nav-collapse hidden lg:inline-flex" aria-label="{toggle_sidebar}" aria-pressed="{}">{}</button></div><nav class="side-nav-sections" aria-label="{primary_nav_aria}"><button class="side-nav-item side-nav-item-hero" aria-keyshortcuts="Control+k Meta+k">{}<span class="side-nav-label">{search_label}</span><span class="side-nav-kbd" aria-hidden="true">{ctrl_k}</span></button>"##,
         icons::svg("MdiJellyfish", Some("1.6em"), Some("1.6em"), None),
         if collapsed { "true" } else { "false" },
         icons::svg("BiChevronLeftSolid", None, None, None),
@@ -562,6 +633,7 @@ async fn build_parts(
         out: &mut prefix,
         active,
         browse,
+        lang: explicit_lang,
     };
     nav.write(
         "/items",
@@ -704,11 +776,13 @@ async fn build_parts(
     }
     nav.item("/bot", "bot", "BsDiscord", td_string!(locale, discord_bot));
     nav.item("/help", "help", "BsBook", td_string!(locale, help_label));
-    nav.item(
+    nav.write(
         "/changelog",
         "changelog",
         "BsMegaphone",
         td_string!(locale, changelog_label),
+        &changelog_badge(headers, active, locale),
+        false,
     );
     let alerts_current = if active == "alerts" {
         r#" aria-current="page""#
@@ -725,7 +799,15 @@ async fn build_parts(
     } else {
         ""
     };
-    let profile_href = if signed_in { "/profile" } else { "/login" };
+    let alerts_href = nav_href("/alerts", explicit_lang);
+    let settings_href = nav_href("/settings", explicit_lang);
+    let profile_href = if signed_in {
+        nav_href("/profile", explicit_lang)
+    } else if explicit_lang.is_some() {
+        Cow::Owned(query.login_to("/"))
+    } else {
+        Cow::Borrowed("/login")
+    };
     let profile_label = escaped(if signed_in {
         td_string!(locale, profile)
     } else {
@@ -780,7 +862,8 @@ async fn build_parts(
     };
     let _ = write!(
         prefix,
-        r#"</nav><div class="tc-nav-account"><form method="post" action="/market-beta/preferences" data-testid="leave-market-beta"><input type="hidden" name="section" value="classic"><button class="side-nav-item" type="submit" title="{leave_beta_title}" aria-label="{leave_beta_aria}">{}<span class="side-nav-label">{leave_beta_label}</span></button></form><a class="side-nav-item"{alerts_current} href="/alerts" title="{alerts_label}">{}<span class="side-nav-label">{alerts_label}</span>{alerts_badge}</a><a class="side-nav-item"{settings_current} href="/settings" title="{settings_title}">{}<span class="side-nav-label">{settings_label}</span></a><a class="side-nav-item"{profile_current} href="{profile_href}">{}<span class="side-nav-label">{profile_label}</span></a>{signout_html}</div><div class="side-nav-footer"><a href="{DISCORD_INVITE}" class="side-nav-icon-link" aria-label="{discord_label}">{}</a><a href="https://github.com/akarras/ultros" class="side-nav-icon-link" aria-label="{github_label}">{}</a><a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" class="side-nav-version" title="{version_label}">{GIT_HASH}</a></div></aside>"#,
+        r#"</nav><div class="tc-nav-account"><form method="post" action="/market-beta/preferences" data-testid="leave-market-beta"><input type="hidden" name="section" value="classic">{}<button class="side-nav-item" type="submit" title="{leave_beta_title}" aria-label="{leave_beta_aria}">{}<span class="side-nav-label">{leave_beta_label}</span></button></form><a class="side-nav-item"{alerts_current} href="{alerts_href}" title="{alerts_label}">{}<span class="side-nav-label">{alerts_label}</span>{alerts_badge}</a><a class="side-nav-item"{settings_current} href="{settings_href}" title="{settings_title}">{}<span class="side-nav-label">{settings_label}</span></a><a class="side-nav-item"{profile_current} href="{profile_href}">{}<span class="side-nav-label">{profile_label}</span></a>{signout_html}</div><div class="side-nav-footer"><a href="{DISCORD_INVITE}" class="side-nav-icon-link" aria-label="{discord_label}">{}</a><a href="https://github.com/akarras/ultros" class="side-nav-icon-link" aria-label="{github_label}">{}</a><a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" class="side-nav-version" title="{version_label}">{GIT_HASH}</a></div></aside>"#,
+        query.lang_field().as_str(),
         icons::svg("BsArrowLeftCircle", None, None, None),
         icons::svg("BsBell", None, None, None),
         icons::svg("BsGear", None, None, None),
@@ -875,6 +958,7 @@ async fn build_parts(
     suffix.push_str("</div></main>");
 
     // MobileBar
+    let items_href = nav_href("/items", explicit_lang);
     let items_link_attr = nav_link_attr(browse, "items");
     let items_current = if active == "items" {
         r#" aria-current="page""#
@@ -890,7 +974,7 @@ async fn build_parts(
     let items_label = escaped(td_string!(locale, lists_workspace_composer_items));
     let _ = write!(
         suffix,
-        r#"<nav class="mobile-bar" aria-label="{mobile_nav_aria}"><button class="mobile-bar-slot" aria-label="{menu_label}" aria-expanded="false">{}<span class="mobile-bar-label">{menu_label}</span></button><button class="mobile-bar-slot" aria-label="{search_label}">{}<span class="mobile-bar-label">{search_label}</span></button><a href="/items" class="mobile-bar-slot"{items_current}{items_link_attr}>{}<span class="mobile-bar-label">{items_label}</span></a></nav>"#,
+        r#"<nav class="mobile-bar" aria-label="{mobile_nav_aria}"><button class="mobile-bar-slot" aria-label="{menu_label}" aria-expanded="false">{}<span class="mobile-bar-label">{menu_label}</span></button><button class="mobile-bar-slot" aria-label="{search_label}">{}<span class="mobile-bar-label">{search_label}</span></button><a href="{items_href}" class="mobile-bar-slot"{items_current}{items_link_attr}>{}<span class="mobile-bar-label">{items_label}</span></a></nav>"#,
         icons::svg("AiMenuOutlined", Some("1.4em"), Some("1.4em"), None),
         icons::svg("AiSearchOutlined", Some("1.4em"), Some("1.4em"), None),
         icons::svg("FaCompassSolid", Some("1.4em"), Some("1.4em"), None),
@@ -938,6 +1022,11 @@ async fn build_parts(
     }
 
     // Close app-shell + min-h-screen wrapper + Footer + sentinel
+    let api_href = nav_href("/api-docs", explicit_lang);
+    let help_href = nav_href("/help", explicit_lang);
+    let about_href = nav_href("/about", explicit_lang);
+    let privacy_href = nav_href("/privacy", explicit_lang);
+    let cookie_href = nav_href("/cookie-policy", explicit_lang);
     let api_link_attr = nav_link_attr(browse, "api-docs");
     let help_link_attr = nav_link_attr(browse, "help");
     let about_site_aria = escaped(if is_en {
@@ -974,14 +1063,14 @@ async fn build_parts(
     if is_en {
         let _ = write!(
             suffix,
-            r#"</div></div><footer class="site-footer"><div><p><strong>Ultros</strong> is built in the open. Suggestions, bug reports and contributions are welcome on <a href="{DISCORD_INVITE}">Discord</a> or <a href="https://github.com/akarras/ultros">GitHub</a>. Market data comes from <a href="https://universalis.app/">Universalis</a>.</p><nav aria-label="{about_site_aria}"><a href="/api-docs"{api_link_attr}>{api_docs_label}</a><a href="/help"{help_link_attr}>{help_text}</a><a href="/about">{about_text}</a><a href="/privacy">{privacy_text}</a><a href="/cookie-policy">{cookie_text}</a><a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" title="{commit_title}">{GIT_HASH}</a></nav><small>{copyright_text}</small></div></footer><div id="{SSR_END_SENTINEL_ID}" hidden></div></body></html>"#,
+            r#"</div></div><footer class="site-footer"><div><p><strong>Ultros</strong> is built in the open. Suggestions, bug reports and contributions are welcome on <a href="{DISCORD_INVITE}">Discord</a> or <a href="https://github.com/akarras/ultros">GitHub</a>. Market data comes from <a href="https://universalis.app/">Universalis</a>.</p><nav aria-label="{about_site_aria}"><a href="{api_href}"{api_link_attr}>{api_docs_label}</a><a href="{help_href}"{help_link_attr}>{help_text}</a><a href="{about_href}">{about_text}</a><a href="{privacy_href}">{privacy_text}</a><a href="{cookie_href}">{cookie_text}</a><a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" title="{commit_title}">{GIT_HASH}</a></nav><small>{copyright_text}</small></div></footer><div id="{SSR_END_SENTINEL_ID}" hidden></div></body></html>"#,
         );
     } else {
         let dev_note = escaped(td_string!(locale, ultros_development_suggestion));
         let universalis_note = escaped(td_string!(locale, made_using_universalis));
         let _ = write!(
             suffix,
-            r#"</div></div><footer class="site-footer"><div><p><strong>Ultros</strong> — {dev_note} (<a href="{DISCORD_INVITE}">{discord_label}</a> · <a href="https://github.com/akarras/ultros">{github_label}</a>) · <a href="https://universalis.app/">Universalis</a>: {universalis_note}</p><nav aria-label="{about_site_aria}"><a href="/api-docs"{api_link_attr}>{api_docs_label}</a><a href="/help"{help_link_attr}>{help_text}</a><a href="/about">{about_text}</a><a href="/privacy">{privacy_text}</a><a href="/cookie-policy">{cookie_text}</a><a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" title="{commit_title}">{GIT_HASH}</a></nav><small>{copyright_text}</small></div></footer><div id="{SSR_END_SENTINEL_ID}" hidden></div></body></html>"#,
+            r#"</div></div><footer class="site-footer"><div><p><strong>Ultros</strong> — {dev_note} (<a href="{DISCORD_INVITE}">{discord_label}</a> · <a href="https://github.com/akarras/ultros">{github_label}</a>) · <a href="https://universalis.app/">Universalis</a>: {universalis_note}</p><nav aria-label="{about_site_aria}"><a href="{api_href}"{api_link_attr}>{api_docs_label}</a><a href="{help_href}"{help_link_attr}>{help_text}</a><a href="{about_href}">{about_text}</a><a href="{privacy_href}">{privacy_text}</a><a href="{cookie_href}">{cookie_text}</a><a href="https://github.com/akarras/ultros/commit/{GIT_HASH}" title="{commit_title}">{GIT_HASH}</a></nav><small>{copyright_text}</small></div></footer><div id="{SSR_END_SENTINEL_ID}" hidden></div></body></html>"#,
         );
     }
 
@@ -1122,6 +1211,109 @@ mod tests {
         assert!(initial_css(&headers, styles).is_none());
         headers.insert(header::COOKIE, HeaderValue::from_static("TC_CSS=previous"));
         assert!(initial_css(&headers, styles).is_some());
+    }
+
+    #[test]
+    fn sidebar_language_survives_an_opposing_preference_cookie() {
+        use crate::topcoat::{Query, i18n};
+
+        for locale in i18n::ALL_LOCALES {
+            let pref = if locale == Locale::en { "ja" } else { "en" };
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::COOKIE,
+                format!("i18n_pref_locale={pref}").parse().unwrap(),
+            );
+            let lang = locale.as_str();
+            let query = Query::parse(&format!("/?lang={lang}&page=5").parse().unwrap());
+            let mut out = String::new();
+            NavWriter {
+                out: &mut out,
+                active: "",
+                browse: &["items"],
+                lang: parse_locale(query.get("lang")),
+            }
+            .item("/items", "items", "FaCompassSolid", "Items");
+            let href = out.split('"').nth(1).unwrap();
+            assert_eq!(href, format!("/items?lang={lang}"));
+            let next = Query::parse(&href.parse().unwrap());
+            assert_eq!(i18n::resolve_locale(&next, &headers, ""), locale);
+        }
+    }
+
+    #[test]
+    fn navigation_preserves_destination_queries_fragments_and_auth_links() {
+        let lang = Some(Locale::fr);
+        assert_eq!(
+            nav_href("/items?search=Iron%20Ore&hq=1#results", lang),
+            "/items?search=Iron%20Ore&hq=1&lang=fr#results"
+        );
+        assert_eq!(nav_href("/settings#labs", lang), "/settings?lang=fr#labs");
+        assert_eq!(nav_href("?tab=rules#edit", lang), "?tab=rules&lang=fr#edit");
+        assert_eq!(nav_href("/", parse_locale("xx")), "/");
+        assert_eq!(nav_href("/items", None), "/items");
+        for href in [
+            "/items?lang=de#results",
+            "/items?%6cang=ko",
+            "/api/v1/list",
+            "/list/invite/key",
+            "/group/invite/key",
+            "/plugin/consent",
+            "/items/../login",
+            "/\\example.org/",
+            "#main-content",
+            "/login?next=/profile",
+            "/logout",
+            "/redirect?code=123",
+            "//example.org/",
+            DISCORD_INVITE,
+        ] {
+            assert_eq!(nav_href(href, lang), href);
+        }
+    }
+
+    #[test]
+    fn language_controls_only_submit_supported_explicit_codes() {
+        use crate::topcoat::Query;
+
+        for lang in ["en", "de", "fr", "ja", "cn", "tc", "ko"] {
+            let q = Query::parse(&format!("/?private=draft&lang={lang}").parse().unwrap());
+            assert_eq!(
+                q.lang_field().as_str(),
+                format!(r#"<input type="hidden" name="lang" value="{lang}">"#)
+            );
+            assert_eq!(q.nav("/alerts"), format!("/alerts?lang={lang}"));
+        }
+        for input in ["/", "/?lang=xx", "/?lang=ja%26next%3Dlogin"] {
+            let q = Query::parse(&input.parse().unwrap());
+            assert!(q.lang_field().as_str().is_empty());
+            assert_eq!(q.nav("/alerts"), "/alerts");
+        }
+    }
+
+    #[test]
+    fn changelog_dot_only_marks_unread_announcements() {
+        let mut headers = HeaderMap::new();
+        assert!(changelog_badge(&headers, "", Locale::en).is_empty());
+        for seen in [
+            ultros_changelog::LATEST_ANNOUNCED_CHANGELOG_DATE,
+            ultros_changelog::LATEST_CHANGELOG_DATE,
+            "9999-12-31",
+        ] {
+            headers.insert(
+                header::COOKIE,
+                format!("CHANGELOG_SEEN={seen}").parse().unwrap(),
+            );
+            assert!(changelog_badge(&headers, "", Locale::en).is_empty());
+        }
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("CHANGELOG_SEEN=2000-01-01"),
+        );
+        let dot = changelog_badge(&headers, "items", Locale::ja);
+        assert!(dot.contains("side-nav-badge"));
+        assert!(dot.contains(td_string!(Locale::ja, changelog_whats_new)));
+        assert!(changelog_badge(&headers, "changelog", Locale::ja).is_empty());
     }
 
     #[test]

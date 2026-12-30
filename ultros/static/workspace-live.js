@@ -11,11 +11,11 @@ const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : f
 
 // A listing delta can't tell us the new cheapest price after a removal.
 // Subscribe to just the markets on the page, then ask the server to reprice
-// after bursts. No polling, and no sockets for hidden or paused pages.
-export function watchMarkets({subscriptions, relevant, update, toggle, status, initial = false, resync, onToggle, rejected, signal}) {
+// after bursts. No sockets or refreshes for hidden or paused pages.
+export function watchMarkets({subscriptions, relevant, update, toggle, status, initial = false, resync, onToggle, isDenied, rejected, needsRescan, signal}) {
     if (!window.WebSocket || !subscriptions.length) return;
-    let socket, retry, expiry, scheduled, request;
-    let paused = false, hidden = document.hidden, stopped = false;
+    let socket, retry, expiry, scheduled, request, rescan;
+    let paused = false, hidden = document.hidden, stopped = false, checkingAccess = false;
     let dirty = initial, next = 0, backoff = 1000;
     const active = () => !stopped && !hidden && !paused && navigator.onLine;
     function state(text, live = false) {
@@ -37,6 +37,12 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
         try {
             const result = await update(current.signal);
             if (request !== current || !active()) return;
+            if (checkingAccess && result !== 'stop') {
+                // Reestablish the relay even if a draft held back rendering.
+                // The next handshake checks for changes during this read.
+                reconnect();
+                return;
+            }
             if (result === 'held') {
                 // A full-editor draft pauses rendering, not the permission
                 // subscription. Resume on storage changes or invalidation.
@@ -63,6 +69,8 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
             }
             if (socket?.readyState === WebSocket.OPEN && result !== 'changed') {
                 state('Live · ' + fmtDate(new Date(), {timeStyle:'medium'}),true);
+                clearTimeout(rescan);
+                if (needsRescan?.()) rescan = setTimeout(schedule,60000);
             }
             next = Date.now()+2500;
         } catch {
@@ -79,6 +87,8 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
         }
     }
     function disconnect() {
+        checkingAccess = false;
+        clearTimeout(rescan);
         clearTimeout(scheduled);
         clearTimeout(expiry);
         clearTimeout(retry);
@@ -130,8 +140,19 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
                 if (dirty) schedule();
             }
             const change = message?.SubscriptionEvent;
-            if (message?.Error || change?.event?.Error) {
+            const error = message?.Error || change?.event?.Error;
+            if (error) {
                 if (!rejected) { reconnect(); return; }
+                if (!isDenied?.(error.message,change?.subscription_id)) {
+                    // A failed relay may never acknowledge a new subscription.
+                    // Check with the authorized snapshot before reconnecting.
+                    disconnect();
+                    resync?.();
+                    checkingAccess = true;
+                    state('Checking access…');
+                    void refresh();
+                    return;
+                }
                 stopped=true;
                 disconnect();
                 if (toggle) toggle.hidden=true;
@@ -141,7 +162,7 @@ export function watchMarkets({subscriptions, relevant, update, toggle, status, i
             if (message?.Stale || change?.event?.Stale) {
                 resync?.();
                 schedule();
-            } else if (change && relevant(change.event)) schedule();
+            } else if (change && relevant(change.event,change.subscription_id)) schedule();
         };
     }
     function resume() {
@@ -186,13 +207,29 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
     const seller = report?.dataset.seller;
     const viewer = one('.tc-tools').dataset.viewer || (seller ? 'guest' : '');
     if (!viewer || !report) return;
+    // Old and current undercut alerts use a fragment, which the server
+    // never sees. Only follow a seller in this account's rendered roster.
+    function followAlert() {
+        const url = new URL(location.href);
+        const id = /^#retainer-([1-9]\d{0,9})$/.exec(url.hash)?.[1];
+        if (!id || !one(url.hash,report) || url.searchParams.get('retainer')===id) return false;
+        url.searchParams.set('retainer',id);
+        url.searchParams.delete('page');
+        url.hash = '';
+        location.replace(url);
+        return true;
+    }
+    if (!seller && /^\/retainers\/undercuts\/?$/.test(location.pathname)) {
+        if (followAlert()) return;
+        window.addEventListener('hashchange',followAlert,{signal:pageSignal});
+    }
     const controls = one('#tc-retainer-controls');
     const status = one('#tc-live-status');
     const endpoint = one('.tc-live').dataset.report + location.search;
     const subscriptions = [];
     let pairs, last;
     function readWatch() {
-        const {subscription,pairs:watch} = report.dataset;
+        const {subscription,sellers,pairs:watch} = report.dataset;
         subscriptions.length = 0;
         // A capture can add the very first item or clear the last one.
         // Keep the owner subscription independent of the public item filter.
@@ -200,6 +237,7 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
             SubscribeRetainers:{subscription_id:2,expected_user_id:viewer}
         });
         if (subscription) subscriptions.push(JSON.parse(subscription));
+        if (sellers) subscriptions.push(JSON.parse(sellers));
         if (controls) controls.hidden = report.dataset.tracked !== 'true';
         // The wire filter combines the set of worlds with the set of items.
         // For multi-world sellers, discard events outside the actual pairs.
@@ -207,6 +245,12 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
     }
     function accountChanged() {
         report.replaceChildren();
+        report.remove();
+        if (controls) {
+            // The live status starts hidden on a dashboard with no sellers.
+            controls.replaceChildren(status);
+            controls.hidden = false;
+        }
         one('#tc-add')?.close();
         one('#tc-copy-status')?.replaceChildren();
         status.textContent = 'Account changed. Reload this page.';
@@ -215,11 +259,18 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
     readWatch();
     watchMarkets({subscriptions, status, toggle:one('#tc-live-toggle'),signal:pageSignal,
         initial:viewer !== 'guest',
+        // Seller and market filters have independent limits. An empty shop
+        // needs only the seller stream, while an oversized market misses rivals.
+        needsRescan:()=>report.dataset.tracked==='true' &&
+            (!report.dataset.sellers || report.dataset.marketOverflow==='true'),
+        // The account relay's scoped error rejects the expected viewer.
+        isDenied:(_,id)=>id===2,
         rejected:viewer !== 'guest' ? accountChanged : undefined,
-        relevant(event) {
+        relevant(event,id) {
             const data = event?.Listings;
             const listing = data?.Added || data?.Removed || data?.Updated;
-            return !!listing && (!pairs || pairs.has(listing.world_id+':'+listing.item_id));
+            // The seller stream is already exact and can add a new pair.
+            return !!listing && (id===3 || !pairs || pairs.has(listing.world_id+':'+listing.item_id));
         },
         async update(signal) {
             const {snapshot}=await runtime();
@@ -233,7 +284,8 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
             if (html===last) return;
             const replacement=result.firstElementChild;
             if (replacement?.id !== 'tc-retainer-report' || replacement.dataset.seller !== seller) throw new Error();
-            const changed = replacement.dataset.subscription !== report.dataset.subscription;
+            const changed = replacement.dataset.subscription !== report.dataset.subscription ||
+                replacement.dataset.sellers !== report.dataset.sellers;
             const scroller = one('.tc-scroll',report);
             const left = scroller?.scrollLeft || 0;
             // The roster and pricing guide open independently. Market
@@ -246,12 +298,9 @@ export function watchRetainers({one,enhanceCopy,signal:pageSignal}) {
             const row = focus?.closest('#tc-retainer-report tr[data-item]');
             let nextFocus;
             if (row) {
-                // Group duplicates by seller, item and quality, so a reorder
-                // doesn't silently move keyboard focus to a different price.
-                const {retainer,item,hq} = row.dataset;
-                const key = 'tr[data-retainer="'+retainer+'"][data-item="'+item+'"][data-hq="'+hq+'"]';
-                const index = [...report.querySelectorAll(key)].indexOf(row);
-                const nextRow = replacement.querySelectorAll(key)[index];
+                // A different stack can take this row's place after a sale.
+                const nextRow = [...replacement.querySelectorAll('tr[data-offer]')]
+                    .find(other=>other.dataset.offer===row.dataset.offer);
                 const control = [...row.querySelectorAll('a,button')].indexOf(focus);
                 nextFocus = ()=>nextRow?.querySelectorAll('a,button')[control];
             } else if (focus?.matches('summary')) {

@@ -107,6 +107,10 @@ const path = '/item/' + world + '/' + (process.env.TEST_ITEM || 5057);
         await tab.waitForFunction(() => !document.querySelector('#tc-market-series[aria-busy]'));
         assert.equal(await tab.evaluate(() => window.stayed), 1);
         assert.equal(await tab.$eval('#tc-ask-price', n => n.value), '100');
+        const classic = new URL(await tab.$eval('.tc-tools .tc-mode', a => a.href));
+        assert.equal(classic.searchParams.get('range'), '1mo');
+        assert.equal(classic.searchParams.has('period'), false);
+        assert.equal(await tab.$eval('.tc-chart-more', a => new URL(a.href).searchParams.get('range')), '1mo');
 
         await tab.click('#tc-travel > summary');
         await tab.waitForSelector('.tc-world-grid li');

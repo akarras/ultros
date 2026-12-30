@@ -131,7 +131,8 @@ module.exports = async function grid(tab, visit, world) {
         const csv=await tab.$eval('.tc-export-all',async a=>(await (await fetch(a.href)).text()).trimEnd().split('\r\n'));
         assert.equal(csv[0],'Item,Context,Quality,Listing world,Details,Market URL');
         for(const [index,{quality,market,path}] of source.entries()){
-            assert.ok(csv[index+1].includes(','+quality+','+quality+','+market+','));
+            // The context names the world of the listing, as the table does.
+            assert.ok(csv[index+1].includes(','+quality+' · '+market+','+quality+','+market+','),csv[index+1]);
             assert.ok(csv[index+1].endsWith(path),'Export must open the same listing as the table');
         }
     }

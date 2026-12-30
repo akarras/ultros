@@ -33,7 +33,7 @@ function page(metrics) {
     const cols = metrics.map(key => COLUMNS.find(col => col.key === key));
     const picks = [...cols, ...COLUMNS.filter(col => !metrics.includes(col.key))];
     const view = 'world=Gilgamesh&scan=all&rank=best&metrics=' + metrics.join(',');
-    return `<!doctype html><html lang="en"><style>
+    return `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><style>
     #tc-table-page{height:320px;overflow:auto}tbody tr{height:44px}td,th{white-space:nowrap}
     .tc-sizer{visibility:collapse}.tc-space td{padding:0}.tc-spark{width:100px;height:25px}
     #tc-columns{margin:auto 0 auto auto}#tc-columns:not(.tc-sizing) .tc-size-field{display:none}
@@ -52,7 +52,7 @@ function page(metrics) {
     <div class="tc-col tc-size-first"><label for="tc-size-item">Item</label></div>
     <div class="tc-col-choices">${picks.map((c,i) => '<div class="tc-col"><label><input type="checkbox" name="metrics" value="'+c.key+'"'+(i < cols.length ? ' checked' : '')+'>'+c.label+'</label></div>').join('')}</div>
     <span role="status" id="tc-col-status"></span><button type="submit">Apply</button></form></div>
-    <div id="tc-table-page"><table id="tc-trades"><thead><tr>
+    <div id="tc-table-page" tabindex="0"><table id="tc-trades"><thead><tr>
     <th data-width-key="item"><a href="?rank=item">Item</a></th>
     ${cols.map(c => '<th data-width-key="'+c.key+'" data-rank-label="'+c.label+'">'+(c.unit === 'none' ? c.label : '<a href="?rank='+c.key+'">'+c.label+'</a>')+'</th>').join('')}
     <th>Details</th></tr></thead><tbody>
@@ -89,7 +89,7 @@ async function run() {
         await tab.setViewport({width:1400,height:800});
         tab.on('pageerror', err => errors.push(err.message));
         await tab.setRequestInterception(true);
-        let metrics = BASE, items = item, price = 6000, snapshot = 'a', answer = respond => respond();
+        let metrics = BASE, items = item, extra = {}, price = 6000, snapshot = 'a', answer = respond => respond();
         tab.on('request', req => {
             const {pathname, searchParams} = new URL(req.url());
             requests.push(pathname);
@@ -100,7 +100,7 @@ async function run() {
                 boards.push(wanted);
                 // While the server still has that ranking it sends the rest.
                 return answer(() => json(only.length && searchParams.get('snapshot') === snapshot
-                    ? {snapshot, warning:coded('',' · Limited history'), cols:cells(only)} : ranking(snapshot, wanted, items)), () => req.respond({status:503}));
+                    ? {snapshot, warning:coded('',' · Limited history'), cols:cells(only)} : {...ranking(snapshot, wanted, items), ...extra}), () => req.respond({status:503}));
             }
             if (pathname === '/workspace-runtime.js') return req.respond({contentType:'text/javascript',body:'export const visit = path => window.visitPath = path;'});
             if (/^\/workspace-[a-z-]+\.js$/.test(pathname)) return req.respond({
@@ -286,13 +286,64 @@ async function run() {
         await loaded();
         await tab.waitForSelector('tbody svg[data-daily]');
         assert.equal(await tab.$eval('tbody td[data-field=market-drift-7]',td => td.textContent),'-20.0%');
+        await tab.focus('tbody tr');
+        await tab.keyboard.press('ArrowRight');
+        await tab.waitForSelector('tr:has(th[data-list-item="1"]) td[data-field=best]:focus');
         await tab.$eval('#tc-table-page', el => el.scrollTop=el.scrollHeight);
         await tab.waitForSelector('tr:has(th[data-list-item="400"]) svg');
         assert.ok(batches.filter(batch => batch.charts).length >= 2);
         assert.ok(batches.every(batch => (batch.charts || batch.quotes).length < 20));
+        await tab.waitForSelector('#tc-table-page:focus');
+        await tab.keyboard.press('ArrowRight');
+        await tab.waitForSelector('tr:has(th[data-list-item="1"]) td[data-field=cost]:focus');
+
+        // Force the server's secondary keys to disagree with the incoming
+        // score order. The high and low confidence bands both have ties.
+        metrics = BASE;
+        extra = {tie:item.map(n => item.length - n)};
+        await loaded();
+        for (const first of ['399','398']) {
+            await tab.click('th[data-width-key="confidence"] a');
+            assert.equal(await tab.$eval('tbody tr th', th => th.dataset.listItem), first);
+        }
+
+        // A long touch may deliver a contextmenu and a compatibility click.
+        // Neither may trigger the ordinary header sort after the menu opens.
+        extra = {};
+        await tab.setViewport({width:390,height:812,isMobile:true,hasTouch:true});
+        await loaded();
+        const before = tab.url();
+        const buy = 'th[data-width-key="cost"] a';
+        const {x,y} = await tab.$eval(buy, el => {
+            el.scrollIntoView({block:'nearest',inline:'center'});
+            const r = el.getBoundingClientRect();
+            return {x:r.x + r.width / 2, y:r.y + r.height / 2};
+        });
+        const session = await tab.createCDPSession();
+        try {
+            await session.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+            await tab.waitForSelector('#tc-column-menu:popover-open[aria-label="Buy"]',{visible:true});
+            await session.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+            await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.equal(tab.url(),before);
+            assert.equal(await tab.$eval('tbody th[data-list-item]',th=>th.dataset.listItem),'1');
+        } finally {
+            await session.detach();
+        }
+        await tab.setViewport({width:1400,height:800});
+
+        // The menu can put a new column beside any heading.
+        await loaded();
+        await tab.click('th[data-width-key="cost"]',{button:'right'});
+        await tab.waitForSelector('#tc-column-menu:popover-open');
+        await tab.click('#tc-column-menu .tc-insert button[value=after]');
+        await tab.type('#tc-insert-picker input','PROFIT');
+        await tab.click('#tc-insert-picker button[value=profit_per_day]');
+        await tab.waitForFunction(() => document.querySelector('tbody td[data-field=profit_per_day]')?.textContent === '10');
+        await agrees(['best','cost','profit_per_day','confidence']);
+        assert.equal(await tab.evaluate(() => document.activeElement.closest('th')?.dataset.widthKey),'profit_per_day');
 
         // Without the new column's data the server draws the same view.
-        metrics = BASE;
         await loaded();
         answer = (_, fail) => fail();
         await tab.click('.tc-pick');
@@ -316,7 +367,7 @@ async function run() {
         late();
         await agrees(['best','cost']);
         assert.deepEqual(errors,[]);
-        console.log('Passed lazy loading, ordering, local columns, keyboard, live quotes and virtual history');
+        console.log('Passed lazy loading, ordering, local columns, touch hold, keyboard, live quotes and virtual history');
     } finally { await browser.close(); }
 }
 run().catch(e => {console.error(e);process.exitCode=1;});

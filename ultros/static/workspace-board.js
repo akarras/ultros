@@ -1,8 +1,3 @@
-// The whole ranking, held in the page. The server prices and ranks a view
-// once and sends it as columns; sorting, narrowing and scrolling then happen
-// here, on every match, without another request. The first page of rows is
-// server markup and keeps working when none of this runs.
-
 const i18n = () => globalThis.__ultrosI18n;
 const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
 const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
@@ -11,8 +6,7 @@ const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : f
 const group = new Intl.NumberFormat('en-US');
 const fixed = (n, digits) => (Object.is(n, -0) ? '-' : '') + n.toFixed(digits);
 const SPANS = [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]];
-// Mirrors `Format` in topcoat/analysis/board.rs, which only sends a number
-// after checking that this text is what the server would have printed.
+// Mirrors Format in topcoat/analysis/board.rs.
 export const FORMATS = {
     whole: n => n < 0 ? '−' + group.format(-n) : group.format(n),
     pct: n => n + '%',
@@ -26,13 +20,27 @@ export const FORMATS = {
         return parts.join(' ') || '0m';
     },
 };
-/** No duration up to `n` seconds prints wider than this. */
+// The widest text of any duration up to n seconds.
 const longest = n => {
     const lead = SPANS.findIndex(([, size]) => n >= size);
     return [FORMATS.time(n).split(' ')[0], ...['23h', '59m', '59s'].slice(lead < 0 ? 3 : lead)].join(' ');
 };
 
 const at = (coded, row) => coded.d[coded.i ? coded.i[row] : 0];
+const path = (coded, row, id) => at(coded, row).replace('{}', id);
+const context = (pack, row) => at(pack.meta, row) + at(pack.warning, row);
+
+// An equally priced listing can move worlds between the page and board requests.
+export function sameOffer(tr, pack, row) {
+    const head = tr.cells[0], id = pack.item[row];
+    return Number(head.dataset.listItem) === id && head.dataset.listQuality === at(pack.quality, row) &&
+        (!pack.qty || Number(head.dataset.listQuantity) === pack.qty[row]) &&
+        (!pack.ingredient || tr.querySelector('td [data-list-item] a')?.getAttribute('href') === pack.ingredient[row]?.href) &&
+        (!pack.batch || (head.querySelector('.tc-list-batch')?.dataset.listItems || '') === (pack.batch.items[row] || '')) &&
+        tr.dataset.note === pack.note[row] && head.querySelector('small')?.textContent === context(pack, row) &&
+        head.querySelector('a')?.getAttribute('href') === path(pack.href, row, id) &&
+        tr.querySelector('td:last-child a')?.getAttribute('href') === path(pack.action, row, id);
+}
 
 export function cell(col, row) {
     if (col.text) return at(col.text, row);
@@ -40,9 +48,15 @@ export function cell(col, row) {
     return n === null ? '—' : FORMATS[col.format](n);
 }
 
-// What people type in a spreadsheet filter: 5k, >1.2m, <2d, 10k-50k, =3.
-// A plain amount is the limit that improves this column: at most for a cost,
-// at least for a profit. Bounds include the amount itself, as on the server.
+export function records(pack, order, base, cols = pack.cols) {
+    return order.map(i => [
+        at(pack.name, i), context(pack, i),
+        ...cols.map(col => col.key === 'trend' && pack.trace ? pack.trace.label[i] || '—' : cell(col, i)),
+        pack.note[i], new URL(path(pack.href, i, pack.item[i]), base).href,
+    ]);
+}
+
+// Inclusive bounds. A bare amount caps costs and sets a floor for profit.
 const NUMBER = '[+−-]?(?:\\d[\\d,]*(?:\\.\\d+)?|\\.\\d+)\\s*[a-z%]*';
 const SPAN = new RegExp('^(' + NUMBER + ')\\s*(?:\\.\\.+|…|–|-|to)\\s*(' + NUMBER + ')$', 'i');
 const LIMIT = new RegExp('^(<=?|>=?|≤|≥|=)?\\s*(' + NUMBER + ')(\\+)?$', 'i');
@@ -50,8 +64,8 @@ const SCALE = {number:{'':1, '%':1, k:1e3, m:1e6, b:1e9}, time:{'':3600, s:1, m:
 function amount(text, unit) {
     const [, digits, suffix] = /^(.*?)\s*([a-z%]*)$/i.exec(text.trim());
     const scale = SCALE[unit][suffix.toLowerCase()];
-    const n = parseFloat(digits.replaceAll(',', '').replace('−', '-')) * scale;
-    return Number.isFinite(n) ? Number(n.toPrecision(12)) : NaN;
+    const n = Number(digits.replaceAll(',', '').replace('−', '-')) * scale;
+    return Number.isFinite(n) ? Number(n.toFixed(6)) : NaN;
 }
 /** @returns {null|undefined|object} null for no filter, undefined when unreadable. */
 export function parse(raw, col) {
@@ -66,7 +80,8 @@ export function parse(raw, col) {
         if (exact !== undefined) return {eq:exact, raw:exact};
         return {has:text.toLowerCase(), raw:text};
     }
-    const span = SPAN.exec(text);
+    const input = text.replace(/(?<=\d)[_\s]+(?=\d)/g, '');
+    const span = SPAN.exec(input);
     if (span) {
         // "10-50k" reads as ten to fifty thousand, "500-20k" as written.
         const suffix = /[a-z]+$/i.exec(span[2])?.[0] || '';
@@ -75,7 +90,7 @@ export function parse(raw, col) {
         if (ends.some(Number.isNaN)) return;
         return {lo:Math.min(...ends), hi:Math.max(...ends), raw:text};
     }
-    const limit = LIMIT.exec(text);
+    const limit = LIMIT.exec(input);
     if (!limit) return;
     const n = amount(limit[2], col.unit);
     if (Number.isNaN(n)) return;
@@ -93,8 +108,7 @@ function short(n, unit) {
     for (const [suffix, size] of units) if (n && n % size === 0) return n / size + suffix;
     return unit === 'time' ? n + 's' : String(n);
 }
-// A rule from the address belongs in its column's box when the box can say
-// the same thing. Everything else stays with the server.
+// Leave rules the box cannot express on the server.
 export function adopt(filter, col) {
     if (!filter || !col || col.unit === 'none') return;
     if (col.unit === 'text') {
@@ -108,19 +122,18 @@ export function adopt(filter, col) {
         return;
     }
     const value = String(filter.value ?? '');
-    const sides = {range:value.split(','), between:value.split(','), gte:[value,''], lte:['',value]}[filter.op];
+    const sides = {range:value.split(','), between:value.split(','), gte:[value,''], lte:['',value], eq:[value,value]}[filter.op];
     if (sides?.length !== 2) return;
     const [lo, hi] = sides.map(s => s.trim() === '' ? undefined : Number(s));
-    if (Number.isNaN(lo) || Number.isNaN(hi) || lo === undefined && hi === undefined) return;
+    if (![lo,hi].every(n => n === undefined || Number.isFinite(n)) || lo === undefined && hi === undefined) return;
     const text = lo === undefined ? '<' + short(hi, col.unit) : hi === undefined ? '>' + short(lo, col.unit)
         : lo === hi ? '=' + short(lo, col.unit) : short(lo, col.unit) + ' to ' + short(hi, col.unit);
     return {...(lo !== undefined && {lo}), ...(hi !== undefined && {hi}), raw:text};
 }
 
-// Positions of texts in alphabetical order. Rank each distinct text once.
 function ranks(coded, count) {
     const lower = coded.d.map(t => t.toLowerCase());
-    const sorted = [...new Set(lower)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    const sorted = [...new Set(lower)].sort();
     const place = new Map(sorted.map((t, i) => [t, i]));
     const by = lower.map(t => t === '—' || t === '' ? NaN : place.get(t));
     return Float64Array.from({length:count}, (_, i) => by[coded.i ? coded.i[i] : 0]);
@@ -130,13 +143,13 @@ function keys(pack, id) {
     let values = pack.keys.get(id);
     if (!values) {
         const col = pack.byKey.get(id);
-        values = !col ? undefined : col.n ? Float64Array.from(col.n, n => n ?? NaN) : ranks(col.text, pack.item.length);
+        values = !col ? undefined : col.n ? Float64Array.from(col.n, n => n ?? NaN) : ranks(col.tokens || col.text, pack.item.length);
         pack.keys.set(id, values);
     }
     return values;
 }
 export function prepare(pack) {
-    const item = {key:'item', label:t('item', 'Item'), unit:'text', asc:true, text:pack.name};
+    const item = {key:'item', label:t('item', 'Item'), unit:'text', asc:true, text:pack.item_key || pack.name};
     for (const col of pack.cols) {
         if (col.pair && col.text) {
             const exact = new Map();
@@ -149,7 +162,6 @@ export function prepare(pack) {
     pack.byKey = new Map([item, ...pack.cols].map(col => [col.key, col]));
     return pack;
 }
-/** Adopt Flip Finder's `?source=` param when it names a world or DC present in `pack`. */
 export function adoptSource(pack, value) {
     const wanted = (value || '').trim().toLowerCase();
     if (!wanted) return null;
@@ -160,7 +172,6 @@ export function adoptSource(pack, value) {
     }
     return null;
 }
-/** Toggle an exact world/DC filter on a place column, clearing its paired DC/world column. */
 export function toggleRule(pack, rules, id, value) {
     const col = pack.byKey.get(id);
     if (!col?.pair || !value || value === '—') return false;
@@ -174,29 +185,27 @@ export function toggleRule(pack, rules, id, value) {
     rules.set(id, {eq:exact, raw:exact});
     return true;
 }
-/** Row numbers that pass every rule, in order. Missing values go last both ways. */
 export function arrange(pack, {rank, asc, rules, find = ''}) {
     const tests = [];
     const words = find.toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length) {
-        // Every word, in the name on screen or the English one, as on the server.
+        // All words must match one name.
         const found = names => {
             const pass = names.d.map(name => { const text = name.toLowerCase(); return words.every(word => text.includes(word)); });
             return row => pass[names.i ? names.i[row] : 0];
         };
-        const shown = found(pack.name), english = pack.alt && found(pack.alt);
+        const shown = found(pack.item_key || pack.name), english = pack.alt && found(pack.alt);
         tests.push(row => shown(row) || english?.(row));
     }
     for (const [id, rule] of rules) {
         const col = pack.byKey.get(id);
         if (!col) continue;
-        if (rule.eq !== undefined) {
-            const wanted = rule.eq.toLowerCase();
-            const pass = col.text.d.map(t => t !== '—' && t.toLowerCase() === wanted);
-            tests.push(row => pass[col.text.i ? col.text.i[row] : 0]);
-        } else if (rule.has !== undefined) {
-            const pass = col.text.d.map(t => t !== '—' && t.toLowerCase().includes(rule.has));
-            tests.push(row => pass[col.text.i ? col.text.i[row] : 0]);
+        if (rule.eq !== undefined || rule.has !== undefined) {
+            const wanted = rule.eq?.toLowerCase();
+            const match = t => t !== '—' && (wanted === undefined ? t.toLowerCase().includes(rule.has) : t.toLowerCase() === wanted);
+            const labels = col.tokens || col.text;
+            const pass = col.members ? col.members.map(set => set.some(match)) : labels.d.map(match);
+            tests.push(row => pass[col.members ? col.n[row] : labels.i?.[row] ?? 0]);
         } else {
             const values = col.n || [], {lo = -Infinity, hi = Infinity} = rule;
             tests.push(row => values[row] != null && values[row] >= lo && values[row] <= hi);
@@ -204,19 +213,21 @@ export function arrange(pack, {rank, asc, rules, find = ''}) {
     }
     const order = [];
     for (let row = 0; row < pack.item.length; row++) if (tests.every(test => test(row))) order.push(row);
-    // The server already ranked this one, with its own tie-breaks.
     if (rank === pack.rank && asc === pack.asc) return order;
     const values = keys(pack, rank);
     if (!values) return order;
     const sign = asc ? 1 : -1;
+    // Gathered turn-ins have a payout but no comparable crafting cost.
+    const tier = rank === 'amount' ? pack.tier?.map(t => t === 2 ? 0 : t) : pack.tier;
+    const tie = pack.recipe || pack.tie || tier && pack.item;
     return order.sort((a, b) => {
+        if (tier && tier[a] !== tier[b]) return tier[a] - tier[b];
         const x = values[a], y = values[b];
-        if (x !== x || y !== y) return (x !== x) - (y !== y) || a - b;
-        return sign * (x - y) || a - b;
+        return (x !== x) - (y !== y) || sign * (x - y) || (tie && tie[a] - tie[b]) || a - b;
     });
 }
 
-// Back and forward, or a second look at a view, should not download it again.
+// Reuse recent rankings on Back.
 const packs = new Map();
 function load(url) {
     const kept = packs.get(url);
@@ -230,24 +241,99 @@ function load(url) {
     pack.catch(() => packs.delete(url));
     return pack;
 }
-// Where a reader was in each history entry, including rows far from the top.
 const places = new Map();
 const entry = () => window.navigation?.currentEntry?.key;
 
 const PAGE = 40, OVERSCAN = 8, STATE = ['q', 'gf', 'rank', 'dir', 'metrics', 'col-widths'];
 const revision = new URL(import.meta.url).search;
 const LAYOUT = STATE.slice(4);
+const keyboard = () => import('./workspace-flip-grid.js' + revision);
 const phone = matchMedia('(max-width: 720px)');
 
-/** `source` is the inspector's view of the rows. See workspace-analysis.js. */
+function rankUrl(address, rank, asc) {
+    const target = new URLSearchParams(address());
+    target.set('rank', rank);
+    target.set('dir', asc ? 'asc' : 'desc');
+    target.delete('page');
+    return '?' + target;
+}
+
+export function rankSelector(pack, view, address, visit, update) {
+    return (rank, asc) => {
+        if (pack.rerank || !pack.byKey.has(rank)) return visit(rankUrl(address, rank, asc) + '#tc-results');
+        view.rank = rank;
+        view.asc = asc;
+        update(true);
+    };
+}
+
+// Mirror quick_link and all_link when switching scans.
+export function updateBoardLink(link, applied, next, sourceParam) {
+    if (link.matches('.tc-rule-chips a, .tc-applied-limits a, .tc-filter-toggle, .tc-clear-all, .tc-reset')) return;
+    const [path, rest] = link.getAttribute('href').split('?');
+    const [search, hash] = rest.split('#');
+    const params = new URLSearchParams(search);
+    const current = link.getAttribute('aria-current');
+    const mode = current && link.closest('.tc-flip-modes');
+    const picker = link.closest('#tc-columns');
+    for (const key of Object.keys(next)) {
+        if (picker && LAYOUT.includes(key)) continue;
+        let value = next[key];
+        if (mode && current === 'false') {
+            if (key === sourceParam || (!params.has('scan') && key !== 'q')) continue;
+            if (key === 'rank') value ||= 'profit_per_day';
+            if (key === 'gf' && value.includes('"sold"')) {
+                const {sold, ...rules} = JSON.parse(value);
+                value = Object.keys(rules).length ? JSON.stringify(rules) : '';
+            }
+        } else if ((params.get(key) || '') !== applied[key]) continue;
+        if (value) params.set(key, value); else params.delete(key);
+    }
+    // Clearing the last search must keep Quick picks explicit.
+    if (mode && current === 'true') {
+        if (params.has('scan')) params.delete('page'); else params.set('page', '1');
+    }
+    link.setAttribute('href', path + '?' + params + (hash ? '#' + hash : ''));
+}
+
+export function batchButton(el, {label, title, items}, row, name) {
+    const button = el('button', label, 'tc-view-button tc-list-batch');
+    button.type = 'button';
+    button.title = title || label;
+    button.ariaHasPopup = 'dialog';
+    button.ariaLabel = label + ' · ' + name;
+    button.dataset.listItems = items[row];
+    return button;
+}
+
+function labelActions(root, label) {
+    const copy = root.querySelector('.tc-copy-row'), add = root.querySelector('.tc-list-pick');
+    if (copy) {
+        copy.dataset.copy = label;
+        copy.ariaLabel = copy.title = t('copy', 'Copy') + ' ' + label;
+    }
+    if (add) add.ariaLabel = add.title = loc() === 'en' ? 'Add ' + label + ' to a list' : t('add_to_list', 'Add to list') + ' · ' + label;
+    return add;
+}
+
+export function ingredientChoice(el, tools, item, label) {
+    const choice = el('div', '', 'tc-list-choice'), link = el('a', label);
+    choice.dataset.listItem = item.id;
+    choice.dataset.listQuality = item.quality;
+    link.href = item.href;
+    link.dataset.topcoatLink = 'intent';
+    choice.append(link, tools.cloneNode(true));
+    labelActions(choice, label);
+    return choice;
+}
+
 export async function openBoard({one, all, el}, source, lifetime) {
     const results = one('#tc-results');
     const url = results?.dataset.board && new URL(results.dataset.board, location.href);
     if (!url) return;
     const giveUp = () => { if (!lifetime.aborted) delete results.dataset.board; };
     if (navigator.connection?.saveData) { giveUp(); return; }
-    // Rules the filter boxes can hold are applied here, so widening one again
-    // needs no request either. The rest narrow the ranking on the server.
+    // Fetch all rows the local filters might reveal.
     const query = new URLSearchParams(url.search);
     let filters = {};
     try { filters = JSON.parse(query.get('gf') || '{}'); } catch { /* The server rejected it too. */ }
@@ -270,8 +356,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     try {
         pack = await load(url.href);
         adoptedSource = stripSource ? adoptSource(pack, initialSource) : null;
-        // A column can turn out not to be a plain amount, or `?source=` can name
-        // a whole region. Ask for the server-narrowed view rather than dropping it.
+        // Retry with server filters for unsupported columns or whole regions.
         const badGf = Object.entries(filters).some(([id, f]) => !(id in kept) && !adopt(f, pack.byKey.get(id)));
         const badSource = stripSource && (!adoptedSource || adoptedSource.col in filters);
         if (badGf || badSource) {
@@ -289,45 +374,48 @@ export async function openBoard({one, all, el}, source, lifetime) {
     if (lifetime.aborted || !pack.item.length) return;
 
     const table = one('#tc-trades'), scroller = one('#tc-table-page'), body = table.tBodies[0];
-    // The results stream in beside the filter form, not inside it.
     const root = one('#tc-page');
     const dense = one('#tc-dense');
     const heading = one('.tc-title h2', results);
     const first = (Number(results.dataset.page) || 1) - 1;
-    // What the pack holds, and which of it is on screen in what order. Only
-    // workspace-board-columns.js changes the second, after a reader asks.
+    // Only workspace-board-columns.js changes the columns on show.
     let count = pack.item.length, cols = pack.cols;
     const rules = new Map();
     for (const [id, filter] of Object.entries(filters)) {
         if (!(id in kept)) rules.set(id, adopt(filter, pack.byKey.get(id)));
     }
     if (!keptSource && adoptedSource) rules.set(adoptedSource.col, adoptedSource.rule);
-    // The search box in the bar above. Text typed while this loaded counts.
     const search = one('form.tc-bar input[name=q]');
     const view = {rank:pack.rank, asc:pack.asc, rules, find:(search ? search.value : query.get('q') || '').trim()};
     const sourceParam = !keptSource && pack.source_param ? pack.source_param : '';
     const stateKeys = sourceParam ? [...STATE, sourceParam] : STATE;
-    // The ranking's own address leaves widths out. They do not change it.
     const full = one('.tc-export-all', results);
     let widths = full && new URL(full.href).searchParams.get('col-widths') || '';
     const applied = {...Object.fromEntries(stateKeys.map(k => [k, query.get(k) || ''])), 'col-widths':widths};
     const layoutOf = () => cols.map(col => col.key).join(','), opened = layoutOf();
 
-    // --- Rows. Clone the server's own row so both look and behave alike.
     const pattern = body.rows[0].cloneNode(true);
+    if (pack.batch) {
+        one('.tc-list-batch', pattern)?.remove();
+        if (!one('.tc-list-pick', pattern.cells[0])) {
+            const pick = el('button', '', 'tc-list-pick');
+            pick.ariaHasPopup = 'dialog';
+            one('.tc-row-tools', pattern).append(pick);
+        }
+    }
     one('.tc-live-quote', pattern)?.remove();
     one('#tc-search-match', pattern)?.remove();
     pattern.classList.remove('tc-selected', 'tc-pinned');
     pattern.removeAttribute('aria-current');
     const rows = new Map(), numbers = new WeakMap();
     let order = [], positions = new Int32Array(count).fill(-1);
-    const name = row => at(pack.name, row);
     function build(row, tr = pattern.cloneNode(true)) {
-        const id = pack.item[row], label = name(row), link = one('th a', tr), text = one('span', link);
+        const id = pack.item[row], label = at(pack.name, row), link = one('th a', tr), text = one('span', link);
         tr.dataset.note = pack.note[row];
         tr.cells[0].dataset.listItem = id;
         tr.cells[0].dataset.listQuality = at(pack.quality, row);
-        link.setAttribute('href', at(pack.href, row).replace('{}', id));
+        if (pack.qty) tr.cells[0].dataset.listQuantity = pack.qty[row];
+        link.setAttribute('href', path(pack.href, row, id));
         one('img', link).src = '/static/itemicon/' + id + '?size=Small';
         const meta = at(pack.meta, row), cut = meta.lastIndexOf(' · ');
         const small = el('small', cut < 0 ? meta : meta.slice(0, cut));
@@ -340,11 +428,12 @@ export async function openBoard({one, all, el}, source, lifetime) {
         }
         text.replaceChildren(label, small);
         text.title = label;
-        const copy = one('.tc-copy-row', tr), add = one('.tc-list-pick', tr);
-        if (copy) { copy.dataset.copy = label; copy.title = t('copy', 'Copy') + ' ' + label; copy.setAttribute('aria-label', copy.title); }
-        if (add) { add.title = loc() === 'en' ? 'Add ' + label + ' to a list' : t('add_to_list', 'Add to list') + ' · ' + label; add.setAttribute('aria-label', add.title); }
+        one('.tc-list-batch', tr.cells[0])?.remove();
+        const add = labelActions(tr.cells[0], label), batch = pack.batch?.items[row];
+        if (batch != null && results.dataset.tool === 'scrip-sources') add?.remove();
+        if (batch) tr.cells[0].append(batchButton(el, pack.batch, row, label));
         cols.forEach((col, i) => write(tr.cells[i + 1], col, row));
-        const action = one('td:last-child a', tr), href = at(pack.action, row).replace('{}', id);
+        const action = one('td:last-child a', tr), href = path(pack.action, row, id);
         action.setAttribute('href', href);
         if (href.startsWith('/item/')) action.dataset.topcoatLink = 'intent';
         else delete action.dataset.topcoatLink;
@@ -357,7 +446,9 @@ export async function openBoard({one, all, el}, source, lifetime) {
         td.className = at(col.class, row);
         const value = cell(col, row);
         if (col.key === 'trend' && pack.trace) td.replaceChildren(trace(row));
-        else if (col.pair && value && value !== '—') {
+        else if (col.key === 'market-subject' && pack.ingredient?.[row]) {
+            td.replaceChildren(ingredientChoice(el, one('.tc-row-tools', pattern), pack.ingredient[row], value));
+        } else if (col.pair && value && value !== '—') {
             const toggle = el('a', value, 'tc-filter-toggle');
             toggle.dataset.topcoatLink = 'never';
             toggle.dataset.filterCol = col.key;
@@ -392,23 +483,18 @@ export async function openBoard({one, all, el}, source, lifetime) {
         }
         return tr;
     }
-    // Take over the rows already on screen when they show the same trade at
-    // the same price. The market can move between the two requests.
     const charts = new Set(['market-trend-7','market-drift-7','market-floor-30']);
     function claim() {
         [...body.rows].forEach((tr, i) => {
             const index = order[first * PAGE + i];
             if (index === undefined || rows.has(index)) return;
-            const [head, ...cells] = tr.cells;
-            if (Number(head.dataset.listItem) !== pack.item[index] ||
-                head.dataset.listQuality !== at(pack.quality, index) || tr.dataset.note !== pack.note[index] ||
-                cols.some((col, c) => col.key !== 'trend' && !charts.has(col.key) && cells[c].textContent.trim() !== cell(col, index).trim())) return;
+            if (!sameOffer(tr, pack, index) || cols.some((col, c) =>
+                col.key !== 'trend' && !charts.has(col.key) && tr.cells[c + 1].textContent.trim() !== cell(col, index).trim())) return;
             rows.set(index, tr);
             numbers.set(tr, index);
         });
     }
 
-    // --- Frame: filter boxes, the space of unrendered rows, fixed widths.
     const narrow = el('tr', '', 'tc-narrow'), sizer = el('tr', '', 'tc-sizer'), above = el('tr', '', 'tc-space');
     const foot = el('tfoot'), below = el('tr', '', 'tc-space');
     for (const [line, tag] of [[above, 'td'], [below, 'td']]) {
@@ -452,8 +538,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         return box;
     }
     narrow.append(...[...heads.keys()].map(box), el('td'));
-    // Widths must not follow whichever rows are on screen. One collapsed row
-    // carries the widest text of every column.
+    // Keep widths stable across virtual rows.
     const widest = texts => texts.reduce((a, b) => b.length > a.length ? b : a, '');
     sizer.setAttribute('aria-hidden', 'true');
     function size(col) {
@@ -485,7 +570,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
     empty.hidden = true;
     scroller.append(empty);
 
-    // Cards have no header row to click or type into.
     const bar = el('div', '', 'tc-board-bar'), sort = el('select'), flip = el('button', '', 'tc-view-button');
     sort.setAttribute('aria-label', 'Sort by');
     function choices() {
@@ -495,7 +579,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
     choices();
     flip.type = 'button';
     bar.append(sort, flip);
-    // On a phone it shares one line with the count and the table button.
     (one(':scope > .tc-title', results) || results).append(bar);
     const more = el('button', '', 'tc-view-button tc-board-more'), earlier = el('button', 'Show from the top', 'tc-view-button tc-board-more');
     more.type = earlier.type = 'button';
@@ -511,8 +594,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
     });
     earlier.addEventListener('click', () => { from = 0; render(true); });
 
-    // --- Drawing
-    // The amount beside the name on a phone is the one the rows are ranked by.
     function lead(tr) {
         const id = view.rank !== 'item' && heads.has(view.rank) ? view.rank : table.dataset.headline;
         const now = one('td[data-field="' + id + '"]', tr), old = one('td[data-lead]', tr);
@@ -552,20 +633,18 @@ export async function openBoard({one, all, el}, source, lifetime) {
         const virtual = !cards();
         if (virtual) {
             const top = Math.max(0, scroller.scrollTop), room = scroller.clientHeight || innerHeight;
-            // Stripes follow the row's place in the table, so begin on an even one.
+            // Even starts preserve striping.
             start = Math.max(0, Math.floor(top / height) - OVERSCAN) & ~1;
             end = Math.min(order.length, Math.ceil((top + room) / height) + OVERSCAN);
             start = Math.min(start, Math.max(0, end - 1) & ~1);
         }
-        // A resize can change the spacers without changing the visible rows.
-        // Sorting and filtering still force a redraw for the new order.
+        // Resizing also changes spacer heights.
         const key = (virtual ? height : 'cards') + ':' + start + ':' + end;
         if (!force && key === drawn) return;
         drawn = key;
         const wanted = [];
         for (let i = start; i < end; i++) {
             const tr = row(order[i]);
-            // Header and filter boxes are the first two rows of the grid.
             tr.setAttribute('aria-rowindex', i + 3);
             lead(tr);
             syncToggles(tr);
@@ -574,7 +653,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
         const keep = new Set(wanted);
         for (const tr of [...body.rows]) {
             if (keep.has(tr)) continue;
-            if (tr.contains(document.activeElement)) scroller.focus({preventScroll:true});
+            if (tr.contains(document.activeElement)) {
+                const column = document.activeElement.cellIndex;
+                scroller.focus({preventScroll:true});
+                if (column != null) keyboard().then(m => m.parkCell(scroller, tr, column, source, lifetime)).catch(() => {});
+            }
             tr.remove();
         }
         let next = body.firstChild;
@@ -592,17 +675,14 @@ export async function openBoard({one, all, el}, source, lifetime) {
     let frame;
     const soon = () => { frame ??= requestAnimationFrame(() => { frame = undefined; if (!lifetime.aborted) render(); }); };
     function layout() {
-        // Phone cards use a fixed number of rows with no virtual scroll area.
-        // Leave their heights to the browser and measure only in table mode.
         if (cards()) return render();
         measure();
         render();
-        // The first pass can only guess at the height of a new kind of row.
+        // Measure again with real rows.
         measure();
         render();
     }
 
-    // --- Changing the view
     const defaultAscending = id => pack.byKey.get(id)?.asc ?? false;
     let typing;
     function narrowBy(id, text) {
@@ -615,7 +695,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
     }
     function settle() {
         clearTimeout(typing);
-        // Large boards take a few milliseconds. Do not queue one per key.
         typing = setTimeout(() => { if (!lifetime.aborted) update(true); }, count > 4000 ? 90 : 0);
     }
     function reset() {
@@ -623,11 +702,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         for (const id of [...rules.keys()]) rules.delete(id);
         for (const box of inputs.values()) { box.value = ''; box.setAttribute('aria-invalid', 'false'); }
     }
-    function rankBy(rank, asc) {
-        view.rank = rank;
-        view.asc = asc;
-        update(true);
-    }
+    const rankBy = (rank, asc) => rankSelector(pack, view, address, source.visit, update)(rank, asc);
     function togglePlace(id, value) {
         if (id in kept) return;
         const col = pack.byKey.get(id);
@@ -678,17 +753,10 @@ export async function openBoard({one, all, el}, source, lifetime) {
             link.classList.toggle('tc-rank', !active);
             link.title = active ? 'Reverse ranking' : 'Rank all matches by ' + th.dataset.rankLabel;
             const asc = active ? !view.asc : defaultAscending(id);
-            const target = new URLSearchParams(address());
-            target.set('rank', id);
-            target.set('dir', asc ? 'asc' : 'desc');
-            target.delete('page');
-            link.setAttribute('href', '?' + target);
-            // Sorted here, so hovering must not fetch the server's page.
+            link.setAttribute('href', rankUrl(address, id, asc));
             link.dataset.topcoatLink = 'never';
         }
         sort.value = view.rank;
-        // A ranking by a hidden column arrives in order, without its amounts.
-        flip.disabled = !pack.byKey.has(view.rank);
         const order = view.asc ? t('low_first', 'Low first') : t('high_first', 'High first');
         flip.textContent = view.asc ? '↑' : '↓';
         flip.title = order;
@@ -732,9 +800,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         if (![...next.keys()].some(k => k !== 'lang' && k !== 'world')) next.set('page', '1');
         return next.toString();
     }
-    // Links and forms elsewhere on the page still describe the server's
-    // view. Move the parts they share with it along, and leave links whose
-    // purpose is to change one of them alone.
+    // Sync links and forms that still carry the previous filters.
     let edited = false;
     function publish() {
         const next = state();
@@ -743,17 +809,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
         history.replaceState(history.state, '', location.pathname + '?' + address());
         const chips = one('.tc-rule-chips', root);
         if (chips) chips.hidden = next.gf !== (query.get('gf') || '');
-        for (const link of all('a[href^="?"], a.tc-export-all', root)) {
-            const [path, rest] = link.getAttribute('href').split('?');
-            const [search, hash] = rest.split('#');
-            const params = new URLSearchParams(search);
-            if (link.matches('.tc-rule-chips a, .tc-applied-limits a, .tc-filter-toggle, .tc-clear-all, .tc-reset')) continue;
-            for (const key of stateKeys) {
-                if (key === sourceParam && link.closest('.tc-flip-modes') || LAYOUT.includes(key) && link.closest('#tc-columns')) continue;
-                if ((params.get(key) || '') !== applied[key]) continue;
-                if (next[key]) params.set(key, next[key]); else params.delete(key);
-            }
-            link.setAttribute('href', path + '?' + params + (hash ? '#' + hash : ''));
+        for (const link of all('a[href^="?"], a.tc-export-all, .tc-flip-modes a', root)) {
+            updateBoardLink(link, applied, next, sourceParam);
         }
         for (const form of all('form[data-tc-browse]', root)) {
             for (const key of stateKeys) {
@@ -774,7 +831,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
                     }
                 } else {
                     field.defaultValue = next[key];
-                    // Leave the box someone is typing in as they typed it.
                     if (field !== document.activeElement) field.value = next[key];
                 }
             }
@@ -784,7 +840,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
         results.dispatchEvent(new CustomEvent('ultros:view', {bubbles:true}));
     }
 
-    // --- Start with what is on screen.
     reorder();
     claim();
     results.dataset.live = 'true';
@@ -797,7 +852,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const index = place === undefined || place < 0 ? undefined : order[place + step];
             return index === undefined ? undefined : row(index);
         },
-        // Bring a row that was scrolled past back into the document.
         reveal:tr => {
             const place = positions[numbers.get(tr)];
             if (tr.isConnected || place === undefined || place < 0) return;
@@ -805,11 +859,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             else scroller.scrollTop = Math.max(0, (place + .5) * height - scroller.clientHeight / 2);
             render(true);
         },
-        records:() => order.map(index => [
-            name(index), at(pack.meta, index) + at(pack.warning, index),
-            ...cols.map(col => col.key === 'trend' && pack.trace ? pack.trace.label[index] || '—' : cell(col, index)),
-            pack.note[index], new URL(at(pack.href, index).replace('{}', pack.item[index]), location.href).href,
-        ]),
+        records:() => records(pack, order, location.href, cols),
     });
     const place = places.get(entry());
     if (!cards() && (place || first)) {
@@ -825,19 +875,16 @@ export async function openBoard({one, all, el}, source, lifetime) {
     }
     layout();
     headings();
-    // The search box may have changed while this was on its way.
     if (view.find !== applied.q) publish();
     if (place?.item !== undefined && document.activeElement === document.body) {
         [...body.rows].find(tr => pack.item[numbers.get(tr)] === place.item)?.querySelector('th a')?.focus({preventScroll:true});
     }
 
     const options = {signal:lifetime};
-    // Everything a change of columns needs. That code loads on the first one.
     const grid = {
         one, all, el, at, charts, source, lifetime, results, table, scroller, heads, rows, numbers, pattern,
         narrow, sizer, load, build, write, box, size, layout, update, address, view,
         get pack() { return pack; }, get cols() { return cols; }, get url() { return loaded; }, set chart(svg) { chart ??= svg; },
-        /** Put these columns and widths into effect. The caller moves the cells. */
         use(next) {
             if (next.pack) {
                 pack = next.pack;
@@ -860,7 +907,6 @@ export async function openBoard({one, all, el}, source, lifetime) {
     one('#tc-columns', results)?.dispatchEvent(new Event('ultros:live'));
     search?.addEventListener('input', () => {
         view.find = search.value.trim();
-        // This box is applied as you type, so nothing waits to be sent.
         search.defaultValue = search.value;
         settle();
     }, options);

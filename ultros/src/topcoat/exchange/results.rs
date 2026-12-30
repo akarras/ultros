@@ -9,10 +9,25 @@ use grid::{Heading, headings};
 use quotes::Row;
 use report::Market;
 use traces::chart_cell;
-use ultros_app::i18n::{Locale, td_string};
+use ultros_api_types::trends::ConfidenceBand;
+use ultros_app::{
+    ExchangeQuote,
+    i18n::{Locale, td_string},
+};
 use ultros_grid_core::metrics::{GridValue, compare_values};
 
 const PAGE: usize = 40;
+
+// Match MarketGrid's compare_confidence. Filters still use the text band.
+fn confidence_key(band: Option<ConfidenceBand>) -> GridValue {
+    match band {
+        Some(ConfidenceBand::Unusable) => GridValue::Number(0.0),
+        Some(ConfidenceBand::Low) => GridValue::Number(1.0),
+        Some(ConfidenceBand::Medium) => GridValue::Number(2.0),
+        Some(ConfidenceBand::High) => GridValue::Number(3.0),
+        Some(ConfidenceBand::Unknown) | None => GridValue::Missing,
+    }
+}
 
 impl Row {
     fn received(&self) -> i64 {
@@ -20,7 +35,7 @@ impl Row {
     }
     fn rate(&self) -> Option<f64> {
         let t = &self.offer.trade;
-        Some(f64::from(self.quote?.unit) * f64::from(t.receives) / f64::from(t.currency))
+        self.quote?.gil_per_token(t.currency, t.receives)
     }
     fn value(
         &self,
@@ -134,16 +149,39 @@ impl Report {
         let q = &q;
         let show = q.get("show");
         rows.retain(|row| {
-            (show == "all" || (row.quote.is_some() && (show != "affordable" || row.trades > 0)))
+            ExchangeQuote::visible(show, row.quote.is_some(), row.trades > 0)
                 && rules.iter().all(|(key, filter)| {
                     filter.matches(&row.value(&snapshot, data, key, amount), false) != Some(false)
                 })
         });
         let count = rows.len();
         let page = q.page(count, PAGE);
+        // Like Classic, keep the native revenue order if the requested
+        // market feed failed. Confidence always uses the seven-day sample.
+        let key = if snapshot.unavailable(sort) {
+            "total_profit"
+        } else {
+            sort
+        };
+        let confidence = if key == "market-confidence" {
+            snapshot.sales(7).flatten()
+        } else {
+            None
+        };
         let mut sorted = rows
             .into_iter()
-            .map(|row| (row.value(&snapshot, data, sort, amount), row))
+            .map(|row| {
+                let value = if let Some(index) = &confidence {
+                    confidence_key(
+                        index
+                            .get(&(row.subject.item_id, row.subject.hq))
+                            .map(|s| s.confidence),
+                    )
+                } else {
+                    row.value(&snapshot, data, key, amount)
+                };
+                (value, row)
+            })
             .collect::<Vec<_>>();
         sorted.sort_unstable_by(|(left, a), (right, b)| {
             compare_values(left, right, asc).then_with(|| a.offer.trade.cmp(&b.offer.trade))
@@ -158,6 +196,7 @@ impl Report {
         let history =
             traces::History::load_in(locale, state, api, market, &columns, &subjects).await;
         let has_shops = columns.iter().any(|c| c.0 == "shops");
+        let has_cost = columns.iter().any(|c| c.0 == "cost");
         let market_columns = columns.iter().any(|c| c.0.starts_with("market-"));
         let offer_heading = if is_en {
             format!(
@@ -276,9 +315,10 @@ impl Report {
                                     let t=&offer.trade;
                                     <tr>
                                         <th scope="row" data-list-item=(t.item) data-list-quality=(list_quality(t.item,Some(false))) data-list-quantity=(t.receives)>
-                                            <div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{market}/{}?quality=nq",t.item)))>
+                                            <div class="tc-list-choice"><a (crate::topcoat::intent(cx, q.nav(format!("/item/{market}/{}?quality=nq",t.item))))>
                                                 <img alt="" width="28" height="28" src=(icon(t.item)) loading="lazy">
                                                 <span>(i18n::item_name_in(data, t.item))
+                                                    if !has_cost { " ×"(i18n::gil_in(locale, t.receives)) }
                                                     if row.trades==0 {
                                                         if is_en {
                                                             <small class="tc-loss">"Needs "(i18n::gil_in(locale, t.currency))" per trade"</small>
@@ -291,16 +331,16 @@ impl Report {
                                             </a><span class="tc-row-tools"><button (crate::topcoat::copy_action_in(cx, locale, data, t.item))></button><button (crate::topcoat::add_action_in(cx, locale, data, t.item))></button></span></div>
                                             for &(item,n) in &t.extras {
                                                 if is_en {
-                                                    <div class="tc-extra">"Also pay "<a (crate::topcoat::intent(cx, format!("/item/{market}/{item}")))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a>" per trade"</div>
+                                                    <div class="tc-extra">"Also pay "<a (crate::topcoat::intent(cx, q.nav(format!("/item/{market}/{item}"))))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a>" per trade"</div>
                                                 } else {
-                                                    <div class="tc-extra">(td_string!(locale, related_exchange_costs))" "<a (crate::topcoat::intent(cx, format!("/item/{market}/{item}")))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a></div>
+                                                    <div class="tc-extra">(td_string!(locale, related_exchange_costs))" "<a (crate::topcoat::intent(cx, q.nav(format!("/item/{market}/{item}"))))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a></div>
                                                 }
                                             }
                                             for &(item,n) in &t.bonus {
                                                 if is_en {
-                                                    <div class="tc-extra">"Also get "<a (crate::topcoat::intent(cx, format!("/item/{market}/{item}")))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a>" per trade"</div>
+                                                    <div class="tc-extra">"Also get "<a (crate::topcoat::intent(cx, q.nav(format!("/item/{market}/{item}"))))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a>" per trade"</div>
                                                 } else {
-                                                    <div class="tc-extra">"+ "<a (crate::topcoat::intent(cx, format!("/item/{market}/{item}")))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a></div>
+                                                    <div class="tc-extra">"+ "<a (crate::topcoat::intent(cx, q.nav(format!("/item/{market}/{item}"))))>(i18n::gil_in(locale, n))" × "(i18n::item_name_in(data, item))</a></div>
                                                 }
                                             }
                                             if !offer.vendors.is_empty() {
@@ -316,7 +356,7 @@ impl Report {
                                                         else {(&offer.shops)}
                                                     </summary>
                                                     for &(npc,name) in &offer.vendors{
-                                                        <a (crate::topcoat::intent(cx, format!("/npc/{npc}")))>(name)" →"</a>
+                                                        <a (crate::topcoat::intent(cx, q.nav(format!("/npc/{npc}"))))>(name)" →"</a>
                                                     }
                                                 </details>
                                             }
@@ -339,5 +379,26 @@ impl Report {
             </div>
         }.single().await.ok()?.render(cx);
         Some(html)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confidence_sorts_by_strength_and_keeps_unknown_last() {
+        use ConfidenceBand::*;
+        for (asc, expected) in [
+            (true, [Unusable, Low, Medium, High, Unknown]),
+            (false, [High, Medium, Low, Unusable, Unknown]),
+        ] {
+            let mut bands = [Medium, Unknown, Low, High, Unusable];
+            bands.sort_by(|a, b| {
+                compare_values(&confidence_key(Some(*a)), &confidence_key(Some(*b)), asc)
+            });
+            assert_eq!(bands, expected);
+        }
+        assert_eq!(confidence_key(None), GridValue::Missing);
     }
 }

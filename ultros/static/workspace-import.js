@@ -18,7 +18,9 @@ export function parse(text){
         // Undyed furniture also repeats in this block, without parentheses.
         if(/^furniture\s*\(with dye\):?$/i.test(line)){breakdown=true;continue;}
         if(breakdown || line.includes('(')){skipped++;continue;}
-        const match=line.match(/^([^:]+):\s*(\d+)$/);
+        // Localized item names can include a colon, e.g. カララント:ルビーレッド.
+        // Only the final separator introduces the requested count.
+        const match=line.match(/^(.+):\s*(\d+)$/);
         const name=match?.[1].trim();
         const count=Number(match?.[2]);
         if(!name || name.length>160 || !Number.isSafeInteger(count) || count<1 || count>limit)
@@ -50,6 +52,11 @@ export function combine(rows,matches){
     if(unknown.length)throw Error('Check these names before importing — '+unknown.slice(0,5).join(', ')+
         (unknown.length>5?' and '+(unknown.length-5)+' more.':'.'));
     return [...items.values()];
+}
+
+export function confirmedRow({item,qty}){
+    // Match Classic MakePlace. Both editors merge by item and quality.
+    return {id:0,list_id:0,item_id:item.id,quantity:qty.valueAsNumber,acquired:0,hq:false,target_price:null};
 }
 
 const el=(tag,text)=>{
@@ -162,9 +169,7 @@ export async function openImport(trigger,save){
         phase('saving');
         status.textContent=loc()==='en'?'Adding items…':t('adding','adding…');
         try{
-            await save(selected.map(({item,qty})=>({
-                id:0,list_id:0,item_id:item.id,quantity:qty.valueAsNumber,acquired:0,hq:null,target_price:null
-            })),selected.map(e=>e.item));
+            await save(selected.map(confirmedRow),selected.map(e=>e.item));
             dialog.close();
         }catch(error){
             // An interrupted write may have committed. Never blindly repeat it.

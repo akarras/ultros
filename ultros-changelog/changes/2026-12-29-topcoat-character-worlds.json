@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "low",
+  "title": "Switch markets by character",
+  "blurb": "Choose a linked character in Market defaults to switch home worlds without changing your price zone.",
+  "link": "/settings",
+  "labs": true
+}

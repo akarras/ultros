@@ -5,7 +5,7 @@
 //! `td_string!`, rendered directly into Topcoat views without a Leptos
 //! reactive graph.
 
-use super::{Page, Placement, Site, cookie};
+use super::{Page, Placement, Site, cookie, shell};
 use ::topcoat::{
     context::Cx,
     view::{View, ViewExt, component, view},
@@ -380,7 +380,7 @@ pub(super) async fn changelog(site: &Site<'_>) -> Option<Page> {
             .is_some_and(setup_available);
     let cx = &Cx::new();
     let content = view! {
-        changelog_view(entries: CHANGELOG, dalamud_labs: plugin_available, locale: locale)
+        changelog_view(entries: CHANGELOG, dalamud_labs: plugin_available, locale: locale, lang: site.query.explicit_lang())
     }
     .single()
     .await
@@ -402,6 +402,7 @@ async fn changelog_view(
     entries: &[ChangelogEntry],
     dalamud_labs: bool,
     locale: Locale,
+    lang: Option<Locale>,
 ) -> ::topcoat::Result<impl View> {
     let days = changelog_days(entries, dalamud_labs);
     Ok(view! {
@@ -436,7 +437,7 @@ async fn changelog_view(
                                                     <p>(entry.blurb.as_ref())</p>
                                                     if let Some(href) = entry.link.as_deref() {
                                                         <p>
-                                                            <a href=(href)>(label!(locale, changelog_try_it))" →"</a>
+                                                            <a href=(shell::nav_href(href, lang).into_owned())>(label!(locale, changelog_try_it))" →"</a>
                                                         </p>
                                                     }
                                                 </li>
@@ -456,7 +457,7 @@ async fn changelog_view(
 pub(super) async fn privacy(site: &Site<'_>) -> Option<Page> {
     let locale = locale(site);
     let cx = &Cx::new();
-    let content = view! { privacy_view(locale: locale) }
+    let content = view! { privacy_view(locale: locale,lang:site.query.explicit_lang()) }
         .single()
         .await
         .ok()?
@@ -470,7 +471,11 @@ pub(super) async fn privacy(site: &Site<'_>) -> Option<Page> {
 }
 
 #[component]
-async fn privacy_view(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
+async fn privacy_view(
+    cx: &Cx,
+    locale: Locale,
+    lang: Option<Locale>,
+) -> ::topcoat::Result<impl View> {
     Ok(view! {
         <article class="tc-guide" id="tc-privacy">
             <header class="tc-title">
@@ -489,7 +494,7 @@ async fn privacy_view(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
             <section class="tc-group">
                 <h2>(label!(locale, privacy_policy_cookies_heading))</h2>
                 <p>(label!(locale, privacy_policy_cookies_body))</p>
-                <p><a href="/cookie-policy">(label!(locale, privacy_policy_cookie_link))</a></p>
+                <p><a href=(shell::nav_href("/cookie-policy",lang))>(label!(locale, privacy_policy_cookie_link))</a></p>
             </section>
 
             <section class="tc-group">
@@ -648,7 +653,7 @@ async fn cookie_policy_view(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl V
 pub(super) async fn not_found(site: &Site<'_>) -> Option<Page> {
     let locale = locale(site);
     let cx = &Cx::new();
-    let content = view! { not_found_view(locale: locale) }
+    let content = view! { not_found_view(locale: locale,lang:site.query.explicit_lang()) }
         .single()
         .await
         .ok()?
@@ -664,15 +669,19 @@ pub(super) async fn not_found(site: &Site<'_>) -> Option<Page> {
 }
 
 #[component]
-async fn not_found_view(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
+async fn not_found_view(
+    cx: &Cx,
+    locale: Locale,
+    lang: Option<Locale>,
+) -> ::topcoat::Result<impl View> {
     Ok(view! {
         <section class="tc-blank" id="tc-not-found">
             <span aria-hidden="true">"404"</span>
             <h1>(label!(locale, not_found_heading))</h1>
             <p>(label!(locale, not_found_body))</p>
             <div class="tc-links">
-                <a class="tc-button" href="/">(label!(locale, not_found_return_home))</a>
-                <a class="tc-view-button" href="/items">(label!(locale, item_explorer))</a>
+                <a class="tc-button" href=(shell::nav_href("/",lang))>(label!(locale, not_found_return_home))</a>
+                <a class="tc-view-button" href=(shell::nav_href("/items",lang))>(label!(locale, item_explorer))</a>
             </div>
         </section>
     })
@@ -827,26 +836,29 @@ mod tests {
         let mut public = sample_entry("2026-10-24", Improvements, High, "Public Improvement");
         public.link = Some(Cow::Borrowed("/items"));
 
-        let feed = [plugin, public];
+        let mut exchange = sample_entry("2026-10-24", Improvements, High, "Currency Exchange");
+        exchange.link = Some(Cow::Borrowed("/currency-exchange"));
+
+        let feed = [plugin, public, exchange];
         let feed_slice: &[ChangelogEntry] = &feed;
         let cx = &Cx::new();
 
         let en_hidden = view! {
-            changelog_view(entries: feed_slice, dalamud_labs: false, locale: Locale::en)
+            changelog_view(entries: feed_slice, dalamud_labs: false, locale: Locale::en, lang: None)
         }
         .single()
         .await
         .unwrap()
         .render(cx);
         let en_visible = view! {
-            changelog_view(entries: feed_slice, dalamud_labs: true, locale: Locale::en)
+            changelog_view(entries: feed_slice, dalamud_labs: true, locale: Locale::en, lang: None)
         }
         .single()
         .await
         .unwrap()
         .render(cx);
         let ja_visible = view! {
-            changelog_view(entries: feed_slice, dalamud_labs: true, locale: Locale::ja)
+            changelog_view(entries: feed_slice, dalamud_labs: true, locale: Locale::ja, lang: Some(Locale::ja))
         }
         .single()
         .await
@@ -868,12 +880,15 @@ mod tests {
         assert!(ja_visible.contains(td_string!(Locale::ja, changelog_page_heading)));
         assert!(ja_visible.contains(td_string!(Locale::ja, changelog_features)));
         assert!(ja_visible.contains(td_string!(Locale::ja, changelog_try_it)));
+        assert!(ja_visible.contains(r#"href="/items?lang=ja""#));
+        assert!(ja_visible.contains(r#"href="/currency-exchange?lang=ja""#));
+        assert!(ja_visible.contains(r#"href="/plugin""#));
         assert!(ja_visible.contains(td_string!(Locale::ja, labs_title)));
         assert_ne!(ja_visible, en_visible);
 
         // Compiled history also renders cleanly.
         let compiled = view! {
-            changelog_view(entries: CHANGELOG, dalamud_labs: false, locale: Locale::en)
+            changelog_view(entries: CHANGELOG, dalamud_labs: false, locale: Locale::en, lang: None)
         }
         .single()
         .await
@@ -886,19 +901,20 @@ mod tests {
     async fn legal_pages_render_localized_sections_and_links() {
         let cx = &Cx::new();
 
-        let en_privacy = view! { privacy_view(locale: Locale::en) }
+        let en_privacy = view! { privacy_view(locale: Locale::en,lang:None) }
             .single()
             .await
             .unwrap()
             .render(cx);
-        let ja_privacy = view! { privacy_view(locale: Locale::ja) }
+        let ja_privacy = view! { privacy_view(locale: Locale::ja,lang:Some(Locale::ja)) }
             .single()
             .await
             .unwrap()
             .render(cx);
 
+        assert!(en_privacy.contains(r#"href="/cookie-policy""#));
+        assert!(ja_privacy.contains(r#"href="/cookie-policy?lang=ja""#));
         for html in [&en_privacy, &ja_privacy] {
-            assert!(html.contains(r#"href="/cookie-policy""#));
             assert!(html.contains("https://policies.google.com/technologies/partner-sites"));
             assert!(html.contains("https://adssettings.google.com"));
             assert!(html.contains(DISCORD_INVITE));
@@ -939,21 +955,21 @@ mod tests {
     #[tokio::test]
     async fn not_found_view_renders_localized_empty_state_and_navigation() {
         let cx = &Cx::new();
-        let en = view! { not_found_view(locale: Locale::en) }
+        let en = view! { not_found_view(locale: Locale::en,lang:None) }
             .single()
             .await
             .unwrap()
             .render(cx);
-        let ja = view! { not_found_view(locale: Locale::ja) }
+        let ja = view! { not_found_view(locale: Locale::ja,lang:Some(Locale::ja)) }
             .single()
             .await
             .unwrap()
             .render(cx);
 
-        for html in [&en, &ja] {
+        for (html, suffix) in [(&en, ""), (&ja, "?lang=ja")] {
             assert!(html.contains("404"));
-            assert!(html.contains(r#"href="/""#));
-            assert!(html.contains(r#"href="/items""#));
+            assert!(html.contains(&format!(r#"href="/{suffix}""#)));
+            assert!(html.contains(&format!(r#"href="/items{suffix}""#)));
         }
         assert!(en.contains(td_string!(Locale::en, not_found_heading)));
         assert!(en.contains(td_string!(Locale::en, not_found_body)));

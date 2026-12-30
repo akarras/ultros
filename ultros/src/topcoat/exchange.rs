@@ -32,6 +32,12 @@ const DEFAULTS: [&str; 5] = [
     "total_profit",
     "hours_between_sales",
 ];
+const CLASSIC_REQUIRED: [&str; 2] = ["number_received", "total_profit"];
+
+fn classic_visible(key: &str) -> bool {
+    DEFAULTS.contains(&key) || key == "shops"
+}
+
 const RANGES: [(&str, &str, &str); 4] = [
     ("price_per_item", "price_per_item_min", "price_per_item_max"),
     (
@@ -230,16 +236,16 @@ pub(super) async fn landing(site: &Site<'_>) -> Option<Page> {
                 <div class="tc-links"></div>
             </div>
             <form class="tc-controls" method="get" data-tc-browse="true">
-                if !q.get("lang").is_empty() { <input type="hidden" name="lang" value=(q.get("lang"))> }
+                (q.lang_field())
                 <label>(search_label)<input type="search" name="currency" value=(q.get("currency")) placeholder=(search_placeholder)></label><button>(filter_btn)</button>
-                if !term.is_empty(){<a (crate::topcoat::intent(cx, "/currency-exchange"))>(clear_label)</a>}
+                if !term.is_empty(){<a (crate::topcoat::intent(cx, q.nav("/currency-exchange")))>(clear_label)</a>}
                 <span class="tc-dim">(count_text)</span>
             </form>
             if filtered.is_empty(){<p class="tc-note">(empty_text)</p>}
             else{
                 <div class="tc-currency-index">
                 for (id, name, category) in filtered {
-                    <a (crate::topcoat::intent(cx, format!("/currency-exchange/{id}")))>
+                    <a (crate::topcoat::intent(cx, q.nav(format!("/currency-exchange/{id}"))))>
                         <img loading="lazy" alt="" width="32" height="32" src=(icon(id))>
                         <span>(name)<small>(category)</small></span>
                     </a>
@@ -276,17 +282,14 @@ fn filters_in(locale: Locale, original: &Query) -> Option<Filters> {
             _ => return None,
         };
         for (key, min, max) in RANGES {
-            let read = |field| -> Option<Option<String>> {
-                match q.get(field) {
-                    "" => Some(None),
-                    value => Some(Some(value.parse::<i32>().ok()?.to_string())),
+            // Classic reads each integer alias independently. An explicit
+            // grid rule wins even if an obsolete bound is malformed.
+            if !rules.contains_key(key) {
+                let read = |field| q.get(field).parse::<i32>().ok().map(|v| v.to_string());
+                let (lower, upper) = (read(min), read(max));
+                if lower.is_some() || upper.is_some() {
+                    rules.insert(key.to_owned(), MetricFilter::range(lower, upper));
                 }
-            };
-            let (lower, upper) = (read(min)?, read(max)?);
-            if lower.is_some() || upper.is_some() {
-                rules
-                    .entry(key.to_string())
-                    .or_insert_with(|| MetricFilter::range(lower, upper));
             }
             q.0.remove(min);
             q.0.remove(max);
@@ -313,7 +316,11 @@ fn sorting(q: &Query) -> Option<(&'static str, bool)> {
     Some((
         key,
         match q.get("dir") {
-            "" => matches!(key, "hours_between_sales" | "item" | "shops"),
+            // Classic's grid sorts default to descending, including grid:hours_between_sales.
+            "" => matches!(
+                q.get("sort"),
+                "hours" | "hours_between_sales" | "item" | "shops" | "cost"
+            ),
             "asc" => true,
             "desc" => false,
             _ => return None,
@@ -321,14 +328,18 @@ fn sorting(q: &Query) -> Option<(&'static str, bool)> {
     ))
 }
 
-fn sort_link(q: &Query, current: &str, asc: bool, key: &str) -> String {
-    let sort = match key {
+fn sort_token(key: &str) -> String {
+    match key {
         "total_profit" => "profit".to_owned(),
         "price_per_item" => "price".to_owned(),
         "hours_between_sales" => "hours".to_owned(),
         "number_received" => "qty".to_owned(),
         other => format!("grid:{other}"),
-    };
+    }
+}
+
+fn sort_link(q: &Query, current: &str, asc: bool, key: &str) -> String {
+    let sort = sort_token(key);
     let up = if current == key {
         !asc
     } else {
@@ -339,6 +350,57 @@ fn sort_link(q: &Query, current: &str, asc: bool, key: &str) -> String {
         ("sort", &sort),
         ("dir", if up { "asc" } else { "desc" }),
     ])
+}
+
+fn classic_href(
+    q: &Query,
+    columns: &[Column],
+    widths: &BTreeMap<String, f64>,
+    sort: &str,
+    asc: bool,
+) -> String {
+    let mut classic = q.clone();
+    if !q.get("metrics").is_empty() {
+        // Use the resolved order, including the optional balance columns.
+        let keys = columns.iter().map(|c| c.0).collect::<Vec<_>>();
+        classic.0.remove("metrics");
+        if CLASSIC_REQUIRED.iter().all(|key| keys.contains(key)) {
+            classic.0.insert("cols".into(), keys.join(","));
+        } else {
+            // Legacy cols always includes quantity and profit. Express an
+            // intentional omission with the grid's explicit hide list.
+            let (show, hide) = ultros_grid_core::columns::column_departures(
+                options_for(Locale::en)
+                    .iter()
+                    .map(|&(key, _)| (key, classic_visible(key), keys.contains(&key))),
+            );
+            if let Some(show) = show {
+                classic.0.insert("show-cols".into(), show);
+            }
+            if let Some(hide) = hide {
+                classic.0.insert("hide-cols".into(), hide);
+            }
+        }
+        let order = std::iter::once("item").chain(keys).collect::<Vec<_>>();
+        classic.0.insert("col-order".into(), order.join("."));
+        classic.0.remove("layout");
+        classic.0.remove("l");
+        classic.0.remove("col-widths");
+        if !widths.is_empty() {
+            classic
+                .0
+                .insert("col-widths".into(), column_controls::packed_widths(widths));
+        }
+    }
+    if !q.get("sort").is_empty() {
+        if !q.get("sort").starts_with("grid:") {
+            classic.0.insert("sort".into(), sort_token(sort));
+        }
+        classic
+            .0
+            .insert("dir".into(), if asc { "asc" } else { "desc" }.into());
+    }
+    classic.url(&[("full", "1")])
 }
 
 pub(super) fn is_currency(id: i32) -> bool {
@@ -392,13 +454,12 @@ fn grid_settings_in(locale: Locale, original: &Query) -> Option<fields::GridSett
     };
     let filters = filters_in(locale, original)?;
     let q = &filters.query;
-    let columns = fields::columns(
-        q,
-        options_for(locale),
-        &DEFAULTS,
-        &["number_received", "total_profit"],
-        |_| false,
-    )?;
+    let fixed: &[&str] = if q.0.contains_key("cols") {
+        &CLASSIC_REQUIRED
+    } else {
+        &[]
+    };
+    let columns = fields::columns(q, options_for(locale), &DEFAULTS, fixed, classic_visible)?;
     Some(fields::GridSettings {
         filters,
         days,
@@ -407,6 +468,15 @@ fn grid_settings_in(locale: Locale, original: &Query) -> Option<fields::GridSett
 }
 
 pub(super) fn accepts_default(q: &Query) -> bool {
+    // A malformed shortcut can be ignored on an explicit URL, but never
+    // restore a saved default with a broader result set than intended.
+    if RANGES
+        .iter()
+        .flat_map(|&(_, min, max)| [min, max])
+        .any(|key| !q.get(key).is_empty() && q.get(key).parse::<i32>().is_err())
+    {
+        return false;
+    }
     grid_settings_in(Locale::en, q)
         .is_some_and(|v| v.filters.problem.is_none() && sorting(&v.filters.query).is_some())
 }
@@ -448,8 +518,8 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
         })
         .unwrap_or_default();
     let amount = match q.get("currency_amount") {
-        "" => (item.stack_size as i32).max(1),
-        value => value.parse::<i32>().ok()?.max(1),
+        "" => i32::try_from(item.stack_size).ok()?,
+        value => value.parse::<i32>().ok()?.max(0),
     };
     let widths = fields::layout(q, &mut columns);
     let form_widths = column_controls::packed_widths(&widths);
@@ -543,7 +613,7 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
         <div class="tc-title">
             <div class="tc-exchange-heading">
                 <img alt="" width="44" height="44" src=(icon(item_id.0))>
-                <div><a (crate::topcoat::intent(cx, "/currency-exchange"))>(all_currencies_back)</a><h1>(heading)</h1></div>
+                <div><a (crate::topcoat::intent(cx, q.nav("/currency-exchange")))>(all_currencies_back)</a><h1>(heading)</h1></div>
             </div>
             <div class="tc-links">
                 table_tools_in(locale: locale)
@@ -561,7 +631,7 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
                 if world.is_empty(){ <option value="">(choose_world_label)</option> }
                 world_options(site:site,selected:world)
             </select></label>
-            <label>(amount_label)<input type="number" inputmode="numeric" name="currency_amount" value=(amount) min="1" max="2147483647" required="required"></label>
+            <label>(amount_label)<input type="number" inputmode="numeric" name="currency_amount" value=(amount) min="0" max="2147483647" required="required"></label>
             <label>(show_label)<select name="show">
                 for (key,label) in modes {<option value=(key) selected=(key==q.get("show"))>(label)</option>}
             </select></label>
@@ -614,6 +684,7 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
         td_string!(locale, currency_exchange_meta_desc).replace("%item%", currency_name)
     };
     let mut page = site.page(title, page_desc, content);
+    page.classic_href = classic_href(q, &columns, &widths, sort, asc);
     page.styles = &["grid", "fields", "explorer", "exchange"];
     page.section_id = Some("tc-exchange");
     page.placement = Placement::Exchange;
@@ -658,6 +729,94 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_column_changes_start_from_all_visible_native_columns() {
+        let columns = |params: &str| {
+            let q = Query::parse(&format!("/currency-exchange/25?{params}").parse().unwrap());
+            grid_settings_in(Locale::en, &q)
+                .unwrap()
+                .columns
+                .into_iter()
+                .map(|c| c.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(columns("hide-cols=shops"), DEFAULTS);
+        assert_eq!(
+            columns("show-cols=market-listing&hide-cols=cost"),
+            [
+                "number_received",
+                "price_per_item",
+                "total_profit",
+                "hours_between_sales",
+                "shops",
+                "market-listing"
+            ]
+        );
+        assert_eq!(
+            columns("cols=shops"),
+            ["number_received", "total_profit", "shops"]
+        );
+    }
+
+    #[test]
+    fn classic_switch_uses_resolved_filters_columns_and_sort() {
+        let link = |params: &str| {
+            let q = Query::parse(&format!("/currency-exchange/25?{params}").parse().unwrap());
+            let mut grid = grid_settings_in(Locale::en, &q).unwrap();
+            let q = &grid.filters.query;
+            let widths = fields::layout(q, &mut grid.columns);
+            let (sort, asc) = sorting(q).unwrap();
+            let href = classic_href(q, &grid.columns, &widths, sort, asc);
+            Query::parse(&format!("/currency-exchange/25{href}").parse().unwrap())
+        };
+        let classic = link(concat!(
+            "world=Jenova&currency_amount=0&metrics=market-listing,trades,cost",
+            "&col-widths=cost.180.trades.90&sort=cost&dir=asc&field=cost&op=range&bound=5"
+        ));
+        assert_eq!(classic.get("full"), "1");
+        assert_eq!(classic.get("world"), "Jenova");
+        assert_eq!(classic.get("currency_amount"), "0");
+        assert_eq!(classic.get("show-cols"), "trades.market-listing");
+        assert_eq!(classic.get("col-order"), "item.market-listing.trades.cost");
+        assert_eq!(classic.get("col-widths"), "cost.180.trades.90");
+        assert_eq!(classic.get("sort"), "grid:cost");
+        assert_eq!(classic.get("dir"), "asc");
+        assert_eq!(filters(&classic).unwrap().raw["cost"].value, "5,");
+        assert!(!classic.0.contains_key("metrics"));
+        assert!(!classic.0.contains_key("field"));
+        assert_eq!(link("sort=number_received").get("sort"), "qty");
+        assert_eq!(link("sort=grid:hours_between_sales").get("dir"), "desc");
+        assert_eq!(
+            link("sort=market-listing").get("sort"),
+            "grid:market-listing"
+        );
+        let all = link("metrics=rate,total_profit,trades,number_received,leftover&sort=rate");
+        assert_eq!(
+            all.get("cols"),
+            "rate,total_profit,trades,number_received,leftover"
+        );
+        assert_eq!(all.get("sort"), "grid:rate");
+        assert_eq!(all.get("dir"), "desc");
+        for key in ["trades", "leftover", "rate"] {
+            let mut back = link(&format!(
+                "metrics=rate,leftover,trades&show=all&currency_amount=12&sort={key}&dir=asc&field={key}&op=range&bound=1&col-widths={key}.146"
+            ));
+            back.0.remove("full");
+            let mut grid = grid_settings_in(Locale::en, &back).unwrap();
+            let widths = fields::layout(&grid.filters.query, &mut grid.columns);
+            assert_eq!(sorting(&back), Some((key, true)));
+            assert_eq!(back.get("show"), "all");
+            assert_eq!(back.get("currency_amount"), "12");
+            assert_eq!(grid.filters.raw[key].value, "1,");
+            assert_eq!(widths[key], 146.0);
+            assert_eq!(
+                grid.columns.iter().map(|c| c.0).collect::<Vec<_>>(),
+                ["rate", "leftover", "trades"]
+            );
+        }
+    }
+
     #[test]
     fn legacy_ranges_are_inclusive_and_keep_the_correct_sort_default() {
         let q = Query::parse(
@@ -676,6 +835,36 @@ mod tests {
             "hours_between_sales",
         );
         assert!(link.contains("sort=hours") && link.contains("dir=desc") && link.contains("gf="));
+    }
+
+    #[test]
+    fn explicit_grid_filters_override_aliases_and_invalid_bounds_are_independent() {
+        let mut q = Query::parse(
+            &"/currency-exchange/25?total_profit_min=bad&total_profit_max=8&price_per_item_min=9"
+                .parse()
+                .unwrap(),
+        );
+        q.0.insert(
+            "gf".into(),
+            r#"{"price_per_item":{"op":"eq","value":"4"}}"#.into(),
+        );
+        let parsed = filters(&q).unwrap();
+        assert_eq!(parsed.raw["total_profit"].value, ",8");
+        assert_eq!(parsed.raw["price_per_item"].value, "4");
+        assert!(!accepts_default(&q));
+        for (token, asc) in [
+            ("hours", true),
+            ("item", true),
+            ("shops", true),
+            ("cost", true),
+            ("grid:hours_between_sales", false),
+            ("grid:item", false),
+            ("grid:shops", false),
+            ("grid:cost", false),
+        ] {
+            q.0.insert("sort".into(), token.into());
+            assert_eq!(sorting(&q).unwrap().1, asc, "{token}");
+        }
     }
 
     #[test]

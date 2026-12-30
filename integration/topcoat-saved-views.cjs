@@ -50,11 +50,14 @@ module.exports = async function classicView(tab, visit, world) {
     // A portable view should respect the active market even when the user
     // opened the view from an old saved URL or changed a form without applying.
     const key='ultros.topcoat.views.flip-finder';
-    const go=async market=>{
-        await visit('/flip-finder/'+market+'?scan=all&source=Cactuar&metrics=profit,source');
+    const open=async()=>{
         await tab.waitForSelector('#tc-analysis button[aria-haspopup=dialog]',{visible:true});
         await tab.click('#tc-analysis button[aria-haspopup=dialog]');
         await tab.waitForSelector('#tc-views[open]');
+    };
+    const go=async market=>{
+        await visit('/flip-finder/'+market+'?scan=all&source=Cactuar&metrics=profit,source');
+        await open();
     };
     const backup=await tab.evaluate(key=>localStorage.getItem(key),key);
     await tab.evaluate(key=>localStorage.removeItem(key),key);
@@ -84,6 +87,41 @@ module.exports = async function classicView(tab, visit, world) {
         assert.equal(await tab.$eval('#tc-analysis select[name=world]',n=>n.value),other);
         assert.equal(await tab.$eval('#tc-analysis [name=source]',n=>n.value),'Cactuar');
         assert.equal(await tab.evaluate(key=>localStorage.getItem(key),key),raw);
+        if(process.env.TEST_PRICING==='1'){
+            // The main suite forces Data Saver. Enable the live board for
+            // this round trip, including clearing a server-applied source.
+            const {identifier}=await tab.evaluateOnNewDocument(()=>{delete navigator.connection;});
+            const path='/flip-finder/'+world;
+            const toggle='#tc-results[data-live] a.tc-filter-toggle[data-filter-col=source]';
+            const save=async(name,expected)=>{
+                assert.equal(new URL(tab.url()).searchParams.get('source'),expected);
+                await open();
+                await tab.type('#tc-views input',name);
+                await tab.click('#tc-views button[type=submit]');
+                const entry=await tab.evaluate(key=>JSON.parse(localStorage.getItem(key)).at(-1),key);
+                assert.equal(entry.name,name);
+                assert.equal(new URLSearchParams(entry.query).get('source'),expected);
+                await tab.click('.tc-default-view button:first-child');
+                await tab.waitForFunction(()=>document.querySelector('#tc-views [role=status]').textContent.includes('Default updated'));
+                await visit(path);
+                const params=new URL(tab.url()).searchParams;
+                assert.equal(params.get('scan'),'all');
+                assert.equal(params.get('source'),expected);
+            };
+            try{
+                await visit(path+'?scan=all&metrics=profit,source');
+                await tab.waitForSelector(toggle,{visible:true});
+                const source=await tab.$eval(toggle,a=>a.dataset.filterVal);
+                await tab.click(toggle);
+                await save('selected',source);
+                await tab.waitForSelector(toggle+'[aria-current=true]',{visible:true});
+                await tab.click(toggle+'[aria-current=true]');
+                await save('cleared',null);
+            }finally{
+                await tab.removeScriptToEvaluateOnNewDocument(identifier);
+                await tab.evaluate(()=>{document.cookie='ultros_tc_view_flip-finder=; Path=/flip-finder; Max-Age=0';});
+            }
+        }
     }finally{
         await tab.evaluate((key,backup)=>backup===null?localStorage.removeItem(key):localStorage.setItem(key,backup),key,backup);
     }

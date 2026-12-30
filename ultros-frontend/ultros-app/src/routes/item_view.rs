@@ -5,7 +5,8 @@ use crate::api::{
 use crate::components::app_link::AppLink;
 use crate::components::app_link::use_query_map_or_default;
 use crate::components::chart_query::{
-    RangeDecision, RangePreset, SaleProbe, decide_range, effective_preset,
+    RangeDecision, RangePreset, SaleProbe, chart_quality, chart_quality_param, decide_range,
+    effective_preset,
 };
 use crate::components::confidence_badge::ConfidenceBadge;
 use crate::components::freshness_badge::FreshnessBadge;
@@ -34,7 +35,6 @@ use crate::components::{
     section_nav::SectionNav,
     skeleton::BoxSkeleton,
     stats_display::*,
-    toggle::Toggle,
     tooltip::Tooltip,
 };
 use crate::error::AppError;
@@ -52,6 +52,7 @@ use leptos::prelude::*;
 use leptos_meta::Meta;
 use leptos_router::hooks::use_params_map;
 use leptos_router::location::Url;
+use leptos_router::params::ParamsMap;
 use leptos_use::signal_debounced;
 use std::{
     collections::{HashMap, HashSet},
@@ -167,14 +168,7 @@ fn WorldButton(
     let query = use_query_map_or_default();
     // Only the params this route actually owns are carried forward, so a
     // stale or hostile query key can't be reflected back into a link.
-    let search = Signal::derive(move || {
-        with_or(&query, String::new(), |query| {
-            carried_world_switch_query(
-                query.get("exclude-worlds").as_deref(),
-                query.get(COMPARE_BUY_FROM_PARAM).as_deref(),
-            )
-        })
-    });
+    let search = Signal::derive(move || with_or(&query, String::new(), world_switch_search));
     let world_2 = world_name.clone();
     let world_3 = world_name.clone();
     // `home_world` is a memo `use_home_world()` created under *this* button's
@@ -473,11 +467,56 @@ fn carried_world_switch_query(
     parts.join("&")
 }
 
+fn excluded_worlds_query(query: &ParamsMap) -> Option<String> {
+    // A native checkbox form submits one parameter per selected world.
+    // Canonical market links carry the same selection in a single value.
+    query.get_all("exclude-worlds").map(|ids| ids.join(","))
+}
+
+fn world_switch_search(query: &ParamsMap) -> String {
+    let mut search = carried_world_switch_query(
+        excluded_worlds_query(query).as_deref(),
+        query.get_str(COMPARE_BUY_FROM_PARAM),
+    );
+    // Relative windows stay meaningful across worlds. Absolute bounds are
+    // deliberately cleared by ChartWrapper when the scope changes.
+    for key in ["full", "quantity", "quality", "hq", "range"] {
+        let Some(value) = query.get_str(key) else {
+            continue;
+        };
+        let valid = match key {
+            "full" => value == "1",
+            "quantity" => value.parse::<u32>().is_ok_and(|n| (1..=9999).contains(&n)),
+            "quality" => matches!(value, "nq" | "hq"),
+            "hq" => !value.is_empty() && chart_quality(value, "").is_some(),
+            "range" => value.parse::<RangePreset>().is_ok(),
+            _ => false,
+        };
+        if valid {
+            if !search.is_empty() {
+                search.push('&');
+            }
+            search.push_str(key);
+            search.push('=');
+            search.push_str(&Url::escape(value));
+        }
+    }
+    search
+}
+
 fn parse_excluded_world_ids(raw: Option<&str>) -> HashSet<i32> {
     raw.unwrap_or_default()
         .split(',')
         .filter_map(|world| world.trim().parse::<i32>().ok())
         .collect()
+}
+
+fn listing_quality(raw: Option<&str>) -> ListingQuality {
+    match raw {
+        Some("hq") => ListingQuality::Hq,
+        Some("nq") => ListingQuality::Nq,
+        _ => ListingQuality::All,
+    }
 }
 
 #[component]
@@ -855,13 +894,25 @@ pub fn ChartWrapper(
 ) -> impl IntoView {
     let i18n = crate::i18n::use_i18n();
     let world_data = use_context::<LocalWorldData>().unwrap().0.unwrap();
-    // `?hq=true`, absent means off. Only written when true, so the default
-    // never appears in the URL.
-    let (hq_param, set_hq_param) = filter_query_signal::<bool>("hq");
-    let hq_only = Signal::derive(move || hq_param.get().unwrap_or(false));
-    let set_hq_only = SignalSetter::map(move |on: bool| {
-        set_hq_param.set(on.then_some(true));
+    let query = use_query_map_or_default();
+    let (_, set_hq_param) = filter_query_signal::<String>("hq");
+    let hq = Memo::new(move |_| {
+        with_or(&query, HqFilter::Any, |q| {
+            chart_quality(
+                q.get_str("hq").unwrap_or_default(),
+                q.get_str("quality").unwrap_or_default(),
+            )
+            .unwrap_or_default()
+        })
     });
+    let set_chart_quality = move |quality| {
+        let param = query
+            .try_with_untracked(|q| {
+                chart_quality_param(quality, q.get_str("quality").unwrap_or_default())
+            })
+            .unwrap_or_default();
+        set_hq_param.set((!param.is_empty()).then(|| param.to_owned()));
+    };
 
     // Per-item analyzer stats (ClickHouse-backed). LocalResource = client-
     // only — the badge isn't part of SSR output, so we avoid a hydration
@@ -915,13 +966,6 @@ pub fn ChartWrapper(
     let mode = Signal::derive(move || mode_param.get().unwrap_or_default());
     let set_mode = SignalSetter::map(move |next: ChartMode| {
         set_mode_param.set(Some(next));
-    });
-    let hq = Signal::derive(move || {
-        if hq_only.get() {
-            HqFilter::Hq
-        } else {
-            HqFilter::Any
-        }
     });
     // The time window has two URL shapes. A preset click writes `?range=1mo`,
     // so the link keeps meaning "the last month" indefinitely; a slicer drag
@@ -1237,7 +1281,7 @@ pub fn ChartWrapper(
                                             // Picks HQ or NQ variant based on the current toggle so
                                             // users see the band that matches what they're looking at.
                                             {move || {
-                                                let want_hq = hq_only();
+                                                let want_hq = hq.get() == HqFilter::Hq;
                                                 item_stats_resource
                                                     .get()
                                                     .and_then(|s| s.as_ref().as_ref().ok().and_then(|r| r.variant_for(want_hq).cloned()))
@@ -1266,12 +1310,21 @@ pub fn ChartWrapper(
                                         </p>
                                     </div>
                                     <div class="flex flex-wrap items-center justify-end gap-2">
-                                        <Toggle
-                                            checked=hq_only
-                                            set_checked=set_hq_only
-                                            checked_label=t_string!(i18n, hq_only).to_string()
-                                            unchecked_label=t_string!(i18n, all_qualities).to_string()
-                                        />
+                                        <select
+                                            class="input text-sm"
+                                            data-testid="chart-quality"
+                                            aria-label=move || t_string!(i18n, market_quality).to_string()
+                                            prop:value=move || hq.get().as_str()
+                                            on:change=move |ev| set_chart_quality(match event_target_value(&ev).as_str() {
+                                                "hq" => HqFilter::Hq,
+                                                "nq" => HqFilter::Nq,
+                                                _ => HqFilter::Any,
+                                            })
+                                        >
+                                            <option value="any" selected=move || hq.get() == HqFilter::Any>{t!(i18n, all_qualities)}</option>
+                                            <option value="nq" selected=move || hq.get() == HqFilter::Nq>{t!(i18n, nq)}</option>
+                                            <option value="hq" selected=move || hq.get() == HqFilter::Hq>{t!(i18n, hq_only)}</option>
+                                        </select>
                                         <a
                                             class="btn-primary text-sm"
                                             target="_blank"
@@ -1470,9 +1523,23 @@ fn ListingsContent(
             )
         }
     });
-    // The listings table's All/HQ/NQ filter, shared with the bulk basket so
-    // both answer for the same quality.
-    let quality = RwSignal::new(ListingQuality::default());
+    // The table and basket share one filter. Record button changes in the
+    // URL so switching renderers and navigating back restore both together.
+    let (quality_param, set_quality_param) = filter_query_signal::<String>("quality");
+    let quality = RwSignal::new(listing_quality(
+        quality_param.try_get_untracked().flatten().as_deref(),
+    ));
+    Effect::new(move |_| {
+        quality.set(listing_quality(quality_param.get().as_deref()));
+    });
+    let set_quality = Callback::new(move |next| {
+        quality.set(next);
+        set_quality_param.set(match next {
+            ListingQuality::All => None,
+            ListingQuality::Hq => Some("hq".to_owned()),
+            ListingQuality::Nq => Some("nq".to_owned()),
+        });
+    });
     let market_subscriptions = StoredValue::new(Vec::<RealtimeSubscription>::new());
     Effect::new(move |_| {
         market_subscriptions.update_value(|subscriptions| subscriptions.clear());
@@ -1572,6 +1639,7 @@ fn ListingsContent(
                             filtered_listings
                             item_id
                             quality
+                            set_quality
                         />
                     </div>
                     <div id=super::item_view_sections::Section::History.id() class="scroll-mt-16 min-w-0">
@@ -1752,7 +1820,7 @@ fn ItemViewContent() -> impl IntoView {
 
     let (price_zone, _) = get_price_zone();
     let excluded_worlds = Memo::new(move |_| {
-        query.with(|query| parse_excluded_world_ids(query.get("exclude-worlds").as_deref()))
+        query.with(|query| parse_excluded_world_ids(excluded_worlds_query(query).as_deref()))
     });
 
     let world = Memo::new(move |_| {
@@ -2135,6 +2203,53 @@ mod tests {
             hq: None,
         };
         assert!(zone_savings(None, None, &summary, 100).is_none());
+    }
+
+    #[test]
+    fn shared_listing_quality_filters_the_basket_and_defaults_to_all() {
+        for (raw, nq, hq) in [
+            (None, true, true),
+            (Some(""), true, true),
+            (Some("true"), true, true),
+            (Some("hq"), false, true),
+            (Some("nq"), true, false),
+        ] {
+            let quality = listing_quality(raw);
+            assert_eq!(quality.matches(false), nq, "{raw:?}");
+            assert_eq!(quality.matches(true), hq, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn repeated_listing_exclusions_survive_classic_world_switches() {
+        let mut query = ParamsMap::new();
+        query.insert("exclude-worlds", "73%2C54".into());
+        query.insert("exclude-worlds", "63".into());
+        let raw = excluded_worlds_query(&query);
+        assert_eq!(
+            parse_excluded_world_ids(raw.as_deref()),
+            HashSet::from([73, 54, 63])
+        );
+        assert_eq!(
+            carried_world_switch_query(raw.as_deref(), None),
+            "exclude-worlds=73%2C54%2C63"
+        );
+        for (key, value) in [
+            ("full", "1"),
+            ("quality", "hq"),
+            ("hq", "nq"),
+            ("quantity", "35"),
+            ("range", "1mo"),
+            ("from", "12"),
+            ("to", "80"),
+            ("unrelated", "ignored"),
+        ] {
+            query.insert(key, value.into());
+        }
+        assert_eq!(
+            world_switch_search(&query),
+            "exclude-worlds=73%2C54%2C63&full=1&quantity=35&quality=hq&hq=nq&range=1mo"
+        );
     }
 
     #[test]

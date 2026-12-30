@@ -17,12 +17,11 @@ pub(super) fn valid_edit(before: &ListItem, after: &ListItem) -> bool {
     before.id == after.id
         && before.list_id == after.list_id
         && before.item_id == after.item_id
-        && after.quantity.is_some_and(|n| {
-            (1..=i32::MAX).contains(&n) && after.acquired.is_some_and(|got| (0..=n).contains(&got))
-        })
-        && after
-            .target_price
-            .is_none_or(|price| (1..=i64::from(i32::MAX)).contains(&price))
+        && after.quantity.is_some_and(|n| n > 0)
+        // Buying a full stack can leave surplus stock. Keep the actual count
+        // when the player edits a target or lowers the requested quantity.
+        && after.acquired.is_some_and(|got| got >= 0)
+        && after.target_price.is_none_or(|price| price >= 0)
         && (after.hq != Some(true)
             || xiv_gen_db::data()
                 .items
@@ -104,10 +103,26 @@ mod tests {
                 ..row.clone()
             }
         ));
-        assert!(!valid_edit(
+        for target in [0, i64::from(i32::MAX) + 1, i64::MAX] {
+            assert!(valid_edit(
+                &row,
+                &ListItem {
+                    target_price: Some(target),
+                    ..row.clone()
+                }
+            ));
+        }
+        assert!(valid_edit(
             &row,
             &ListItem {
                 acquired: Some(13),
+                ..row.clone()
+            }
+        ));
+        assert!(!valid_edit(
+            &row,
+            &ListItem {
+                acquired: Some(-1),
                 ..row.clone()
             }
         ));

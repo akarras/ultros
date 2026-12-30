@@ -67,6 +67,21 @@ fn target_units(requested: Option<i64>, batches: i64, yield_amount: i64) -> i64 
         .unwrap_or_else(|| (batches * yield_amount).min(MAX_UNITS))
 }
 
+fn resume_market(resume: &mut Query, world: &str, kind: &str) {
+    let moved = world != resume.get("world");
+    if moved || kind != resume.get("buy-scope") {
+        for key in ["route", "visits", "unavailable"] {
+            resume.0.remove(key);
+        }
+    }
+    // Receipts belong to the starting world across all three buying scopes.
+    if moved {
+        resume.0.remove("purchases");
+    }
+    resume.0.insert("world".into(), world.into());
+    resume.0.insert("buy-scope".into(), kind.into());
+}
+
 struct Quote {
     board: Option<(CheapestListingData, bool)>,
     vendor: Option<i32>,
@@ -170,13 +185,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
         .all_worlds()
         .find(|w| w.name == resume.get("world"))
         .or_else(|| planning::starting_world(scope, site.home))?;
-    if world.name != resume.get("world") || kind != resume.get("buy-scope") {
-        for key in ["route", "visits", "unavailable", "purchases"] {
-            resume.0.remove(key);
-        }
-    }
-    resume.0.insert("world".into(), world.name.clone());
-    resume.0.insert("buy-scope".into(), kind.into());
+    resume_market(&mut resume, &world.name, kind);
     resume.0.insert("quantity".into(), target.to_string());
     let plan = resume.url(&[
         ("shards-exclude", if exclude { "true" } else { "false" }),
@@ -361,7 +370,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
                     if missing==0{<dd class="tc-gil">(site.gil(per_unit(total,produced)))</dd>}else{<dd>"—"</dd>}
                 </div>
                 <div><dt>(buy_label)" "(site.quality(output_hq))" · "(if finished.uses_shop(){source_shop}else{source_market})</dt>
-                    if let Some(price)=finished.unit(){<dd class="tc-gil"><a href=(&output_link)>(site.gil(price))</a></dd>}else{<dd>"—"</dd>}
+                    if let Some(price)=finished.unit(){<dd class="tc-gil"><a href=(site.query.nav(output_link))>(site.gil(price))</a></dd>}else{<dd>"—"</dd>}
                 </div>
             </dl>
             if unpriced{
@@ -381,7 +390,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
             </p>
             <div class="tc-title tc-material-heading">
                 <h2>(ingredients_heading)" · "(rows.len())</h2>
-                <a href=(format!("/item/{name}/{result}"))>(output_market_cta)</a>
+                <a href=(site.query.nav(format!("/item/{name}/{result}")))>(output_market_cta)</a>
             </div>
             <button type="button" class="tc-view-button tc-list-batch" aria-haspopup="dialog">(add_ingredients_label)</button>
             <div class="tc-scroll"><table data-list-batch="true" id="tc-estimate-table" role="table">
@@ -392,12 +401,12 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
                 for (item,qty,hq,quote,cost) in rows{
                     <tr role="row">
                         <th role="rowheader" scope="row" data-list-item=(item) data-list-quantity=(qty) data-list-quality=(list_quality(item,hq))>
-                            <div class="tc-list-choice"><a href=(format!("/item/{name}/{item}{}",if hq==Some(true){"?quality=hq"}else{""}))><img src=(icon(item)) width="28" height="28" alt="">(site.item_name(item))</a><span class="tc-row-tools"><button (site.copy_action(cx,item))></button><button (site.add_action(cx,item))></button></span></div>
+                            <div class="tc-list-choice"><a href=(site.query.nav(format!("/item/{name}/{item}{}",if hq==Some(true){"?quality=hq"}else{""})))><img src=(icon(item)) width="28" height="28" alt="">(site.item_name(item))</a><span class="tc-row-tools"><button (site.copy_action(cx,item))></button><button (site.add_action(cx,item))></button></span></div>
                         </th>
                         <td role="cell" data-label="Needed">(site.gil(qty))</td>
                         <td role="cell" data-label="Market / unit">
                             if let Some((offer,high))=quote.board{
-                                <a href=(format!("/item/{}/{item}?quality={}#listings",site.world(offer.world_id),if high{"hq"}else{"nq"}))>
+                                <a href=(site.query.nav(format!("/item/{}/{item}?quality={}#listings",site.world(offer.world_id),if high{"hq"}else{"nq"})))>
                                     <span class="tc-gil">(site.gil(offer.price))</span>
                                     <small>(site.world(offer.world_id)) if high{(&hq_suffix)}</small>
                                 </a>
@@ -405,7 +414,7 @@ pub(super) async fn recipe(site: &Site<'_>, id: &str, zone: &str) -> Option<Page
                         </td>
                         <td role="cell" data-label="NPC / unit">
                             if let Some(price)=quote.vendor{
-                                <a href=(format!("/item/{name}/{item}?view=sources#tc-vendors"))><span class="tc-gil">(site.gil(price))</span><small>(&vendors_cta)</small></a>
+                                <a href=(site.query.nav(format!("/item/{name}/{item}?view=sources#tc-vendors")))><span class="tc-gil">(site.gil(price))</span><small>(&vendors_cta)</small></a>
                             }else{"—"}
                         </td>
                         <td role="cell" data-label="Estimate">
@@ -537,23 +546,15 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
         <section>
             <div class="tc-title">
                 <div><small>"NPC · #"(id)</small><h1>(title)</h1></div>
-                <a class="tc-view-button" href=(format!("/npc/{id}?full=1"))>(classic_label)</a>
+                <a class="tc-view-button" href=(site.query.nav(format!("/npc/{id}?full=1")))>(classic_label)</a>
             </div>
-            if !placements.is_empty(){
-                <section id="tc-locations">
-                    <h2>(locations_heading)</h2>
-                    for place in placements {
-                        if let Some((x,y))=sources::pin(data,place) {
-                            <details class="tc-map">
-                                <summary>(sources::location_in(locale,data,place))<span>"Map"</span></summary>
-                                map_view(locale:locale,data:data,place:place,coords:(x,y),name:title)
-                            </details>
-                        } else {
-                            <p class="tc-dim">(sources::location_in(locale,data,place))</p>
-                        }
-                    }
-                </section>
-            }
+            <section id="tc-locations">
+                <h2>(locations_heading)</h2>
+                if placements.is_empty() {
+                    <p class="tc-dim">(td_string!(locale, npc_location_none_long))</p>
+                }
+                npc_maps(locale:locale,data:data,places:placements,name:title)
+            </section>
             if shops.is_empty() && exchanges.is_empty() && collectables.is_empty(){
                 <p class="tc-note">(no_shops_msg)</p>
             }
@@ -583,7 +584,7 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                                 .items
                                 .get(&xiv_gen::ItemId(row.item))
                                 .or_else(|| en.items.get(&xiv_gen::ItemId(row.item)));
-                            <tr><th data-list-item=(row.item) data-list-quality=(list_quality(row.item,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{}",row.item)))><img src=(icon(row.item)) width="28" height="28" alt="" loading="lazy">(site.item_name(row.item))</a><span class="tc-row-tools"><button (site.copy_action(cx,row.item))></button><button (site.add_action(cx,row.item))></button></span></div></th>
+                            <tr><th data-list-item=(row.item) data-list-quality=(list_quality(row.item,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, site.query.nav(format!("/item/{}",row.item))))><img src=(icon(row.item)) width="28" height="28" alt="" loading="lazy">(site.item_name(row.item))</a><span class="tc-row-tools"><button (site.copy_action(cx,row.item))></button><button (site.add_action(cx,row.item))></button></span></div></th>
                             <td class=(if price_item.is_some(){"tc-gil"}else{""})>(price_item.map(|item|site.gil(item.price_mid)).unwrap_or_else(||"—".into()))</td>
                             <td>(sources::access_in(locale, row.availability))</td></tr>
                         }
@@ -612,8 +613,8 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                     <summary>(offers_summary)</summary>
                     <div class="tc-scroll"><table><thead><tr><th>"Receive"</th><th>(td_string!(locale, recipe_breakdown_cost))</th></tr></thead><tbody>
                         for trade in shop.entries(){
-                            <tr><th>for (item,amount) in trade.receive {<a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))><img src=(icon(item.0)) width="24" height="24" alt="" loading="lazy">(amount)" × "(site.item_name(item.0))</a>}</th>
-                            <td>for (item,amount) in trade.cost {<div class="tc-cost-item"><a (crate::topcoat::intent(cx, format!("/item/{}",item.0)))><img src=(icon(item.0)) width="20" height="20" alt="" loading="lazy">(amount)" × "(site.item_name(item.0))</a></div>}</td></tr>
+                            <tr><th>for (item,amount) in trade.receive {<a (crate::topcoat::intent(cx, site.query.nav(format!("/item/{}",item.0))))><img src=(icon(item.0)) width="24" height="24" alt="" loading="lazy">(amount)" × "(site.item_name(item.0))</a>}</th>
+                            <td>for (item,amount) in trade.cost {<div class="tc-cost-item"><a (crate::topcoat::intent(cx, site.query.nav(format!("/item/{}",item.0))))><img src=(icon(item.0)) width="20" height="20" alt="" loading="lazy">(amount)" × "(site.item_name(item.0))</a></div>}</td></tr>
                         }
                     </tbody></table></div>
                 </details>
@@ -638,9 +639,11 @@ pub(super) async fn vendor(site: &Site<'_>, id: &str) -> Option<Page> {
                 <details class="tc-group" open=(auto_open)>
                     <summary>(group_summary)</summary>
                     <div class="tc-links">
-                        <a class="tc-view-button" (crate::topcoat::intent(cx, "/scrip-sources"))>(&scrip_cta)</a>
+                        if let Some(href) = group.reward.and_then(ultros_app::scrip_sources_href) {
+                            <a class="tc-view-button" (crate::topcoat::intent(cx, site.query.nav(href)))>(&scrip_cta)</a>
+                        }
                         for (item,amount) in group.items{
-                            <a class="tc-material" (crate::topcoat::intent(cx, format!("/item/{}",item.0)))><img src=(icon(item.0)) width="24" height="24" alt="" loading="lazy">(site.item_name(item.0)) if amount>0 {" · "(amount)}</a>
+                            <a class="tc-material" (crate::topcoat::intent(cx, site.query.nav(format!("/item/{}",item.0))))><img src=(icon(item.0)) width="24" height="24" alt="" loading="lazy">(site.item_name(item.0)) if amount>0 {" · "(amount)}</a>
                         }
                     </div>
                 </details>
@@ -687,6 +690,26 @@ mod tests {
         assert_eq!(target_units(None, 5000, 2), MAX_UNITS);
         assert_eq!(per_unit(300, 3), 100);
         assert_eq!(per_unit(301, 3), 101);
+    }
+
+    #[test]
+    fn estimate_keeps_receipts_when_only_the_buying_scope_changes() {
+        let mut resume = Query::parse(
+            &"/recipe/43?world=Gilgamesh&buy-scope=world&purchases=1&stock=1&route=home"
+                .parse()
+                .unwrap(),
+        );
+        resume_market(&mut resume, "Gilgamesh", "world");
+        assert_eq!(resume.get("route"), "home");
+        for kind in ["region", "datacenter", "world"] {
+            resume_market(&mut resume, "Gilgamesh", kind);
+            assert_eq!(resume.get("buy-scope"), kind);
+            assert_eq!(resume.get("route"), "");
+            assert_eq!(resume.get("purchases"), "1");
+        }
+        resume_market(&mut resume, "Cactuar", "world");
+        assert_eq!(resume.get("purchases"), "");
+        assert_eq!(resume.get("stock"), "1");
     }
 
     #[test]

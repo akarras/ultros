@@ -48,6 +48,9 @@ pub fn is_context(tool: &str, key: &str) -> bool {
 /// Without this marker opening a saved empty view would run landing defaults.
 pub fn explicit_query(tool: &str, query: &str) -> String {
     let mut params = parse_query(query);
+    // The Classic renderer is specific to this visit. Topcoat skips defaults
+    // that request it, including defaults shared through the SSR cookie.
+    params.remove("full");
     params.remove("lang");
     if tool != "flip-finder" {
         params.remove("world");
@@ -229,6 +232,18 @@ mod tests {
         assert!(explicit_query("flip-finder", "?world=Goblin").contains("world=Goblin"));
         assert_eq!(explicit_query("items", "?v=1&v=1"), "?v=1");
     }
+
+    #[test]
+    fn classic_defaults_drop_renderer_keys_but_keep_filter_values() {
+        assert_eq!(explicit_query("items", "?full=1"), "?v=1");
+        let saved = explicit_query("flip-finder", "?full=1&world=Goblin&q=full%3D1&%66ull=1");
+        assert_eq!(explicit_query("flip-finder", &saved), saved);
+        let params = parse_query(&saved);
+        assert!(params.get("full").is_none());
+        assert_eq!(params.get("world").as_deref(), Some("Goblin"));
+        assert_eq!(params.get("q").as_deref(), Some("full=1"));
+    }
+
     #[test]
     fn applying_a_view_preserves_the_live_scope_and_language() {
         let current = ParamsMap::from_iter([("world", "Gilgamesh"), ("lang", "ja")]);

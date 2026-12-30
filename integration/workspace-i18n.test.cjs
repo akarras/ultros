@@ -203,10 +203,12 @@ test('t() and loadStrings() interpolate variables, handle fallbacks, and cache p
         await i18n.loadStrings('?v=abc123');
         assert.equal(requested.length, 1);
 
-        // Bare revision hashes are formatted as ?v=<hash>, and failed fetches keep existing strings safely.
+        // A failed switch must never display the previous locale's labels.
         setDocument({ dataset: { locale: 'de' } });
         await i18n.loadStrings('rev42');
         assert.equal(requested[1], '/static/workspace-i18n/de.json?v=rev42');
+        assert.equal(i18n.t('copy', null, 'Copy'), 'Copy');
+        setDocument({ dataset: { locale: 'ja' } });
         assert.equal(i18n.t('copy', null, 'Copy'), 'コピー');
     } finally {
         globalThis.fetch = prevFetch;

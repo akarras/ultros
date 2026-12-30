@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const shard = require('./topcoat-shard.cjs');
 
 // Exercise the actual trigger rather than setting the hidden form control.
 // These examples only need the world's directory, not a live market feed.
@@ -215,14 +216,17 @@ module.exports = async function worlds(tab,visit,world) {
         assert.equal(await directories(),1,'Market defaults and item prices share a directory');
         await tab.keyboard.press('Escape');
         await tab.waitForSelector('#tc-worlds',{hidden:true});
-        await tab.click('.tc-world');
+        await Promise.all([
+            tab.waitForResponse(r=>shard.args(r.request(),'market-defaults')?.[0]===true,{timeout:6000}),
+            tab.click('.tc-world'),
+        ]);
         await visible(home);
         assert.deepEqual(await defaults(),saved,'Closing Market defaults discards unsaved picks');
-        const panel=await tab.evaluateHandle(()=>document.querySelector('#tc-worlds'));
+        const trigger=await tab.$('.tc-world');
         await tab.click('#tc-world-form button');
-        await tab.waitForSelector('#tc-worlds',{hidden:true});
-        assert.ok(await panel.evaluate(n=>n.isConnected && !n.open),'Saving unchanged defaults should just close the dialog');
-        await panel.dispose();
+        await tab.waitForFunction(()=>!document.querySelector('#tc-worlds'),{timeout:6000});
+        assert.ok(await trigger.evaluate(n=>n.isConnected),'Saving unchanged defaults should keep the current page');
+        await trigger.dispose();
         await visit('/flip-finder/'+world+'?scan=all');
         const source='.tc-place:has([name=source])';
         await tab.waitForSelector(source);

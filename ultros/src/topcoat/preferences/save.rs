@@ -134,6 +134,16 @@ fn allowed(rollout: Rollout, headers: &HeaderMap, fields: &Fields) -> bool {
         ) || rollout.selected(headers))
 }
 
+fn return_lang(fields: &Fields) -> Option<Locale> {
+    // A language change supersedes the visiting URL. Other forms, including
+    // the renderer switch, carry the explicit override without saving it.
+    let key = match fields.get("section")?.as_str() {
+        "worlds" | "welcome" => "language",
+        _ => "lang",
+    };
+    ultros_app::social_card::parse_locale(fields.get(key)?)
+}
+
 pub(crate) async fn update(
     State(worlds): State<std::sync::Arc<WorldHelper>>,
     headers: HeaderMap,
@@ -146,7 +156,8 @@ pub(crate) async fn update(
         return StatusCode::FORBIDDEN.into_response();
     };
     let Some((url, updates)) = changes(&fields, &worlds) else {
-        let locale = i18n::resolve_locale(&Query::default(), &headers, "");
+        let locale = return_lang(&fields)
+            .unwrap_or_else(|| i18n::resolve_locale(&Query::default(), &headers, ""));
         let msg = if locale == Locale::en {
             "Check your preferences and try again. No changes were saved."
         } else {
@@ -154,7 +165,7 @@ pub(crate) async fn update(
         };
         return (StatusCode::BAD_REQUEST, msg).into_response();
     };
-    let mut response = Redirect::to(url).into_response();
+    let mut response = Redirect::to(&shell::nav_href(url, return_lang(&fields))).into_response();
     let choice = match fields.get("section").map(String::as_str) {
         Some("topcoat") => Some(rollout::Choice::Join),
         Some("classic") => Some(rollout::Choice::Leave),
@@ -192,6 +203,27 @@ pub(crate) async fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labs_carries_only_the_explicit_locale_and_a_language_change_wins() {
+        for section in ["topcoat", "classic"] {
+            let mut fields = Fields::from([
+                ("section".into(), section.into()),
+                ("lang".into(), "tc".into()),
+                ("redirect".into(), "https://example.org/".into()),
+            ]);
+            assert_eq!(
+                shell::nav_href("/settings#labs", return_lang(&fields)),
+                "/settings?lang=tc#labs"
+            );
+            fields.insert("lang".into(), "de&next=//example.org".into());
+            assert_eq!(return_lang(&fields), None);
+            fields.insert("section".into(), "worlds".into());
+            fields.insert("lang".into(), "ja".into());
+            fields.insert("language".into(), "en".into());
+            assert_eq!(return_lang(&fields), Some(Locale::en));
+        }
+    }
     #[test]
     fn joining_labs_does_not_open_other_preference_writes() {
         let mut headers = HeaderMap::new();

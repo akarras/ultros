@@ -1,6 +1,7 @@
 //! Account list refreshes use the exact same authorized snapshot and
 //! server-rendered forms as a document load. Socket data only invalidates
 //! the view. It is never used as a source of permissions or HTML.
+pub(in crate::topcoat) use super::travel::TravelProposal;
 use super::*;
 use crate::web::oauth::AuthDiscordUser;
 use axum::{
@@ -78,9 +79,16 @@ fn exclusions(raw: &[String]) -> Option<BTreeSet<i64>> {
     raw.iter().map(|v| v.parse::<i64>().ok()).collect()
 }
 
-/// Review another itinerary without changing the current one. All shopping
-/// needs, prices and travel restrictions still come from the authorized list.
-/// Only this tab's purchased and unavailable listing ids travel in the POST.
+fn review_read_error(error: anyhow::Error) -> StatusCode {
+    use ultros_db::lists::ListError;
+    match error.downcast_ref::<ListError>() {
+        Some(ListError::NotFound | ListError::Forbidden(_)) => StatusCode::FORBIDDEN,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+/// The address identifies the current authorized view, including its travel
+/// settings. Only the replacement quote uses the proposed restrictions.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::topcoat) async fn review_trip(
     state: &WebState,
@@ -90,6 +98,7 @@ pub(in crate::topcoat) async fn review_trip(
     headers: &HeaderMap,
     stamp: &str,
     raw: Vec<String>,
+    proposed: Option<TravelProposal>,
     locale: Locale,
 ) -> Result<String, StatusCode> {
     let Some(skip) = exclusions(&raw) else {
@@ -112,20 +121,17 @@ pub(in crate::topcoat) async fn review_trip(
     ) else {
         return Err(StatusCode::BAD_REQUEST);
     };
-    let Ok((authorized, stored)) = state
+    let (authorized, stored) = state
         .db
         .get_authorized_list_for_editor(id, user as i64)
         .await
-    else {
-        return Err(StatusCode::FORBIDDEN);
-    };
+        .map_err(review_read_error)?;
     let Ok((entry, items)) = crate::web::list_view(authorized) else {
         return Err(StatusCode::CONFLICT);
     };
     let Some(scope) = worlds.lookup_selector(entry.list.wdr_filter) else {
         return Err(StatusCode::CONFLICT);
     };
-    let ids = trip.worlds(scope);
     let editable = entry.permission >= ListPermission::Write
         && !ultros_server_core::lists_readonly::lists_readonly();
     let Some(room) = Room::new(
@@ -134,7 +140,7 @@ pub(in crate::topcoat) async fn review_trip(
         stored.as_ref().map(|doc| doc.version.as_slice()),
         editable,
         "routes",
-        &trip.live_markets(entry.list.wdr_filter, &ids),
+        &[], // A quote needs the view stamp only, never a subscription.
     ) else {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -142,7 +148,14 @@ pub(in crate::topcoat) async fn review_trip(
     if room.version != stamp {
         return Err(StatusCode::CONFLICT);
     }
-    routes::quote(state, id, items, trip, ids, skip, locale)
+    let trip = match proposed {
+        Some(policy) => policy
+            .resolve(worlds, home)
+            .ok_or(StatusCode::BAD_REQUEST)?,
+        None => trip,
+    };
+    let ids = trip.worlds(scope);
+    routes::quote(state, id, items, trip.for_view(&q), ids, skip, locale)
         .await
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)
 }
@@ -293,6 +306,18 @@ mod tests {
     use ultros_api_types::list::List;
 
     #[test]
+    fn only_a_definite_denial_clears_the_locked_trip() {
+        use ultros_db::lists::ListError;
+        for error in [ListError::NotFound, ListError::Forbidden("read")] {
+            assert_eq!(review_read_error(error.into()), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(
+            review_read_error(anyhow::anyhow!("database unavailable")),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
     fn trip_exclusions_preserve_large_listing_ids_and_reject_partial_input() {
         let first = 9_007_199_254_740_992_i64;
         assert_eq!(
@@ -329,6 +354,13 @@ mod tests {
         let items = vec![item(1), item(2)];
         let market = &[entry.list.wdr_filter];
         let before = Room::new(&entry, &items, Some(&[1]), false, "shop", market).unwrap();
+        // Review validates the same live view without building a subscription.
+        let review = Room::new(&entry, &items, Some(&[1]), false, "shop", &[]).unwrap();
+        assert_eq!(before.version, review.version);
+        assert_ne!(
+            before.version,
+            review.with_trip("&travel=world", None).version
+        );
         let mut headers = HeaderMap::new();
         assert!(!before.matches(&headers));
         headers.insert(VERSION, before.version.parse().unwrap());

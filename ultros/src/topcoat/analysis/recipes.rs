@@ -185,12 +185,30 @@ fn skipped_filters_note_in(locale: Locale, skipped: &[&str]) -> Option<String> {
     ))
 }
 
-#[cfg(test)]
-fn history_unavailable_note(fell_back: bool, evidence_paused: bool) -> String {
-    history_unavailable_note_in(Locale::en, fell_back, evidence_paused)
+// A listing needs the matching sale median when hiding suspicious prices.
+// The seven-day home sales used for velocity may cover a different market or window.
+fn revenue_window(
+    formula: ProfitFormula,
+    days: u16,
+    filters: &TableFilter,
+    sales_filter: bool,
+    has: impl Fn(&str) -> bool,
+) -> Option<(BuyScope, u16)> {
+    (sales_filter
+        || !filters.show_suspicious
+        || formula.revenue_signal().sale_stat().is_some()
+        || ["min_price", "median_price", "avg_price", "rev_gil"]
+            .into_iter()
+            .any(has))
+    .then_some((formula.sell_scope(), days))
 }
 
-fn history_unavailable_note_in(locale: Locale, fell_back: bool, evidence_paused: bool) -> String {
+fn history_unavailable_note_in(
+    locale: Locale,
+    fell_back: bool,
+    sales_paused: bool,
+    suspicious_paused: bool,
+) -> String {
     if locale != Locale::en {
         return if fell_back {
             td_string!(locale, recipe_analyzer_sale_stats_unavailable)
@@ -203,10 +221,13 @@ fn history_unavailable_note_in(locale: Locale, fell_back: bool, evidence_paused:
     if fell_back {
         note.push_str(" Prices use current listings.");
     }
-    if evidence_paused {
+    if sales_paused {
         note.push_str(" Sold and last-sold filters are paused.");
     }
-    if !fell_back && !evidence_paused {
+    if suspicious_paused {
+        note.push_str(" Suspicious listings cannot be hidden.");
+    }
+    if !fell_back && !sales_paused && !suspicious_paused {
         note.push_str(" Some sale columns are blank.");
     }
     note
@@ -278,7 +299,7 @@ pub(super) async fn calculate(
             cols.push(column.column);
         }
     }
-    let has = |key| cols.iter().any(|f| f.key == key);
+    let has = |key: &str| cols.iter().any(|f| f.key == key);
     let wants = SignalWants {
         visible_cost: claim_order(
             q.rules.keys().map(String::as_str),
@@ -292,6 +313,7 @@ pub(super) async fn calculate(
     };
     let last_sold_seconds = recipe_report::last_sold_seconds(q.get("last-sold"));
     let sold_only = q.get("sold-only") == "1";
+    let sales_filter = sold_only || last_sold_seconds.is_some();
     let days = market::days(q, "recipe-analyzer");
     let filter_outliers = q.get("outliers") == "1";
     let mut demand = recipe_feeds::Demand::new(buy_scope, sale);
@@ -299,14 +321,8 @@ pub(super) async fn calculate(
     if has("cost_gil") || needs.cost.iter().any(|s| s.sale_stat().is_some()) {
         demand.require(buy_scope, days);
     }
-    if sold_only
-        || last_sold_seconds.is_some()
-        || formula.revenue_signal().sale_stat().is_some()
-        || ["min_price", "median_price", "avg_price", "rev_gil"]
-            .into_iter()
-            .any(has)
-    {
-        demand.require(sale, days);
+    if let Some((scope, window)) = revenue_window(formula, days, &filters, sales_filter, has) {
+        demand.require(scope, window);
     }
     if (wants.hop && formula.cost_signal().sale_stat().is_some())
         || (wants.scope_vs_home && formula.revenue_signal().sale_stat().is_some())
@@ -315,7 +331,7 @@ pub(super) async fn calculate(
     }
     let sources = demand.fetch(state, q, world).await?;
     // Like the classic grid, a sale price whose history failed to load
-    // falls back to the listing. Sold and last-sold filters then have no
+    // falls back to the listing. Sale and suspicious listing filters have no
     // evidence to read and pass every row, so the notice names them.
     let history_unavailable = sources.history_unavailable();
     let revenue_loaded = sources.stats(sale, days).is_some();
@@ -368,7 +384,8 @@ pub(super) async fn calculate(
         history_unavailable_note_in(
             locale,
             priced != formula,
-            !revenue_loaded && (sold_only || last_sold_seconds.is_some()),
+            !revenue_loaded && sales_filter,
+            !revenue_loaded && !filters.show_suspicious,
         )
     });
     let locations =
@@ -451,12 +468,12 @@ pub(super) async fn calculate(
             matches
         });
         let rank = q.get("rank");
-        let (rows, total) = grid.page(rows, 0, usize::MAX, |a, b| {
-            // Match the native grid's two groups even when sorting by cost or
-            // reversing the ranking. The second group has no output sale.
-            let missing = a.line.is_none().cmp(&b.line.is_none());
-            if !missing.is_eq() {
-                return missing;
+        // Classic compares output availability before the selected metric,
+        // then recipe ID. An input estimate is independent of output price.
+        let extra = grid.rank.is_some();
+        let compare = |a: &RecipeQuote, b: &RecipeQuote| {
+            if extra {
+                return a.recipe_id.cmp(&b.recipe_id);
             }
             let by = match rank {
                 "roi" => b.line.map(|l| l.roi).cmp(&a.line.map(|l| l.roi)),
@@ -476,7 +493,9 @@ pub(super) async fn calculate(
                 _ => b.line.map(|l| l.profit).cmp(&a.line.map(|l| l.profit)),
             };
             filters.direction(by).then(a.recipe_id.cmp(&b.recipe_id))
-        });
+        };
+        let (rows, total) =
+            grid.page_for(rows, 0, usize::MAX, |r| u8::from(r.line.is_none()), compare);
         let mut ranked = Ranked::new(
             rows,
             total,
@@ -634,6 +653,7 @@ pub(super) async fn calculate(
                 Row {
                     item: r.item_id,
                     hq: Some(r.hq),
+                    list_quantity: None,
                     meta: format!(
                         "{job_abbr} {} · {}{source}",
                         r.recipe_level,
@@ -642,6 +662,7 @@ pub(super) async fn calculate(
                     values,
                     detail,
                     warning,
+                    batch: None,
                     trace: None,
                     listing_world: None,
                     action: (!q.export).then(|| {
@@ -659,6 +680,7 @@ pub(super) async fn calculate(
         );
         ranked.hidden_estimates = hidden_estimates;
         ranked.hidden_flagged = hidden_flagged;
+        ranked.capped_costs = capped;
         let mut notes = Vec::<String>::new();
         if let Some(note) = &history_note {
             notes.push(note.clone());
@@ -782,6 +804,35 @@ mod tests {
     }
 
     #[test]
+    fn hiding_suspicious_listings_requests_the_sell_market_and_page_window() {
+        for (scope, days) in [
+            (BuyScope::World, 7),
+            (BuyScope::World, 30),
+            (BuyScope::Datacenter, 30),
+            (BuyScope::Region, 7),
+            (BuyScope::Region, 30),
+        ] {
+            let formula =
+                ProfitFormula::recipe_from_query(None, Some(PriceSignal::ListingMin), None)
+                    .with_sell_scope(SellScope(scope));
+            for (hide, expected) in [(true, Some((scope, days))), (false, None)] {
+                let mut q = Query::parse(
+                    &format!("/?hide-suspicious={hide}&window={days}")
+                        .parse()
+                        .unwrap(),
+                );
+                legacy::translate("recipe-analyzer", &mut q, None).unwrap();
+                let filters = table_filter("recipe-analyzer", &q);
+                let days = market::days(&q, "recipe-analyzer");
+                assert_eq!(
+                    revenue_window(formula, days, &filters, false, |_| false),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
     fn degraded_recipe_notes_name_what_changed() {
         assert_eq!(skipped_filters_note(&[]), None);
         let one = skipped_filters_note(&["min_cost"]).unwrap();
@@ -789,8 +840,12 @@ mod tests {
         assert!(one.ends_with("to use it."), "{one}");
         let two = skipped_filters_note(&["min_cost", "avg_cost"]).unwrap();
         assert!(two.contains("filters are not applied"), "{two}");
-        assert!(history_unavailable_note(true, false).contains("current listings"));
-        assert!(history_unavailable_note(false, true).contains("last-sold filters are paused"));
-        assert!(history_unavailable_note(false, false).contains("blank"));
+        let note = |fallback, sales, suspicious| {
+            history_unavailable_note_in(Locale::en, fallback, sales, suspicious)
+        };
+        assert!(note(true, false, false).contains("current listings"));
+        assert!(note(false, true, false).contains("last-sold filters are paused"));
+        assert!(note(false, false, true).contains("Suspicious listings cannot be hidden"));
+        assert!(note(false, false, false).contains("blank"));
     }
 }

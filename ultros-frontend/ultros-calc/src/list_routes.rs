@@ -8,10 +8,16 @@ use crate::recipe_planner::{
 use std::collections::{BTreeMap, BTreeSet};
 use ultros_api_types::{ActiveListing, list::ListItem};
 
-/// Bounds shared by the streamed account comparison and the isolated device
-/// worker. Never price a truncated shopping list or a partial offer book.
-pub const MAX_PENDING: usize = 256;
-pub const MAX_REFERENCES: usize = 25_000;
+/// Server admission limits, including authenticated trip reviews.
+pub const MAX_PENDING: usize = 512;
+/// Count the full book once per unfinished row, including overlapping HQ/NQ/Any
+/// orders. A single public stack response can contain this many listings.
+pub const MAX_REFERENCES: usize = 50_000;
+
+/// The cancellable worker can make eight sequential public lookups of up to
+/// 128 distinct item IDs each. Its transfer limit counts physical stacks.
+pub const MAX_WORKER_ITEMS: usize = 8 * 128;
+pub const MAX_WORKER_STACKS: usize = 75_000;
 
 pub fn fits(items: &[ListItem]) -> bool {
     items
@@ -24,11 +30,37 @@ pub fn fits(items: &[ListItem]) -> bool {
 }
 
 pub struct CartTrips {
+    pub book_version: String,
     pub units: i64,
     pub estimate: i64,
     pub missing: i64,
     pub qualities: BTreeMap<i64, bool>,
     pub plans: Vec<ShoppingPlan>,
+}
+
+// Classic rechecks every offer when replacing a locked trip. Carry a compact
+// change detector across the rendering boundary, including stacks that did
+// not win a place in any route. Listing order and ingest timestamps can vary.
+fn book_version(book: &BTreeMap<i32, Vec<ActiveListing>>) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut rows = book
+        .values()
+        .flatten()
+        .map(|s| {
+            (
+                s.id,
+                s.item_id,
+                s.world_id,
+                s.hq,
+                s.quantity,
+                s.price_per_unit,
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    let mut state = DefaultHasher::new();
+    rows.hash(&mut state);
+    format!("{:016x}", state.finish())
 }
 
 /// The unit estimate and every trip must see the same available listings.
@@ -42,6 +74,43 @@ pub fn compare_cart(
     if !fits(items) {
         return None;
     }
+    compare_book(items, book, home, centers, MAX_REFERENCES)
+}
+
+/// The worker receives only outstanding orders. One item can have three
+/// requests (HQ, NQ and Any), all borrowing the same downloaded book.
+/// Validate that shape before expanding any offers in the global solver.
+pub fn compare_worker_cart(
+    items: &[ListItem],
+    book: &BTreeMap<i32, Vec<ActiveListing>>,
+    home: i32,
+    centers: &BTreeMap<i32, i32>,
+) -> Option<CartTrips> {
+    if items.len() > 3 * MAX_WORKER_ITEMS
+        || book.values().map(Vec::len).sum::<usize>() > MAX_WORKER_STACKS
+    {
+        return None;
+    }
+    let mut orders = BTreeMap::new();
+    for item in items {
+        let slots = orders.entry(item.item_id).or_insert([false; 3]);
+        if std::mem::replace(&mut slots[slot(item.hq)], true) {
+            return None;
+        }
+    }
+    if orders.len() > MAX_WORKER_ITEMS {
+        return None;
+    }
+    compare_book(items, book, home, centers, 3 * MAX_WORKER_STACKS)
+}
+
+fn compare_book(
+    items: &[ListItem],
+    book: &BTreeMap<i32, Vec<ActiveListing>>,
+    home: i32,
+    centers: &BTreeMap<i32, i32>,
+    max_references: usize,
+) -> Option<CartTrips> {
     let rows = items
         .iter()
         .map(|item| RouteRow {
@@ -52,7 +121,7 @@ pub fn compare_cart(
         })
         .collect::<Vec<_>>();
     let pending = rows.iter().filter(|row| row.remaining > 0);
-    if pending.clone().map(|row| row.listings.len()).sum::<usize>() > MAX_REFERENCES {
+    if pending.clone().map(|row| row.listings.len()).sum::<usize>() > max_references {
         return None;
     }
     let mut qualities = BTreeMap::new();
@@ -69,13 +138,17 @@ pub fn compare_cart(
             return None;
         }
     }
+    // A completed sibling still has its original index for receipts, but
+    // should never walk a large shared book again for the unit estimate.
     let estimate = estimate_cart(
         items
             .iter()
             .zip(&rows)
+            .filter(|(_, row)| row.remaining > 0)
             .map(|(item, row)| (LineRequest::from(item), row.listings)),
     );
     Some(CartTrips {
+        book_version: book_version(book),
         units: pending.map(|row| row.remaining).sum(),
         estimate: estimate.total,
         missing: estimate.unpriced_units,
@@ -403,6 +476,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trip_review_detects_other_offers_but_ignores_feed_order() {
+        let mut offers = vec![stack(1, 10, false, 3, 80), stack(2, 11, false, 3, 60)];
+        let version =
+            |rows: &[ActiveListing]| book_version(&BTreeMap::from([(5056, rows.to_vec())]));
+        let previous = version(&offers);
+        offers.reverse();
+        assert_eq!(previous, version(&offers));
+        offers[0].price_per_unit = 30;
+        assert_ne!(previous, version(&offers));
+    }
+
     fn line(listings: &[ActiveListing], hq: Option<bool>, remaining: i64) -> RouteRow<'_> {
         RouteRow {
             item_id: 5056,
@@ -414,6 +499,87 @@ mod tests {
 
     fn markets() -> BTreeMap<i32, i32> {
         BTreeMap::from([(10, 1), (11, 1), (12, 2)])
+    }
+
+    fn classic_frontier(
+        items: &[ListItem],
+        book: &BTreeMap<i32, Vec<ActiveListing>>,
+    ) -> Vec<ShoppingPlan> {
+        let rows = items
+            .iter()
+            .map(|item| RouteRow {
+                item_id: item.item_id,
+                hq: item.hq,
+                remaining: i64::from(item.quantity.unwrap() - item.acquired.unwrap_or(0)),
+                listings: book.get(&item.item_id).map_or(&[][..], Vec::as_slice),
+            })
+            .collect::<Vec<_>>();
+        compare(&rows, 10, &markets(), &BTreeSet::new())
+    }
+
+    #[test]
+    fn large_cart_matches_classic_frontier_and_counts_reused_books() {
+        // Two orders on opposite sides of the old row cutoff compete for
+        // the same HQ stock. The completed sibling keeps its original index.
+        let mut items = (1..=258)
+            .map(|id| ListItem {
+                id,
+                item_id: id,
+                quantity: Some(1),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        for index in [0, 1, 257] {
+            items[index].item_id = 5056;
+        }
+        items[1].hq = Some(false);
+        items[1].acquired = Some(1);
+        items[257].hq = Some(true);
+        let mut listings = (1..=25_000)
+            .map(|id| stack(id, 10, true, 1, 10))
+            .collect::<Vec<_>>();
+        listings[24_999] = stack(25_000, 11, false, 1, 1);
+        let mut book = BTreeMap::from([(5056, listings)]);
+        let quote = compare_cart(&items, &book, 10, &markets()).unwrap();
+        assert_eq!(quote.plans, classic_frontier(&items, &book));
+        assert_eq!((quote.units, quote.estimate, quote.missing), (257, 11, 255));
+        let best = quote.plans.last().unwrap();
+        assert_eq!(best.purchases[&0].offers[0].id, 25_000);
+        assert!(!best.purchases.contains_key(&1));
+        assert_eq!(best.purchases[&257].offers[0].world, 10);
+        // The next physical stack is reference 50,001, even though the
+        // distinct stack count remains well below the transport limit.
+        book.insert(
+            3,
+            vec![ActiveListing {
+                item_id: 3,
+                ..stack(25_001, 10, false, 1, 1)
+            }],
+        );
+        assert!(compare_cart(&items, &book, 10, &markets()).is_none());
+        // The browser already has these physical stacks. Move the HQ row
+        // past the server row limit and verify that it still shares supply
+        // with the first order in every candidate, including approximations.
+        items.remove(1);
+        let hq = items.pop().unwrap();
+        items.extend((259..=514).map(|id| ListItem {
+            id,
+            item_id: id,
+            quantity: Some(1),
+            ..Default::default()
+        }));
+        items.push(hq);
+        assert_eq!(items.len(), 513);
+        assert!(!fits(&items));
+        let worker = compare_worker_cart(&items, &book, 10, &markets()).unwrap();
+        assert_eq!(worker.plans, classic_frontier(&items, &book));
+        assert_eq!(
+            (worker.units, worker.estimate, worker.missing),
+            (513, 12, 510)
+        );
+        let best = worker.plans.last().unwrap();
+        assert_eq!(best.purchases[&0].offers[0].id, 25_000);
+        assert_eq!(best.purchases[&512].offers[0].world, 10);
     }
 
     #[test]

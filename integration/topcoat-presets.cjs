@@ -36,6 +36,16 @@ module.exports=async function presets(tab,visit,world,artifacts){
         assert.equal(await tab.$eval('#tc-filters [name=vel]',n=>n.value),'1');
         assert.equal(await tab.$eval('#tc-filters [name=q]',n=>n.value),'');
         await tab.setViewport(viewport);
+        await visit('/flip-finder/'+world);
+        await open();
+        const flips=await tab.$$eval('#tc-presets nav a',links=>links.map(a=>a.href));
+        const classicFlips=flips.map(href=>new URL(href)).filter(url=>url.searchParams.get('v')==='1');
+        assert.equal(classicFlips.length,6);
+        assert.ok(classicFlips.every(url=>url.searchParams.get('last-sold')==='1d'));
+        const highReturn=classicFlips.find(url=>url.searchParams.get('roi')==='500');
+        assert.equal(highReturn.searchParams.get('profit'),'200000');
+        await visit(highReturn.pathname+highReturn.search);
+        assert.equal(await tab.$eval('#tc-filters [name=roi]',n=>n.value),'500');
         await visit('/trends/'+world+'?min_sales=3&min_price=145&category=48&sort=spd&show_suspicious=false');
         assert.equal(await tab.$eval('#tc-filters select[name=category]',n=>n.value),'48');
         assert.equal(await tab.$eval('#tc-filters select[name=rank]',n=>n.value),'sales_per_day');

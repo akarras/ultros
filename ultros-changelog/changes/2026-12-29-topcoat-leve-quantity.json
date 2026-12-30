@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Buy enough for a levequest",
+  "blurb": "Adding a levequest to a list now includes the full turn-in quantity.",
+  "link": "/leve-analyzer",
+  "labs": true
+}

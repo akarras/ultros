@@ -86,6 +86,32 @@ module.exports=async function chooseMarket(browser,base,world,artifacts){
             tab.click(tools+' a[href^="/vendor-sell/"]')]);
         assert.equal(new URL(tab.url()).pathname,'/vendor-sell/'+world);
         assert.equal(await hasHome(),false);
+        // A shared link can override both an obsolete market query and the
+        // saved language. Keep those choices on the next filter submission.
+        await tab.setCookie({name:'i18n_pref_locale',value:'de',url:base.href});
+        const other=world==='Jenova'?'Gilgamesh':'Jenova';
+        for(const scripts of [false,true]){
+            await tab.setJavaScriptEnabled(scripts);
+            await go('/trends/'+encodeURIComponent(world)+'?world='+other+'&lang=ja&window=30');
+            if(scripts)await tab.waitForSelector('#tc-appearance:not([hidden])');
+            assert.equal(await tab.$eval('#tc-filters [name=world]',n=>n.value),world);
+            const [response]=await Promise.all([
+                tab.waitForNavigation({waitUntil:'domcontentloaded'}),
+                tab.$eval('#tc-filters',form=>{
+                    form.elements.namedItem('window').value='7';
+                    form.requestSubmit();
+                })
+            ]);
+            if(scripts)assert.equal(response,null);
+            else assert.equal(response.headers()['x-ultros-renderer'],'server');
+            // Topcoat first saves the scroll position in the old address.
+            if(scripts)await tab.waitForFunction(()=>new URLSearchParams(location.search).get('window')==='7');
+            const params=new URL(await tab.evaluate(()=>location.href)).searchParams;
+            assert.deepEqual(params.getAll('lang'),['ja']);
+            assert.equal(params.get('world'),world);
+            assert.equal(params.get('window'),'7');
+            assert.equal(await tab.$eval('html',html=>html.lang),'ja');
+        }
         assert.deepEqual(errors,[]);
         console.log('Market selection by region, keyboard, filters and no-script world list passed');
     }finally{await context.close();}

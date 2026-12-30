@@ -24,7 +24,10 @@ const openPanel = exports.openPanel = async (tab, id = 'tc-limits') => {
 };
 // Type into the search box above a table and press Enter.
 exports.findItem = async (tab, text) => {
-    await tab.click('#tc-filters [name=q]', {count:3});
+    // A triple click can miss the selection while a new page settles, and
+    // Backspace would then remove a single letter.
+    await tab.click('#tc-filters [name=q]');
+    await tab.$eval('#tc-filters [name=q]', input => input.select());
     await tab.keyboard.press('Backspace');
     if (text) await tab.keyboard.type(text);
     const settled = tab.waitForFunction(text => document.readyState !== 'loading' &&

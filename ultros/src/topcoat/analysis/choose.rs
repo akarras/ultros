@@ -65,8 +65,8 @@ pub(super) async fn tabs(
     };
     let link = move |key: &str| match world {
         _ if key == tool => q.url(&[]),
-        Some(world) => format!("/{key}/{world}"),
-        None => format!("/{key}"),
+        Some(world) => q.nav(format!("/{key}/{world}")).into_owned(),
+        None => q.nav(format!("/{key}")).into_owned(),
     };
     fn quick(key: &str) -> bool {
         matches!(key, "flip-finder" | "recipe-analyzer")
@@ -115,6 +115,24 @@ pub(super) async fn tabs(
             </details>
         </nav>
     })
+}
+
+fn market_fields<'a>(q: &'a Query, original: &Query) -> Vec<(&'a str, &'a str)> {
+    let mut fields =
+        q.0.iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "page" | "world" | "full"))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<Vec<_>>();
+    // Changing markets starts on page one. Keep an explicit reset explicit
+    // even when translation removed the last filter before the chooser.
+    if fields.iter().all(|(key, _)| *key == "lang") {
+        if original.get("v") == "1" {
+            fields.push(("v", "1"));
+        } else if original.0.contains_key("page") {
+            fields.push(("page", "1"));
+        }
+    }
+    fields
 }
 
 pub(super) async fn market(
@@ -179,15 +197,18 @@ pub(super) async fn market(
         .or_else(|| regions.iter().find(|area| area.name == "North-America"))
         .or_else(|| regions.first())?
         .id;
-    let fields =
-        q.0.iter()
-            .filter(|(key, _)| !matches!(key.as_str(), "page" | "world" | "full"))
-            .collect::<Vec<_>>();
+    let fields = market_fields(q, &site.query);
+    let saved_views_label = if is_en {
+        "Saved views"
+    } else {
+        td_string!(locale, analyzer_saved_views)
+    };
     let cx = &Cx::new();
     let content = view! {
         <section id="tc-analysis">
             <div class="tc-title">
                 <div><h1>(title)<i>" · "</i><span>(choose_world)</span></h1><p class="tc-deck">(purpose_in(locale, tool))</p></div>
+                <button type="button" class="tc-view-button tc-saved-views" aria-haspopup="dialog" hidden="hidden">(saved_views_label)</button>
             </div>
             tabs(locale:locale,tool:tool,world:None,q:q)
             <section id="tc-market-choice" aria-label=(choose_market_aria)>
@@ -228,9 +249,9 @@ pub(super) async fn market(
                     }
                 </fieldset>
                 if is_en {
-                    <p class="tc-dim">"This choice applies to this view. "<a href="/settings">"Save a home world"</a>" to open every analyzer there."</p>
+                    <p class="tc-dim">"This choice applies to this view. "<a href=(q.nav("/settings"))>"Save a home world"</a>" to open every analyzer there."</p>
                 } else {
-                    <p class="tc-dim"><a href="/settings">(td_string!(locale, set_home_world))</a>" — "(td_string!(locale, home_world_desc))</p>
+                    <p class="tc-dim"><a href=(q.nav("/settings"))>(td_string!(locale, set_home_world))</a>" — "(td_string!(locale, home_world_desc))</p>
                 }
             </section>
         </section>
@@ -243,4 +264,31 @@ pub(super) async fn market(
     page.styles = &["fields"];
     page.classic_href = advanced::url(tool, "", q);
     Some(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chooser_keeps_explicit_resets_but_restarts_pagination_on_market_change() {
+        let query = |url: &str| Query::parse(&url.parse().unwrap());
+        let empty = query("/?lang=de");
+        assert_eq!(market_fields(&empty, &empty), [("lang", "de")]);
+        let reset = query("/?lang=de&page=1");
+        assert_eq!(
+            market_fields(&reset, &reset),
+            [("lang", "de"), ("page", "1")]
+        );
+        let classic = query("/?lang=de&v=1");
+        assert_eq!(
+            market_fields(&empty, &classic),
+            [("lang", "de"), ("v", "1")]
+        );
+        let search = query("/?lang=de&page=3&q=Iron");
+        assert_eq!(
+            market_fields(&search, &search),
+            [("lang", "de"), ("q", "Iron")]
+        );
+    }
 }

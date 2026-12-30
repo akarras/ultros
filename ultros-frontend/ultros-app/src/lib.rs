@@ -34,7 +34,11 @@ pub use crate::analyzer_kit::connected_regions::{CONNECTED_REGIONS, partner_regi
 #[cfg(feature = "ssr")]
 pub use crate::analyzer_kit::market::report as market_report;
 #[cfg(feature = "ssr")]
+pub use crate::components::cart::compare_cart_rows;
+#[cfg(feature = "ssr")]
 pub use crate::components::job_set_grouping::{GroupableItem, JobSetGroup, group_into_sets};
+#[cfg(feature = "ssr")]
+pub use crate::components::list::sort::SortSpec as CartSort;
 #[cfg(feature = "ssr")]
 pub use crate::routes::api_docs::reference as api_reference;
 #[cfg(feature = "ssr")]
@@ -60,13 +64,19 @@ pub fn collect_job_items_sorted<'a>(
     crate::routes::item_explorer::collect_job_items_sorted(data, canonical_abbr, market_only)
 }
 #[cfg(feature = "ssr")]
-pub use crate::routes::item_explorer_filters::{ExplorerRow, has_equip_level};
+pub use crate::routes::item_explorer_filters::{
+    ColumnAvailability, ExplorerRow, column_availability, has_equip_level,
+};
+#[cfg(feature = "ssr")]
+pub use crate::routes::item_explorer_toolbar::{ExplorerJobGroup, explorer_job_groups};
 pub use crate::routes::job_set_detail::{
     MaterialEntry, aggregate_set_targets, marketable_job_sets, materials_for_targets,
     slot_label_from_name,
 };
 #[cfg(feature = "ssr")]
-pub use crate::routes::npc_view::{collectables_for_npc, exchanges_for_npc, shops_for_npc};
+pub use crate::routes::npc_view::{
+    collectables_for_npc, exchanges_for_npc, placements_by_map, scrip_sources_href, shops_for_npc,
+};
 #[cfg(feature = "ssr")]
 pub use crate::routes::recipe_analyzer::market_report as recipe_report;
 #[cfg(feature = "ssr")]
@@ -151,6 +161,7 @@ use crate::{
         vendor_sell::*,
         venture_analyzer::*,
         welcome::*,
+        world_nav::LegacyAnalyzerRedirect,
     },
 };
 use icondata as i;
@@ -912,11 +923,7 @@ pub fn AppInner(cookies: Cookies) -> impl IntoView {
                         />
                         <Route path=path!("item/:id") view=ItemView ssr=SsrMode::InOrder />
                         <Route path=path!("flip-finder") view=Analyzer />
-                        <Route path=path!("analyzer") view=move || {
-                            let nav = leptos_router::hooks::use_navigate();
-                            Effect::new(move |_| { nav("/flip-finder", Default::default()); });
-                            view! { <div /> }
-                        } />
+                        <Route path=path!("analyzer") view=LegacyAnalyzerRedirect />
                         <Route path=path!("flip-finder/:world") view=AnalyzerWorldView />
                         <Route path=path!("vendor-resale") view=VendorResale />
                         <Route path=path!("vendor-resale/:world") view=VendorWorldView />
@@ -929,16 +936,7 @@ pub fn AppInner(cookies: Cookies) -> impl IntoView {
                         <Route path=path!("scrip-sources/:world?") view=ScripSources />
                         <Route path=path!("venture-analyzer/:world?") view=VentureAnalyzer />
                         <Route path=path!("vendor-sell/:world?") view=VendorSell />
-                        <Route path=path!("analyzer/:world") view=move || {
-                            let nav = leptos_router::hooks::use_navigate();
-                            let params = leptos_router::hooks::use_params_map();
-                            Effect::new(move |_| {
-                                let w = params.with_untracked(|p| p.get("world").clone().unwrap_or_default());
-                                let to = format!("/flip-finder/{}", w);
-                                nav(&to, Default::default());
-                            });
-                            view! { <div /> }
-                        } />
+                        <Route path=path!("analyzer/:world") view=LegacyAnalyzerRedirect />
                         <Route path=path!("trends/:world") view=Trends />
                         <Route path=path!("trends") view=Trends />
                         <Route path=path!("settings") view=Settings />

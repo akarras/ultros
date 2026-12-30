@@ -83,6 +83,14 @@ module.exports=async function planner(browser,base,world,artifacts){
         assert.equal(await spend(),quoted);
         await follow(other);
         assert.equal(query().get('owned'),'5111:2');
+        // Recipe 43 makes ingots, not ore. An obsolete craft choice must
+        // leave the finished-item plan usable without claiming a free craft.
+        await goto(path+'&output-source=buy&craft=5111%3A43');
+        await see('#tc-plan-table [data-material="5057"]');
+        assert.equal(await spend(),quoted);
+        assert.equal(await page.$(other+' strong'),null);
+        await follow(other);
+        await see('#tc-plan-results [role=alert]');
         assert.equal(quotes.length,0);
         await page.setJavaScriptEnabled(true);
         await page.setViewport({width:320,height:810});
@@ -143,6 +151,23 @@ module.exports=async function planner(browser,base,world,artifacts){
         const share=()=>page.$eval('#tc-plan-share',n=>n.href);
         assert.doesNotMatch(await share(),/stock=|owned=|5111/);
         await snapshot('inventory');
+        const inventory=await context.newPage();
+        try{
+            await inventory.goto(new URL('/privacy',base).href,{waitUntil:'domcontentloaded'});
+            await page.bringToFront();
+            for(const amount of [1,0]){
+                await require('./topcoat-follow.cjs').landed(page,()=>inventory.evaluate(n=>{
+                    const key='ultros.craft.on_hand.v1';
+                    if(n)localStorage.setItem(key,JSON.stringify({5111:n}));
+                    else localStorage.removeItem(key);
+                },amount),'stock changed in another tab');
+                await see('#tc-plan-table');
+                assert.deepEqual(JSON.parse(quotes.at(-1).body).stock,amount?{5111:amount}:{});
+                assert.equal(await page.$eval('[name=qty_5111]',n=>n.placeholder),String(amount));
+                assert.doesNotMatch(await share(),/stock=|owned=|5111/);
+            }
+            assert.equal(await spend(),original);
+        }finally{await inventory.close();}
         if(pricing){
             const buy='/recipe/43?world='+world+'&buy-scope=datacenter&quantity=14&output-source=buy&include-vendors=false';
             // Let a world edit beat the module's download. Purchases still
@@ -175,8 +200,8 @@ module.exports=async function planner(browser,base,world,artifacts){
             }),'A rejected storage write must not count toward the paid balance');
             await click(check);
             await see('#tc-paid-balance');
-            assert.ok(await page.evaluate(world=>Object.keys(sessionStorage).some(k=>
-                k.startsWith('ultros.recipe.purchases.v1.43.'+world+'-datacenter.true.')),world));
+            const purchaseKey='ultros.recipe.purchases.v2.43.'+world+'.true.false';
+            assert.ok(await page.evaluate(key=>sessionStorage.getItem(key),purchaseKey));
             await click(pending+' button');
             assert.equal(await page.$eval('#tc-plan-options',form=>form.elements.world.value),world);
             const purchase=()=>page.$eval('#tc-plan-options',form=>new FormData(form).get('purchases'));
@@ -198,11 +223,10 @@ module.exports=async function planner(browser,base,world,artifacts){
             assert.equal(saved.price,Number(stack.price));
             // A previous purchase can have gone from the book. Simulate an
             // old stack at another price with an ID outside JS safe integers.
-            await page.evaluate(()=>{
-                const key=Object.keys(sessionStorage).find(k=>k.startsWith('ultros.recipe.purchases.v1.'));
+            await page.evaluate(key=>{
                 const [stack]=JSON.parse(sessionStorage[key]);
                 sessionStorage.setItem(key,JSON.stringify([{...stack,id:'9007199254740993',price:389}]));
-            });
+            },purchaseKey);
             await page.reload({waitUntil:'domcontentloaded'});
             await see('[data-listing="9007199254740993"][data-price="389"] input:checked');
             assert.equal(await page.$eval('.tc-plan-comparison a[aria-current=true] strong',
@@ -215,6 +239,61 @@ module.exports=async function planner(browser,base,world,artifacts){
             await follow('.tc-omit-stop');
             assert.ok(new URL(page.url()).searchParams.has('unavailable'));
             await snapshot('excluded');
+
+            // An older data-center receipt already covers all three ore.
+            // A region search must not buy them again, even from a cheaper shop.
+            const {remote,datacenter}=await page.evaluate(async home=>{
+                const {regions}=await (await fetch('/api/v1/world_data')).json();
+                const dc=regions.flatMap(r=>r.datacenters).find(d=>d.worlds.some(w=>w.name===home));
+                return {remote:dc.worlds.find(w=>w.name!==home).id,datacenter:dc.name};
+            },world);
+            const ore={...saved,world:remote,item:5111,id:'9007199254740993',quantity:3,price:389,hq:false};
+            await page.evaluate(({world,ore})=>sessionStorage.setItem(
+                'ultros.recipe.purchases.v1.43.'+world+'-datacenter.false.false',JSON.stringify([ore])
+            ),{world,ore});
+            await goto(path.replace('buy-scope=world','buy-scope=datacenter')+'&purchases=1');
+            const paidOre='[data-listing="9007199254740993"][data-item="5111"] input:checked';
+            await see(paidOre);
+            await page.select('#tc-plan-options [name=buy-scope]','region');
+            await follow('#tc-plan-options > button[type=submit]');
+            await see(paidOre);
+            assert.equal(query().get('buy-scope'),'region');
+            assert.deepEqual(JSON.parse(quotes.at(-1).body).purchases,[ore]);
+            assert.equal(await spend(),3*389);
+            assert.equal(await page.$eval('#tc-paid-balance strong:last-child',n=>n.textContent),'0');
+            assert.doesNotMatch(await share(),/purchases=|9007199254740993/);
+            // A home-only search excludes new off-world listings. The paid
+            // stack still counts, including after a scope change in Estimate.
+            await page.select('#tc-plan-options [name=buy-scope]','world');
+            await follow('#tc-plan-options > button[type=submit]');
+            await see(paidOre);
+            assert.equal(await spend(),3*389);
+            await follow('#tc-plan-estimate');
+            await page.select('#tc-estimate [name=market]',datacenter);
+            await follow('#tc-estimate form > button');
+            const resumed=await link('#tc-estimate-plan');
+            assert.equal(resumed.searchParams.get('purchases'),'1');
+            assert.equal(resumed.searchParams.get('world'),world);
+            assert.equal(resumed.searchParams.get('buy-scope'),'datacenter');
+            await follow('#tc-estimate-plan');
+            await see(paidOre);
+            assert.equal(await spend(),3*389);
+            assert.deepEqual(JSON.parse(quotes.at(-1).body).purchases,[ore]);
+            // Returning via a public quote must not upload the tab's receipt
+            // until the player asks for it, even with no live ore listings.
+            const prior=quotes.length;
+            await follow('#tc-plan-public');
+            await see('#tc-refresh-stops');
+            assert.equal(quotes.length,prior);
+            assert.ok(await spend()<=original,'The public quote can buy ore from the local shop');
+            await follow('#tc-refresh-stops');
+            await see(paidOre);
+            assert.equal(await spend(),3*389);
+            await goto(path+'&owned=5111%3A3&purchases=1');
+            await see('#tc-purchase-message');
+            assert.match(await page.$eval('#tc-purchase-message',n=>n.textContent),/0 of 1 saved/);
+            assert.equal(await spend(),0);
+            assert.equal(await page.$eval('#tc-paid-balance',n=>n.hidden),true);
         }
         if(process.env.TEST_AUTH==='1'){
             await goto('/test/login?user_id=812741005137630044&username=TopcoatPlan&redirect=/list');

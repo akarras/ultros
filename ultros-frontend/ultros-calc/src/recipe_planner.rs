@@ -823,6 +823,21 @@ pub fn purchase_with_budget(
                 remaining -= offer.quantity;
                 selected.push(offer);
             }
+            // The last stack can make earlier picks redundant. Drop whole
+            // stacks in reverse preference order before scoring this route.
+            // Every retained stack then contributes even in home-first order.
+            if remaining < 0 {
+                let mut surplus = -remaining;
+                selected.reverse();
+                selected.retain(|offer| {
+                    if offer.quantity > surplus {
+                        return true;
+                    }
+                    surplus -= offer.quantity;
+                    false
+                });
+                selected.reverse();
+            }
             candidates.push(finish(needed, selected, vendor, true));
         }
         return candidates
@@ -1393,6 +1408,41 @@ mod tests {
             needed,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn greedy_route_drops_redundant_stacks_before_pricing_each_stop() {
+        let mut ore: Vec<_> = (1..=50).map(|id| offer(id, 1, 99, 2)).collect();
+        ore.push(offer(51, 2, 1, 1));
+        let market = BTreeMap::from([(1, ore), (2, vec![offer(52, 2, 1, 1)])]);
+        let routes = compare_routes(
+            &[leaf(1, 4_950), leaf(2, 1)],
+            &market,
+            &BTreeMap::new(),
+            &ctx(1, &[(1, 1), (2, 1)]),
+        );
+        let plan = routes.cheapest().unwrap();
+        assert!(plan.approximate);
+        assert_eq!((plan.missing, plan.cost), (0, 9_901));
+        assert_eq!(plan.purchases[&1].quantity, 4_950);
+        let stops = itinerary(plan);
+        assert_eq!(stops[&1].len(), 50);
+        assert_eq!(stops[&2], vec![(2, offer(52, 2, 1, 1))]);
+    }
+
+    #[test]
+    fn greedy_pruning_keeps_locked_purchases_and_unavoidable_surplus() {
+        let locked = offer(1, 1, 1, 1);
+        let bulk = offer(4, 2, 10_010, 2);
+        let purchase = purchase_with_locked(
+            10_002,
+            &[offer(2, 1, 1, 1), offer(3, 1, 1, 1), bulk.clone()],
+            std::slice::from_ref(&locked),
+            Some(3),
+        );
+        assert_eq!(purchase.offers, vec![locked, bulk]);
+        assert_eq!((purchase.quantity, purchase.cost), (10_011, 20_021));
+        assert_eq!(purchase.vendor_quantity, 0);
     }
 
     #[test]

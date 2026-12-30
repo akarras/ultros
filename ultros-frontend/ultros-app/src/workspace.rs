@@ -44,7 +44,21 @@ pub fn analyzer_presets(tool: &str, locale: crate::i18n::Locale) -> Vec<(String,
         "fc-crafting-analyzer" => fc_crafting_analyzer::fc_crafting_presets(locale),
         "leve-analyzer" => leve_analyzer::leve_analyzer_presets(locale),
         "venture-analyzer" => venture_analyzer::venture_analyzer_presets(locale),
-        "flip-finder" | "trends" => vec![],
+        "flip-finder" => {
+            use crate::components::saved_views::{built_in_label, built_in_views};
+            use ultros_ui_grid::components::virtual_grid::saved_views::GridPresetView;
+            // Realistic and Recommended have identical conditions. Keep one
+            // entry for that query, just as on the other analyzer pages.
+            built_in_views()
+                .into_iter()
+                .filter(|view| view.query != ultros_ui_grid::view_policy::FLIP_RECOMMENDED_QUERY)
+                .map(|view| GridPresetView {
+                    label: built_in_label(locale, &view.name).to_owned(),
+                    query: view.query,
+                })
+                .collect()
+        }
+        "trends" => vec![],
         _ => return vec![],
     };
     std::iter::once((
@@ -105,7 +119,7 @@ pub struct MeasureItemResult;
 pub const MARKET_BETA_SUMMARY: &str = "Try compact analyzers and interactive price charts. Your account, saved lists and preferences stay with you.";
 pub const MARKET_BETA_GAPS: [&str; 2] = [
     "Some advanced analyzer filters, saved views and grid controls.",
-    "Trips with over 256 unfinished rows and conflicting offline list edits from the full editor.",
+    "Trips with over 1,024 distinct items or very large markets, and conflicting offline list edits.",
 ];
 pub const MARKET_BETA_EXIT: &str = "Choose Classic view for a single page. To leave the beta on this browser, turn off Topcoat here or choose Leave beta in the sidebar.";
 
@@ -354,6 +368,22 @@ mod tests {
             let rest = stream.collect::<String>().await;
             assert!(rest.contains("<p>later result</p>"));
             assert!(!rest.contains("/static/workspace.js"));
+        }
+    }
+
+    #[test]
+    fn every_classic_flip_query_is_offered_once() {
+        for locale in [crate::i18n::Locale::en, crate::i18n::Locale::ja] {
+            let presets = analyzer_presets("flip-finder", locale);
+            for view in crate::components::saved_views::built_in_views() {
+                let query = ultros_ui_grid::view_policy::explicit_query("flip-finder", &view.query);
+                assert_eq!(
+                    presets.iter().filter(|(_, q)| q == &query).count(),
+                    1,
+                    "{}",
+                    view.name
+                );
+            }
         }
     }
 

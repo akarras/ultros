@@ -19,9 +19,9 @@ pub fn ListingsPanel(
     /// Owned by the item page so the bulk basket buys the same quality the
     /// table shows.
     quality: RwSignal<ListingQuality>,
+    set_quality: Callback<ListingQuality>,
 ) -> impl IntoView {
     let i18n = crate::i18n::use_i18n();
-    let set_quality = quality.write_only();
 
     let quality_button = move |value: ListingQuality, label: String| {
         view! {
@@ -39,7 +39,7 @@ pub fn ListingsPanel(
                     ]
                         .join(" ")
                 }
-                on:click=move |_| set_quality.set(value)
+                on:click=move |_| set_quality.run(value)
             >
                 {label}
             </button>

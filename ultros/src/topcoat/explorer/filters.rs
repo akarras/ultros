@@ -60,7 +60,7 @@ pub(super) fn catalog_chips_in(
     let mut add = |key: &str, label: String| {
         chips.push((
             label,
-            query.url(&[(key, ""), ("world", market), ("page", "1")]),
+            query.grid_url(&[(key, ""), ("world", market), (query.grid_page_key(), "1")]),
         ));
     };
     for &(key, _, en_label) in BOUNDS {
@@ -106,7 +106,7 @@ pub(super) fn clear(query: &Query, market: &str) -> String {
     {
         clean.0.remove(key);
     }
-    clean.url(&[("world", market), ("page", "1")])
+    clean.grid_url(&[("world", market), (query.grid_page_key(), "1")])
 }
 
 pub(super) fn schema_in(locale: Locale) -> &'static [Spec] {

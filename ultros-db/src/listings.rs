@@ -900,19 +900,35 @@ impl UltrosDb {
         Ok(listings)
     }
 
+    fn listings_in_scope(worlds: &[i32], items: &[i32]) -> sea_orm::Select<active_listing::Entity> {
+        active_listing::Entity::find()
+            .filter(active_listing::Column::ItemId.is_in(items.to_vec()))
+            .filter(active_listing::Column::WorldId.is_in(worlds.to_vec()))
+    }
+
     #[instrument(skip(self))]
     pub async fn get_listings_for_items_in_worlds(
         &self,
         worlds: &[i32],
         items: &[i32],
     ) -> Result<Vec<active_listing::Model>> {
-        // OPTIMIZATION: Fetch all listings for all items in one query
-        let listings = active_listing::Entity::find()
-            .filter(active_listing::Column::ItemId.is_in(items.to_vec()))
-            .filter(active_listing::Column::WorldId.is_in(worlds.to_vec()))
+        Ok(Self::listings_in_scope(worlds, items).all(&self.db).await?)
+    }
+
+    /// Return a complete book or None. Probe one extra row in the same
+    /// statement so an oversized market cannot be mistaken for a full quote.
+    #[instrument(skip(self, items))]
+    pub async fn bounded_listing_book(
+        &self,
+        worlds: &[i32],
+        items: &[i32],
+        max_rows: usize,
+    ) -> Result<Option<Vec<active_listing::Model>>> {
+        let listings = Self::listings_in_scope(worlds, items)
+            .limit(max_rows.saturating_add(1) as u64)
             .all(&self.db)
             .await?;
-        Ok(listings)
+        Ok((listings.len() <= max_rows).then_some(listings))
     }
 
     #[instrument(skip(self))]
@@ -1178,6 +1194,40 @@ pub struct ListingSummary {
     pub hq: bool,
     pub price_per_unit: i32,
     pub world_id: i32,
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn bounded_book_distinguishes_exact_fit_overflow_and_no_supply() {
+    let connection = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+    connection
+        .execute_unprepared(
+            "CREATE TABLE active_listing (
+                id INTEGER PRIMARY KEY, world_id INTEGER, item_id INTEGER, retainer_id INTEGER,
+                price_per_unit INTEGER, quantity INTEGER, hq BOOLEAN, timestamp TIMESTAMP,
+                listing_id TEXT, materia TEXT, stain_id INTEGER, creator_name TEXT,
+                is_crafted BOOLEAN, on_mannequin BOOLEAN
+            )",
+        )
+        .await
+        .unwrap();
+    connection
+        .execute_unprepared(
+            "INSERT INTO active_listing (world_id,item_id,retainer_id,price_per_unit,quantity,
+                                         hq,timestamp,is_crafted,on_mannequin) VALUES
+             (1,5056,1,10,1,0,'2026-12-15 10:00:00',0,0),
+             (1,5056,1,20,1,1,'2026-12-15 10:00:00',0,0),
+             (2,5056,1,30,1,0,'2026-12-15 10:00:00',0,0)",
+        )
+        .await
+        .unwrap();
+    let db = UltrosDb::from_connection(connection);
+    let book = db.bounded_listing_book(&[1], &[5056], 2).await.unwrap();
+    assert_eq!(book.unwrap().len(), 2);
+    let overflow = db.bounded_listing_book(&[1, 2], &[5056], 2).await.unwrap();
+    assert!(overflow.is_none());
+    let empty = db.bounded_listing_book(&[1, 2], &[5057], 2).await.unwrap();
+    assert!(empty.unwrap().is_empty());
 }
 
 #[cfg(test)]

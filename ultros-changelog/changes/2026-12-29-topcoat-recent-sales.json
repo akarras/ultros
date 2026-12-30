@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "See what recently viewed items sold for",
+  "blurb": "Check the last 24 hours of normal-quality sales alongside recently viewed items. When you browse a whole region or data center, the cards show which home world the sales came from.",
+  "link": "/history",
+  "labs": true
+}

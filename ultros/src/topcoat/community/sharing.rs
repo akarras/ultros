@@ -52,7 +52,7 @@ pub(in crate::topcoat) async fn share(
         let content = markup! {
             <section class="tc-access"><h1>(if is_en { "List sharing unavailable" } else { title })</h1>
                 <p class="tc-note">"Only the list owner can change sharing, and list changes must be enabled."</p>
-                <a href=(format!("/list/{id}"))>(back_list)</a>
+                <a href=(site.query.nav(format!("/list/{id}")))>(back_list)</a>
             </section>
         };
         return Some(site.page(
@@ -192,8 +192,8 @@ pub(in crate::topcoat) async fn share(
     let content = view! {
         <section id="tc-sharing" class="tc-access">
             <div class="tc-title">
-                <div><a href=(format!("/list/{id}"))>"← "(&list.name)</a><h1>(title)</h1></div>
-                <nav class="tc-controls" aria-label="Sharing tools"><a href="/groups">(manage_groups)</a><a href="#tc-invitations">(invite_links_label)</a></nav>
+                <div><a href=(site.query.nav(format!("/list/{id}")))>"← "(&list.name)</a><h1>(title)</h1></div>
+                <nav class="tc-controls" aria-label="Sharing tools"><a href=(site.query.nav("/groups"))>(manage_groups)</a><a href="#tc-invitations">(invite_links_label)</a></nav>
             </div>
             if !status.is_empty(){<p class="tc-notice" role="status">(status)</p>}
             <section id="tc-grants" class="tc-preference">
@@ -209,7 +209,7 @@ pub(in crate::topcoat) async fn share(
                                     <div><strong>(&grant.title)</strong><small>(grant.kind)</small></div>
                                 </div>
                                 <form class="tc-controls" method="post" action=(ACTION) data-quiet="true">
-                                    identity(viewer:viewer,id:id)
+                                    identity(q:q,viewer:viewer,id:id)
                                     <input type="hidden" name=(grant.key) value=(grant.value)>
                                     <label><select name="permission" aria-label=(format!("Access for {}",grant.title))>
                                         <option value="read" selected=(grant.permission==ListPermission::Read)>(read_label)</option>
@@ -229,45 +229,51 @@ pub(in crate::topcoat) async fn share(
             <section class="tc-preference">
                 <h2>(share_person_heading)</h2>
                 <form method="post" action=(ACTION) class="tc-controls">
-                    identity(viewer:viewer,id:id)
-                    <label>(discord_id_label)<input name="person" inputmode="numeric" pattern="[0-9]+" maxlength="19" required="required"></label>
+                    identity(q:q,viewer:viewer,id:id)
+                    <label>(discord_id_label)<input name="person" inputmode="numeric" pattern=(r"\s*[0-9]{1,19}\s*") required="required"></label>
                     access_options(locale: locale)
                     <button name="action" value="share-user">(share_user_btn)</button>
                 </form>
             </section>
             <section class="tc-preference" id="tc-team">
-                <div class="tc-title"><h2>(share_group_heading)</h2><a href="/groups">(manage_groups)</a></div>
+                <div class="tc-title"><h2>(share_group_heading)</h2><a href=(site.query.nav("/groups"))>(manage_groups)</a></div>
                 if groups.is_empty(){
                     if is_en {
-                        <p><a href="/groups">"Create or join a group"</a>" to share this list with several people at once."</p>
+                        <p><a href=(site.query.nav("/groups"))>"Create or join a group"</a>" to share this list with several people at once."</p>
                     } else {
-                        <p>(td_string!(locale, lists_share_no_groups_help))" "<a href="/groups">(manage_groups)</a></p>
+                        <p>(td_string!(locale, lists_share_no_groups_help))" "<a href=(site.query.nav("/groups"))>(manage_groups)</a></p>
                     }
                 }
                 else{
-                    <form class="tc-controls" method="get" action=(format!("/list/{id}#tc-team"))>
+                    // Without the change handler, pick a different group on a
+                    // page where the previous group's grants cannot be submitted.
+                    <form method="get" action=(format!("/list/{id}#tc-team")) hidden=(linked.is_some())>
+                        (q.lang_field())
                         <input type="hidden" name="share" value="1">
-                        <label>(group_kind)<select name="group" required="required">
-                            <option value="">(choose_group)</option>
-                            for group in groups{
-                                <option value=(group.id) selected=(Some(group.id)==selected)>(&group.name)</option>
-                            }
-                        </select></label>
-                        <button>(if is_en { "Show options" } else { td_string!(locale, options) })</button>
+                        <div class="tc-controls">
+                            <label>(group_kind)<select name="group" required="required">
+                                <option value="">(choose_group)</option>
+                                for group in groups{
+                                    <option value=(group.id) selected=(Some(group.id)==selected)>(&group.name)</option>
+                                }
+                            </select></label>
+                            <button>(if is_en { "Show options" } else { td_string!(locale, options) })</button>
+                        </div>
                     </form>
                     if let Some(group)=linked{
+                        <a id="tc-change-group" href=(format!("{}#tc-team",q.url(&[("group",""),("status","")])))>(choose_group)</a>
                         <h3>(&group.name)</h3>
                         <form class="tc-controls" method="post" action=(ACTION)>
-                            identity(viewer:viewer,id:id)
+                            identity(q:q,viewer:viewer,id:id)
                             <input type="hidden" name="group" value=(group.id)>
                             access_options(locale: locale)
                             <button name="action" value="share-group">(share_everyone_btn)</button>
                         </form>
                         if let Some(roles)=roles{
-                            if roles.is_empty(){<p>(td_string!(locale, groups_role_none))" "<a href=(format!("/groups/{}?tab=roles",group.id))>(td_string!(locale, groups_roles_heading))</a></p>}
+                            if roles.is_empty(){<p>(td_string!(locale, groups_role_none))" "<a href=(site.query.nav(format!("/groups/{}?tab=roles",group.id)))>(td_string!(locale, groups_roles_heading))</a></p>}
                             else{
                                 <form class="tc-controls" method="post" action=(ACTION)>
-                                    identity(viewer:viewer,id:id)
+                                    identity(q:q,viewer:viewer,id:id)
                                     <label>(only_one_role)<select name="role" required="required">
                                         <option value="">(if is_en { "Choose role" } else { only_one_role })</option>
                                         for role in roles{
@@ -282,7 +288,7 @@ pub(in crate::topcoat) async fn share(
                     }
                 }
             </section>
-            invite_controls(locale:locale,viewer:viewer,id:id,list:true,links:invites)
+            invite_controls(q:q,locale:locale,viewer:viewer,id:id,list:true,links:invites)
         </section>
     }.single().await.ok()?.render(cx);
     Some(site.page(title.into(), description.into(), content))

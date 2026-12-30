@@ -1,6 +1,33 @@
 use super::*;
 use crate::topcoat::controls::sync_notice;
 
+fn linked_to_discord(group: &UserGroup) -> bool {
+    group.guild_id.is_some() && group.frozen_reason.is_none()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncProgress {
+    Waiting(SyncTarget),
+    Complete,
+}
+
+fn sync_progress(status: &str, roles: &[GroupRole], latest: i64) -> Option<SyncProgress> {
+    use SyncProgress::{Complete, Waiting};
+    if status == "sync" {
+        // Older redirects carried no baseline.
+        return Some(Waiting(SyncTarget::Since(latest)));
+    }
+    let target = SyncTarget::parse_status(status)?;
+    if matches!(target, SyncTarget::Import(_)) && !roles.iter().any(|role| target.tracks(role)) {
+        return None;
+    }
+    Some(if roles.iter().any(|role| target.completed_by(role)) {
+        Complete
+    } else {
+        Waiting(target)
+    })
+}
+
 fn role_source_in(locale: Locale, role: &GroupRole) -> &'static str {
     let is_en = locale == Locale::en;
     match (role.source, role.sync_state) {
@@ -12,6 +39,7 @@ fn role_source_in(locale: Locale, role: &GroupRole) -> &'static str {
             }
         }
         (_, GroupRoleSyncState::Orphaned) => td_string!(locale, groups_role_orphaned),
+        _ if role.last_synced_at.is_none() => td_string!(locale, groups_never_synced),
         _ => {
             if is_en {
                 "Synced from Discord"
@@ -46,7 +74,9 @@ pub(in crate::topcoat) async fn group(
     let viewer = user.id;
     let db = &site.state.db;
     let q = &site.query;
-    let Ok((group, rows, count)) = db.get_group_detail(id, viewer as i64).await else {
+    let Ok((group, rows, count, membership)) =
+        db.get_group_detail_with_membership(id, viewer as i64).await
+    else {
         let unavailable = if is_en {
             "Group unavailable"
         } else {
@@ -60,7 +90,7 @@ pub(in crate::topcoat) async fn group(
         let body = markup! {
             <section class="tc-access"><h1>(unavailable)</h1>
                 <p class="tc-note">"This group may have been removed, or this account may not have access."</p>
-                <a href="/groups">(back_link)</a>
+                <a href=(q.nav("/groups"))>(back_link)</a>
             </section>
         };
         return Some(site.page(unavailable.into(), description.into(), body));
@@ -69,8 +99,17 @@ pub(in crate::topcoat) async fn group(
     let roles = rows.into_iter().map(GroupRole::from).collect::<Vec<_>>();
     let roles = roles.as_slice();
     let owner = group.owner_id == viewer as i64;
-    let linked = group.guild_id.is_some() && group.frozen_reason.is_none();
+    let linked = linked_to_discord(&group);
     let latest = roles.iter().filter_map(|r| r.last_synced_at).max();
+    let sync = if owner && linked {
+        sync_progress(
+            q.get("status"),
+            roles,
+            latest.map_or(0, |at| at.timestamp_micros()),
+        )
+    } else {
+        None
+    };
     let current = match q.get("tab") {
         "roles" => "roles",
         "invites" if owner => "invites",
@@ -79,6 +118,22 @@ pub(in crate::topcoat) async fn group(
     let selected = roles
         .iter()
         .find(|role| Some(role.id) == q.get("role").parse::<i32>().ok());
+    // A role can be deleted in another tab. Never widen a role operation
+    // to the entire group when returning from a search or a failed edit.
+    if current == "members" && !q.get("role").is_empty() && selected.is_none() {
+        let unavailable = if is_en {
+            "Role unavailable"
+        } else {
+            td_string!(locale, error)
+        };
+        let back = td_string!(locale, groups_roles_heading);
+        let body = markup! {
+            <section class="tc-access"><h1>(unavailable)</h1>
+                <a href=(q.nav("?tab=roles"))>(back)</a>
+            </section>
+        };
+        return Some(site.page(unavailable.into(), description.into(), body));
+    }
     let search = q.get("find").trim();
     let filter = q.get("filter").trim();
     if search.len() > 400 || filter.len() > 400 {
@@ -143,11 +198,19 @@ pub(in crate::topcoat) async fn group(
     );
     let mut members = members?;
     let invites = invites?;
-    let can_leave = !owner
-        && members
-            .iter()
-            .any(|m| m.user_id == viewer as i64 && m.source == GroupMemberSource::Manual);
-    let status = message_in(locale, q);
+    let can_leave = !owner && membership == Some(GroupMemberSource::Manual);
+    let (status, poll) = match sync {
+        Some(SyncProgress::Waiting(SyncTarget::Since(since))) => (
+            td_string!(locale, groups_sync_started),
+            Some(since.to_string()),
+        ),
+        Some(SyncProgress::Waiting(SyncTarget::Import(role))) => (
+            td_string!(locale, groups_role_imported),
+            Some(format!("import.{role}")),
+        ),
+        Some(SyncProgress::Complete) => (td_string!(locale, groups_badge_synced), None),
+        None => (message_in(locale, q), None),
+    };
     members.sort_by_cached_key(|m| {
         (
             m.user_id != group.owner_id,
@@ -227,7 +290,7 @@ pub(in crate::topcoat) async fn group(
     let body = view! {
         <section class="tc-access" id="tc-group" data-group=(id)>
             <div class="tc-title">
-                <div><a href="/groups">(&back_groups)</a>
+                <div><a href=(q.nav("/groups"))>(&back_groups)</a>
                     <div class="tc-who"><span class="tc-initial" aria-hidden="true">(initial(&group.name))</span><h1>(&group.name)</h1></div>
                     <span class="tc-dim">if let Some(source)=source_in(locale, group){(source)" · "} (if owner{owner_note}else{member_note})
                         if linked{
@@ -239,18 +302,18 @@ pub(in crate::topcoat) async fn group(
                 <div class="tc-controls">
                     if linked && owner{
                         <form action=(ACTION) method="post">
-                            identity(viewer:viewer,id:id)
+                            identity(q:q,viewer:viewer,id:id)
                             <button name="action" value="sync">(sync_now)</button>
                         </form>
                     }
-                    <a href="/list">(shopping_lists_label)</a>
+                    <a href=(q.nav("/list"))>(shopping_lists_label)</a>
                     if can_leave{
                         <details class="tc-menu" name="row-menu">
                             <summary aria-label="More for this group"></summary>
                             <div><details>
                                 <summary>(leave_group)</summary>
                                 <form method="post" action=(ACTION)>
-                                    identity(viewer:viewer,id:id)
+                                    identity(q:q,viewer:viewer,id:id)
                                     <button class="tc-revoke" name="action" value="leave">(confirm_leave)</button>
                                 </form>
                             </details></div>
@@ -261,18 +324,20 @@ pub(in crate::topcoat) async fn group(
             if group.frozen_reason.is_some(){
                 <p class="tc-warning">(&frozen_warning)</p>
             }
-            if q.get("status")=="sync" && linked && owner {
-                sync_notice(viewer:viewer.to_string(),id:id,since:latest.map_or(0, |dt|dt.timestamp_micros()).to_string(),href:q.url(&[("status","")]),status:status)
+            if let Some(since)=poll {
+                sync_notice(viewer:viewer.to_string(),id:id,since:since,href:q.url(&[("status","")]),status:status)
+            }else if sync==Some(SyncProgress::Complete){
+                <p class="tc-notice" role="status" id="tc-sync" data-done="true">(status)</p>
             }else if !status.is_empty(){<p class="tc-notice" role="status">(status)</p>}
             <nav class="tc-tabs" aria-label="Group sections">
-                <a href=(format!("/groups/{id}")) aria-current=((current=="members").to_string())>(members_tab)" · "(count)</a>
-                <a href="?tab=roles" aria-current=((current=="roles").to_string())>(roles_tab)" · "(roles.len())</a>
-                if owner{<a href="?tab=invites" aria-current=((current=="invites").to_string())>(invites_tab)</a>}
+                <a href=(q.nav(format!("/groups/{id}"))) aria-current=((current=="members").to_string())>(members_tab)" · "(count)</a>
+                <a href=(q.nav("?tab=roles")) aria-current=((current=="roles").to_string())>(roles_tab)" · "(roles.len())</a>
+                if owner{<a href=(q.nav("?tab=invites")) aria-current=((current=="invites").to_string())>(invites_tab)</a>}
             </nav>
             if current=="invites" {
-                invite_controls(locale:locale, viewer:viewer, id:id, list:false, links:invites)
+                invite_controls(q:q,locale:locale, viewer:viewer, id:id, list:false, links:invites)
             }else if current=="roles"{
-                group_roles(locale:locale,viewer:viewer,id:id,roles:roles,owner:owner,linked:linked,imports:imports,discord:discord)
+                group_roles(q:q,locale:locale,viewer:viewer,id:id,roles:roles,owner:owner,linked:linked,imports:imports,discord:discord)
             }else{
                 roster(locale:locale,query:q,viewer:viewer,group:group,roles:roles,members:&members,selected:selected,hits:hits)
             }
@@ -281,7 +346,7 @@ pub(in crate::topcoat) async fn group(
                     <summary>(delete_group)</summary>
                     <p>"This removes all members, roles and group access to shared lists. Type DELETE to confirm."</p>
                     <form method="post" action=(ACTION) class="tc-controls">
-                        identity(viewer:viewer,id:id)
+                        identity(q:q,viewer:viewer,id:id)
                         <label>(&confirm_input_label)<input name="confirm" pattern="DELETE" required="required" autocomplete="off"></label>
                         <button class="tc-revoke" name="action" value="delete">(delete_group)</button>
                     </form>
@@ -293,8 +358,14 @@ pub(in crate::topcoat) async fn group(
 }
 
 #[component]
-pub(super) async fn identity(cx: &Cx, viewer: u64, id: i32) -> ::topcoat::Result<impl View> {
+pub(super) async fn identity(
+    cx: &Cx,
+    q: &Query,
+    viewer: u64,
+    id: i32,
+) -> ::topcoat::Result<impl View> {
     Ok(view! {
+        (q.lang_field())
         <input type="hidden" name="viewer" value=(viewer)>
         <input type="hidden" name="id" value=(id)>
     })
@@ -303,6 +374,7 @@ pub(super) async fn identity(cx: &Cx, viewer: u64, id: i32) -> ::topcoat::Result
 #[component]
 async fn group_roles(
     cx: &Cx,
+    q: &Query,
     locale: Locale,
     viewer: u64,
     id: i32,
@@ -363,14 +435,14 @@ async fn group_roles(
         <section id="tc-roles">
             if owner{
                 <form class="tc-controls tc-lookup" action=(ACTION) method="post">
-                    identity(viewer:viewer,id:id)
-                    <label>(role_name_label)<input name="name" placeholder=(if is_en { "Crafters" } else { role_name_label }) required="required" maxlength="100"></label>
+                    identity(q:q,viewer:viewer,id:id)
+                    <label>(role_name_label)<input name="name" placeholder=(if is_en { "Crafters" } else { role_name_label }) required="required"></label>
                     <button name="action" value="create-role">(create_role_btn)</button>
-                    if linked && !imports{<a href="?tab=roles&discord=1">(import_discord)</a>}
+                    if linked && !imports{<a href=(q.nav("?tab=roles&discord=1"))>(import_discord)</a>}
                 </form>
                 if imports{
                     <section class="tc-preference">
-                        <div class="tc-title"><h2>(if is_en { "Discord roles" } else { import_discord })</h2><a href="?tab=roles">(close_label)</a></div>
+                        <div class="tc-title"><h2>(if is_en { "Discord roles" } else { import_discord })</h2><a href=(q.nav("?tab=roles"))>(close_label)</a></div>
                         if let Some(rows)=discord{
                             if rows.is_empty(){<p>(no_import_roles)</p>}
                             <ul class="tc-roster">
@@ -380,7 +452,7 @@ async fn group_roles(
                                         if row.existing_role_id.is_some(){<span class="tc-dim">(already_linked)</span>}
                                         else{
                                             <form method="post" action=(ACTION) class="tc-controls">
-                                                identity(viewer:viewer,id:id)
+                                                identity(q:q,viewer:viewer,id:id)
                                                 <input type="hidden" name="person" value=(row.id)>
                                                 <button name="action" value="import-role">(import_role_btn)</button>
                                             </form>
@@ -388,7 +460,7 @@ async fn group_roles(
                                     </li>
                                 }
                             </ul>
-                        }else{<p role="status">"Discord roles couldn’t be loaded. "<a href="?tab=roles&discord=1">(retry_label)</a></p>}
+                        }else{<p role="status">"Discord roles couldn’t be loaded. "<a href=(q.nav("?tab=roles&discord=1"))>(retry_label)</a></p>}
                     </section>
                 }
             }
@@ -399,26 +471,24 @@ async fn group_roles(
                 for role in roles{
                     <li>
                         <div>
-                            <a href=(format!("?role={}",role.id))><strong>(&role.name)</strong></a>
+                            <a href=(q.nav(format!("?role={}",role.id)))><strong>(&role.name)</strong></a>
                             <small>(role_source_in(locale, role))" · "(member_count_label(locale, role.member_count))</small>
                         </div>
                         if owner{
                             <details class="tc-menu" name="row-menu">
                                 <summary aria-label=(format!("More for {}",role.name))></summary>
                                 <div>
-                                    <a href=(format!("?role={}",role.id))>(view_members)</a>
-                                    if role.source==GroupRoleSource::Manual{
-                                        <form method="post" action=(ACTION)>
-                                            identity(viewer:viewer,id:id)
-                                            <input type="hidden" name="role" value=(role.id)>
-                                            <label>(name_label)<input name="name" maxlength="100" value=(&role.name) required="required"></label>
-                                            <button name="action" value="rename-role">(rename_btn)</button>
-                                        </form>
-                                    }
+                                    <a href=(q.nav(format!("?role={}",role.id)))>(view_members)</a>
+                                    <form method="post" action=(ACTION)>
+                                        identity(q:q,viewer:viewer,id:id)
+                                        <input type="hidden" name="role" value=(role.id)>
+                                        <label>(name_label)<input name="name" value=(&role.name) required="required"></label>
+                                        <button name="action" value="rename-role">(rename_btn)</button>
+                                    </form>
                                     <details>
                                         <summary>(delete_role)</summary>
                                         <form method="post" action=(ACTION)>
-                                            identity(viewer:viewer,id:id)
+                                            identity(q:q,viewer:viewer,id:id)
                                             <input type="hidden" name="role" value=(role.id)>
                                             <button class="tc-revoke" name="action" value="delete-role">(confirm_delete)</button>
                                         </form>
@@ -468,9 +538,15 @@ async fn roster(
         .iter()
         .map(|role| (role.id, role))
         .collect::<BTreeMap<_, _>>();
+    // Re-adding a synced member to the group keeps them when Discord drops
+    // their role. Adding to a manual role is a separate, role-only action.
+    let linked = linked_to_discord(group);
     let current = members
         .iter()
-        .filter(|m| membership(m))
+        .filter(|m| match selected {
+            Some(role) => m.roles.contains(&role.id),
+            None => !linked || m.user_id == group.owner_id || m.source == GroupMemberSource::Manual,
+        })
         .map(|m| m.user_id)
         .collect::<std::collections::BTreeSet<_>>();
     let filter_members = if is_en {
@@ -531,7 +607,7 @@ async fn roster(
         td_string!(locale, groups_remove_member)
     };
     let add_a_member = td_string!(locale, groups_member_search_label);
-    let search_people_label = if group.guild_id.is_some() && group.frozen_reason.is_none() {
+    let search_people_label = if linked {
         if is_en {
             "Search this Discord server"
         } else {
@@ -566,6 +642,7 @@ async fn roster(
     Ok(view! {
         <section id="tc-members">
             <form class="tc-controls tc-lookup" method="get">
+                (query.lang_field())
                 <label>(filter_members)<input type="search" value=(filter) placeholder=(filter_placeholder) name="filter" maxlength="100"></label>
                 if !roles.is_empty(){
                     <label>(role_label)<select name="role">
@@ -576,7 +653,7 @@ async fn roster(
                     </select></label>
                 }
                 <button>(filter_btn)</button>
-                if !filter.is_empty() || selected.is_some(){<a href=(format!("/groups/{id}"))>(clear_label)</a>}
+                if !filter.is_empty() || selected.is_some(){<a href=(query.nav(format!("/groups/{id}")))>(clear_label)</a>}
                 if editable{<a href="#tc-add-member">(add_member_link)</a>}
             </form>
             if let Some(role)=selected{
@@ -600,7 +677,7 @@ async fn roster(
                         if !member.roles.is_empty(){
                             <div class="tc-access-tags">
                                 for role_id in &member.roles{
-                                    if let Some(role)=role_by_id.get(role_id){<a href=(format!("?role={role_id}"))>(&role.name)</a>}
+                                    if let Some(role)=role_by_id.get(role_id){<a href=(query.nav(format!("?role={role_id}")))>(&role.name)</a>}
                                 }
                             </div>
                         }
@@ -608,7 +685,7 @@ async fn roster(
                             <details class="tc-menu" name="row-menu">
                                 <summary aria-label=(format!("More for {}",member.username))></summary>
                                 <div><form method="post" action=(ACTION)>
-                                    identity(viewer:viewer,id:id)
+                                    identity(q:query,viewer:viewer,id:id)
                                     <input type="hidden" name="person" value=(member.user_id)>
                                     if let Some(role)=selected{
                                         <input type="hidden" name="role" value=(role.id)>
@@ -628,12 +705,13 @@ async fn roster(
                     <h2>(add_a_member) if let Some(role)=selected{if is_en { " to " } else { " · " }(&role.name)}</h2>
                     if selected.is_some() && is_en {<p>"Adding someone to this role also adds them to the group."</p>}
                     <form class="tc-controls" method="get" action=(format!("/groups/{id}#tc-add-member"))>
+                        (query.lang_field())
                         if let Some(role)=selected{<input type="hidden" name="role" value=(role.id)>}
                         <label>(search_people_label)
                             <input type="search" name="find" value=(search) placeholder=(if is_en { "Username" } else { filter_placeholder }) maxlength="100" required="required">
                         </label>
                         <button>(find_people_btn)</button>
-                        <a href="?tab=invites">(use_invites_link)</a>
+                        <a href=(query.nav("?tab=invites"))>(use_invites_link)</a>
                     </form>
                     if !search.is_empty(){
                         if let Some(results)=hits{
@@ -645,7 +723,7 @@ async fn roster(
                                         if current.contains(&hit.user_id){<span>"Already a member"</span>}
                                         else{
                                             <form method="post" action=(ACTION) class="tc-controls">
-                                                identity(viewer:viewer,id:id)
+                                                identity(q:query,viewer:viewer,id:id)
                                                 if let Some(role)=selected{<input type="hidden" name="role" value=(role.id)>}
                                                 <input type="hidden" name="person" value=(hit.user_id)>
                                                 <input type="hidden" name="name" value=(&hit.display_name)>
@@ -661,4 +739,226 @@ async fn roster(
             }
         </section>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::topcoat::view::ViewExt;
+    use SyncProgress::{Complete, Waiting};
+    use SyncTarget::{Import, Since};
+    use chrono::DateTime;
+
+    #[test]
+    fn sync_redirect_preserves_the_pre_trigger_time_even_if_the_worker_finishes_first() {
+        for since in [0, 1_800_000_000_123_456] {
+            let response = GroupSyncResponse {
+                status: GroupSyncStatus::Ran,
+                last_synced_at: (since != 0)
+                    .then(|| DateTime::from_timestamp_micros(since).unwrap()),
+            };
+            let mut roles = [role(5, GroupRoleSource::DiscordRole)];
+            roles[0].last_synced_at = response.last_synced_at;
+            let url = actions::sync_redirect(7, response);
+            let query = Query::parse(&url.parse().unwrap());
+            assert_eq!(query.get("tab"), "roles");
+            let status = query.get("status");
+            assert_eq!(
+                sync_progress(status, &roles, since),
+                Some(Waiting(Since(since)))
+            );
+            let target = SyncTarget::parse_poll(status).unwrap();
+            assert_eq!(SyncTarget::parse_poll(&since.to_string()), Some(target));
+            assert!(!target.completed_by(&roles[0]));
+            roles[0].last_synced_at = DateTime::from_timestamp_micros(since + 1);
+            assert_eq!(sync_progress(status, &roles, since + 1), Some(Complete));
+            assert!(target.completed_by(&roles[0]));
+            assert_eq!(query.url(&[("status", "")]), "?tab=roles");
+        }
+        let recent = GroupSyncResponse {
+            status: GroupSyncStatus::RecentlySynced,
+            last_synced_at: None,
+        };
+        assert_eq!(
+            actions::sync_redirect(7, recent),
+            "/groups/7?tab=roles&status=recent"
+        );
+        assert_eq!(sync_progress("recent", &[], 10), None);
+        assert_eq!(sync_progress("sync", &[], 10), Some(Waiting(Since(10))));
+        assert_eq!(sync_progress("sync.-1", &[], 10), None);
+        assert_eq!(sync_progress("sync.bad", &[], 10), None);
+    }
+
+    fn role(id: i32, source: GroupRoleSource) -> GroupRole {
+        GroupRole {
+            id,
+            group_id: 7,
+            name: format!("Role {id}"),
+            source,
+            discord_role_id: (source == GroupRoleSource::DiscordRole).then_some(99),
+            sync_state: GroupRoleSyncState::Synced,
+            last_synced_at: None,
+            position: 0,
+            member_count: 1,
+        }
+    }
+
+    #[test]
+    fn an_import_waits_for_its_own_role_on_redirect_and_on_every_poll() {
+        let mut roles = [
+            role(5, GroupRoleSource::DiscordRole),
+            role(6, GroupRoleSource::DiscordRole),
+        ];
+        roles[0].last_synced_at = DateTime::from_timestamp_micros(10);
+        assert_eq!(role_source_in(Locale::en, &roles[1]), "Never synced");
+        assert_eq!(
+            sync_progress("import.6", &roles, 10),
+            Some(Waiting(Import(6)))
+        );
+        let target = SyncTarget::parse_poll("import.6").unwrap();
+        roles[0].last_synced_at = DateTime::from_timestamp_micros(11);
+        assert!(!roles.iter().any(|role| target.completed_by(role)));
+        roles[1].last_synced_at = DateTime::from_timestamp_micros(12);
+        assert_eq!(role_source_in(Locale::en, &roles[1]), "Synced from Discord");
+        assert_eq!(sync_progress("import.6", &roles, 12), Some(Complete));
+        assert!(target.completed_by(&roles[1]));
+        assert_eq!(sync_progress("import.7", &roles, 12), None);
+        roles[1].sync_state = GroupRoleSyncState::Orphaned;
+        assert_eq!(sync_progress("import.6", &roles, 12), None);
+        assert!(!target.completed_by(&roles[1]));
+        assert!(!Since(11).completed_by(&roles[1]));
+        roles[1].source = GroupRoleSource::Manual;
+        roles[1].sync_state = GroupRoleSyncState::Synced;
+        assert!(!target.completed_by(&roles[1]));
+        for token in ["import.-1", "import.0", "import.x", "sync.-1", "-1", ""] {
+            assert_eq!(SyncTarget::parse_poll(token), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn role_forms_allow_one_hundred_unicode_characters_and_keep_the_locale() {
+        let name = format!("{}🌱", "a".repeat(99));
+        assert_eq!(name.encode_utf16().count(), 101);
+        let mut roles = [role(5, GroupRoleSource::Manual)];
+        roles[0].name = name.clone();
+        let query = Query::parse(&"/groups/7?tab=roles&lang=fr".parse().unwrap());
+        let cx = &Cx::new();
+        let html = view! {
+            group_roles(q:&query,locale:Locale::fr,viewer:1u64,id:7,roles:roles.as_slice(),owner:true,linked:false,imports:false,discord:None)
+        }.single().await.unwrap().render(cx);
+        for action in ["create-role", "rename-role"] {
+            let form = html
+                .split("<form ")
+                .filter_map(|part| part.split_once("</form>"))
+                .map(|(form, _)| form)
+                .find(|form| form.contains(&format!(r#"value="{action}""#)))
+                .unwrap();
+            assert!(form.contains(r#"name="lang" value="fr""#));
+            assert!(form.contains(r#"name="name""#));
+            assert!(form.contains("required"));
+            assert!(!form.contains("maxlength"));
+        }
+        assert!(html.contains(&format!(r#"value="{name}""#)));
+    }
+
+    #[tokio::test]
+    async fn only_owners_can_rename_synced_and_orphaned_discord_roles() {
+        let mut roles = [
+            role(5, GroupRoleSource::DiscordRole),
+            role(6, GroupRoleSource::DiscordRole),
+        ];
+        roles[1].sync_state = GroupRoleSyncState::Orphaned;
+        let roles = roles.as_slice();
+        for owner in [true, false] {
+            let cx = &Cx::new();
+            let viewer = if owner { 1u64 } else { 2 };
+            let query = Query::parse(&"/groups/7?tab=roles&lang=fr".parse().unwrap());
+            let html = view! {
+                group_roles(q:&query,locale:Locale::en,viewer:viewer,id:7,roles:roles,owner:owner,linked:true,imports:false,discord:None)
+            }.single().await.unwrap().render(cx);
+            let expected = if owner { 2 } else { 0 };
+            assert!(html.replace("&amp;", "&").contains("?role=5&lang=fr"));
+            assert_eq!(html.matches(r#"value="rename-role""#).count(), expected);
+            assert_eq!(html.matches(r#"value="delete-role""#).count(), expected);
+        }
+    }
+
+    async fn render_roster(viewer: u64, selected: Option<i32>, frozen: bool) -> String {
+        let group = UserGroup {
+            id: 7,
+            name: "Raiders".into(),
+            owner_id: 1,
+            guild_id: Some(42),
+            guild_icon_url: None,
+            source: GroupSource::DiscordGuildMirrored,
+            frozen_reason: frozen.then(|| "bot_removed".into()),
+        };
+        let roles = &[
+            role(5, GroupRoleSource::Manual),
+            role(6, GroupRoleSource::DiscordRole),
+        ];
+        let selected = roles.iter().find(|role| Some(role.id) == selected);
+        let members = [
+            (1, GroupMemberSource::Manual, vec![]),
+            (2, GroupMemberSource::Synced, vec![5, 6]),
+            (3, GroupMemberSource::Manual, vec![]),
+        ]
+        .map(|(user_id, source, roles)| UserGroupMember {
+            group_id: group.id,
+            user_id,
+            username: format!("Player {user_id}"),
+            source,
+            roles,
+        });
+        let hits = Some(
+            members
+                .iter()
+                .map(|m| GroupMemberSearchResult {
+                    user_id: m.user_id,
+                    display_name: m.username.clone(),
+                    avatar_url: None,
+                    on_ultros: true,
+                })
+                .collect::<Vec<_>>(),
+        );
+        let query = &Query::parse(&"/groups/7?find=Player&lang=fr".parse().unwrap());
+        let cx = &Cx::new();
+        view! {
+            roster(locale:Locale::fr,query:query,viewer:viewer,group:&group,roles:roles,members:&members,selected:selected,hits:hits)
+        }.single().await.unwrap().render(cx)
+    }
+
+    #[tokio::test]
+    async fn owner_can_re_add_only_the_synced_member_without_changing_their_roles() {
+        let html = render_roster(1, None, false).await;
+        let (roster, picker) = html.split_once(r#"id="tc-add-member""#).unwrap();
+        assert!(roster.replace("&amp;", "&").contains("?role=6&lang=fr"));
+        assert!(!roster.contains(r#"name="person" value="2""#));
+        assert_eq!(picker.matches(r#"value="add""#).count(), 1);
+        assert!(picker.contains(r#"name="person" value="2""#));
+        assert!(picker.contains(td_string!(Locale::fr, lists_workspace_add)));
+        assert!(!picker.contains(r#"name="role""#));
+        assert!(
+            !render_roster(2, None, false)
+                .await
+                .contains("tc-add-member")
+        );
+        assert!(
+            !render_roster(1, None, true)
+                .await
+                .contains(r#"value="add""#)
+        );
+    }
+
+    #[tokio::test]
+    async fn role_picker_excludes_role_members_and_discord_membership_is_read_only() {
+        let html = render_roster(1, Some(5), false).await;
+        let (_, picker) = html.split_once(r#"id="tc-add-member""#).unwrap();
+        assert!(picker.contains(r#"name="role" value="5""#));
+        assert!(picker.contains(r#"name="person" value="3""#));
+        assert!(!picker.contains(r#"name="person" value="2""#));
+        let synced = render_roster(1, Some(6), false).await;
+        assert!(!synced.contains("tc-add-member"));
+        assert!(!synced.contains(r#"value="detach""#));
+    }
 }

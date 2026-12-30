@@ -322,14 +322,9 @@ async fn category_items(cx: &Cx) -> Result<Content> {
 #[route(GET "/items/jobset/{jobset}", with(Browse))]
 async fn gear(cx: &Cx) -> Result<Content> {
     let s = site(cx);
+    // The job grid validates explorer bookmarks plus the gear-only parameters.
     Ok(Content(
-        if s.query
-            .supports(&["market", "world", "page", "items-page", "show-non-market"])
-        {
-            catalog::gear(&s, s.user, jobset(cx), None, &s.zone).await
-        } else {
-            None
-        },
+        catalog::gear(&s, s.user, jobset(cx), None, &s.zone).await,
     ))
 }
 
@@ -665,6 +660,59 @@ async fn consent(cx: &Cx) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The JS inventory test checks the Leptos declarations. Check the other
+    /// end of that same inventory against the router we actually dispatch to,
+    /// including the routes that deliberately never accept runtime posts.
+    #[test]
+    fn registered_pages_match_the_site_inventory() {
+        use std::collections::BTreeSet;
+
+        let mut expected = BTreeSet::new();
+        for path in include_str!("../../../docs/architecture/topcoat-routes.md")
+            .lines()
+            .filter_map(|line| line.strip_prefix("| Topcoat | "))
+            .filter_map(|row| row.split(" | ").next())
+            .flat_map(|paths| paths.split(", "))
+            .map(|path| path.trim_matches('`'))
+        {
+            // Consent owns both concrete paths via the isolated catch-all.
+            if matches!(path, "/plugin/verify" | "/plugin/devices") {
+                continue;
+            }
+            if let Some(base) = path.strip_suffix("/:world?") {
+                expected.insert(base.to_owned());
+            }
+            let normalized = path
+                .trim_end_matches('?')
+                .split('/')
+                .map(|part| {
+                    if let Some(key) = part.strip_prefix(':') {
+                        format!("{{{key}}}")
+                    } else if part.starts_with('*') {
+                        format!("{{{part}}}")
+                    } else {
+                        part.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            assert!(expected.insert(normalized), "duplicate route {path}");
+        }
+        let actual = ROUTER
+            .routes()
+            .map(|route| route.path().as_str())
+            .filter(|path| *path != "/{*rest}")
+            .map(|path| {
+                if path.is_empty() {
+                    "/".to_owned()
+                } else {
+                    path.to_owned()
+                }
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn only_registered_routes_accept_runtime_posts() {

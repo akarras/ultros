@@ -5,6 +5,8 @@ use ::topcoat::{
     context::Cx,
     view::{View, component, view},
 };
+use leptos_i18n::Locale as _;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use ultros_api_types::world_helper::{AnyResult, AnySelector, WorldHelper};
 use ultros_app::i18n::{Locale, td_string};
@@ -16,6 +18,28 @@ pub(super) struct Travel {
     centers: BTreeSet<String>,
     params: Vec<(&'static str, String)>,
     pub suffix: String,
+    pub(super) lang: Option<Locale>,
+}
+
+// The home world and the list's market are always resolved on the server.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub(in crate::topcoat) struct TravelProposal {
+    travel: String,
+    excluded_worlds: String,
+    excluded_datacenters: String,
+}
+
+impl TravelProposal {
+    pub(super) fn resolve(&self, worlds: &WorldHelper, home: Option<&str>) -> Option<Travel> {
+        Travel::read(
+            worlds,
+            home,
+            &self.travel,
+            &self.excluded_worlds,
+            &self.excluded_datacenters,
+        )
+    }
 }
 
 fn csv<T: std::fmt::Display>(values: &BTreeSet<T>) -> String {
@@ -81,7 +105,26 @@ impl Travel {
             centers,
             params,
             suffix,
+            lang: None,
         })
+    }
+
+    // A locale is part of the viewer's links and forms. Keep it out of the
+    // travel policy, list version and the key for a locked itinerary.
+    pub(super) fn for_view(mut self, query: &Query) -> Self {
+        self.lang = query.explicit_lang();
+        self
+    }
+
+    pub(super) fn link_suffix(&self) -> Cow<'_, str> {
+        match self.lang {
+            Some(lang) => Cow::Owned(format!("{}&lang={}", self.suffix, lang.as_str())),
+            None => Cow::Borrowed(&self.suffix),
+        }
+    }
+
+    pub(super) fn nav(&self, href: String) -> String {
+        shell::nav_href(href, self.lang).into_owned()
     }
 
     pub fn worlds(&self, scope: AnyResult<'_>) -> Vec<i32> {
@@ -137,6 +180,9 @@ impl Travel {
 #[component]
 pub(super) async fn travel_fields(cx: &Cx, trip: &Travel) -> ::topcoat::Result<impl View> {
     Ok(view! {
+        if let Some(lang) = trip.lang {
+            <input type="hidden" name="lang" value=(lang.as_str())>
+        }
         for (key,value) in &trip.params {
             <input type="hidden" name=(*key) value=(value)>
         }
@@ -337,7 +383,7 @@ pub(super) async fn travel_controls(
                             </select>
                         </label>
                         <button type="submit">(apply_label)</button>
-                        if policy.narrows(){<a href=(&reset)>(clear_label)</a>}
+                        if policy.narrows(){<a data-clear-travel="" href=(&reset)>(clear_label)</a>}
                     </div>
                     <p class="tc-dim">(skip_hint)</p>
                     <div class="tc-trip-stops">
@@ -374,8 +420,8 @@ pub(super) async fn travel_controls(
                 </form>
             </details>
             if let Some(message)=warning{
-                <p class="tc-note" role="status">(message)" "<a href=(&reset)>(clear_label)</a>
-                    if policy.home_world.is_none(){ " · "<a href="/settings">(set_home)</a> }
+                <p class="tc-note" role="status">(message)" "<a data-clear-travel="" href=(&reset)>(clear_label)</a>
+                    if policy.home_world.is_none(){ " · "<a href=(site.query.nav("/settings"))>(set_home)</a> }
                 </p>
             }
         </div>
@@ -410,6 +456,64 @@ mod tests {
                 ],
             }],
         })
+    }
+
+    #[test]
+    fn proposed_travel_uses_the_authorized_market_and_server_home() {
+        let data = markets();
+        let area = data.lookup_selector(AnySelector::Region(1)).unwrap();
+        let mut fields = serde_json::json!({
+            "travel": "world", "excluded-worlds": "4", "excluded-datacenters": "Crystal"
+        });
+        let proposal = serde_json::from_value::<TravelProposal>(fields.clone()).unwrap();
+        let trip = proposal.resolve(&data, Some("Cactuar")).unwrap();
+        assert_eq!(trip.worlds(area), [5]);
+        let outside = data.lookup_selector(AnySelector::Datacenter(3)).unwrap();
+        assert!(trip.worlds(outside).is_empty());
+        assert!(
+            proposal
+                .resolve(&data, None)
+                .unwrap()
+                .worlds(area)
+                .is_empty()
+        );
+        fields["excluded-worlds"] = "4,bad".into();
+        let malformed = serde_json::from_value::<TravelProposal>(fields.clone()).unwrap();
+        assert!(malformed.resolve(&data, Some("Cactuar")).is_none());
+        fields["home"] = "Mateus".into();
+        assert!(serde_json::from_value::<TravelProposal>(fields).is_err());
+    }
+
+    #[tokio::test]
+    async fn list_forms_and_links_carry_only_the_supported_locale_alongside_travel() {
+        let data = markets();
+        let trip = Travel::read(&data, Some("Cactuar"), "dc", "4", "").unwrap();
+        for (value, suffix) in [("ja", "&lang=ja"), ("en", "&lang=en"), ("ja%26x%3D1", "")] {
+            let q = Query::parse(
+                &format!("/list/7?find=private&lang={value}")
+                    .parse()
+                    .unwrap(),
+            );
+            let trip = trip.clone().for_view(&q);
+            assert_eq!(trip.suffix, "&travel=dc&excluded-worlds=4");
+            assert_eq!(trip.link_suffix(), format!("{}{suffix}", trip.suffix));
+            assert_eq!(
+                trip.nav("/item/7?quality=hq#listings".to_owned()),
+                format!("/item/7?quality=hq{suffix}#listings")
+            );
+            let cx = &Cx::new();
+            let fields = view! { travel_fields(trip:&trip) }
+                .single()
+                .await
+                .unwrap()
+                .render(cx);
+            assert_eq!(
+                fields.matches(r#"name="lang""#).count(),
+                usize::from(!suffix.is_empty())
+            );
+            assert!(fields.contains(r#"name="travel" value="dc""#));
+            assert!(!fields.contains("private"));
+        }
     }
 
     #[test]

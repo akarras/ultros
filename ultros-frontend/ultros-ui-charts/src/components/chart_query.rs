@@ -7,6 +7,27 @@
 //! round-trip behaviour can actually be verified without a release build.
 
 use std::str::FromStr;
+use ultros_api_types::price_series::HqFilter;
+
+/// Shared chart links retain the legacy boolean overrides. A chart opened
+/// from a filtered listing inherits its quality until separately selected.
+pub fn chart_quality(hq: &str, listing: &str) -> Option<HqFilter> {
+    match (hq, listing) {
+        ("true", _) | ("", "hq") => Some(HqFilter::Hq),
+        ("nq", _) | ("", "nq") => Some(HqFilter::Nq),
+        ("false" | "", _) => Some(HqFilter::Any),
+        _ => None,
+    }
+}
+
+pub fn chart_quality_param(quality: HqFilter, listing: &str) -> &'static str {
+    match quality {
+        HqFilter::Hq => "true",
+        HqFilter::Nq => "nq",
+        HqFilter::Any if matches!(listing, "hq" | "nq") => "false",
+        HqFilter::Any => "",
+    }
+}
 
 /// A quick-range button. Anchored to *now*, not to the newest data point, so
 /// a shared `?range=7d` link means the same thing to every viewer.
@@ -420,6 +441,19 @@ impl FromStr for Overlays {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chart_quality_overrides_round_trip_across_listing_filters() {
+        for listing in ["", "hq", "nq"] {
+            for quality in [HqFilter::Any, HqFilter::Nq, HqFilter::Hq] {
+                let param = chart_quality_param(quality, listing);
+                assert_eq!(chart_quality(param, listing), Some(quality));
+            }
+        }
+        assert_eq!(chart_quality("", "nq"), Some(HqFilter::Nq));
+        assert_eq!(chart_quality("", "hq"), Some(HqFilter::Hq));
+        assert_eq!(chart_quality("invalid", "nq"), None);
+    }
 
     const DAY: i64 = 86_400;
     // 2026-07-05 18:00:00 UTC — a fixed "now" so tests never depend on

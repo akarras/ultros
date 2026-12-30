@@ -296,8 +296,11 @@ export function pricing(signal) {
         if(!start)return;
         const data=read();
         const n=Object.keys(data).length;
+        // A private analyzer has no server-rendered table to fall back to
+        // after the last saved material is removed.
+        const auto=results&&allowed();
         editButton.textContent=(loc()==='en'?'On hand':t('on_hand','On-hand items'))+(n?' · '+fmtNum(n):'');
-        if(!n){
+        if(!n&&!auto){
             start.hidden=true;
             note.textContent='Add materials to deduct them from crafting costs.';
             return;
@@ -309,7 +312,7 @@ export function pricing(signal) {
         }
         start.hidden=false;
         note.textContent=results?'Use your saved stock to finish this calculation.':'On-hand items excluded.';
-        if(results&&allowed())void run(data);
+        if(auto)void run(data);
     }
     function reset(){
         ++request;

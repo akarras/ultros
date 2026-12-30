@@ -5,7 +5,7 @@ const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (doc
 const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
 const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.NumberFormat(bcp(), opts).format(n);
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
-export async function deviceTarget({one,el},host,editorURL){
+export async function deviceTarget({one,el,navHref = href => href},host,editorURL){
     const request=JSON.parse(host.dataset.craftRequest);
     const {guestListRecords}=await import('/static/guest-list-store.mjs');
     const records=JSON.parse(await guestListRecords()).filter(row=>!row.online&&!row.error);
@@ -44,7 +44,7 @@ export async function deviceTarget({one,el},host,editorURL){
             const {addProject}=await import(editorURL);
             const id=await addProject(list.value,name.value.trim(),request);
             status.textContent=t('saved','Saved');
-            if(form.isConnected)location.assign('/list/device/'+encodeURIComponent(id));
+            if(form.isConnected)location.assign(navHref('/list/device/'+encodeURIComponent(id)));
         }catch(error){
             status.textContent=error.code==='conflict'?'The list changed in another tab. Reload before adding the project.':
                 'Couldn’t save this project. Check the connection and browser storage, then try again.';

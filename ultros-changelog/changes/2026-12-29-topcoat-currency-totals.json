@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Check what your tokens can buy",
+  "blurb": "Currency Exchange respects a balance of zero and counts every cost when a trade charges the same currency more than once.",
+  "link": "/currency-exchange"
+}

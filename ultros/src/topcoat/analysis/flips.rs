@@ -12,6 +12,7 @@ use std::{
 };
 use ultros_api_types::{
     cheapest_listings::CheapestListings, recent_sales::RecentSales, trends::ConfidenceBand,
+    world_helper::WorldHelper,
 };
 use ultros_app::i18n::{Locale, td_string};
 use ultros_calc::{
@@ -55,6 +56,47 @@ pub(super) const CHECKED: [&str; 4] = ["best", "stack_cost", "competing", "check
 
 pub(super) fn full(q: &Query) -> bool {
     q.get("scan") == "all"
+}
+
+// Bare numbers are days in Topcoat. Classic durations can include partial
+// seconds, which matter at the inclusive Last sold cutoff.
+fn last_sold_seconds(raw: &str) -> Option<f64> {
+    let raw = raw.trim();
+    if let Ok(days) = raw.parse::<u64>() {
+        return Some(days as f64 * 86_400.0);
+    }
+    ultros_app::sale_interval(raw)
+}
+
+fn matches_sale_age(age: Option<chrono::Duration>, limit: Option<f64>) -> bool {
+    limit.is_none_or(|seconds| age.is_some_and(|d| d.as_seconds_f64() <= seconds))
+}
+
+/// Best deals tests profit > floor before selecting the top 200. Both
+/// Flip Finder modes accept the exact minimum, including negative limits.
+pub(super) fn quick_profit_floor(minimum: Option<i32>) -> Option<i32> {
+    minimum.and_then(|min| min.checked_sub(1))
+}
+
+fn flagged_price(band: ConfidenceBand, suspicion: f32) -> bool {
+    matches!(band, ConfidenceBand::Unusable)
+        || suspicion > ultros_clickhouse::ResaleQualityFilter::default().launder_threshold
+}
+
+fn flag_label(locale: Locale) -> &'static str {
+    if locale == Locale::en {
+        "Flagged"
+    } else {
+        td_string!(locale, market_listing_suspicious)
+    }
+}
+
+pub(super) fn quick_warning(locale: Locale, band: ConfidenceBand, suspicion: f32) -> String {
+    if flagged_price(band, suspicion) {
+        format!(" · {}", flag_label(locale))
+    } else {
+        String::new()
+    }
 }
 
 /// Only a bare address opts into the current recommendation. Explicit
@@ -132,6 +174,10 @@ impl Deal {
 }
 
 impl market::Reference for Deal {
+    fn board_key(&self) -> Option<(i32, i32, bool)> {
+        Some(self.order())
+    }
+
     fn reference(&self, _: i32) -> Option<report::Subject> {
         Some(report::Subject {
             item_id: self.item(),
@@ -180,10 +226,7 @@ pub(super) async fn calculate(
     let scope = state.world_helper.lookup_world_by_name(world)?;
     let id = scope.as_world()?.id;
     let region = &state.world_helper.get_region(scope).name;
-    let partners = ultros_app::partner_regions(region)
-        .into_iter()
-        .filter(|r| q.get("cross") == "1" && q.get(r) != "false")
-        .collect::<Vec<_>>();
+    let partners = included_partners(region, q);
     let allowed = if q.get("source").is_empty() {
         None
     } else {
@@ -289,14 +332,12 @@ pub(super) async fn calculate(
             _ => 0,
         };
         let next = ultros_app::sale_interval(q.get("next"));
-        let age = ultros_app::recipe_report::last_sold_seconds(q.get("last-sold"))
-            .map(|n| n as f64)
-            .or_else(|| match q.get("sold") {
-                "Day" => Some(86400.),
-                "Week" => Some(7. * 86400.),
-                "Month" => Some(30. * 86400.),
-                _ => None,
-            });
+        let age = last_sold_seconds(q.get("last-sold")).or_else(|| match q.get("sold") {
+            "Day" => Some(86400.),
+            "Week" => Some(7. * 86400.),
+            "Month" => Some(30. * 86400.),
+            _ => None,
+        });
         // Discard cheap constraints before building the more expensive summary,
         // pricing and quality data for each trade.
         let mut sales = sales;
@@ -327,23 +368,17 @@ pub(super) async fn calculate(
         for line in all.0 {
             let summary = &line.sale_summary;
             let item = summary.item_id;
-            if line.cheapest_world_id == id
-                || line.cheapest_price <= 0
+            if !filters.matches_flip_purchase(id, line.cheapest_world_id, line.cheapest_price)
                 || allowed
                     .as_ref()
                     .is_some_and(|w| !w.contains(&line.cheapest_world_id))
                 || min_cost.is_some_and(|n| i64::from(line.cheapest_price) < n)
-                || !filters.matches_cost(i64::from(line.cheapest_price))
                 || next.is_some_and(|s| {
                     summary
                         .avg_sale_duration
                         .is_none_or(|d| d.as_seconds_f64() >= s)
                 })
-                || age.is_some_and(|s| {
-                    summary
-                        .days_since_last_sale
-                        .is_none_or(|d| d.as_seconds_f64() > s)
-                })
+                || !matches_sale_age(summary.days_since_last_sale, age)
             {
                 continue;
             }
@@ -352,8 +387,8 @@ pub(super) async fn calculate(
             };
             let score = deep.get(&(item, summary.hq));
             let band = score.map(|s| parse_confidence_band(&s.confidence_band_raw));
-            let flagged = matches!(band, Some(ConfidenceBand::Unusable))
-                || score.is_some_and(|s| s.suspicion > 0.7);
+            let flagged =
+                score.is_some_and(|s| flagged_price(band.unwrap_or_default(), s.suspicion));
             let rank = confidence_rank(band, derived_confidence(summary));
             let drift = price_drift_pct(&line.prices);
             let rate = line.daily_sales(seven.as_deref());
@@ -459,6 +494,20 @@ pub(super) async fn calculate(
                 let source = &r.source.0;
                 let meta = format!("{} · {source}", quality_in(locale, hq));
                 let mut warning = String::new();
+                if r.recommendation.competing.is_some() && r.recommendation.quantity.is_none() {
+                    warning.push_str(" · ");
+                    warning.push_str(
+                        [
+                            "Buy listing changed",
+                            "購入先の出品に変更あり",
+                            "Kaufangebot geändert",
+                            "Offre d’achat modifiée",
+                            "구매할 매물 변경됨",
+                            "购买挂单已变更",
+                            "購買掛單已變更",
+                        ][i18n::locale_index(locale)],
+                    );
+                }
                 if q.needs("best") && (r.estimated || r.vwap.is_none()) {
                     warning.push_str(" · ");
                     warning.push_str(
@@ -483,11 +532,7 @@ pub(super) async fn calculate(
                 }
                 if r.flagged {
                     warning.push_str(" · ");
-                    warning.push_str(if is_en {
-                        "Flagged"
-                    } else {
-                        td_string!(locale, market_listing_suspicious)
-                    });
+                    warning.push_str(flag_label(locale));
                 }
                 let detail = if is_en {
                     let evidence = if r.estimated {
@@ -537,10 +582,14 @@ pub(super) async fn calculate(
                 Row {
                     item,
                     hq: Some(hq),
+                    // Only a matching quote supplies a stack. Otherwise
+                    // keep the list picker's usual single-item default.
+                    list_quantity: Some(r.recommendation.quantity.unwrap_or(1)),
                     warning,
                     meta,
                     values,
                     detail,
+                    batch: None,
                     trace: None,
                     listing_world: None,
                     action: Some((
@@ -675,23 +724,33 @@ impl Degraded {
 }
 // Only the common controls have the same meaning on the capped feed.
 // A bare URL could restore a saved All trades view and trap the player there.
-pub(super) fn quick_link(q: &Query) -> String {
+pub(super) fn quick_link(q: &Query, path_world: Option<&str>) -> String {
     let mut quick = q.clone();
     quick.0.retain(|key, value| {
         !value.is_empty()
+            && (key != "sales" || value.parse::<u8>().is_ok())
             && (COMMON_FILTERS.contains(&key.as_str())
                 || matches!(key.as_str(), "q" | "lang" | "world"))
     });
-    if !q.get("last-sold").is_empty() {
-        let sold = match ultros_app::recipe_report::last_sold_seconds(q.get("last-sold")) {
-            Some(86_400) => "Day",
-            Some(604_800) => "Week",
-            Some(2_592_000) => "Month",
+    let link = if !q.get("last-sold").is_empty() {
+        let sold = match last_sold_seconds(q.get("last-sold")) {
+            Some(86_400.0) => "Day",
+            Some(604_800.0) => "Week",
+            Some(2_592_000.0) => "Month",
             _ => "",
         };
-        return quick.url(&[("page", "1"), ("sold", sold)]);
+        quick.url(&[("page", "1"), ("sold", sold)])
+    } else {
+        quick.url(&[("page", "1")])
+    };
+    // Without scan=all, a different query world beside a path world
+    // means a Classic buy filter. Drop the path to keep the seller.
+    let seller = quick.get("world");
+    if !seller.is_empty() && path_world.is_some_and(|path| !seller.eq_ignore_ascii_case(path)) {
+        format!("/flip-finder{link}")
+    } else {
+        link
     }
-    quick.url(&[("page", "1")])
 }
 
 pub(super) fn all_link(q: &Query) -> String {
@@ -788,11 +847,17 @@ pub(super) fn limits_in(locale: Locale, q: &Query) -> Vec<(&'static str, String)
 }
 
 /// How this scan prices a trade, for the closed Pricing panel.
-pub(super) fn summary_in(locale: Locale, q: &Query) -> String {
+pub(super) fn summary_in(locale: Locale, q: &Query, home: Option<&str>) -> String {
     let is_en = locale == Locale::en;
     let mut parts = Vec::new();
+    // Presets have no seller yet. On the actual report, every partner
+    // can have been excluded by a bookmark or a change of selling world.
+    let connected = home.map_or_else(
+        || q.get("cross") == "1",
+        |home| !included_partners(home, q).is_empty(),
+    );
     parts.push(
-        if q.get("cross") == "1" {
+        if connected {
             if is_en {
                 "Connected regions"
             } else {
@@ -840,17 +905,49 @@ pub(super) fn summary_in(locale: Locale, q: &Query) -> String {
     parts.join(" · ")
 }
 
+fn included_partners(home: &str, q: &Query) -> Vec<&'static str> {
+    if q.get("cross") != "1" {
+        return Vec::new();
+    }
+    let mut partners = ultros_app::partner_regions(home);
+    partners.retain(|region| q.get(region) != "false");
+    partners
+}
+
+fn home_region<'a>(worlds: &'a WorldHelper, name: &str) -> &'a str {
+    worlds
+        .lookup_world_by_name(name)
+        .map(|s| worlds.get_region(s).name.as_str())
+        .unwrap_or_default()
+}
+
+// A bookmark or change to Pricing can leave the active source outside
+// the selected regions. Keep the filter until the player changes it.
+pub(super) fn blocked_source(worlds: &WorldHelper, name: &str, q: &Query) -> bool {
+    let source = q.get("source");
+    if source.is_empty() {
+        return false;
+    }
+    let home = home_region(worlds, name);
+    let region = home_region(worlds, source);
+    source.eq_ignore_ascii_case(name)
+        || (region != home && !included_partners(home, q).contains(&region))
+}
+
 /// Where to buy. It mirrors the selling world beside it.
 #[component]
 pub(super) async fn source_control(
     cx: &Cx,
     locale: Locale,
     q: &Query,
-    state: &WebState,
+    worlds: &WorldHelper,
     name: &str,
+    blocked: bool,
 ) -> ::topcoat::Result<impl View> {
     let is_en = locale == Locale::en;
-    let (home, partners) = travel(state, name);
+    let home = home_region(worlds, name);
+    let partners = included_partners(home, q);
+    let source = q.get("source");
     let buy_on_label = if is_en {
         "Buy on"
     } else {
@@ -874,14 +971,15 @@ pub(super) async fn source_control(
     Ok(view! {
         <label class="tc-pill"><span>(buy_on_label)</span><select name="source" data-place="true" autocomplete="off">
             <option value="">(any_source)</option>
-            for area in &state.world_helper.world_data().regions {
-                if area.name==home || partners.contains(&area.name.as_str()) || home.is_empty() {
+            if blocked {<option value=(source) hidden="hidden" selected="selected">(source)</option>}
+            for area in &worlds.world_data().regions {
+                if area.name==home || partners.contains(&area.name.as_str()) {
                     <optgroup label=(&area.name)>
-                    <option value=(&area.name) selected=(q.get("source")==area.name)>(format!("{} · {any_world_suffix}",area.name))</option>
+                    <option value=(&area.name) selected=(source.eq_ignore_ascii_case(&area.name))>(format!("{} · {any_world_suffix}",area.name))</option>
                     for dc in &area.datacenters {
-                        <option value=(&dc.name) selected=(q.get("source")==dc.name)>(format!("{} · {dc_suffix}",dc.name))</option>
+                        <option value=(&dc.name) selected=(source.eq_ignore_ascii_case(&dc.name))>(format!("{} · {dc_suffix}",dc.name))</option>
                         for w in &dc.worlds {
-                            if w.name!=name {<option value=(&w.name) selected=(q.get("source")==w.name)>(&w.name)</option>}
+                            if w.name!=name {<option value=(&w.name) selected=(source.eq_ignore_ascii_case(&w.name))>(&w.name)</option>}
                         }
                     }
                     </optgroup>
@@ -889,15 +987,6 @@ pub(super) async fn source_control(
             }
         </select></label>
     })
-}
-
-fn travel<'a>(state: &'a WebState, name: &str) -> (&'a str, Vec<&'static str>) {
-    let home = state
-        .world_helper
-        .lookup_world_by_name(name)
-        .map(|s| state.world_helper.get_region(s).name.as_str())
-        .unwrap_or_default();
-    (home, ultros_app::partner_regions(home))
 }
 
 /// Sits with the maximum, as one price range.
@@ -1003,7 +1092,8 @@ pub(super) async fn controls(
     name: &str,
 ) -> ::topcoat::Result<impl View> {
     let is_en = locale == Locale::en;
-    let (_, partners) = travel(state, name);
+    let home = home_region(&state.world_helper, name);
+    let partners = ultros_app::partner_regions(home);
     let days = market::days(q, "flip-finder");
     let cross_label = if is_en {
         if partners.len() == 1 {
@@ -1061,7 +1151,7 @@ pub(super) async fn controls(
     } else {
         td_string!(locale, flip_finder_tool_context)
     };
-    let summary = summary_in(locale, q);
+    let summary = summary_in(locale, q, Some(home));
     Ok(view! {
         <details id="tc-model" class="tc-panel" name="tc-panel">
             <summary title=(&summary)>(td_string!(locale, topcoat_pricing))<span class="tc-panel-hint">(&summary)</span></summary>
@@ -1113,10 +1203,149 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_picks_include_the_profit_floor_before_ranking() {
+        assert_eq!(quick_profit_floor(None), None);
+        for min in [i32::MIN, -100, 0, 10_000, i32::MAX] {
+            let floor = quick_profit_floor(Some(min));
+            for profit in [min.saturating_sub(1), min, min.saturating_add(1)] {
+                assert_eq!(floor.is_none_or(|n| profit > n), profit >= min);
+            }
+        }
+    }
+
+    #[test]
+    fn quick_picks_flag_both_reasons_for_hiding_a_price() {
+        assert_eq!(
+            quick_warning(Locale::en, ConfidenceBand::Unusable, 0.),
+            " · Flagged"
+        );
+        assert_eq!(
+            quick_warning(Locale::en, ConfidenceBand::High, 0.71),
+            " · Flagged"
+        );
+        assert!(quick_warning(Locale::en, ConfidenceBand::Low, 0.7).is_empty());
+        assert!(quick_warning(Locale::en, ConfidenceBand::Unknown, 0.).is_empty());
+    }
+
+    #[test]
+    fn flip_last_sold_preserves_partial_seconds_and_only_maps_exact_quick_buckets() {
+        let mut q = Query::parse(
+            &"/flip-finder/Gilgamesh?v=1&last-sold=1500ms"
+                .parse()
+                .unwrap(),
+        );
+        normalize_view("flip-finder", &mut q, Some("Gilgamesh")).unwrap();
+        assert!(super::super::supports("flip-finder", &q));
+        let limit = last_sold_seconds(q.get("last-sold"));
+        for (ms, expected) in [(1250, true), (1500, true), (1501, false)] {
+            assert_eq!(
+                matches_sale_age(Some(chrono::Duration::milliseconds(ms)), limit),
+                expected
+            );
+        }
+        assert!(!matches_sale_age(None, limit));
+        for (raw, bucket) in [
+            ("1", "Day"),
+            ("7d", "Week"),
+            ("30d", "Month"),
+            ("86400500ms", ""),
+        ] {
+            q.0.insert("last-sold".into(), raw.into());
+            let quick = Query::parse(&format!("/{}", quick_link(&q, None)).parse().unwrap());
+            assert_eq!(quick.get("sold"), bucket, "{raw}");
+        }
+    }
+
+    #[test]
+    fn quick_link_only_keeps_sales_counts_the_service_accepts() {
+        for (sales, expected) in [("255", "255"), ("256", ""), ("4294967295", "")] {
+            let q = Query::parse(
+                &format!("/?scan=all&sales={sales}&profit=1")
+                    .parse()
+                    .unwrap(),
+            );
+            let quick = Query::parse(&format!("/{}", quick_link(&q, None)).parse().unwrap());
+            assert!(super::super::supports("flip-finder", &quick));
+            assert_eq!(quick.get("sales"), expected);
+            assert_eq!(quick.get("profit"), "1");
+        }
+    }
+
+    #[tokio::test]
+    async fn buy_picker_tracks_travel_and_preserves_an_excluded_source_for_recovery() {
+        use ::topcoat::view::ViewExt;
+        use ultros_api_types::world::{Datacenter, Region, World, WorldData};
+
+        let region = |id, area: &str, dc: &str, name: &str| Region {
+            id,
+            name: area.into(),
+            datacenters: vec![Datacenter {
+                id,
+                name: dc.into(),
+                region_id: id,
+                worlds: vec![World {
+                    id,
+                    name: name.into(),
+                    datacenter_id: id,
+                }],
+            }],
+        };
+        let worlds = &WorldHelper::new(WorldData {
+            regions: vec![
+                region(1, "North-America", "Aether", "Gilgamesh"),
+                region(2, "Oceania", "Materia", "Ravana"),
+                region(3, "Europe", "Chaos", "Cerberus"),
+            ],
+        });
+        for (params, available, blocked) in [
+            ("", false, false),
+            ("source=Ravana", false, true),
+            ("cross=1&source=Ravana", true, false),
+            ("cross=1&Oceania=false&source=Materia", false, true),
+            ("cross=1&source=Europe", true, true),
+            ("source=Gilgamesh", false, true),
+        ] {
+            let q = &Query::parse(&format!("/?scan=all&{params}").parse().unwrap());
+            assert_eq!(
+                summary_in(Locale::en, q, Some("North-America")).starts_with("Connected regions"),
+                available,
+                "{params}"
+            );
+            assert_eq!(blocked_source(worlds, "Gilgamesh", q), blocked, "{params}");
+            let cx = &Cx::new();
+            let html = view! {
+                source_control(locale:Locale::en,q:q,worlds:worlds,name:"Gilgamesh",blocked:blocked)
+            }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+            assert!(html.contains(r#"<optgroup label="North-America""#));
+            assert!(!html.contains(r#"<optgroup label="Europe""#));
+            assert_eq!(
+                html.contains(r#"<optgroup label="Oceania""#),
+                available,
+                "{params}"
+            );
+            if blocked {
+                assert!(html.contains(&format!(
+                    r#"value="{}" hidden="hidden" selected="selected""#,
+                    q.get("source")
+                )));
+            }
+        }
+        let skip = Query::parse(&"/?scan=all&cross=1&Europe=false".parse().unwrap());
+        assert_eq!(
+            included_partners("Oceania", &skip),
+            ["Japan", "North-America"]
+        );
+    }
+
+    #[test]
     fn a_plain_recipe_page_ranks_by_profit_per_day() {
         let rank = |uri: &str| {
             let mut q = Query::parse(&uri.parse().unwrap());
-            open_view("recipe-analyzer", &mut q);
+            normalize_view("recipe-analyzer", &mut q, None).unwrap();
             q.get("rank").to_owned()
         };
         assert_eq!(rank("/recipe-analyzer/Gilgamesh"), "profit_per_day");
@@ -1127,6 +1356,7 @@ mod tests {
         assert_eq!(rank("/recipe-analyzer/Gilgamesh?page=1"), "profit_per_day");
         assert_eq!(rank("/recipe-analyzer/Gilgamesh?rank=cost"), "cost");
         assert_eq!(rank("/recipe-analyzer/Gilgamesh?job=BSM"), "");
+        assert_eq!(rank("/recipe-analyzer/Gilgamesh?v=1"), "");
     }
 
     #[test]

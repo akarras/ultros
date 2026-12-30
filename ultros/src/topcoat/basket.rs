@@ -111,6 +111,7 @@ async fn render_head(
                     <h2 class="tc-basket-title"><img src=(icon(item_id)) width="28" height="28" alt="">(i18n::item_name_in(data, item_id))" · "(heading_suffix)</h2>
                 </div>
                 <form method="get" data-tc-browse="true" action=(format!("{path}#bulk-basket")) class="tc-controls tc-basket-form">
+                    (q.lang_field())
                     <input type="hidden" name="view" value="basket">
                     <input type="hidden" name="quality" value=(q.get("quality"))>
                     <input type="hidden" name="period" value=(q.get("period"))>
@@ -531,7 +532,7 @@ async fn render_plan(
                     <tbody>
                         for (listing,retainer) in offers {
                             <tr>
-                                <th scope="row"><a href=(format!("/retainers/listings/{}",retainer.id))>(&retainer.name)</a></th>
+                                <th scope="row"><a href=(q.nav(format!("/retainers/listings/{}",retainer.id)))>(&retainer.name)</a></th>
                                 <td data-column="World">(world_name(listing.world_id))</td>
                                 <td data-column="Quality">(quality_in(locale, listing.hq))</td>
                                 <td data-column="Units">(i18n::gil_in(locale, listing.quantity))</td>

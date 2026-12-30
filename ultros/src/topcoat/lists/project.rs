@@ -182,9 +182,9 @@ pub(super) fn status_in(locale: Locale, key: &str) -> &'static str {
     }
 }
 
-pub(super) fn mode(q: &Query) -> Option<&'static str> {
+pub(in crate::topcoat) fn mode(q: &Query) -> Option<&'static str> {
     match q.get("buy") {
-        "true" | "1" => return Some("shop"),
+        "true" | "1" => return Some(if trip_requested(q) { "routes" } else { "shop" }),
         "" | "false" | "0" => {}
         _ => return None,
     }

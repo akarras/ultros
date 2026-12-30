@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Check which account you’re deleting",
+  "blurb": "Your profile shows the account name beside the delete button. If you switch accounts in another tab, the old confirmation stops and asks you to reload.",
+  "link": "/profile"
+}

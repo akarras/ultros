@@ -6,16 +6,19 @@ use axum::{
     Form, Json,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
+use serde::{Deserialize, Deserializer, de};
 use ultros_api_types::list::{CreateInvite, ShareListGroup, ShareListRole, ShareListUser};
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Change {
+    lang: Option<String>,
     action: String,
     viewer: u64,
     id: Option<i32>,
+    #[serde(default, deserialize_with = "person_id")]
     person: Option<i64>,
     group: Option<i32>,
     role: Option<i32>,
@@ -26,8 +29,33 @@ pub(crate) struct Change {
     confirm: Option<String>,
 }
 
+// Pasted Discord IDs can have surrounding whitespace. Never strip characters
+// from the middle or truncate a long ID into a different recipient's ID.
+fn person_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    let id = raw.trim();
+    if id.len() > 19 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(de::Error::custom("Invalid Discord ID"));
+    }
+    id.parse().map(Some).map_err(de::Error::custom)
+}
+
 fn invalid() -> ApiError {
     ApiError::BadRequest("Invalid sharing form")
+}
+
+pub(super) fn sync_redirect(id: i32, response: GroupSyncResponse) -> String {
+    match response.status {
+        GroupSyncStatus::Ran => {
+            // The worker can finish before the redirected GET. Keep the pre-trigger
+            // timestamp in the transient status that the page removes from history.
+            let since = response
+                .last_synced_at
+                .map_or(0, |at| at.timestamp_micros());
+            format!("/groups/{id}?tab=roles&status=sync.{since}")
+        }
+        GroupSyncStatus::RecentlySynced => format!("/groups/{id}?tab=roles&status=recent"),
+    }
 }
 
 impl Change {
@@ -81,7 +109,18 @@ impl Change {
                 .unwrap_or_else(|| "/list".into()),
             _ => self
                 .id
-                .map(|id| format!("/groups/{id}?status=failed"))
+                .map(|id| {
+                    let context = match (self.action.as_str(), self.role) {
+                        ("add" | "detach", Some(role)) => format!("role={role}&"),
+                        (
+                            "create-role" | "rename-role" | "delete-role" | "import-role" | "sync",
+                            _,
+                        ) => "tab=roles&".into(),
+                        ("invite-group" | "revoke-group", _) => "tab=invites&".into(),
+                        _ => String::new(),
+                    };
+                    format!("/groups/{id}?{context}status=failed")
+                })
                 .unwrap_or_else(|| "/groups?status=failed".into()),
         }
     }
@@ -129,9 +168,6 @@ impl Change {
         }
         let id = self.id.filter(|n| *n > 0).ok_or_else(invalid)?;
         let access = format!("/list/{id}?share=1&status=access");
-        let members = format!("/groups/{id}?status=member");
-        let roles = format!("/groups/{id}?tab=roles&status=role");
-        let sync = format!("/groups/{id}?tab=roles&status=sync");
         let result = match action {
             "delete" if self.confirm.as_deref() == Some("DELETE") => {
                 let _ = web::delete_group(db, user, Path(id)).await?;
@@ -150,21 +186,21 @@ impl Change {
                     let role = role()?;
                     let _ = web::add_group_role_member(db, user, Path((id, role, person()?)), body)
                         .await?;
-                    format!("{members}&role={role}")
+                    format!("/groups/{id}?role={role}&status=role-member-added")
                 } else {
                     let _ = web::add_group_member(db, user, Path((id, person()?)), body).await?;
-                    members
+                    format!("/groups/{id}?status=member")
                 }
             }
             "remove" => {
                 let _ = web::remove_group_member(db, user, Path((id, person()?))).await?;
-                members
+                format!("/groups/{id}?status=member-removed")
             }
             "detach" => {
                 let role = role()?;
                 let _ =
                     web::remove_group_role_member(db, user, Path((id, role, person()?))).await?;
-                format!("{members}&role={role}")
+                format!("/groups/{id}?role={role}&status=role-member-removed")
             }
             "create-role" => {
                 let _ = web::create_group_role(
@@ -174,7 +210,7 @@ impl Change {
                     Json(CreateGroupRole { name: self.name()? }),
                 )
                 .await?;
-                roles
+                format!("/groups/{id}?tab=roles&status=role")
             }
             "rename-role" => {
                 let _ = web::rename_group_role(
@@ -184,14 +220,14 @@ impl Change {
                     Json(RenameGroupRole { name: self.name()? }),
                 )
                 .await?;
-                roles
+                format!("/groups/{id}?tab=roles&status=renamed")
             }
             "delete-role" => {
                 let _ = web::delete_group_role(db, user, Path((id, role()?))).await?;
-                roles
+                format!("/groups/{id}?tab=roles&status=role-deleted")
             }
             "import-role" => {
-                let _ = web::import_group_discord_role(
+                let Json(imported) = web::import_group_discord_role(
                     db,
                     bot,
                     user,
@@ -201,16 +237,11 @@ impl Change {
                     }),
                 )
                 .await?;
-                sync
+                format!("/groups/{id}?tab=roles&status=import.{}", imported.id)
             }
             "sync" => {
                 let Json(response) = web::sync_group(db, bot, user, Path(id)).await?;
-                match response.status {
-                    GroupSyncStatus::Ran => sync,
-                    GroupSyncStatus::RecentlySynced => {
-                        format!("/groups/{id}?tab=roles&status=recent")
-                    }
-                }
+                sync_redirect(id, response)
             }
             "invite-group" => {
                 let _ = web::create_group_invite(
@@ -324,7 +355,8 @@ pub(crate) async fn update(
         return StatusCode::FORBIDDEN.into_response();
     }
     if change.viewer != user.id {
-        return Redirect::to("/groups?status=changed").into_response();
+        return shell::form_redirect("/groups?status=changed", change.lang.as_deref())
+            .into_response();
     }
     if change.is_list() && ultros_server_core::lists_readonly::lists_readonly() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -338,7 +370,77 @@ pub(crate) async fn update(
     };
     (
         [(header::CACHE_CONTROL, "private, no-store")],
-        Redirect::to(&location),
+        shell::form_redirect(&location, change.lang.as_deref()),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn share_form_trims_pasted_discord_ids_without_changing_the_digits() {
+        use axum::{body::Body, extract::FromRequest, http::Request};
+
+        let submit = |person: &str| {
+            let body = format!("action=share-user&viewer=9&id=7&permission=read&person={person}");
+            let request = Request::post("/market-beta/access")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap();
+            Form::<Change>::from_request(request, &())
+        };
+        for (encoded, expected) in [
+            ("+12345678901234567+", 12_345_678_901_234_567),
+            ("%091234567890123456789%C2%A0", 1_234_567_890_123_456_789),
+        ] {
+            let Form(change) = submit(encoded).await.unwrap();
+            assert_eq!(change.person, Some(expected));
+        }
+        for invalid in [
+            "++",
+            "12+34",
+            "%2B123",
+            "123x",
+            "9223372036854775808",
+            "00000000000000000001",
+        ] {
+            assert!(submit(invalid).await.is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn role_names_are_limited_by_unicode_characters_after_trimming() {
+        let name = format!("{}🌱", "a".repeat(99));
+        for action in ["create-role", "rename-role"] {
+            let mut change: Change = serde_json::from_value(serde_json::json!({
+                "action": action, "viewer": 9, "id": 7, "name": format!(" {name} "),
+            }))
+            .unwrap();
+            assert_eq!(change.name().unwrap(), name);
+            change.name = Some(format!("{name}a"));
+            assert!(change.name().is_err());
+        }
+    }
+
+    #[test]
+    fn failed_group_changes_keep_the_affected_section_and_scope() {
+        for (action, context) in [
+            ("add", "role=4"),
+            ("detach", "role=4"),
+            ("rename-role", "tab=roles"),
+            ("sync", "tab=roles"),
+            ("revoke-group", "tab=invites"),
+        ] {
+            let change: Change = serde_json::from_value(serde_json::json!({
+                "action": action, "viewer": 9, "id": 7, "role": 4,
+            }))
+            .unwrap();
+            assert_eq!(
+                change.failure(),
+                format!("/groups/7?{context}&status=failed")
+            );
+        }
+    }
 }

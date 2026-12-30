@@ -6,7 +6,7 @@ use axum::{
     Form, Json,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
 
 fn verify(headers: &HeaderMap, viewer: u64, user: &AuthDiscordUser) -> Result<(), StatusCode> {
@@ -49,15 +49,8 @@ impl Input {
     fn trigger(&self, state: &WebState) -> Option<AlertTrigger> {
         let kind = self.field("kind");
         match kind {
-            "list" => {
-                return Some(AlertTrigger::ListItemThreshold {
-                    list_id: self.positive("list")?,
-                });
-            }
-            "update" => {
-                return Some(AlertTrigger::ListUpdate {
-                    list_id: self.positive("list")?,
-                });
+            "list" | "update" => {
+                return Some(ListSubscription::parse(kind, self.field("list"))?.trigger());
             }
             "sale" => return Some(AlertTrigger::RetainerSold {}),
             "undercut" => {
@@ -118,17 +111,76 @@ impl Input {
         let event = || self.positive::<i64>("event");
         let action = self.field("action");
         let status = match action {
-            "create" => {
+            "create" | "subscribe" => {
+                let endpoint_ids = self.targets()?;
+                let subscription = action == "subscribe" || self.field("kind") == "update";
+                if subscription {
+                    let target = ListSubscription::parse(self.field("kind"), self.field("list"))?;
+                    let owner = user.id as i64;
+                    // A stale form must neither replace another rule's destinations
+                    // nor recreate a subscription the player has since removed.
+                    if let Some(rule) = target.existing(&db, owner).await.ok()? {
+                        if db.get_permission(target.list_id, owner).await.ok()?
+                            < ultros_api_types::list::ListPermission::Read
+                        {
+                            return None;
+                        }
+                        // List changes are unique per owner and list. The create API
+                        // would overwrite this rule, so show its settings first.
+                        if action == "create" && self.field("id").is_empty() {
+                            let path =
+                                format!("/alerts?tab=new&kind=update&list={}", target.list_id);
+                            return Some(
+                                shell::form_redirect(&path, Some(self.field("lang")))
+                                    .into_response(),
+                            );
+                        }
+                        if action != "subscribe" || rule.id != id()? {
+                            return None;
+                        }
+                        let req = UpdateAlertRequest {
+                            enabled: Some(true),
+                            price_threshold: None,
+                            endpoint_ids: Some(endpoint_ids),
+                            cooldown_seconds: None,
+                        };
+                        let _ = rules_api::update_alert(db, events, user, Path(rule.id), Json(req))
+                            .await
+                            .ok()?;
+                        return Some(self.redirect("rule"));
+                    }
+                    if !self.field("id").is_empty() {
+                        return None;
+                    }
+                }
                 let req = CreateAlertRequest {
                     trigger: self.trigger(&state)?,
                     delivery: None,
-                    endpoint_ids: self.targets()?,
+                    endpoint_ids,
                     cooldown_seconds: Some(self.positive("cooldown")?),
                 };
-                let _ =
-                    rules_api::create_alert(db, events, State(state.world_helper), user, Json(req))
-                        .await
-                        .ok()?;
+                if subscription {
+                    // Another tab may have created it since the lookup above.
+                    let _ = rules_api::create_list_alert_handler(
+                        &db,
+                        &events,
+                        user.id as i64,
+                        &req,
+                        rules_api::ListAlertCreation::RequireAbsent,
+                    )
+                    .await
+                    .ok()?;
+                } else {
+                    let _ = rules_api::create_alert(
+                        db,
+                        events,
+                        State(state.world_helper),
+                        user,
+                        Json(req),
+                    )
+                    .await
+                    .ok()?;
+                }
                 "created"
             }
             "update" | "pause" | "resume" => {
@@ -265,12 +317,19 @@ impl Input {
     }
 
     fn redirect(&self, status: &str) -> Response {
-        let tab = match self.field("action") {
-            "delete" | "resume" | "update" | "pause" | "create" => "rules",
+        let action = self.field("action");
+        let tab = match action {
+            "delete" | "resume" | "update" | "pause" | "create" | "subscribe" => "rules",
             "test" | "dm" | "channel" | "webhook" | "rename" | "remove" => "destinations",
             _ => "inbox",
         };
-        Redirect::to(&format!("/alerts?tab={tab}&status={status}")).into_response()
+        let target = match (action, status, self.positive::<i64>("before")) {
+            ("resend", "failed" | "unavailable", Some(before)) => {
+                format!("/alerts?tab=inbox&status={status}&before={before}")
+            }
+            _ => format!("/alerts?tab={tab}&status={status}"),
+        };
+        shell::form_redirect(&target, Some(self.field("lang"))).into_response()
     }
 }
 
@@ -325,6 +384,54 @@ pub(crate) async fn subscribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_failed_resend_returns_to_the_older_inbox_page() {
+        for (action, status, before, cursor) in [
+            ("resend", "failed", "100", "&before=100"),
+            ("resend", "unavailable", "100", "&before=100"),
+            ("resend", "failed", "0", ""),
+            ("resend", "failed", "-1", ""),
+            ("resend", "failed", "100&tab=rules", ""),
+            ("resend", "failed", "9223372036854775808", ""),
+            ("resend", "sent", "100", ""),
+            ("resend", "queued", "100", ""),
+            ("resend", "changed", "100", ""),
+            ("read", "failed", "100", ""),
+        ] {
+            let response = Input(vec![
+                ("action".into(), action.into()),
+                ("before".into(), before.into()),
+                ("lang".into(), "ja".into()),
+            ])
+            .redirect(status);
+            assert_eq!(
+                response.headers()[header::LOCATION].to_str().unwrap(),
+                format!("/alerts?tab=inbox&status={status}{cursor}&lang=ja")
+            );
+        }
+    }
+
+    #[test]
+    fn alert_returns_only_carry_a_supported_language() {
+        for (lang, suffix) in [
+            ("ja", "&lang=ja"),
+            ("en", "&lang=en"),
+            ("ja&url=//other", ""),
+            ("", ""),
+        ] {
+            let response = Input(vec![
+                ("action".into(), "webhook".into()),
+                ("url".into(), "https://example.org/secret".into()),
+                ("lang".into(), lang.into()),
+            ])
+            .redirect("saved");
+            assert_eq!(
+                response.headers()[header::LOCATION].to_str().unwrap(),
+                format!("/alerts?tab=destinations&status=saved{suffix}")
+            );
+        }
+    }
     #[test]
     fn form_requires_a_real_destination_and_keeps_every_checkbox() {
         let fields = |ids: &[&str]| {

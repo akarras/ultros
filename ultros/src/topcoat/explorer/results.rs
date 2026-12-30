@@ -1,5 +1,5 @@
-//! The toolbar and filter form have already streamed when this work runs.
-//! Catalog indices borrow the shared static ordering on unfiltered pages.
+//! Catalog pages stream their toolbar first and borrow the static ordering
+//! when unfiltered. Gear pages stream the sets first and own the remainder.
 use super::*;
 use std::borrow::Cow;
 use ultros_app::i18n::{Locale, td_string};
@@ -18,7 +18,7 @@ pub(super) struct Report {
     pub live: grid::Live,
     pub locale: Locale,
     pub data: &'static xiv_gen::Data,
-    pub catalog: &'static Catalog,
+    pub entries: Cow<'static, [Entry]>,
     pub query: Query,
     pub market: String,
     pub filtered: bool,
@@ -29,6 +29,7 @@ pub(super) struct Report {
     pub days: u16,
     pub listed: bool,
     pub max_price: Option<i32>,
+    pub sorts: SortAvailability,
     pub sort: &'static str,
     pub dir: &'static str,
 }
@@ -39,7 +40,7 @@ impl Report {
             live,
             locale,
             data,
-            catalog,
+            entries,
             query,
             market,
             filtered,
@@ -50,18 +51,20 @@ impl Report {
             days,
             listed,
             max_price,
+            sorts,
             sort,
             dir,
         } = self;
         let is_en = locale == Locale::en;
         let q = &query;
         let market = market.as_str();
-        let one_world = state
-            .world_helper
-            .lookup_world_by_name(market)
-            .is_some_and(|scope| scope.as_world().is_some());
-        let default_cols = default_columns(locale);
-        let customized = columns != default_cols;
+        let one_world = sorts.single_world;
+        let customized = columns != default_columns(locale);
+        let page_for = |count| q.page_for(q.grid_page_key(), count, PER_PAGE);
+        let market_id = |&i: &usize| {
+            let item = entries[i].item;
+            (item.item_search_category > 0).then_some(item.key_id.0)
+        };
         let in_order = matches!((sort, dir), ("ilvl", "desc") | ("key", "asc"));
         let market_sort = ultros_app::market_report::field(sort).is_some();
         let keys = columns
@@ -76,15 +79,9 @@ impl Report {
         let get_prices = async {
             let prices = if needs_prices {
                 Some(
-                    prices_for_items(
-                        state,
-                        market,
-                        ids.iter()
-                            .map(|&i| catalog.items[i].item.key_id.0)
-                            .collect(),
-                    )
-                    .await
-                    .ok()?,
+                    prices_for_items(state, market, ids.iter().filter_map(market_id).collect())
+                        .await
+                        .ok()?,
                 )
             } else {
                 None
@@ -96,7 +93,7 @@ impl Report {
         let warnings = index.warnings();
         let prices = prices?;
         let (count, page, rows, available) = if in_order && !listed && rules.is_empty() {
-            let page = q.page(ids.len(), PER_PAGE);
+            let page = page_for(ids.len());
             let page_ids = ids
                 .iter()
                 .skip((page - 1) * PER_PAGE)
@@ -109,10 +106,7 @@ impl Report {
                 let fetched = prices_for_items(
                     state,
                     market,
-                    page_ids
-                        .iter()
-                        .map(|&i| catalog.items[i].item.key_id.0)
-                        .collect(),
+                    page_ids.iter().filter_map(market_id).collect(),
                 )
                 .await
                 .ok();
@@ -122,7 +116,7 @@ impl Report {
             let rows = page_ids
                 .iter()
                 .map(|&i| {
-                    let entry = &catalog.items[i];
+                    let entry = &entries[i];
                     ExplorerRow::build(
                         entry.item.key_id.0,
                         entry.item,
@@ -136,7 +130,7 @@ impl Report {
             let mut rows = ids
                 .iter()
                 .map(|&i| {
-                    let entry = &catalog.items[i];
+                    let entry = &entries[i];
                     ExplorerRow::build(
                         entry.item.key_id.0,
                         entry.item,
@@ -162,16 +156,22 @@ impl Report {
                 })?;
             }
             let count = rows.len();
-            let page = q.page(count, PER_PAGE);
+            let page = page_for(count);
             rows.truncate(page * PER_PAGE);
             rows.drain(..(page - 1) * PER_PAGE);
             let available = if needs_prices {
                 true
             } else {
-                let page_prices =
-                    prices_for_items(state, market, rows.iter().map(|row| row.item_id).collect())
-                        .await
-                        .ok();
+                let page_prices = prices_for_items(
+                    state,
+                    market,
+                    rows.iter()
+                        .filter(|row| row.item.item_search_category > 0)
+                        .map(|row| row.item_id)
+                        .collect(),
+                )
+                .await
+                .ok();
                 for row in &mut rows {
                     *row =
                         ExplorerRow::build(row.item_id, row.item, page_prices.as_ref(), row.vendor);
@@ -196,6 +196,11 @@ impl Report {
             td_string!(locale, market_heat_cat_other)
         };
         let item_col = td_string!(locale, item);
+        let not_marketable = if is_en {
+            "Not marketable"
+        } else {
+            td_string!(locale, list_item_row_unavailable_on_market)
+        };
         let result_count = if is_en {
             format!(
                 "{}{}",
@@ -251,12 +256,16 @@ impl Report {
             .map(|(key, label)| {
                 let shown = if key == "name" { "item" } else { key };
                 let ascending = (key == sort).then_some(dir != "desc");
-                Heading::paged(
+                let mut heading = Heading::paged(
                     locale,
                     (shown, label),
                     || sort_url(q, key, sort, dir),
                     ascending,
-                )
+                );
+                if !sorts.has(key) {
+                    heading.link = None;
+                }
+                heading
             })
             .collect::<Vec<_>>();
         let cx = &Cx::new();
@@ -290,8 +299,10 @@ impl Report {
                         if filtered {
                             <a (crate::topcoat::intent(cx, filters::clear(q,market)))>(clear_filters_label)</a>
                             if is_en { " to keep browsing on "(market)"." }
+                        }else if q.grid_page_key() == "items-page" {
+                            <a (crate::topcoat::intent(cx, q.nav(format!("/items?world={market}"))))>(td_string!(locale, item_explorer_title_main))</a>
                         }else{
-                            <a (crate::topcoat::intent(cx, format!("/items{}",filters::clear(q,market))))>
+                            <a (crate::topcoat::intent(cx, q.nav(format!("/items{}",filters::clear(q,market)))))>
                                 if is_en { "Browse all items on "(market) } else { (td_string!(locale, item_explorer_title_main))" · "(market) }
                             </a>
                         }
@@ -304,9 +315,11 @@ impl Report {
                                 let lowest=columns.iter().filter_map(|(key,_)|unit_price(row,key)).min();
                                 let row_name = i18n::item_name_in(data, row.item_id);
                                 <tr>
-                                    <th scope="row" data-list-item=(row.item_id) data-list-quality=(list_quality(row.item_id,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, format!("/item/{market}/{}",row.item_id)))>
+                                    <th scope="row" data-list-item=(row.item_id) data-list-quality=(list_quality(row.item_id,None))><div class="tc-list-choice"><a (crate::topcoat::intent(cx, q.nav(format!("/item/{market}/{}",row.item_id))))>
                                         <img loading="lazy" alt="" width="28" height="28" src=(icon(row.item_id))>
-                                        <span>(row_name)<small>(i18n::item_category_name_in(data, row.item).unwrap_or(other_cat))</small></span>
+                                        <span>(row_name)<small>(i18n::item_category_name_in(data, row.item).unwrap_or(other_cat))
+                                            if row.item.item_search_category <= 0 { " · "(not_marketable) }
+                                        </small></span>
                                     </a><span class="tc-row-tools"><button (crate::topcoat::copy_action_in(cx, locale, data, row.item_id))></button><button (crate::topcoat::add_action_in(cx, locale, data, row.item_id))></button></span></div></th>
                                     for &(key,label) in &columns {
                                         if traces::is_chart(key) {
@@ -329,7 +342,7 @@ impl Report {
                                                     } else {
                                                         format!("{world} · {q_str} · {row_name}")
                                                     };
-                                                    <a (crate::topcoat::intent(cx, format!("/item/{world}/{}?quality={}#listings",row.item_id,if best.hq{"hq"}else{"nq"})))
+                                                    <a (crate::topcoat::intent(cx, q.nav(format!("/item/{world}/{}?quality={}#listings",row.item_id,if best.hq{"hq"}else{"nq"}))))
                                                         aria-label=(world_aria)>(world)</a>
                                                 } else { "—" }
                                             </td>
@@ -352,7 +365,7 @@ impl Report {
                                                     format!("{value} {gil_unit} · {label} · {row_name}")
                                                 };
                                                 <td data-column=(label)>
-                                                    <a (crate::topcoat::intent(cx, format!("/item/{market}/{}?{target}",row.item_id)))
+                                                    <a (crate::topcoat::intent(cx, q.nav(format!("/item/{market}/{}?{target}",row.item_id))))
                                                         class=(if lowest==Some(price){"tc-gil tc-price"}else{"tc-gil"})
                                                         title=(basis)
                                                         aria-label=(price_aria)>(value)</a>

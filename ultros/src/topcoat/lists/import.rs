@@ -126,5 +126,8 @@ mod tests {
         let by_en = lookup_in(Locale::ja, "iron ingot").expect("English fallback should match");
         assert_eq!(by_en["id"], 5057);
         assert_eq!(by_en["name"], ja_name);
+        let dye = lookup_in(Locale::ja, "カララント:ルビーレッド").unwrap();
+        assert_eq!(dye["id"], 30116);
+        assert_eq!(lookup_in(Locale::ja, "Ruby Red").unwrap(), dye);
     }
 }

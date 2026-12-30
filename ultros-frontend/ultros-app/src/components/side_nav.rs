@@ -335,6 +335,7 @@ pub fn SideNav() -> impl IntoView {
                     <div class="tc-nav-account">
                         <form method="post" action="/market-beta/preferences" data-testid="leave-market-beta">
                             <input type="hidden" name="section" value="classic" />
+                            <input type="hidden" name="lang" value=crate::social_meta::request_locale().map(leptos_i18n::Locale::as_str) />
                             <button class="side-nav-item" type="submit" title="Return to classic Ultros on this browser" aria-label="Leave beta and return to classic Ultros">
                                 <Icon aria_hidden=true icon=i::BsArrowLeftCircle /><span class="side-nav-label">"Leave beta"</span>
                             </button>

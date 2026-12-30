@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Filter gear outside a matching set",
+  "blurb": "Sort and filter individual pieces by price and item level on your job’s gear page.",
+  "link": "/items/jobset/SAM",
+  "labs": true
+}

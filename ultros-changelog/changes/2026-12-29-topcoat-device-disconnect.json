@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Disconnect a game device with Labs off",
+  "blurb": "You can still review and disconnect paired devices after turning off the Dalamud preview. An expired pairing link also lets you enter a fresh code.",
+  "link": "/plugin/devices",
+  "labs": true
+}

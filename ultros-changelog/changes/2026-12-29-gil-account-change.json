@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Protect gil history when switching accounts",
+  "blurb": "If you sign in to another account in a second tab, the old tab can no longer change tracking or delete gil history for the new account.",
+  "link": "/profile/gil"
+}

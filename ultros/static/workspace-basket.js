@@ -21,6 +21,24 @@ const fmtNum = (n, opts) => {
 };
 const t = (key, fallback, vars) => (i18n()?.t && i18n().locale?.() !== 'en') ? i18n().t(key, vars, fallback) : fallback;
 
+export function basketPricingPath(href, zone, item, target) {
+    const page = new URL(href).searchParams;
+    const params = new URLSearchParams();
+    const lang = page.getAll('lang').at(-1);
+    if (/^(en|ja|fr|de|cn|tc|ko)$/.test(lang)) params.set('lang', lang);
+    for (const key of ['quality','period','against','compare-buy-from','pick','page']) {
+        if (page.has(key)) params.set(key, page.getAll(key).at(-1));
+    }
+    // Checkbox forms repeat the key. Pager links already use a comma-separated list.
+    const hidden = page.getAll('exclude-worlds').join(',');
+    if (hidden) params.set('exclude-worlds', hidden);
+    params.set('view', 'basket');
+    params.set('zone', zone);
+    params.set('item', item);
+    params.set('need', String(target));
+    return '/market-beta/inventory/basket?' + params;
+}
+
 export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetime) {
     const options = {signal:lifetime};
     const {item,zone} = panel.dataset;
@@ -127,17 +145,8 @@ export function enableBasket(panel,{read},{signal,effect,flush,snapshot},lifetim
         const controller=new AbortController();
         request.set(controller);
         try {
-            const endpoint=new URL('/market-beta/inventory/basket',location.origin);
-            const params=endpoint.searchParams;
-            const page=new URL(link?.href||location.href);
-            for (const key of ['quality','exclude-worlds','period','against','compare-buy-from','pick','page']) {
-                if(page.searchParams.has(key))params.set(key,page.searchParams.get(key));
-            }
-            params.set('view','basket');
-            params.set('zone',zone);
-            params.set('item',item);
-            params.set('need',String(target));
-            const doc=await snapshot('tc-pricing',endpoint.pathname+endpoint.search,JSON.stringify({[item]:amount}),controller.signal);
+            const path=basketPricingPath(link?.href||location.href,zone,item,target);
+            const doc=await snapshot('tc-pricing',path,JSON.stringify({[item]:amount}),controller.signal);
             if(request()!==controller) return;
             if(read()[item]!==saved() || order.valueAsNumber!==target) return refresh();
             const next=doc.firstElementChild;

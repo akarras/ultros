@@ -138,6 +138,19 @@ pub(super) fn per_unit(total: i64, quantity: i64) -> i64 {
     total / quantity + i64::from(total % quantity != 0)
 }
 
+fn analyzer_link(world: &str, q: &Query) -> String {
+    // Match the Classic recipe return link. Keep allocations, receipts and
+    // planner-only options out of the analyzer's query.
+    let filters = Query::default().url(&[
+        ("buy-scope", q.get("buy-scope")),
+        ("require-hq", q.get("require-hq")),
+        ("subcrafts", q.get("subcrafts")),
+        ("shards-exclude", q.get("shards-exclude")),
+    ]);
+    q.nav(format!("/recipe-analyzer/{world}{filters}"))
+        .into_owned()
+}
+
 impl Plan {
     fn new(
         state: &WebState,
@@ -284,7 +297,7 @@ struct Paid {
 fn bind_purchases(
     items: &[Material],
     input: Vec<Paid>,
-    allowed: &[i32],
+    region_worlds: &[i32],
 ) -> Option<BTreeMap<i32, Vec<Offer>>> {
     let leaves = items
         .iter()
@@ -302,7 +315,7 @@ fn bind_purchases(
         {
             return None;
         }
-        if leaves.contains(&paid.item) && allowed.contains(&paid.world) {
+        if leaves.contains(&paid.item) && region_worlds.contains(&paid.world) {
             bound.entry(paid.item).or_default().push(Offer {
                 id,
                 world: paid.world,
@@ -316,7 +329,10 @@ fn bind_purchases(
 
 async fn calculate(state: &WebState, plan: Plan, private: PrivatePlan) -> Option<String> {
     let craft = match plan.expand(&private.stock) {
-        Ok(rows) => rows,
+        Ok(rows) => Some(rows),
+        // A stale or cyclic subcraft only invalidates the comparison when
+        // the shopping target is the finished item.
+        Err(_) if plan.buy => None,
         Err(message) => {
             let reset_label = if plan.locale == Locale::en {
                 "Reset subcrafts"
@@ -328,29 +344,37 @@ async fn calculate(state: &WebState, plan: Plan, private: PrivatePlan) -> Option
             });
         }
     };
-    let materials = if plan.buy {
-        links::output_demand(plan.root.output, plan.quantity)
-    } else {
-        craft.clone()
-    };
     let mut ids = craft
         .iter()
+        .flatten()
         .filter(|m| m.recipe.is_none() && m.remaining() > 0)
         .map(|m| m.item)
         .collect::<Vec<_>>();
     ids.push(plan.root.output);
-    let worlds = state
-        .world_helper
-        .lookup_world_by_name(&plan.scope)?
-        .all_worlds()
-        .map(|w| w.id)
-        .collect::<Vec<_>>();
+    let (materials, craft_materials) = if plan.buy {
+        (links::output_demand(plan.root.output, plan.quantity), craft)
+    } else {
+        (craft?, None)
+    };
+    let scope = state.world_helper.lookup_world_by_name(&plan.scope)?;
+    let worlds = scope.all_worlds().map(|w| w.id).collect::<Vec<_>>();
     let bought_quality = private
         .purchases
         .iter()
         .filter_map(|p| p.id.parse::<i64>().ok().map(|id| ((p.item, id), p.hq)))
         .collect::<Vec<_>>();
-    let locked = bind_purchases(&materials, private.purchases, &worlds)?;
+    // Narrowing the market limits new offers only. A stack already bought
+    // anywhere in this starting world's region still counts toward demand.
+    let locked = if private.purchases.is_empty() {
+        BTreeMap::new()
+    } else {
+        let region = state.world_helper.get_region(scope);
+        let region_worlds = AnyResult::Region(region)
+            .all_worlds()
+            .map(|w| w.id)
+            .collect::<Vec<_>>();
+        bind_purchases(&materials, private.purchases, &region_worlds)?
+    };
     let permit = shared_heavy_semaphore()
         .clone()
         .acquire_owned()
@@ -427,7 +451,7 @@ async fn calculate(state: &WebState, plan: Plan, private: PrivatePlan) -> Option
             route: links::route_set(Some(plan.query.get("route"))),
             visits: plan.query.get("visits").parse().ok(),
             buy_output: plan.buy,
-            craft_materials: plan.buy.then_some(craft),
+            craft_materials,
         });
         (plan, materials, output, high_quality)
     })
@@ -577,10 +601,10 @@ pub(crate) async fn save(
             .await
             .is_ok()
         {
-            return Redirect::to(&format!(
+            return Redirect::to(&q.nav(format!(
                 "/list/{}?mode=build&status=saved#tc-goal-{id}",
                 input.list
-            ))
+            )))
             .into_response();
         }
         "failed"
@@ -708,7 +732,7 @@ pub(super) async fn render(
     let content = view! {
         <section id="tc-plan" data-recipe=(id) data-stock=(flag(q,"stock",false).to_string())
                 data-purchases=(flag(q,"purchases",false).to_string())
-                data-market=(format!("{}-{}",plan.world,plan.kind))
+                data-world=(&plan.world)
                 data-endpoint=(format!("/market-beta/recipe/{id}/quote{actions}"))
                 data-input-hq=(plan.input_hq.to_string()) data-output-hq=(plan.output_hq.to_string())
                 data-buy=(plan.buy.to_string())>
@@ -717,8 +741,8 @@ pub(super) async fn render(
                     <div><small>(crafting::recipe_label_in(locale, site.data, recipe))</small><h1>(title)</h1></div>
                 </div>
                 <nav class="tc-controls tc-plan-nav" aria-label="Recipe tools">
-                    <a href=(format!("/item/{}/{}?quality={}",plan.scope,plan.root.output,if plan.output_hq{"hq"}else{"nq"}))>(if is_en{"Item market"}else{td_string!(locale, recipe_breakdown_source_market)})</a>
-                    <a href=(format!("/recipe-analyzer/{}",plan.world))>(td_string!(locale, recipe_analyzer))</a>
+                    <a href=(q.nav(format!("/item/{}/{}?quality={}",plan.scope,plan.root.output,if plan.output_hq{"hq"}else{"nq"})))>(if is_en{"Item market"}else{td_string!(locale, recipe_breakdown_source_market)})</a>
+                    <a href=(analyzer_link(&plan.world, q))>(td_string!(locale, recipe_analyzer))</a>
                     <a id="tc-plan-estimate" href=(&estimate) aria-label="Quick estimate">(if is_en{"Estimate"}else{td_string!(locale, cart_est_cost)})</a>
                     <a id="tc-plan-share" href=(format!("{base}{public}")) aria-label="Share plan">(if is_en{"Share"}else{td_string!(locale, lists_share_list)})</a>
                 </nav>
@@ -822,7 +846,7 @@ pub(super) async fn render(
                         if !q.get("project").is_empty(){
                             <p role="alert">"Couldn’t save this plan. Check the account, recipe and list permissions."</p>
                         }
-                        if lists.is_empty(){<p><a href="/list">"Create a writable account list first"</a></p>}
+                        if lists.is_empty(){<p><a href=(q.nav("/list"))>"Create a writable account list first"</a></p>}
                         else{
                             <p>"Add "(site.gil(plan.quantity))" × "(title)" with the selected subcrafts, vendor and crystal settings. This updates these options for the list. Private stock and purchase checkmarks stay in this tab."</p>
                             <form class="tc-controls" action=(format!("/market-beta/recipe/{id}/save{actions}")) method="post">
@@ -895,6 +919,20 @@ pub(super) async fn render(
 mod tests {
     use super::*;
 
+    #[test]
+    fn analyzer_return_keeps_only_market_filters_and_language() {
+        let query = Query::parse(
+            &"/recipe/43?world=Gilgamesh&buy-scope=region&require-hq=true&subcrafts=true\
+              &shards-exclude=false&lang=ja&stock=1&purchases=1&owned=5111:2&quantity=5"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            analyzer_link("Gilgamesh", &query),
+            "/recipe-analyzer/Gilgamesh?buy-scope=region&require-hq=true&subcrafts=true&shards-exclude=false&lang=ja"
+        );
+    }
+
     fn paid(id: &str) -> Paid {
         Paid {
             id: id.into(),
@@ -907,16 +945,29 @@ mod tests {
     }
 
     #[test]
-    fn paid_stacks_keep_exact_ids_and_ignore_unrelated_routes() {
+    fn paid_stacks_keep_exact_ids_and_ignore_unrelated_items_and_regions() {
         let needs = links::output_demand(5057, 10);
-        let rows = bind_purchases(&needs, vec![paid("9007199254740993")], &[79]).unwrap();
+        let rows = bind_purchases(&needs, vec![paid("9007199254740993")], &[63, 79]).unwrap();
         let stack = &rows[&5057][0];
         assert_eq!(
             (stack.id, stack.price * stack.quantity),
             (9_007_199_254_740_993, 9560)
         );
+        let home_only = planner::shop(
+            &needs,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeSet::from([63]),
+            &RouteContext {
+                home: 63,
+                locked: rows,
+                ..Default::default()
+            },
+        );
+        assert_eq!((home_only.cost, home_only.missing), (9560, 0));
+        assert_eq!(home_only.worlds, BTreeSet::from([79]));
         assert!(
-            bind_purchases(&needs, vec![paid("1")], &[63])
+            bind_purchases(&needs, vec![paid("1")], &[21])
                 .unwrap()
                 .is_empty()
         );

@@ -72,8 +72,11 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
     const packed = form.elements.namedItem('col-widths');
     const live = () => Boolean(drawn || results?.dataset.live);
     if (drawn) form.dataset.live = 'true';
-    // What the table shows now, so that opening the picker changes nothing.
-    let shown = all('th[data-width-key]', results || drawn || form).slice(1).map(th => th.dataset.widthKey) + '|' + packed.value;
+    // What the table shows now, so that opening the picker changes nothing. A
+    // job set also keeps choices that have no heading in the current market.
+    const kept = drawn ? all('input[type=checkbox]', list).filter(box => box.defaultChecked).map(box => box.value)
+        : all('th[data-width-key]', results || form).slice(1).map(th => th.dataset.widthKey);
+    let shown = kept + '|' + packed.value;
     let queued = false;
     function offer() {
         if (queued || !live()) return;
@@ -85,7 +88,7 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
             // One column always stays. The status asks for another.
             if (lifetime.aborted || !live() || !metrics.length || metrics + '|' + widths === shown) return;
             shown = metrics + '|' + widths;
-            const href = '?' + new URLSearchParams(new FormData(form)) + (drawn ? '#tc-table-page' : '#tc-results');
+            const href = '?' + new URLSearchParams(new FormData(form)) + (drawn ? form.getAttribute('action') || '#tc-table-page' : '#tc-results');
             form.dispatchEvent(new CustomEvent('ultros:layout', {bubbles:true, cancelable:true, detail:{metrics, widths, href}}));
         });
     }

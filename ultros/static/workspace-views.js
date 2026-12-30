@@ -3,14 +3,45 @@
 // as read-only and keep beta filters in their own namespace.
 const i18n = () => globalThis.__ultrosI18n;
 const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
-const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
+const t = (key, fallback, vars) => i18n()?.t?.(key, vars, '') || fallback;
 const validEntry = entry => entry && typeof entry.name === 'string' &&
     typeof entry.query === 'string' && entry.query.length <= 16384;
 
-function records(key) {
-    const value = JSON.parse(localStorage.getItem(key) ?? '[]');
+// A denied scope stays in memory for this document. Never copy its edits
+// over a collection we could not read, even if storage becomes available.
+const temporary = new Map();
+const temporaryNotice = {
+    en:'Browser storage is blocked. View changes last until you leave or reload this page.',
+    ja:'ブラウザーのストレージがブロックされています。ビューの変更はこのページを離れるか再読み込みするまで有効です。',
+    de:'Der Browserspeicher ist blockiert. Änderungen an Ansichten bleiben erhalten, bis du die Seite verlässt oder neu lädst.',
+    fr:'Le stockage du navigateur est bloqué. Les modifications des vues restent disponibles jusqu’à ce que vous quittiez ou rechargiez cette page.',
+    ko:'브라우저 저장소가 차단되었습니다. 보기 변경 사항은 이 페이지를 떠나거나 새로고침할 때까지 유지됩니다.',
+    cn:'浏览器存储已被禁用。对视图的更改仅在离开或重新加载此页面前有效。',
+    tc:'瀏覽器儲存空間已遭封鎖。檢視變更只會保留到您離開或重新載入此頁面為止。'
+};
+function records(key, fallback) {
+    if (temporary.has(key)) return temporary.get(key);
+    let raw;
+    try { raw = localStorage.getItem(key); }
+    catch (error) {
+        if (!fallback) throw error;
+        temporary.set(key, fallback);
+        return fallback;
+    }
+    // Corrupt data must still block editing.
+    const value = JSON.parse(raw ?? '[]');
     if (!Array.isArray(value) || !value.every(validEntry)) throw new Error('Invalid view data');
     return value;
+}
+
+function storeViews(key, entries) {
+    if (!temporary.has(key)) {
+        try { localStorage.setItem(key, JSON.stringify(entries)); return; }
+        catch (error) {
+            if (error.name !== 'SecurityError' && error.name !== 'NotAllowedError') throw error;
+        }
+    }
+    temporary.set(key, entries);
 }
 
 export function viewLink(context, entry, advanced) {
@@ -51,24 +82,7 @@ export function viewLink(context, entry, advanced) {
     return destination + (query ? '?' + query : '');
 }
 
-// A default always follows the market selected on entry. Only explicit
-// choices write a cookie.
-export function viewCookie(tool,query,secure) {
-    if (!/^[a-z]+(?:-[a-z]+)*$/.test(tool)) return null;
-    const params=new URLSearchParams(query||'');
-    for (const k of ['lang','world','full','page']) params.delete(k);
-    if (tool==='scrip-sources'||tool==='venture-analyzer') params.delete('item');
-    if (tool==='items') params.delete('category');
-    if (tool==='currency-exchange') params.delete('currency_amount');
-    params.set('page','1');
-    const clear=query===null;
-    const value=clear?'':encodeURIComponent(params.toString());
-    const text='ultros_tc_view_'+tool+'='+value+'; Path=/'+tool+'; SameSite=Lax; Max-Age='+
-        (clear?'0':'31536000')+(secure?'; Secure':'');
-    return text.length<=3500?text:null;
-}
-
-function landingView(context,holder,{send,invalidatePrefetches},announce,current) {
+function landingView(context,holder,{send,invalidatePrefetches},announce,prefs,signal) {
     const {tool,world,lang}=context;
     const [use,clear]=holder.querySelectorAll('button');
     const catalog=tool==='items'||tool==='currency-exchange';
@@ -78,28 +92,44 @@ function landingView(context,holder,{send,invalidatePrefetches},announce,current
     if (lang) query.set('lang',lang);
     const url=path+(query.size?'?'+query:'');
     holder.querySelector('a').href=url;
-    const read=()=>document.cookie.split(';').map(s=>s.trim()).find(s=>s.startsWith('ultros_tc_view_'+tool+'='));
-    const refresh=()=>send(holder,'landing',read()?'saved':'new');
+    function refresh() {
+        let state = '';
+        try { state = prefs.hasDefault(tool) ? 'saved' : 'new'; }
+        catch { /* Hide defaults when cookie access is blocked. */ }
+        send(holder,'landing',state);
+    }
     function write(query){
-        const cookie=viewCookie(tool,query,location.protocol==='https:');
-        if(!cookie){announce('This view is too large for a default. Save it by name instead.');return;}
         try{
-            document.cookie=cookie;
-            if(query===null ? read()!==undefined : read()!==cookie.split(';')[0])throw Error();
-            invalidatePrefetches();
+            if(!prefs.write(tool,query,invalidatePrefetches)){
+                announce('view_too_long','Too many filters. Try a shorter view.');
+                return;
+            }
             if(query===null)use.focus();
             refresh();
-            announce(query===null
-                ? (loc()==='en' ? 'Beta default cleared.' : t('clear_filter', 'Beta default cleared.'))
-                : (loc()==='en' ? 'Default updated on this device.' : t('default_saved', 'Default saved')));
-        }catch{announce('Could not update the default. Check your cookie settings.');}
+            if(query===null)announce('view_default_cleared','Beta default cleared.');
+            else announce('default_saved','Default updated on this device.');
+        }catch{announce('view_default_failed','Could not update the default. Check your browser’s cookie and storage settings.');}
     }
-    use.addEventListener('click',()=>write(current().toString()));
+    use.addEventListener('click',()=>write(prefs.current(context)));
     clear.addEventListener('click',()=>write(null));
-    try{refresh();}catch{ /* Keep defaults hidden if cookie access is blocked. */ }
+    // Small defaults only update a cookie, so no storage event fires.
+    window.addEventListener('focus',refresh,{signal});
+    window.addEventListener('pageshow',event=>{if(event.persisted)refresh();},{signal});
+    refresh();
 }
 
-export function openViews(context, {one, el, runtime, template, pageSignal}) {
+export function viewContext(parent) {
+    const select = parent.querySelector('select[name=world]');
+    const path = location.pathname, tool = path.split('/')[1];
+    const world = select?.querySelector('option[selected]')?.value ?? select?.options[0]?.value ?? '';
+    return {
+        parent, tool, path, world,
+        worlds:select ? Array.from(select.options, option => option.value) : [],
+        lang:new URLSearchParams(location.search).get('lang')
+    };
+}
+
+export function openViews(context, {one, el, runtime, template, pageSignal, prefs}) {
     const {tool, path, world, parent} = context;
     const grid = tool === 'items' ? 'item-explorer' : tool;
     const classic = tool === 'flip-finder' ? 'ultros.flipfinder' : 'ultros.grid.' + grid + '-grid';
@@ -115,74 +145,100 @@ export function openViews(context, {one, el, runtime, template, pageSignal}) {
     const field = one('input', form);
     const market = one('select', form);
     const status = one('[role=status]', dialog);
-    const announce = text => send(status, 'message', text);
+    // The dialog and the dictionary load independently. Refresh labels on
+    // the current rows without replacing focused controls or reading storage.
+    let report;
+    const announce = (key, fallback, vars) => {
+        report = () => send(status, 'message', loc()==='en' ? fallback : t(key, fallback, vars));
+        report();
+    };
+    let pendingLabels;
+    if (loc() !== 'en' && !i18n()?.ready?.()) {
+        pendingLabels = [];
+        document.addEventListener('ultros:translations', () => {
+            report?.();
+            for (const update of pendingLabels) update();
+            pendingLabels = null;
+        }, {once:true, signal:life.signal});
+    }
+    function localizedRow(template, fields, labels) {
+        const row = runtime.instantiate(template, {...fields, ...labels()});
+        pendingLabels?.push(() => {
+            for (const [key, value] of Object.entries(labels())) send(row, key, value);
+        });
+        return row;
+    }
     const beta = one('.tc-saved-views', dialog);
     const legacy = one('.tc-classic-views', dialog);
     const original = legacy.lastElementChild;
     const saved=one('#tc-saved-row',dialog), classicRow=one('#tc-classic-row',dialog);
     const entriesByRow=new WeakMap();
+    // Keep already displayed views if the browser revokes access mid-edit.
+    let displayed = [];
+    const readViews = () => records(key, displayed);
     beta.onclick=event=>{
         const entry=entriesByRow.get(event.target.closest('button')?.closest('.tc-view-row'));
         if(!entry)return;
         try {
-            const next=records(key).filter(v=>v.name!==entry.name || v.query!==entry.query);
-            localStorage.setItem(key,JSON.stringify(next));
+            const next=readViews().filter(v=>v.name!==entry.name || v.query!==entry.query);
+            storeViews(key,next);
             draw();
             field.focus();
-            announce(loc()==='en' ? entry.name+' removed.' : entry.name+' · '+t('remove', 'Remove'));
+            if (!temporary.has(key)) announce('view_removed', entry.name+' removed.', {name:entry.name});
         } catch { unavailable(); }
     };
     send(form, 'tool', tool);
     send(form, 'market', world);
     one('.tc-title button', dialog).addEventListener('click',()=>dialog.close());
-    // A classic Flip Finder link can have its sell world in the path and
-    // its buy world in ?world=. The mode link has normalized that to ?source=.
-    function current(){
-        const mode=tool==='flip-finder' && parent.querySelector('.tc-flip-modes a[aria-current=true]');
-        const filters=new URLSearchParams(mode?mode.search:location.search);
-        for(const k of ['page','full','lang'])filters.delete(k);
-        if(tool==='scrip-sources'||tool==='venture-analyzer')filters.delete('item');
-        if(world)filters.set('world',world);
-        return filters;
-    }
     if ((parent.id==='tc-analysis' && world) || parent.id==='tc-explorer' || parent.id==='tc-exchange') {
-        landingView(context,one('.tc-default-view', dialog),runtime,announce,current);
+        landingView(context,one('.tc-default-view', dialog),runtime,announce,prefs,life.signal);
     }
-    const unavailable = () => { announce('Could not save views. Check your browser storage settings.'); };
+    const unavailable = () => { announce('view_storage_failed','Could not save views. Check your browser storage settings.'); };
     function draw() {
+        if (pendingLabels) pendingLabels.length = 0;
         beta.replaceChildren();
         original.replaceChildren();
-        let entries = [];
         try {
-            entries = records(key);
+            displayed = readViews();
             send(form, 'readable', true);
+            if (temporary.has(key)) announce('view_temporary', temporaryNotice[loc()] ?? temporaryNotice.en);
         } catch {
+            displayed = [];
             send(form, 'readable', false);
-            announce('Saved filters could not be read. Existing data was left in place.');
+            announce('view_read_failed','Saved filters could not be read. Existing data was left in place.');
         }
-        for (const entry of entries) {
-            const row=runtime.instantiate(saved,{
-                title:entry.name,label:t('remove','Remove')+' '+entry.name,url:viewLink(context,entry,false),
-                market:entry.followWorld===true?(loc()==='en'?'Current world':t('world','World')):new URLSearchParams(entry.query).get('world')||''
-            });
+        for (const entry of displayed) {
+            const row = localizedRow(saved, {title:entry.name, url:viewLink(context,entry,false)}, () => ({
+                label:(loc()==='en'?'Remove':t('delete_view','Remove'))+' '+entry.name,
+                market:entry.followWorld===true?t('view_follow','Current world'):new URLSearchParams(entry.query).get('world')||''
+            }));
             entriesByRow.set(row,entry);
             beta.append(row);
         }
         let views = [];
         try {
             const fallback = localStorage.getItem(defaults + '.default_view');
-            if (fallback !== null && fallback.length <= 16384) views.push({name:'My default',query:fallback});
+            if (fallback !== null && fallback.length <= 16384) views.push({query:fallback});
             views.push(...records(classic + '.views'));
-        } catch { original.append(el('p','Advanced views could not be read.')); }
+        } catch {
+            const warning = el('p');
+            const update = () => { warning.textContent = t('view_classic_failed','Advanced views could not be read.'); };
+            update();
+            pendingLabels?.push(update);
+            original.append(warning);
+        }
         for (const entry of views) {
             const href = viewLink(context,entry,true);
             if (!href) continue;
             const target=new URL(href,location.origin);
             target.searchParams.delete('full');
             target.searchParams.delete('page');
-            original.append(runtime.instantiate(classicRow,{
-                title:entry.name+(entry.world?' · '+entry.world:''),url:href,
-                local:target.pathname+target.search,label:'Open '+entry.name+' here'
+            original.append(localizedRow(classicRow, {url:href, local:target.pathname+target.search}, () => {
+                const name = entry.name ?? t('view_default','My default');
+                return {
+                    title:name+(entry.world?' · '+entry.world:''),
+                    label:t('view_open','Open '+name+' here',{name}),
+                };
             }));
         }
         send(legacy, 'entries', !!one('.tc-view-pair',original));
@@ -191,31 +247,31 @@ export function openViews(context, {one, el, runtime, template, pageSignal}) {
         event.preventDefault();
         const name = field.value.trim();
         if (!name) {
-            announce(loc()==='en' ? 'Enter a name for this view.' : t('view_name', 'View name'));
+            announce('view_name_required','Enter a name for this view.');
             field.focus();
             return;
         }
-        const params=current();
+        const params=prefs.current(context);
         const followWorld=market.value==='follow';
         if(followWorld)params.delete('world');
         const query = params.toString();
         if (query.length > 16384) {
-            announce('Too many filters. Try a shorter view.');
+            announce('view_too_long','Too many filters. Try a shorter view.');
             return;
         }
         try {
-            const entries = records(key);
+            const entries = readViews();
             if (entries.some(v=>v.name.toLowerCase() === name.toLowerCase())) {
-                announce('That name is already in use.');
+                announce('view_duplicate','That name is already in use.');
                 field.focus();
                 return;
             }
             // Older records keep their pinned market, even after an upgrade.
             const entry=followWorld?{name,query,followWorld}:{name,query};
-            localStorage.setItem(key,JSON.stringify([...entries,entry]));
+            storeViews(key,[...entries,entry]);
             field.value = '';
             draw();
-            announce(loc()==='en' ? name + ' saved.' : name + ' · ' + t('saved', 'Saved'));
+            if (!temporary.has(key)) announce('view_saved', name + ' saved.', {name});
         } catch { unavailable(); }
     });
     const refresh = event => {

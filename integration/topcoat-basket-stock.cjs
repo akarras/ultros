@@ -89,21 +89,32 @@ module.exports=async function basketStock(browser,base,world){
         assert.equal(calls.length,2);
         assert.deepEqual(await page.evaluate(k=>JSON.parse(localStorage[k]),storage),{'5057':12,'5111':77});
         await save(5);
-        await visit('/item/Aether/5057?view=basket&need=11&quality=nq&exclude-worlds=54');
+        await visit('/item/Aether/5057?quantity=11&quality=nq&exclude-worlds=73&exclude-worlds=54');
         await page.waitForSelector(panel+':not([hidden])');
         await apply();
         await needed(6);
-        assert.equal(calls[2].url.searchParams.get('exclude-worlds'),'54');
+        assert.deepEqual(calls[2].url.searchParams.getAll('exclude-worlds'),['73,54']);
         assert.equal(await page.$$eval('.tc-basket-plans a',as=>as.some(a=>a.innerText.includes('Faerie'))),false);
+        const shared=page.url();
+        for (const amount of [2,5]) {
+            await page.$eval(input,(el,n)=>{el.value=n;el.dispatchEvent(new Event('input',{bubbles:true}));},amount);
+            await apply();
+            await needed(11-amount);
+            const {url,body}=calls.at(-1);
+            assert.equal(url.searchParams.get('need'),'11');
+            assert.deepEqual(url.searchParams.getAll('exclude-worlds'),['73,54']);
+            assert.deepEqual(body,{'5057':amount});
+            assert.equal(page.url(),shared);
+        }
         const otherPlan=await page.$('.tc-basket-plans a[aria-current=false]');
         if(otherPlan){
-            const shared=page.url();
             const old=await page.$('#tc-basket');
             await otherPlan.evaluate(a=>a.click());
             await page.waitForFunction(el=>!el.isConnected,{},old);
             await needed(6);
-            assert.deepEqual(calls[3].body,{'5057':5});
-            assert.equal(calls[3].url.searchParams.get('need'),'11');
+            assert.deepEqual(calls[5].body,{'5057':5});
+            assert.equal(calls[5].url.searchParams.get('need'),'11');
+            assert.deepEqual(calls[5].url.searchParams.getAll('exclude-worlds'),['73,54']);
             assert.equal(page.url(),shared);
             // With stock removed, the same link opens a shareable plan
             // in place without sending a private pricing request.
@@ -111,7 +122,7 @@ module.exports=async function basketStock(browser,base,world){
             await needed(11);
             await require('./topcoat-follow.cjs')(page,'.tc-basket-plans a[aria-current=false][data-topcoat-link=never]');
             assert.ok(new URL(page.url()).searchParams.get('pick'));
-            assert.equal(calls.length,4);
+            assert.equal(calls.length,6);
         }
         assert.deepEqual(errors,[]);
         console.log('Basket stock, partial use, restoration, shared URLs, coverage and world exclusions passed');

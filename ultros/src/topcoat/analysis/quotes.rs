@@ -21,9 +21,32 @@ pub(super) struct Quote {
 }
 
 impl Quote {
+    pub(super) fn order(&self) -> (i32, i32, bool) {
+        if self.project.is_some() {
+            (self.sequence, 0, false)
+        } else {
+            (self.item, 0, self.hq)
+        }
+    }
+
     pub fn profit(&self) -> i32 {
         self.price - self.cost
     }
+}
+
+fn project_batch(
+    data: &'static xiv_gen::Data,
+    project: &ultros_app::ProjectCost,
+) -> Option<String> {
+    // Workshop already deducted stock and excluded crystals. The preview
+    // ranks just three lines, but even unpriced materials belong in the list.
+    list_picker::batch_items(
+        data,
+        project
+            .lines
+            .iter()
+            .map(|&(id, qty, _)| (id, qty, Some(false))),
+    )
 }
 
 pub(super) async fn quotes(
@@ -212,18 +235,13 @@ pub(super) async fn quotes(
                 let order = if asc { metric } else { metric.reverse() };
                 // QueryGrid applies the direction to the metric only, then
                 // breaks ties by the stable row key on either sort direction.
-                order.then_with(|| {
-                    if vendor {
-                        (a.item, a.hq).cmp(&(b.item, b.hq))
-                    } else {
-                        a.sequence.cmp(&b.sequence)
-                    }
-                })
+                order.then_with(|| a.order().cmp(&b.order()))
             },
         );
         Some(Ranked::new(quotes, total, q, tool, fields, move |r, values, q| Row {
             item: r.item,
             hq: Some(r.hq),
+            list_quantity: None,
             warning: partial_warning_in(locale, r.project.as_ref().map_or(0, |p| p.missing)),
             meta: {
                 let mut quality = quality_in(locale, r.hq).to_owned();
@@ -323,6 +341,13 @@ pub(super) async fn quotes(
                 )
             },
             trace: None,
+            batch: if q.export {
+                None
+            } else {
+                r.project
+                    .as_deref()
+                    .and_then(|p| project_batch(loc_data, p))
+            },
             listing_world: r.listing_world.filter(|_| show_source).and_then(|id| {
                 worlds
                     .lookup_selector(ultros_api_types::world_helper::AnySelector::World(id))
@@ -333,4 +358,59 @@ pub(super) async fn quotes(
     })
     .await
     .ok()?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use ultros_api_types::cheapest_listings::CheapestListingsMap;
+
+    #[test]
+    fn workshop_batch_keeps_every_shortfall_even_without_prices() {
+        let data = xiv_gen_db::data();
+        let prices = CheapestListingsMap {
+            map: HashMap::new(),
+        };
+        let vendors = HashMap::new();
+        let mut workshop = ultros_app::Workshop {
+            prices: &prices,
+            stats: None,
+            signal: Default::default(),
+            vendors: &vendors,
+            inventory: None,
+            include_crystals: false,
+        };
+        let (sequence, full) = data
+            .company_craft_sequences
+            .values()
+            .filter(|s| s.result_item > 0)
+            .map(|s| (s, workshop.estimate(s, data)))
+            .find(|(_, p)| p.lines.len() >= 5 && p.lines[0].1 > 1)
+            .expect("workshop project with several supplies");
+        let (partial, amount, _) = full.lines[0];
+        let (covered, required, _) = full.lines[1];
+        let stock = HashMap::from([(partial, amount - 1), (covered, required)]);
+        workshop.inventory = Some(&stock);
+        let quote = workshop.estimate(sequence, data);
+        let packed = project_batch(data, &quote).unwrap();
+        let rows: Vec<(i32, i32, String, String)> = serde_json::from_str(&packed).unwrap();
+        let expected = full
+            .lines
+            .iter()
+            .filter(|&&(id, _, _)| id != covered)
+            .map(|&(id, qty, _)| (id, if id == partial { 1 } else { qty }))
+            .collect::<Vec<_>>();
+        assert!(expected.len() > 3);
+        assert_eq!(quote.missing, expected.len());
+        assert_eq!(
+            rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(workshop.estimate(sequence, data).lines, quote.lines);
+
+        let all = full.lines.iter().map(|&(id, qty, _)| (id, qty)).collect();
+        workshop.inventory = Some(&all);
+        assert!(project_batch(data, &workshop.estimate(sequence, data)).is_none());
+    }
 }

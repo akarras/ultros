@@ -89,9 +89,11 @@ fn balance<'a>(q: &Query, data: &'a GilDashboardResponse, locale: Locale) -> Bal
             }
         }
     }
+    // A native form submission before the wallet script loads may carry
+    // hide=total into a single-character chart with no series toggles.
     let hidden: Vec<&str> = sources
         .iter()
-        .filter(|(id, _, _, _)| q.get("hide").split(',').any(|v| v == *id))
+        .filter(|(id, _, _, _)| sources.len() > 1 && q.get("hide").split(',').any(|v| v == *id))
         .map(|s| s.0)
         .collect();
     let points = sources
@@ -359,7 +361,7 @@ pub(super) async fn charts(
         <div class="tc-charts" id="tc-wallet-charts">
             <section>
                 <div class="tc-title"><h2>(balance_heading)</h2>
-                    if !q.get("hide").is_empty() {<a href=(format!("{}#tc-wallet-charts",q.url(&[("hide","")])))>(show_all_label)</a>}
+                    if lines.iter().any(|line| line.hidden) {<a href=(format!("{}#tc-wallet-charts",q.url(&[("hide","")])))>(show_all_label)</a>}
                 </div>
                 if lines.len()>1 {
                     <nav class="tc-series" aria-label=(if is_en { "Toggle balance series" } else { balance_heading })>

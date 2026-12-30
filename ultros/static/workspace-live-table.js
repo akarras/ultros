@@ -1,4 +1,5 @@
-// Loaded on the first column change in Item Explorer or Currency Exchange.
+// Loaded on the first column change in Item Explorer, a job's other gear or
+// Currency Exchange.
 // The server prints these tables, and `live_table` in topcoat/grid.rs is the shard
 // Topcoat swaps the next one into. A hidden column leaves before the answer.
 // The filters, the open picker and the scroll position stay where they are.
@@ -20,7 +21,9 @@ function follow(root, host, {all, el}, before, metrics, widths) {
         if (host.contains(link) || link.closest('#tc-columns, #tc-research .tc-links')) continue;
         const [path, rest] = link.getAttribute('href').split('?'), [search, hash] = rest.split('#');
         const params = new URLSearchParams(search);
-        if (!['', '/items', location.pathname].includes(path) || layoutOf(params) !== before) continue;
+        // A job set is a page of its own. Its columns do not follow a reader out.
+        const near = path === '' || path === location.pathname || path === '/items' && !location.pathname.startsWith('/items/jobset/');
+        if (!near || layoutOf(params) !== before) continue;
         link.setAttribute('href', path + '?' + put(params, metrics, widths) + (hash ? '#' + hash : ''));
     }
     for (const form of all('form[data-tc-browse]', root)) {
@@ -41,7 +44,7 @@ export function redraw(host, {metrics, widths, focus}, {one, all, el, runtime, l
     runtime.send(host, 'shown', ',' + metrics.join() + ',');
     runtime.send(host, 'address', address);
     history.replaceState(history.state, '', address + location.hash);
-    follow(host.closest('#tc-explorer, #tc-exchange'), host, {all, el}, before, metrics, widths);
+    follow(host.closest('#tc-jobset') || host.closest('#tc-explorer, #tc-exchange'), host, {all, el}, before, metrics, widths);
 
     const parts = widths.split('.'), sizes = new Map();
     for (let i = 1; i < parts.length; i += 2) sizes.set(parts[i - 1], parts[i] + 'px');
@@ -71,6 +74,8 @@ export function redraw(host, {metrics, widths, focus}, {one, all, el, runtime, l
         host.removeAttribute('aria-busy');
         // The address already names this view, so the server can draw it all.
         if (!ok) return runtime.visit(location.href);
+        const first = one('tbody th', host);
+        if (first) first.tabIndex = 0;
         if (!document.activeElement || document.activeElement === document.body) aim();
     }
 }

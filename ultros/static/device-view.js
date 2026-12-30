@@ -81,7 +81,7 @@ const template=`
             <label>Quantity<input type="number" name="quantity" min="1" max="2147483647" required></label>
             <label>Acquired<input type="number" name="acquired" min="0" max="2147483647" required></label>
             <label>Quality<select name="quality"><option value="">Any</option><option value="nq">NQ</option><option value="hq">HQ</option></select></label>
-            <label>Target per unit<input type="number" name="target_price" placeholder="Optional" min="1" max="9007199254740991"></label>
+            <label>Target per unit<input type="number" name="target_price" placeholder="Optional" min="0" max="9007199254740991"></label>
             <span id="dl-merge" role="status"></span>
             <button type="submit">Save item</button>
             <button type="button" id="dl-remove">Remove item</button>
@@ -117,6 +117,18 @@ const grade=r=>r.hq==null?t('any','Any'):(r.hq?t('hq','HQ'):t('nq','NQ'));
 const itemLabel=(names,id)=>names.get(id)?.name||t('item','Item')+' #'+id;
 const worldCache='ultros.device.worlds.v1';
 const allNames=savedNames();
+
+// A Classic price target can exceed Number.MAX_SAFE_INTEGER. A purchase
+// must only write the counter, even on a list without a crafting project.
+export function progress({id},acquired){
+    return {action:'progress',rows:[[id,acquired]]};
+}
+
+export function editedItem(row,fields,hq){
+    const {quantity,acquired,target_price}=fields;
+    return {...row,quantity:quantity.valueAsNumber,acquired:acquired.valueAsNumber,hq,
+        target_price:target_price.value===''?null:target_price.valueAsNumber};
+}
 
 export function mount(root,session){
     const one=s=>root.querySelector(s);
@@ -160,6 +172,7 @@ export function mount(root,session){
     const search=one('#dl-search'),hits=one('#dl-results');
     const worlds=new Map(),quotes=new Map();
     let state=session.current, saving=false, stopped=false, shown=[],editing,trips,geography;
+    let refreshPending=false,refreshing=false;
     let searchSeq=0,priceSeq=0,priced=null;
     const nameOf=r=>itemLabel(allNames,r.item_id);
     const priceOf=r=>{
@@ -199,6 +212,7 @@ export function mount(root,session){
         link.href='/item/'+(market?encodeURIComponent(market)+'/':'')+item+'?'+query+'#market-history';
     }
     function render(){
+        if(table.isConnected===false)return;
         const focus=document.activeElement;
         const activeRow=focus.closest('tr')?.dataset.id;
         const label=focus.getAttribute('aria-label');
@@ -258,9 +272,9 @@ export function mount(root,session){
             }
             const progress=cell('Acquired / needed');
             const group=el('div',undefined,'dl-quantity');
-            const minus=button('−','Remove one acquired '+label,()=>set(row,row.acquired-1));
+            const minus=button('−','Remove one acquired '+label,()=>adjust(row.id,-1));
             minus.disabled=row.acquired<1;
-            const plus=button('+','Acquire one '+label,()=>set(row,row.acquired+1));
+            const plus=button('+','Acquire one '+label,()=>adjust(row.id,1));
             plus.disabled=!left(row);
             group.append(minus,el('span',number(row.acquired)+' / '+number(row.quantity),!left(row)?'tc-gain':''),plus);
             progress.append(group);
@@ -270,7 +284,7 @@ export function mount(root,session){
                 unit.append(el('span',number(price.price),'tc-gil'),el('small',price.shop?'NPC shop':worlds.get(price.world_id)||''));
             }else unit.textContent='—';
             const target=cell('Target');
-            if(row.target_price){
+            if(row.target_price!=null){
                 const amount=el('span',number(row.target_price),'tc-gil'+(price && price.price<=row.target_price?' tc-gain':''));
                 if(!offline && row.target_price>0 && row.target_price<=2147483647){
                     const link=el('a',undefined,'tc-target-chart');
@@ -290,13 +304,15 @@ export function mount(root,session){
             const buttons=el('div',undefined,'dl-actions');
             const done=left(row)>0;
             const text=done?'Finish':'Reset';
-            buttons.append(button(text,text+' '+label,()=>state.project?set(row,done?row.quantity:0):
-                apply({action:'acquired',ids:[row.id],acquired:done})));
+            buttons.append(button(text,text+' '+label,()=>finish([row.id],done)));
             const manual=state.project?state.manual.find(r=>r.id===row.id):row;
             if(manual){
                 const merged=manual.quantity!==row.quantity;
                 if(merged)th.append(el('small',number(manual.quantity)+' manual · '+number(row.quantity-manual.quantity)+' project'));
-                buttons.append(button('Edit','Edit '+label,()=>open(manual,merged)));
+                const edit=button('Edit','Edit '+label,()=>open(manual,merged));
+                edit.className='dl-edit';
+                edit.disabled=saving;
+                buttons.append(edit);
             }else{
                 const project=el('a','Project');
                 project.href='#dl-project';
@@ -312,9 +328,22 @@ export function mount(root,session){
             (match||tr?.querySelector('.dl-actions button')||filter).focus({preventScroll:true});
         }
     }
-    function set(row,acquired){
-        if(state.project)return apply({action:'progress',rows:[[row.id,acquired]]});
-        return apply({action:'edit',item:{...row,acquired}});
+    function adjust(id,delta){
+        return apply(()=>{
+            const row=state.items.find(r=>r.id===id);
+            if(!row || (delta>0 ? !left(row) : row.acquired<1))return;
+            return progress(row,row.acquired+delta);
+        });
+    }
+    function finish(ids,done){
+        // Keep the selection and intent from the click, even if filters change.
+        const selected=new Set(ids);
+        return apply(()=>{
+            const rows=state.items.filter(r=>selected.has(r.id) && (done?left(r):r.acquired>0));
+            if(!rows.length)return;
+            return state.project?{action:'progress',rows:rows.map(r=>[r.id,done?r.quantity:0])}:
+                {action:'acquired',ids:rows.map(r=>r.id),acquired:done};
+        });
     }
     function preserveDraft(error) {
         stopped=true;
@@ -326,34 +355,71 @@ export function mount(root,session){
             'Couldn’t save this edit. Your previous copy is unchanged.';
         status.replaceChildren(message+' ',button('Back up this edit','Back up this unsaved edit',session.exportDraft),
             button('Reload','Reload latest saved copy',()=>location.reload()));
+        if(error?.retryable)status.append(button(t('retry','Retry'),'Retry saving this edit',()=>{
+            if(stopped && !saving)void saveEdits(true);
+        }));
         status.scrollIntoView({block:'nearest'});
         status.querySelector('button').focus();
     }
-    async function apply(change) {
-        if(saving||stopped) return;
+    async function display(next){
+        const scopeChanged=JSON.stringify(state.scope)!==JSON.stringify(next.scope);
+        if(state.name!==next.name) rename.elements.title.value=next.name;
+        // A confirmation offered for the previous revision is no longer valid.
+        connect.open=one('#dl-trash').open=false;
+        state=next;
+        await renderProject();
+        if(scopeChanged && !offline)chooseScope();
+        if(!state.items.length)tools.open=true;
+    }
+    // Keep the in-flight edit at the head until its revision check commits.
+    // Delete and connect own the session exclusively when the queue is empty.
+    const edits=[];
+    function apply(edit) {
+        if(stopped || (saving && !edits.length))return;
+        return new Promise(resolve=>{
+            edits.push({edit,resolve});
+            if(edits.length===1)void saveEdits();
+        });
+    }
+    async function saveEdits(retry=false) {
         saving=true;
+        undo.disabled=redo.disabled=true;
+        // An edit dialog opened on an old count could write it back on submit.
+        for(const edit of table.querySelectorAll('.dl-edit'))edit.disabled=true;
         status.textContent='';
         feedback.textContent=' · '+(loc()==='en'?'Saving…':t('device_saving','Saving on this device…'));
         root.setAttribute('aria-busy','true');
         try{
-            const next=await session.change(change);
-            const scopeChanged=JSON.stringify(state.scope)!==JSON.stringify(next.scope);
-            if(state.name!==next.name) rename.elements.title.value=next.name;
-            state=next;
-            await renderProject();
-            if(scopeChanged) chooseScope();
-            feedback.textContent=' · '+t('saved','Saved');
-            saving=false;
-            render();
-            trips?.update();
-            if(change.action==='add') void identify(false);
-            if(!state.items.length) tools.open=true;
-            return true;
+            while(edits.length){
+                const {edit,resolve}=edits[0];
+                if(!retry)edits[0].change=typeof edit==='function'?edit():edit;
+                const {change}=edits[0];
+                if(change){
+                    const next=retry?await session.retry():await session.change(change);
+                    await display(next);
+                    if(retry){
+                        retry=stopped=false;
+                        one('#dl-working').inert=false;
+                    }
+                    if(change.action==='add') void identify(false);
+                }
+                saving=edits.length>1;
+                if(!saving)feedback.textContent=' · '+t('saved','Saved');
+                render();
+                trips?.update();
+                edits.shift();
+                resolve(!!change);
+            }
         }catch(error){
+            // Release any modal waiting on the failed save so recovery stays
+            // reachable. A retry persists the same draft before later clicks.
+            if(error?.retryable)edits[0].resolve(false);
+            else for(const edit of edits.splice(0))edit.resolve(false);
             preserveDraft(error);
         }finally{
             saving=false;
             root.removeAttribute('aria-busy');
+            checkPending();
         }
     }
     function open(row,merged=false){
@@ -383,9 +449,7 @@ export function mount(root,session){
     form.elements.quality.addEventListener('change',mergeHint);
     form.addEventListener('submit',event=>{
         event.preventDefault();
-        const fields=form.elements;
-        const item={...editing,quantity:fields.quantity.valueAsNumber,acquired:fields.acquired.valueAsNumber,
-            hq:quality(),target_price:fields.target_price.valueAsNumber||null};
+        const item=editedItem(editing,form.elements,quality());
         dialog.close();
         if(item.id) void apply({action:'edit',item});
         else {
@@ -432,7 +496,7 @@ export function mount(root,session){
         if(saving||stopped) return;
         saving=true;
         try{await session.remove();}catch(error){preserveDraft(error);return;}finally{saving=false;}
-        location.replace('/list');
+        location.replace(session.directory);
     };
     one('#dl-online').href=session.full;
     const connect=one('#dl-connect'),sync=one('#dl-sync'),connectNote=one('#dl-connect [role=status]');
@@ -486,9 +550,7 @@ export function mount(root,session){
             one('.dl-options').open=connect.open=true;
         }
     }
-    one('#dl-done').onclick=()=>state.project?
-        apply({action:'progress',rows:shown.filter(left).map(r=>[r.id,r.quantity])}):
-        apply({action:'acquired',ids:shown.filter(left).map(r=>r.id),acquired:true});
+    one('#dl-done').onclick=()=>finish(shown.map(r=>r.id),true);
     one('#dl-reset').onclick=()=>apply({action:'reset'});
     undo.onclick=()=>apply({action:'undo'});
     redo.onclick=()=>apply({action:'redo'});
@@ -503,7 +565,7 @@ export function mount(root,session){
         next.click();
     });
     window.addEventListener('beforeunload',event=>{
-        if(saving){event.preventDefault();event.returnValue=true;}
+        if(saving && !refreshing){event.preventDefault();event.returnValue=true;}
     });
     filter.oninput=remaining.onchange=render;
     function chooseScope() {
@@ -511,7 +573,7 @@ export function mount(root,session){
         quotes.clear();
         priced=null;
         const choices=[...scope.options];
-        scope.value=choices.find(o=>state.scope?o.value===JSON.stringify(state.scope):o.dataset.name===root.dataset.home)?.value||'';
+        scope.value=choices.find(o=>state.scope?o.value===JSON.stringify(state.scope):o.dataset.name===root.dataset.zone)?.value||'';
         scope.dispatchEvent(new Event('ultros:place-reset'));
         priceButton.disabled=!scope.value;
         note.textContent='Estimates use the lowest unit price. Lists stay local.';
@@ -581,7 +643,7 @@ export function mount(root,session){
                 trips=await deviceTrips({
                     room:one('#dl-trips'),trigger,scope,geography,home:root.dataset.home,el,nameOf,
                     bundle:new URL('device_trips.js',import.meta.url).href,
-                    state:()=>state,blocked:()=>saving||stopped,set
+                    state:()=>state,blocked:()=>saving||stopped,set:(row,to)=>apply(progress(row,to))
                 });
             }
             await trips.compare();
@@ -682,6 +744,42 @@ export function mount(root,session){
         hits.append(button(t('close','Close'),'Close results',()=>{hits.replaceChildren();search.elements.namedItem('item').focus();}));
     };
     search.addEventListener('input',()=>{searchSeq++;hits.replaceChildren();});
+    function checkPending(){
+        if(!refreshPending || stopped || saving)return;
+        refreshPending=false;
+        void check();
+    }
+    const check=session.watch?.(async latest=>{
+        // Don't replace a form being edited or advance consent behind a
+        // confirmation. A subsequent edit still checks the old revision.
+        if(stopped)return;
+        if(saving || one('dialog[open]') || connect.open || one('#dl-trash').open ||
+            rename.elements.title.value!==state.name || document.activeElement.closest('#dl-project form')){
+            refreshPending=true;
+            return;
+        }
+        refreshPending=false;
+        const working=one('#dl-working');
+        refreshing=saving=working.inert=true;
+        undo.disabled=redo.disabled=true;
+        try{
+            const next=await session.refresh(latest);
+            if(!next){stopped=true;trips?.close();return;}
+            await display(next);
+            saving=working.inert=false;
+            render();
+            trips?.update();
+            void identify(false);
+        }catch(error){
+            preserveDraft(error);
+        }finally{
+            refreshing=saving=false;
+            checkPending();
+        }
+    });
+    dialog.addEventListener('close',checkPending);
+    connect.addEventListener('toggle',checkPending);
+    one('#dl-trash').addEventListener('toggle',checkPending);
     void renderProject();
     if(offline){
         one('#tc-offline-state').textContent=t('offline','Offline');

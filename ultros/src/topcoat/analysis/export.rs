@@ -235,6 +235,10 @@ fn chunk_in(
         )?;
     }
     for mut row in rows {
+        if let Some(source) = &row.listing_world {
+            row.meta.push_str(" · ");
+            row.meta.push_str(source);
+        }
         row.meta.push_str(&row.warning);
         let name = row.item_label_in(data);
         let (source, quality) = row.market_target(world);
@@ -342,10 +346,12 @@ mod tests {
             std::iter::once(Row {
                 item: 5057,
                 hq: Some(false),
+                list_quantity: None,
                 warning: super::super::partial_warning(2),
                 meta: "NQ, Gilgamesh".into(),
                 values: ["1,200", "—", "+1.5%", "−300"].map(String::from).to_vec(),
                 detail: "a \"quote\"\nand a new line".into(),
+                batch: None,
                 listing_world: None,
                 action: None,
                 trace: None,
@@ -381,14 +387,13 @@ mod tests {
         );
         offer.listing_world = Some("Faerie".into());
         offer.meta = "HQ".into();
-        offer.warning.clear();
         assert_eq!(
             offer.market_path("Gilgamesh"),
             "/item/Faerie/5057?quality=hq"
         );
         let csv = chunk(None, std::iter::once(offer), "Gilgamesh").unwrap();
         let text = std::str::from_utf8(&csv).unwrap();
-        assert!(text.contains(",HQ,1200,"));
+        assert!(text.contains(",HQ · Faerie · Partial · 2 unpriced inputs,1200,"));
         assert!(text.trim_end().ends_with("/item/Faerie/5057?quality=hq"));
     }
 }

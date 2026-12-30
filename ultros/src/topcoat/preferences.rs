@@ -9,6 +9,7 @@ use ::topcoat::{
     view::{HoistView, View, ViewExt, component, view},
 };
 use leptos_i18n::Locale as _;
+use ultros_api_types::world_helper::{AnySelector, WorldHelper};
 use ultros_app::{
     i18n::{Locale, td_string},
     recipe_report::CrafterLevels,
@@ -283,7 +284,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
         <section id="tc-preferences" data-setup=(welcome.to_string())>
             <div class="tc-title">
                 <div><small>(browser_eyebrow)</small><h1>(title)</h1></div>
-                if !welcome {<a href="/profile">(account_link_label)</a>}
+                if !welcome {<a href=(site.query.nav("/profile"))>(account_link_label)</a>}
             </div>
             if welcome{
                 <p>(welcome_intro)</p>
@@ -307,12 +308,13 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                 <p id="tc-locale-hint">(locale_hint)</p>
                 <div class="tc-controls">
                     <button type="submit">(market_submit)</button>
-                    if welcome { <a href="/">(skip_label)</a> } else { <a href="/items">(explore_link)</a> }
+                    if welcome { <a href=(site.query.nav("/"))>(skip_label)</a> } else { <a href=(site.query.nav("/items"))>(explore_link)</a> }
                 </div>
             </form>
             if !welcome {
                 <form id="appearance" class="tc-preference" action=(SAVE) method="post">
                     <input type="hidden" name="section" value="appearance">
+                    (site.query.lang_field())
                     <div class="tc-title">
                         <h2>(tab_appearance)</h2>
                         if saved=="appearance"{<span role="status">(saved_badge)</span>}
@@ -340,6 +342,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                 </form>
                 <form id="levels" class="tc-preference" action=(SAVE) method="post">
                     <input type="hidden" name="section" value="levels">
+                    (site.query.lang_field())
                     <div class="tc-title"><h2>(crafter_heading)</h2>
                         if saved=="levels"{<span role="status">(saved_badge)</span>}
                     </div>
@@ -351,11 +354,12 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                     </div>
                     <div class="tc-controls">
                         <button type="submit">(save_levels_btn)</button>
-                        <a href="/recipe-analyzer">(recipe_analyzer_link)</a>
+                        <a href=(site.query.nav("/recipe-analyzer"))>(recipe_analyzer_link)</a>
                     </div>
                 </form>
                 <form id="ads" class="tc-preference" action=(SAVE) method="post">
                     <input type="hidden" name="section" value="ads">
+                    (site.query.lang_field())
                     <div class="tc-title"><h2>(ads_heading)</h2>
                         if saved=="ads"{<span role="status">(saved_badge)</span>}
                     </div>
@@ -364,7 +368,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                         <label>(ads_pref_label)
                             <select name="hidden"><option value="false" selected=(!hidden)>(show_ads_opt)</option><option value="true" selected=(hidden)>(hide_ads_opt)</option></select>
                         </label>
-                        <button type="submit">(save_ads_btn)</button><a href="/privacy">(privacy_link)</a>
+                        <button type="submit">(save_ads_btn)</button><a href=(site.query.nav("/privacy"))>(privacy_link)</a>
                     </div>
                 </form>
                 <div class="tc-preference" id="labs" tabindex="-1">
@@ -373,6 +377,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                     </div>
                     <form action=(SAVE) method="post" data-testid="market-beta-setting" class="market-beta-setting">
                         <input type="hidden" name="section" value="classic">
+                        (site.query.lang_field())
                         <div class="market-beta-header">
                             <h3 id="market-beta-title">"Topcoat beta"</h3>
                             <button type="submit" class="market-beta-switch" role="switch" aria-checked="true"
@@ -390,6 +395,7 @@ pub(super) async fn render(site: &Site<'_>, welcome: bool, zone: &str) -> Option
                     </form>
                     <form action=(SAVE) method="post" data-testid="dalamud-labs-setting">
                         <input type="hidden" name="section" value="plugin">
+                        (site.query.lang_field())
                         <h3>(dalamud_heading)</h3>
                         <p>(dalamud_help)</p>
                         <div class="tc-controls">
@@ -461,7 +467,11 @@ async fn market_fields(
 }
 
 #[component]
-pub(super) async fn defaults_in(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
+pub(super) async fn defaults_in(
+    cx: &Cx,
+    locale: Locale,
+    viewer: String,
+) -> ::topcoat::Result<impl View> {
     let opened = signal(cx, || false);
     let is_en = locale == Locale::en;
     let heading = if is_en {
@@ -484,33 +494,111 @@ pub(super) async fn defaults_in(cx: &Cx, locale: Locale) -> ::topcoat::Result<im
             <div class="tc-title"><h2 id="tc-world-heading">(heading)</h2>
                 <form method="dialog"><button>(close_label)</button></form>
             </div>
-            market_defaults(open:$(opened.get()))
+            market_defaults(open:$(opened.get()),viewer:viewer)
             <a href="/settings">(all_settings)</a>
         </dialog>
     }))
 }
 
+fn character_owner(authenticated: Option<u64>, viewer: &str) -> Option<i64> {
+    authenticated
+        .filter(|id| id.to_string() == viewer)
+        .map(|id| id as i64)
+}
+
+async fn character_roster(state: &WebState, owner: i64) -> Vec<(String, i32)> {
+    let (claimed, registered) = tokio::join!(
+        state.db.get_all_characters_for_discord_user(owner),
+        state.db.registered_game_characters(owner),
+    );
+    // The two rosters use unrelated IDs. Either one can still work alone.
+    let claimed = claimed
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, c)| c)
+        .map(|c| (format!("{} {}", c.first_name, c.last_name), c.world_id));
+    let registered = registered
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c.name, c.home_world));
+    claimed.chain(registered).collect()
+}
+
+#[component]
+async fn character_shortcuts(
+    cx: &Cx,
+    locale: Locale,
+    home: &str,
+    worlds: &WorldHelper,
+    characters: Vec<(String, i32)>,
+) -> ::topcoat::Result<impl View> {
+    let mut characters = characters;
+    characters.sort_unstable();
+    characters.dedup();
+    let choices = characters
+        .into_iter()
+        .filter_map(|(name, id)| {
+            let world = worlds.lookup_selector(AnySelector::World(id))?.as_world()?;
+            Some((name, world.name.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let heading = if locale == Locale::en {
+        "Use a character’s home world"
+    } else {
+        td_string!(locale, set_home_world)
+    };
+    Ok(view! {
+        if !choices.is_empty() {
+            <div class="tc-title">
+                <h3 id="tc-character-heading">(heading)</h3>
+                <a href="/profile">(td_string!(locale, characters))</a>
+            </div>
+            <div class="tc-links" role="group" aria-labelledby="tc-character-heading">
+                for (name, world) in choices {
+                    <button class="tc-view-button" type="submit" form="tc-world-form" name="character-home" value=(world) aria-pressed=((world == home).to_string())>
+                        if world == home { <span aria-hidden="true">"✓ "</span> }
+                        (name)" · "(world)
+                    </button>
+                }
+            </div>
+        }
+    })
+}
+
+fn market_values(hdrs: &HeaderMap, worlds: &WorldHelper) -> (String, String) {
+    let read = |key| cookie(hdrs, key).and_then(|name| worlds.lookup_world_by_name(&name));
+    let home = read("HOME_WORLD")
+        .and_then(|scope| scope.as_world())
+        .map(|world| world.name.clone())
+        .unwrap_or_default();
+    let zone = read("PRICE_ZONE")
+        .map(|scope| scope.get_name().to_owned())
+        .unwrap_or_default();
+    (home, zone)
+}
+
 #[shard("/market-beta/market-defaults")]
-pub(super) async fn market_defaults(cx: &Cx, open: bool) -> ::topcoat::Result<impl View> {
+pub(super) async fn market_defaults(
+    cx: &Cx,
+    open: bool,
+    viewer: String,
+) -> ::topcoat::Result<impl View> {
     // Read defaults from this request. No market or cookie data is trusted
     // from the caller, and a closed dialog costs no directory lookup.
-    let fields = open.then(|| {
+    let fields = if open {
         let locale = shard_locale(cx);
         let state = context::<WebState>(cx);
-        let read = |key| {
-            cookie(headers(cx), key)
-                .and_then(|name| {
-                    state
-                        .world_helper
-                        .lookup_world_by_name(&name)
-                        .map(|w| w.get_name().to_owned())
-                })
-                .unwrap_or_default()
+        let (home, zone) = market_values(headers(cx), &state.world_helper);
+        let characters = match character_owner(*context::<Option<u64>>(cx), &viewer) {
+            Some(owner) => character_roster(state, owner).await,
+            None => Vec::new(),
         };
-        (locale, state, read("HOME_WORLD"), read("PRICE_ZONE"))
-    });
+        Some((locale, state, home, zone, characters))
+    } else {
+        None
+    };
     Ok(view! {
-        if let Some((locale, state, home, zone))=fields {
+        if let Some((locale, state, home, zone, characters))=fields {
             let is_en = locale == Locale::en;
             let defaults_help = if is_en {
                 "Your home world sets the default for analyzers. The price zone controls item and gear prices."
@@ -527,6 +615,7 @@ pub(super) async fn market_defaults(cx: &Cx, open: bool) -> ::topcoat::Result<im
                 market_fields(state:state,home:&home,region:&zone,welcome:false,locale:locale)
                 <button>(save_defaults)</button>
             </form>
+            character_shortcuts(locale:locale,home:&home,worlds:&state.world_helper,characters:characters)
         } else {
             <p role="status">"Loading worlds…"</p>
         }
@@ -536,6 +625,103 @@ pub(super) async fn market_defaults(cx: &Cx, open: bool) -> ::topcoat::Result<im
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closed_market_defaults_need_no_request_or_database() {
+        let cx = &Cx::new();
+        let html = view! { defaults_in(locale:Locale::en,viewer:"123".to_owned()) }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+        assert!(html.contains("tc-worlds"));
+        assert!(!html.contains("character-home"));
+    }
+
+    #[test]
+    fn character_roster_requires_the_same_signed_in_viewer() {
+        assert_eq!(character_owner(None, ""), None);
+        assert_eq!(character_owner(None, "123"), None);
+        assert_eq!(character_owner(Some(123), ""), None);
+        assert_eq!(character_owner(Some(123), "456"), None);
+        assert_eq!(character_owner(Some(123), "0123"), None);
+        assert_eq!(character_owner(Some(123), "123"), Some(123));
+    }
+
+    fn sample_worlds() -> WorldHelper {
+        use ultros_api_types::world::{Datacenter, Region, World, WorldData};
+        WorldHelper::new(WorldData {
+            regions: vec![Region {
+                id: 1,
+                name: "North-America".into(),
+                datacenters: vec![Datacenter {
+                    id: 10,
+                    region_id: 1,
+                    name: "Aether".into(),
+                    worlds: [(63, "Gilgamesh"), (79, "Cactuar")]
+                        .into_iter()
+                        .map(|(id, name)| World {
+                            id,
+                            datacenter_id: 10,
+                            name: name.into(),
+                        })
+                        .collect(),
+                }],
+            }],
+        })
+    }
+
+    #[test]
+    fn market_defaults_use_canonical_names_and_only_allow_broader_scopes_for_prices() {
+        let worlds = sample_worlds();
+        for (saved, home, zone) in [
+            ("HOME_WORLD=Aether; PRICE_ZONE=Aether", "", "Aether"),
+            (
+                "HOME_WORLD=North-America; PRICE_ZONE=gilgamesh",
+                "",
+                "Gilgamesh",
+            ),
+            (
+                "HOME_WORLD=cactuar; PRICE_ZONE=North-America",
+                "Cactuar",
+                "North-America",
+            ),
+        ] {
+            let mut hdrs = HeaderMap::new();
+            hdrs.insert(header::COOKIE, saved.parse().unwrap());
+            assert_eq!(
+                market_values(&hdrs, &worlds),
+                (home.to_owned(), zone.to_owned())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn character_shortcuts_deduplicate_by_name_and_world_and_mark_all_at_home() {
+        let worlds = sample_worlds();
+        let characters = vec![
+            ("A Hero".into(), 63),
+            ("B <Hero>".into(), 63),
+            ("A Hero".into(), 79),
+            ("A Hero".into(), 63),
+            ("Unknown".into(), 10),
+        ];
+        let cx = &Cx::new();
+        let html = view! {
+            character_shortcuts(locale:Locale::en,home:"Gilgamesh",worlds:&worlds,characters:characters)
+        }
+        .single()
+        .await
+        .unwrap()
+        .render(cx);
+        assert_eq!(html.matches(r#"form="tc-world-form""#).count(), 3);
+        assert_eq!(html.matches(r#"aria-pressed="true""#).count(), 2);
+        assert_eq!(html.matches(r#"aria-pressed="false""#).count(), 1);
+        assert_eq!(html.matches("A Hero").count(), 2);
+        assert!(html.contains(r#"value="Cactuar""#));
+        assert!(html.contains("B &lt;Hero&gt;"));
+        assert!(!html.contains("Unknown"));
+    }
 
     #[tokio::test]
     async fn language_select_marks_active_locale_and_crafters_localize() {

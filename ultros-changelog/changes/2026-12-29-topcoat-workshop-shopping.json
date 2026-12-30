@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "medium",
+  "title": "Shop for a whole workshop project",
+  "blurb": "Add all the materials your Free Company still needs to a shopping list in one go. The quantities account for supplies you already have.",
+  "link": "/fc-crafting-analyzer",
+  "labs": true
+}

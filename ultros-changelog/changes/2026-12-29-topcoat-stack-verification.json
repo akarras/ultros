@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Verify the stack you picked",
+  "blurb": "When several stacks have the same unit price, Flip Finder and its price check now agree on the stack size.",
+  "link": "/flip-finder",
+  "labs": true
+}

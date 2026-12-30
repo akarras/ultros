@@ -122,7 +122,13 @@ pub async fn create_group_fixture(
         });
     }
     if !plans.is_empty() {
-        db.apply_role_sync(group.id, plans).await?;
+        let revision = db.group_sync_revision(group.id).await?;
+        let summary = db
+            .apply_role_sync_from_snapshot(group.id, plans, revision)
+            .await?;
+        if summary.discarded {
+            return Err(anyhow::anyhow!("Group changed during fixture sync").into());
+        }
     }
     // `import_discord_role` already refused a group with no guild link, so
     // reaching here with an orphan to mark means there is one.

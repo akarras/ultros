@@ -1,0 +1,8 @@
+{
+  "category": "bug_fixes",
+  "importance": "medium",
+  "title": "Keep shopping counts from two tabs",
+  "blurb": "Mark purchases on the same device list in different tabs. Your counts now come together when you save.",
+  "link": "/list",
+  "labs": true
+}
