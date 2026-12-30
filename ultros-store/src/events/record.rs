@@ -89,6 +89,14 @@ impl EventRecord {
         self.delivery
     }
 
+    /// Of two floors of one item and world, the greater one counts. That is the
+    /// later one, and within a second the one recorded last: PostgreSQL gave out
+    /// the ID while the board was locked. Imported rows have no ID. There the
+    /// cheaper price counts, as in the ClickHouse queries.
+    pub fn floor_order(&self) -> (u32, i64, std::cmp::Reverse<i32>) {
+        (self.at, self.delivery, std::cmp::Reverse(self.price))
+    }
+
     pub fn new(delivery: i64, payload: &MarketEvent) -> Result<Self, StoreError> {
         if delivery <= 0 {
             return Err(invalid("invalid market delivery ID"));

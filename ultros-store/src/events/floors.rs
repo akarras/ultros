@@ -6,10 +6,13 @@
 //! reading one twice does no harm. A sealed file that the cache does not know
 //! is therefore read in full, which covers late deliveries and merged files.
 use super::*;
-use std::{cmp::Reverse, sync::MutexGuard};
+use std::sync::MutexGuard;
 
 const DAY: i64 = 86_400;
 const DIR: &str = "floors";
+/// Files of another version have another prefix, and are removed. Those named
+/// `floors-` had lost the order of changes within a second.
+const PREFIX: &str = "last-";
 
 pub struct FloorBase {
     before: u32,
@@ -119,49 +122,24 @@ fn build(
     for items in snapshot.item_ranges(&[FLOORS], &worlds, from, to, seed) {
         let mut latest = BTreeMap::new();
         snapshot.scan_floors(seed, &worlds, items, to, |row| {
-            if let MarketEvent::Floor {
-                at,
-                world,
-                item,
-                hq,
-                price,
-                reason,
-            } = row.event()?
-            {
-                // Later wins. At a tie the cheaper price does, as in every
-                // floor query.
-                let candidate = (at, Reverse(price), reason);
-                let current = latest.entry((item, hq, world)).or_insert(candidate);
-                *current = (*current).max(candidate);
+            // Keep the ID. A file that the cache does not know may have
+            // another floor of the same second.
+            let current = latest.entry((row.key, row.world)).or_insert(row);
+            if row.floor_order() > current.floor_order() {
+                *current = row;
             }
             Ok(())
         })?;
-        let mut rows =
-            latest
-                .into_iter()
-                .map(|((item, hq, world), (at, Reverse(price), reason))| {
-                    // Not a delivery that PostgreSQL would count, so without an ID.
-                    EventRecord::historical(&MarketEvent::Floor {
-                        at,
-                        world,
-                        item,
-                        hq,
-                        price,
-                        reason,
-                    })
-                });
+        let mut rows = latest.into_values();
         loop {
-            let block = rows
-                .by_ref()
-                .take(segment::MAX_BLOCK)
-                .collect::<Result<Vec<_>, _>>()?;
+            let block: Vec<_> = rows.by_ref().take(segment::MAX_BLOCK).collect();
             if block.is_empty() {
                 break;
             }
             builder.add(&block)?;
         }
     }
-    let path = dir.join(format!("floors-{days}-{before}.market"));
+    let path = dir.join(format!("{PREFIX}{days}-{before}.market"));
     match fs::remove_file(&path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -181,7 +159,7 @@ impl UltrosStore {
                 let days = path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .and_then(|n| n.strip_prefix("floors-")?.split_once('-')?.0.parse().ok());
+                    .and_then(|n| n.strip_prefix(PREFIX)?.split_once('-')?.0.parse().ok());
                 let base = days.and_then(|days: u16| {
                     let base = FloorBase::open(&path).ok()?;
                     base.segment.verify().ok()?;
@@ -285,7 +263,7 @@ mod tests {
         EventRecord::new(id, &event).unwrap()
     }
 
-    type Window = BTreeMap<(i32, bool, i32, i64), (i64, Reverse<i32>)>;
+    type Window = BTreeMap<(i32, bool, i32, i64), (u32, i64, std::cmp::Reverse<i32>)>;
 
     /// The floor in force at `from`, and every change after it before `to`.
     fn window(
@@ -302,13 +280,12 @@ mod tests {
                     world,
                     item,
                     hq,
-                    price,
                     ..
                 } = row.event()?
                 else {
                     panic!("wrong stream");
                 };
-                let candidate = (at, Reverse(price));
+                let candidate = row.floor_order();
                 let current = found
                     .entry((item, hq, world, at.max(from)))
                     .or_insert(candidate);
@@ -376,6 +353,66 @@ mod tests {
         }
         assert!(compared > 180, "{compared}");
         assert_eq!(files(dir.path()).len(), 2, "older files are removed");
+        Ok(())
+    }
+
+    /// A board often sells out and gets a new listing within one second. The
+    /// cheaper of the two would be the empty board.
+    #[test]
+    fn the_last_recorded_floor_of_a_second_counts() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let store = UltrosStore::open(StoreConfig::new(dir.path()))?;
+        let at = 10 * DAY - 1;
+        let floor = |id, item, price| {
+            let event = MarketEvent::Floor {
+                at,
+                world: 1,
+                item,
+                hq: false,
+                price,
+                reason: 1,
+            };
+            EventRecord::new(id, &event).unwrap()
+        };
+        // Item 1 ends with a listing, item 2 without. IDs 4 and 5 arrive after
+        // the cache was built. One is older than what the cache has.
+        store.append_market(vec![floor(2, 1, 350), floor(1, 1, 0), floor(6, 2, 0)])?;
+        store.seal_market()?;
+        let range = (10 * DAY, 11 * DAY);
+        let prices = |store: &UltrosStore| {
+            let snapshot = store.event_snapshot();
+            let base = store.floor_base(&snapshot, 1, range.0).unwrap().unwrap();
+            let cached = window(&snapshot, Some(&base), &[1], range);
+            assert_eq!(cached, window(&snapshot, None, &[1], range));
+            cached
+                .into_values()
+                .map(|(_, id, price)| (id, price.0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(prices(&store), [(2, 350), (6, 0)]);
+        store.append_market(vec![floor(4, 1, 400), floor(5, 2, 20)])?;
+        assert_eq!(prices(&store), [(4, 400), (6, 0)]);
+        store.seal_market()?;
+        assert_eq!(prices(&store), [(4, 400), (6, 0)]);
+        Ok(())
+    }
+
+    /// Files from before that rule may have the wrong floor.
+    #[test]
+    fn a_cache_from_another_version_is_removed() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let open = || UltrosStore::open(StoreConfig::new(dir.path())).unwrap();
+        let store = open();
+        store.append_market(vec![floor(1, 1, 5)])?;
+        store.seal_market()?;
+        store.floor_base(&store.event_snapshot(), 1, DAY)?.unwrap();
+        drop(store);
+        let current = files(dir.path());
+        let path = dir.path().join(DIR).join(&current[0]);
+        fs::rename(&path, path.with_file_name("floors-1-86400.market"))?;
+        let store = open();
+        store.floor_base(&store.event_snapshot(), 1, DAY)?.unwrap();
+        assert_eq!(files(dir.path()), current);
         Ok(())
     }
 

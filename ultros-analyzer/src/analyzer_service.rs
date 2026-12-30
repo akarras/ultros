@@ -2,7 +2,7 @@ use anyhow::Result;
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
     fmt::Display,
     path::{Path, PathBuf},
     sync::{
@@ -393,6 +393,10 @@ fn floor_diff(
     rows
 }
 
+/// How long before a board read a change may be stamped and still be missing
+/// from it. The stamp is set before the commit, which can wait for the disk.
+const FLOOR_COMMIT_ALLOWANCE: Duration = Duration::minutes(2);
+
 /// Per-world floors as ClickHouse currently holds them, in `floor_diff`'s
 /// `old` shape. An emptied board (`price == 0`) carries no floor, so it is
 /// absent here exactly like a key ClickHouse never saw.
@@ -424,8 +428,13 @@ fn floor_baseline(
 /// what left keys without any row: the analyzer snapshot restores the map
 /// before the boot rebuild, so the "cold boot writes every key" anchor never
 /// fired in production and keys whose floor never moved stayed unknown.
+///
+/// `recorded` holds what the sink recorded by itself around that read (see
+/// [`FloorSink::recorded_since`](ultros_clickhouse::backend::FloorSink)). `fresh`
+/// may be older than that, so those floors stay as they are.
 fn resync_rows(
     baseline: Option<&BTreeMap<i32, BTreeMap<ItemKey, CheapestListingValue>>>,
+    recorded: &HashSet<(i32, i32, bool)>,
     current: &BTreeMap<ItemKey, CheapestListingValue>,
     fresh: &BTreeMap<ItemKey, CheapestListingValue>,
     world_id: i32,
@@ -436,7 +445,9 @@ fn resync_rows(
         Some(worlds) => worlds.get(&world_id).unwrap_or(&EMPTY),
         None => current,
     };
-    floor_diff(old, fresh, world_id, at)
+    let mut rows = floor_diff(old, fresh, world_id, at);
+    rows.retain(|r| !recorded.contains(&(world_id, r.item_id, r.hq != 0)));
+    rows
 }
 
 /// One `floor_anchors` row per world for a resync whose diff ran against
@@ -1174,6 +1185,10 @@ impl AnalyzerService {
             .map(|key| (*key, CheapestListings::default()))
             .collect();
 
+        // The board as of now. Reading it takes many seconds, and listings change
+        // meanwhile. Stamping the result with the time it was complete would put
+        // it after those changes and undo them.
+        let at = Utc::now();
         let mut listings = ultros_db.cheapest_listings().await?;
         while let Some(value) = listings.try_next().await? {
             // The database can hold listings for worlds this process'
@@ -1199,7 +1214,6 @@ impl AnalyzerService {
             }
         }
 
-        let at = Utc::now();
         // A new sink may have a completely different baseline. Never use
         // another sink's successful diff to certify an anchor here.
         let mut targets = Vec::with_capacity(self.floors.len());
@@ -1227,7 +1241,18 @@ impl AnalyzerService {
             metrics::counter!("ultros_analyzer_floor_resync_total",
                 "baseline" => if baseline.is_some() { sink.name() } else { "memory" })
             .increment(1);
-            targets.push((sink.clone(), baseline, Vec::new()));
+            // Ask after the baseline, so nothing that it has is missing here.
+            let recorded = match sink
+                .recorded_since((at - FLOOR_COMMIT_ALLOWANCE).timestamp())
+                .await
+            {
+                Ok(recorded) => recorded,
+                Err(error) => {
+                    warn!(?error, sink = sink.name(), "floor resync skipped");
+                    continue;
+                }
+            };
+            targets.push((sink.clone(), baseline, recorded, Vec::new()));
         }
         let mut worlds = Vec::new();
         for (selector, mut listings) in fresh {
@@ -1235,9 +1260,10 @@ impl AnalyzerService {
                 let mut current = lock.write().await;
                 rebuild.preserve_live_changes(selector, &current, &mut listings);
                 if let AnySelector::World(world_id) = selector {
-                    for (_, baseline, rows) in &mut targets {
+                    for (_, baseline, recorded, rows) in &mut targets {
                         rows.extend(resync_rows(
                             baseline.as_ref(),
+                            recorded,
                             &current.item_map,
                             &listings.item_map,
                             world_id,
@@ -1249,7 +1275,7 @@ impl AnalyzerService {
                 *current = listings;
             }
         }
-        for (sink, baseline, rows) in targets {
+        for (sink, baseline, _, rows) in targets {
             let anchors = anchor_rows(baseline.is_some(), worlds.clone(), at);
             if rows.is_empty() && anchors.is_empty() {
                 continue;
@@ -2839,7 +2865,7 @@ mod test {
     use crate::analyzer_service::{
         CheapestListingValue, CheapestListings, ItemKey, SALE_HISTORY_SIZE,
     };
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashSet};
 
     use super::{
         SaleHistory, SaleSummary, SoldAmount, SoldWithin, anchor_rows, estimate_sale_price,
@@ -3557,17 +3583,65 @@ mod test {
         let fresh = restored.clone();
         // ClickHouse has never seen world 40: every fresh key is an anchor.
         let baseline: BTreeMap<i32, BTreeMap<ItemKey, CheapestListingValue>> = BTreeMap::new();
-        let rows = resync_rows(Some(&baseline), &restored, &fresh, 40, Utc::now());
+        let none = HashSet::new();
+        let rows = resync_rows(Some(&baseline), &none, &restored, &fresh, 40, Utc::now());
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].item_id, rows[0].price_per_unit), (1, 100));
 
         // ClickHouse already holds the same floor: nothing to write.
         let mut known = BTreeMap::new();
         known.insert(40, restored.clone());
-        assert!(resync_rows(Some(&known), &restored, &fresh, 40, Utc::now()).is_empty());
+        assert!(resync_rows(Some(&known), &none, &restored, &fresh, 40, Utc::now()).is_empty());
 
         // ClickHouse unreachable: fall back to the in-memory map as before.
-        assert!(resync_rows(None, &restored, &fresh, 40, Utc::now()).is_empty());
+        assert!(resync_rows(None, &none, &restored, &fresh, 40, Utc::now()).is_empty());
+    }
+
+    /// Reading the board takes many seconds. A sink that records floors with the
+    /// board change has newer ones by then, and the older board must not undo
+    /// them. It still repairs every other floor.
+    #[test]
+    fn a_resync_leaves_floors_that_changed_during_the_read_alone() {
+        let key = |item_id, hq| ItemKey { item_id, hq };
+        let prices = |values: &[(ItemKey, i32)]| {
+            values
+                .iter()
+                .map(|&(key, price)| {
+                    let world_id = 40;
+                    (key, CheapestListingValue { price, world_id })
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        // Read as 100, 200, 300 and 400. Since then the first was undercut and
+        // the second sold out. The third was missed at some earlier time.
+        let fresh = prices(&[
+            (key(1, false), 100),
+            (key(2, false), 200),
+            (key(3, false), 300),
+            (key(1, true), 400),
+        ]);
+        let held = prices(&[
+            (key(1, false), 90),
+            (key(3, false), 310),
+            (key(1, true), 410),
+        ]);
+        let baseline = BTreeMap::from([(40, held)]);
+        let recorded = HashSet::from([(40, 1, false), (40, 2, false), (41, 3, false)]);
+        let mut rows = resync_rows(
+            Some(&baseline),
+            &recorded,
+            &BTreeMap::new(),
+            &fresh,
+            40,
+            Utc::now(),
+        );
+        rows.sort_by_key(|r| r.item_id);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.item_id, r.hq, r.price_per_unit))
+                .collect::<Vec<_>>(),
+            [(1, 1, 400), (3, 0, 300)]
+        );
     }
 
     /// Only a diff against ClickHouse's own baseline proves that a key with
