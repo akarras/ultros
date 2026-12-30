@@ -6,9 +6,12 @@ How we get from "merged but switched off" to running Ultros without ClickHouse. 
 
 ## Where we are
 
-Checked against `main` and production on December 23, 2026.
+Checked against `main` and production on December 29, 2026.
 
-- Production reads and writes ClickHouse only. No store has ever registered, so the PostgreSQL capture triggers do nothing yet.
+- The store has recorded every sale and market event since December 27, 07:37 UTC (stage 2).
+- Players get the listing board from the store since December 29, 20:17 UTC (the first step of stage 5). Everything else still comes from ClickHouse.
+- The event history is loaded: 624 million listing changes, price floors, receipts and anchors from September 7 onwards. Every row was read back and matched the export. The sales history waits until 2026 is a closed year, so until January 1, 2027 UTC.
+- `floors` is in shadow. Its comparison found two defects in what the store recorded, see [stage 5](#5-native-reads).
 - The code has a read switch for each of six query families, separate write switches, shadow comparison, backup and rollback scripts. Unsafe combinations refuse to start.
 - Web replicas never contact ClickHouse. They ask the market worker, so only that one process needs the store's volume.
 - The store holds 1.78 billion sales and 554 million events within the memory limits in the runbook.
@@ -100,7 +103,7 @@ Give the worker a persistent volume, set `ULTROS_STORE_DIR` and `ULTROS_NATIVE_I
 
 Allow the worker 35 seconds to stop, as in `docker-compose.split.yml`. Watchtower has its own limit and kills after 30 seconds. That is safe, because a delivery is confirmed only once it is on disk, but the next start has more to recover.
 
-**Do this before January 1, 2027 UTC if possible.** The store then records all of 2027 itself, and 2026 can be loaded as a closed year. If capture starts later, `merge-snapshot` has to add the missing days of 2027 with the worker stopped. That takes minutes for a few days and grows with each one.
+**Done on December 27, 2026,** in time for the year to be loaded whole. The store records all of 2027 itself, and 2026 can be loaded as a closed year. If capture starts later, `merge-snapshot` has to add the missing days of 2027 with the worker stopped. That takes minutes for a few days and grows with each one.
 
 The first start takes a short write lock on `sale_history` and `active_listing`. If it cannot get one within five seconds the worker exits, so do this in a quiet hour. Compare write latency on both tables before and after, since each insert now also queues a row.
 
@@ -177,6 +180,13 @@ The native board was compared on December 27, 2026, and ClickHouse was the one t
 
 ClickHouse rebuilds its board by replaying every listing event, which took about three quarters of its CPU time and disk reads. That job stops when `board` is `native`. After switching back, the old board is served until the first refresh has finished, which takes some minutes.
 
+The price floors were compared on December 29, 2026, with the event history loaded. That history gives the same answers as ClickHouse. What the two recorded by themselves over 22 hours agreed 99.9% of the time, but about 2,600 differences lasted longer than a minute. The listing changes, which are identical in both, say which one was right: ClickHouse was wrong 886 times and the store 1,446 times. The store had two defects:
+
+- After a restart the worker compares the whole board with the recorded floors and writes what differs. Reading the board takes about 20 seconds. The result was stamped with the time it was complete, so it undid every floor that had changed meanwhile.
+- A board that sells out and gets a new listing within the same second has two floors with one timestamp. The cheaper one counted, which was the empty board. Now the last one recorded counts. A row from the comparison after a restart never counts more than a change of the same second.
+
+Both are fixed. The order within a second is decided when reading, so that also corrects what is already recorded. The first restart with the fix repairs the floors that are wrong at that moment. What earlier restarts undid stays wrong in the history from December 27 until then. Compare again after a day before `floors` becomes `native`.
+
 For everything else ClickHouse stays current, so undoing a step is one switch and a restart. Go back if errors or p95 latency exceed the stage 0 baseline, or a refresh misses its interval twice in a row.
 
 ### 6. ClickHouse off
@@ -202,9 +212,9 @@ The store does not shrink PostgreSQL by itself. `sale_history` is 133 GB with 10
 ## Order of work
 
 1. Merge and deploy the store changes with everything switched off.
-2. Turn on capture (stage 2) before January 1.
+2. Turn on capture (stage 2) before January 1. Done.
 3. Import tool, install, certification from a copy, and alerts (gaps 3 to 6). Done.
 4. Add the modes with ClickHouse to the end-to-end test, and the ignored tests to CI (gaps 1 and 2). Done, except for the remaining faults.
-5. Load, compare and explain (stages 3 and 4, gap 7).
+5. Load, compare and explain (stages 3 and 4, gap 7). Events are loaded, sales follow from January 1.
 
 Every production step needs the owner's go-ahead when it is due. Before each one, note the current state, the exact change and the command that undoes it.
