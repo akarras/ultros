@@ -223,7 +223,9 @@ function load(url) {
 const places = new Map();
 const entry = () => window.navigation?.currentEntry?.key;
 
-const PAGE = 40, OVERSCAN = 8, STATE = ['q', 'gf', 'rank', 'dir'];
+const PAGE = 40, OVERSCAN = 8, STATE = ['q', 'gf', 'rank', 'dir', 'metrics', 'col-widths'];
+const revision = new URL(import.meta.url).search;
+const LAYOUT = STATE.slice(4);
 const phone = matchMedia('(max-width: 720px)');
 
 /** `source` is the inspector's view of the rows. See workspace-analysis.js. */
@@ -253,7 +255,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         (heads.has('source') || heads.has('dc'))
     );
     if (stripSource) url.searchParams.delete('source');
-    let pack, keptSource = stripSource ? '' : initialSource, adoptedSource = null;
+    let pack, loaded = url, keptSource = stripSource ? '' : initialSource, adoptedSource = null;
     try {
         pack = await load(url.href);
         adoptedSource = stripSource ? adoptSource(pack, initialSource) : null;
@@ -269,6 +271,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             retry.searchParams.delete('gf');
             if (Object.keys(kept).length) retry.searchParams.set('gf', JSON.stringify(kept));
             if (!keptSource) retry.searchParams.delete('source');
+            loaded = retry;
             pack = await load(retry.href);
         }
     } catch { giveUp(); return; }
@@ -280,7 +283,9 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const dense = one('#tc-dense');
     const heading = one('.tc-title h2', results);
     const first = (Number(results.dataset.page) || 1) - 1;
-    const count = pack.item.length;
+    // What the pack holds, and which of it is on screen in what order. Only
+    // workspace-board-columns.js changes the second, after a reader asks.
+    let count = pack.item.length, cols = pack.cols;
     const rules = new Map();
     for (const [id, filter] of Object.entries(filters)) {
         if (!(id in kept)) rules.set(id, adopt(filter, pack.byKey.get(id)));
@@ -291,8 +296,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const view = {rank:pack.rank, asc:pack.asc, rules, find:(search ? search.value : query.get('q') || '').trim()};
     const sourceParam = !keptSource && pack.source_param ? pack.source_param : '';
     const stateKeys = sourceParam ? [...STATE, sourceParam] : STATE;
-    const applied = Object.fromEntries(stateKeys.map(k => [k, query.get(k) || '']));
-    const columns = body.rows[0].cells.length;
+    // The ranking's own address leaves widths out. They do not change it.
+    const full = one('.tc-export-all', results);
+    let widths = full && new URL(full.href).searchParams.get('col-widths') || '';
+    const applied = {...Object.fromEntries(stateKeys.map(k => [k, query.get(k) || ''])), 'col-widths':widths};
+    const layoutOf = () => cols.map(col => col.key).join(','), opened = layoutOf();
 
     // --- Rows. Clone the server's own row so both look and behave alike.
     const pattern = body.rows[0].cloneNode(true);
@@ -303,8 +311,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const rows = new Map(), numbers = new WeakMap();
     let order = [], positions = new Int32Array(count).fill(-1);
     const name = row => at(pack.name, row);
-    function build(row) {
-        const tr = pattern.cloneNode(true);
+    function build(row, tr = pattern.cloneNode(true)) {
         const id = pack.item[row], label = name(row), link = one('th a', tr), text = one('span', link);
         tr.dataset.note = pack.note[row];
         tr.cells[0].dataset.listItem = id;
@@ -325,21 +332,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         const copy = one('.tc-copy-row', tr), add = one('.tc-list-pick', tr);
         if (copy) { copy.dataset.copy = label; copy.title = t('copy', 'Copy') + ' ' + label; copy.setAttribute('aria-label', copy.title); }
         if (add) { add.title = loc() === 'en' ? 'Add ' + label + ' to a list' : t('add_to_list', 'Add to list') + ' · ' + label; add.setAttribute('aria-label', add.title); }
-        pack.cols.forEach((col, i) => {
-            const td = tr.cells[i + 1];
-            td.className = at(col.class, row);
-            if (col.key === 'trend' && pack.trace) td.replaceChildren(trace(row));
-            else if (col.pair) {
-                const value = cell(col, row);
-                if (value && value !== '—') {
-                    const toggle = el('a', value, 'tc-filter-toggle');
-                    toggle.dataset.topcoatLink = 'never';
-                    toggle.dataset.filterCol = col.key;
-                    toggle.dataset.filterVal = value;
-                    td.replaceChildren(toggle);
-                } else td.textContent = value;
-            } else td.textContent = cell(col, row);
-        });
+        cols.forEach((col, i) => write(tr.cells[i + 1], col, row));
         const action = one('td:last-child a', tr), href = at(pack.action, row).replace('{}', id);
         action.setAttribute('href', href);
         if (href.startsWith('/item/')) action.dataset.topcoatLink = 'intent';
@@ -349,7 +342,19 @@ export async function openBoard({one, all, el}, source, lifetime) {
         source.prepare(tr);
         return tr;
     }
-    const chart = one('.tc-trace', body);
+    function write(td, col, row) {
+        td.className = at(col.class, row);
+        const value = cell(col, row);
+        if (col.key === 'trend' && pack.trace) td.replaceChildren(trace(row));
+        else if (col.pair && value && value !== '—') {
+            const toggle = el('a', value, 'tc-filter-toggle');
+            toggle.dataset.topcoatLink = 'never';
+            toggle.dataset.filterCol = col.key;
+            toggle.dataset.filterVal = value;
+            td.replaceChildren(toggle);
+        } else td.textContent = value;
+    }
+    let chart = one('.tc-trace', body);
     function trace(row) {
         const path = pack.trace.path[row];
         if (!path || !chart) return el('span', '—', 'tc-dim');
@@ -386,7 +391,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const [head, ...cells] = tr.cells;
             if (Number(head.dataset.listItem) !== pack.item[index] ||
                 head.dataset.listQuality !== at(pack.quality, index) || tr.dataset.note !== pack.note[index] ||
-                pack.cols.some((col, c) => col.key !== 'trend' && !charts.has(col.key) && cells[c].textContent.trim() !== cell(col, index).trim())) return;
+                cols.some((col, c) => col.key !== 'trend' && !charts.has(col.key) && cells[c].textContent.trim() !== cell(col, index).trim())) return;
             rows.set(index, tr);
             numbers.set(tr, index);
         });
@@ -396,9 +401,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const narrow = el('tr', '', 'tc-narrow'), sizer = el('tr', '', 'tc-sizer'), above = el('tr', '', 'tc-space');
     const foot = el('tfoot'), below = el('tr', '', 'tc-space');
     for (const [line, tag] of [[above, 'td'], [below, 'td']]) {
-        const space = el(tag);
-        space.colSpan = columns;
-        line.append(space);
+        line.append(el(tag));
         line.setAttribute('aria-hidden', 'true');
         line.hidden = true;
     }
@@ -406,7 +409,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const wipe = el('button', t('clear_all', 'Clear'));
     wipe.type = 'button';
     wipe.addEventListener('click', () => { reset(); update(true); });
-    for (const [id, th] of heads) {
+    function box(id) {
         const box = el('td'), col = pack.byKey.get(id);
         if (id === 'item') box.append(el('span', t('column_filters', 'Column filters')), wipe);
         else if (col && col.unit !== 'none') {
@@ -434,21 +437,26 @@ export async function openBoard({one, all, el}, source, lifetime) {
                 box.append(list);
             }
         }
-        box.className = th.cellIndex ? '' : 'tc-pinned-cell';
-        narrow.append(box);
+        if (id === 'item') box.className = 'tc-pinned-cell';
+        return box;
     }
-    narrow.append(el('td'));
+    narrow.append(...[...heads.keys()].map(box), el('td'));
     // Widths must not follow whichever rows are on screen. One collapsed row
     // carries the widest text of every column.
     const widest = texts => texts.reduce((a, b) => b.length > a.length ? b : a, '');
     sizer.setAttribute('aria-hidden', 'true');
-    sizer.append(el('td'), ...pack.cols.map(col => {
+    function size(col) {
         if (col.key === 'trend' && pack.trace) return el('td');
-        if (col.text) return el('td', widest(col.text.d), at(col.class, 0));
-        let low = 0, high = 0;
-        for (const n of col.n) { if (n < low) low = n; if (n > high) high = n; }
-        return el('td', widest([low, high].map(FORMATS[col.format])), at(col.class, 0));
-    }), el('td'));
+        if (!col.wide) {
+            let low = 0, high = 0;
+            for (const n of col.text ? [] : col.n) { if (n < low) low = n; if (n > high) high = n; }
+            col.wide = widest(col.text?.d || [low, high].map(FORMATS[col.format]));
+        }
+        return el('td', col.wide, at(col.class, 0));
+    }
+    sizer.append(el('td'), ...cols.map(size), el('td'));
+    function span() { for (const line of [above, below]) line.firstChild.colSpan = cols.length + 2; }
+    span();
     table.tHead.append(narrow, sizer, above);
     foot.append(below);
     table.append(foot);
@@ -469,8 +477,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
     // Cards have no header row to click or type into.
     const bar = el('div', '', 'tc-board-bar'), sort = el('select'), flip = el('button', '', 'tc-view-button');
     sort.setAttribute('aria-label', 'Sort by');
-    for (const [id, th] of heads) if (one('a', th)) sort.append(new Option(th.dataset.rankLabel, id));
-    if (!heads.has(view.rank)) sort.prepend(new Option('Current ranking', view.rank));
+    function choices() {
+        sort.replaceChildren(...[...heads].filter(([, th]) => one('a', th)).map(([id, th]) => new Option(th.dataset.rankLabel, id)));
+        if (!heads.has(view.rank)) sort.prepend(new Option('Current ranking', view.rank));
+    }
+    choices();
     flip.type = 'button';
     bar.append(sort, flip);
     // On a phone it shares one line with the count and the table button.
@@ -686,11 +697,15 @@ export async function openBoard({one, all, el}, source, lifetime) {
             gf[id] = wire(rule);
         }
         const same = view.rank === pack.rank && view.asc === pack.asc;
+        // Widths without a column list are a Classic address.
+        const keys = layoutOf(), native = keys === opened && (query.get('metrics') || !widths);
         const next = {
             q:view.find,
             gf:Object.keys(gf).length ? JSON.stringify(gf) : '',
             rank:same ? (query.get('rank') || '') : view.rank,
             dir:same ? (query.get('dir') || '') : view.asc ? 'asc' : 'desc',
+            metrics:native ? (query.get('metrics') || '') : keys,
+            'col-widths':widths,
         };
         if (sourceParam) next[sourceParam] = sourceValue;
         return next;
@@ -698,7 +713,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     function address(ruleMap = rules) {
         const here = new URLSearchParams(location.search), next = new URLSearchParams(query);
         if (!here.has('world')) next.delete('world');
-        for (const key of ['lang', 'col-widths']) if (here.get(key)) next.set(key, here.get(key));
+        if (here.get('lang')) next.set('lang', here.get('lang'));
         for (const [key, value] of Object.entries(state(ruleMap))) {
             if (value) next.set(key, value); else next.delete(key);
         }
@@ -723,7 +738,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             const params = new URLSearchParams(search);
             if (link.matches('.tc-rule-chips a, .tc-applied-limits a, .tc-filter-toggle, .tc-clear-all, .tc-reset')) continue;
             for (const key of stateKeys) {
-                if (key === sourceParam && link.closest('.tc-flip-modes')) continue;
+                if (key === sourceParam && link.closest('.tc-flip-modes') || LAYOUT.includes(key) && link.closest('#tc-columns')) continue;
                 if ((params.get(key) || '') !== applied[key]) continue;
                 if (next[key]) params.set(key, next[key]); else params.delete(key);
             }
@@ -731,6 +746,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         }
         for (const form of all('form[data-tc-browse]', root)) {
             for (const key of stateKeys) {
+                if (LAYOUT.includes(key) && form.id === 'tc-columns') continue;
                 let field = form.elements.namedItem(key);
                 if (!field && next[key]) {
                     field = el('input');
@@ -780,7 +796,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         },
         records:() => order.map(index => [
             name(index), at(pack.meta, index) + at(pack.warning, index),
-            ...pack.cols.map(col => col.key === 'trend' && pack.trace ? pack.trace.label[index] || '—' : cell(col, index)),
+            ...cols.map(col => col.key === 'trend' && pack.trace ? pack.trace.label[index] || '—' : cell(col, index)),
             pack.note[index], new URL(at(pack.href, index).replace('{}', pack.item[index]), location.href).href,
         ]),
     });
@@ -804,11 +820,33 @@ export async function openBoard({one, all, el}, source, lifetime) {
         [...body.rows].find(tr => pack.item[numbers.get(tr)] === place.item)?.querySelector('th a')?.focus({preventScroll:true});
     }
 
-    if (pack.cols.some(c => charts.has(c.key))) {
-        import('./workspace-flip-rows.js' + new URL(import.meta.url).search)
-            .then(m => m.historyRows(table, url, lifetime)).catch(() => {});
-    }
     const options = {signal:lifetime};
+    // Everything a change of columns needs. That code loads on the first one.
+    const grid = {
+        one, all, el, at, charts, source, lifetime, results, table, scroller, heads, rows, numbers, pattern,
+        narrow, sizer, load, build, write, box, size, layout, update, address, view,
+        get pack() { return pack; }, get cols() { return cols; }, get url() { return loaded; }, set chart(svg) { chart ??= svg; },
+        /** Put these columns and widths into effect. The caller moves the cells. */
+        use(next) {
+            if (next.pack) {
+                pack = next.pack;
+                count = pack.item.length;
+                positions = new Int32Array(count).fill(-1);
+            }
+            cols = next.cols ?? cols;
+            widths = next.widths ?? widths;
+            span();
+            choices();
+        },
+    };
+    const columns = () => import('./workspace-board-columns.js' + revision);
+    if (cols.some(c => charts.has(c.key))) columns().then(m => m.history(grid)).catch(() => {});
+    results.addEventListener('ultros:layout', event => {
+        event.preventDefault();
+        // Without that code the server can still draw them.
+        columns().then(m => m.arrange(grid, event.detail)).catch(() => { if (!lifetime.aborted) location.assign(event.detail.href); });
+    }, options);
+    one('#tc-columns', results)?.dispatchEvent(new Event('ultros:live'));
     search?.addEventListener('input', () => {
         view.find = search.value.trim();
         // This box is applied as you type, so nothing waits to be sent.

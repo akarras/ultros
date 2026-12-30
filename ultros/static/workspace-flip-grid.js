@@ -1,5 +1,6 @@
 // Loaded on a header gesture or keyboard navigation. Reuse the server's
 // column layout so links, saved views, CSV and the next request all agree.
+// A live board applies it in place. Until then the server draws the result.
 const revision = new URL(import.meta.url).search;
 const header = target => target.closest('thead th[data-width-key]');
 const key = th => th.dataset.widthKey;
@@ -51,10 +52,17 @@ async function apply(table, th, action, signal) {
     // by the board. A bare location.search would lose those defaults.
     const query = new URL(document.querySelector('#tc-results .tc-export-all').href).searchParams;
     if (!new URLSearchParams(location.search).has('world')) query.delete('world');
-    const params = layout(query, heads.map(key), key(th), action, action === 'fit' && fit(table, th));
+    const before = heads.map(key), id = key(th);
+    const params = layout(query, before, id, action, action === 'fit' && fit(table, th));
     if (!params) return;
+    const href = '?' + params + '#tc-results', metrics = params.get('metrics').split(',');
+    // A hidden heading hands the focus to the one that takes its place.
+    const focus = action === 'hide' ? metrics[before.indexOf(id) - 1] ?? metrics.at(-1) : id;
+    if (!table.dispatchEvent(new CustomEvent('ultros:layout', {
+        bubbles:true, cancelable:true, detail:{metrics, widths:params.get('col-widths') || '', href, focus},
+    }))) return;
     const {visit} = await import('./workspace-runtime.js' + revision);
-    if (!signal.aborted) visit('?' + params + '#tc-results');
+    if (!signal.aborted) visit(href);
 }
 
 const drag = new WeakMap();

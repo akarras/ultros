@@ -1,5 +1,6 @@
 // The form's checked DOM order is also its native GET order. Let Topcoat
 // update the search results and width mode, and keep focus on moved rows.
+// A live board takes each change at once. Other tables submit the form.
 const i18n = () => globalThis.__ultrosI18n;
 const loc = () => i18n()?.locale?.() || (typeof document !== 'undefined' && (document.documentElement?.dataset?.locale || document.documentElement?.lang)) || 'en';
 const bcp = () => i18n()?.bcp47?.() || (loc() === 'cn' ? 'zh-Hans' : loc() === 'tc' ? 'zh-Hant' : loc());
@@ -67,6 +68,38 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
     list.addEventListener('change', event => {
         if (event.target.name === 'metrics') update();
     }, {signal:lifetime});
+    const results = form.closest('#tc-results'), packed = form.elements.namedItem('col-widths');
+    const live = () => Boolean(results?.dataset.live);
+    // What the table shows now, so that opening the picker changes nothing.
+    let shown = all('th[data-width-key]', results || form).slice(1).map(th => th.dataset.widthKey) + '|' + packed.value;
+    let queued = false;
+    function offer() {
+        if (queued || !live()) return;
+        queued = true;
+        // Resizing on the table writes several widths together.
+        queueMicrotask(() => {
+            queued = false;
+            const metrics = selection().map(row => one('input', row).value), widths = packed.disabled ? '' : packed.value;
+            // One column always stays. The status asks for another.
+            if (lifetime.aborted || !live() || !metrics.length || metrics + '|' + widths === shown) return;
+            shown = metrics + '|' + widths;
+            const href = '?' + new URLSearchParams(new FormData(form)) + '#tc-results';
+            form.dispatchEvent(new CustomEvent('ultros:layout', {bubbles:true, cancelable:true, detail:{metrics, widths, href}}));
+        });
+    }
+    for (const type of ['change','input','click','ultros:live']) form.addEventListener(type, offer, {signal:lifetime});
+    form.addEventListener('submit', event => {
+        if (!live()) return;
+        event.preventDefault();
+        form.hidePopover();
+    }, {signal:lifetime});
+    // The table's own menu and dragging change the same layout.
+    form.addEventListener('ultros:columns', () => {
+        shown = selection().map(row => one('input', row).value) + '|' + packed.value;
+        update();
+    }, {signal:lifetime});
+    if (results?.dataset.board) import('./workspace-board-columns.js' + new URL(import.meta.url).search).catch(() => {});
+    offer();
     one('#tc-size-toggle', form).addEventListener('click', () => {
         widthEditor(form, list, {one, all, el, runtime, lifetime});
     }, {once:true,signal:lifetime});
@@ -76,9 +109,17 @@ export function setupColumns(form, {one, all, el, runtime, lifetime}) {
 // Widths are sparse in the URL. Allocate inputs for selected columns only.
 function widthEditor(form, list, {one, all, el, runtime, lifetime}) {
     const packed = form.elements.namedItem('col-widths');
-    const values = packed.value.split('.');
     const widths = new Map();
-    for (let i=0; i+1<values.length; i+=2) widths.set(values[i],values[i+1]);
+    function read() {
+        const values = packed.value.split('.');
+        widths.clear();
+        for (let i=0; i+1<values.length; i+=2) widths.set(values[i],values[i+1]);
+        for (const field of all('.tc-size-field', form)) {
+            const value = widths.get(field.id.slice('tc-size-'.length)) || '';
+            if (field.value !== value) field.value = value;
+        }
+    }
+    read();
     const wrap = one('#tc-table-page');
     const adjust = one('#tc-adjust-widths', form);
     if (wrap && one('th[data-width-key]', wrap)) {
@@ -144,5 +185,6 @@ function widthEditor(form, list, {one, all, el, runtime, lifetime}) {
     list.addEventListener('change', e => {
         if (e.target.name === 'metrics') sync();
     }, {signal:lifetime});
+    form.addEventListener('ultros:columns', () => { read(); sync(); }, {signal:lifetime});
     sync();
 }

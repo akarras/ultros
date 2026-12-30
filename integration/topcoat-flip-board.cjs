@@ -8,38 +8,55 @@ const puppeteer = require('puppeteer');
 
 const item = Array.from({length:400}, (_,i) => i + 1);
 const coded = (...d) => ({d, i:d.length === 1 ? undefined : item.map(n => (n-1) % d.length)});
-function ranking(charts) {
-    const cols = [
-        {key:'best', label:'Score', unit:'number', format:'whole', n:item.map(n => 401-n)},
-        {key:'cost', label:'Buy', unit:'number', format:'whole', n:item.map(n => n+5000)},
-        {key:'confidence', label:'Confidence', unit:'text', text:coded('Medium','Low','High'), n:item.map(n => [3,2,1][n%3])},
-    ];
-    if (charts) for (const key of ['market-trend-7','market-drift-7','market-floor-30']) {
-        cols.push({key, label:key, unit:'none', text:coded('')});
-    }
+const CHARTS = ['market-trend-7','market-drift-7','market-floor-30'];
+const COLUMNS = [
+    {key:'best', label:'Score', unit:'number', format:'whole', n:item.map(n => 401-n)},
+    {key:'cost', label:'Buy', unit:'number', format:'whole', asc:true, n:item.map(n => n+5000)},
+    {key:'confidence', label:'Confidence', unit:'text', text:coded('Medium','Low','High'), n:item.map(n => [3,2,1][n%3])},
+    {key:'profit_per_day', label:'Profit/day', unit:'number', format:'whole', n:item.map(n => n*10)},
+    {key:'sold', label:'Last sold', unit:'time', asc:true, text:coded(...item.map(n => n + 'h ago')), n:item.map(n => n*3600)},
+    ...CHARTS.map(key => ({key, label:key, unit:'none', text:coded('')})),
+];
+const BASE = ['best','cost','confidence'];
+// The server sends the columns it was asked for, in that order.
+function ranking(metrics, items = item) {
+    const cols = metrics.map(key => COLUMNS.find(col => col.key === key));
     return {
-        rank:'best', asc:false, item, name:coded(...item.map(n => 'Item ' + n)),
+        rank:'best', asc:false, item:items, name:coded(...item.map(n => 'Item ' + n)),
         href:coded('/item/Gilgamesh/{}'), action:coded('/item/Gilgamesh/{}?compare-buy-from=Siren&quality=nq'),
         note:item.map(String), warning:coded(''), quality:coded('nq'), meta:coded('NQ · Siren'),
         verb:coded('Verify trade'), cols:cols.map(col => ({...col, class:coded('')})),
     };
 }
 
-function page(pack) {
-    const view = 'world=Gilgamesh&scan=all&rank=best&metrics=' + pack.cols.map(c => c.key).join(',');
+function page(metrics) {
+    const cols = metrics.map(key => COLUMNS.find(col => col.key === key));
+    const picks = [...cols, ...COLUMNS.filter(col => !metrics.includes(col.key))];
+    const view = 'world=Gilgamesh&scan=all&rank=best&metrics=' + metrics.join(',');
     return `<!doctype html><html lang="en"><style>
     #tc-table-page{height:320px;overflow:auto}tbody tr{height:44px}td,th{white-space:nowrap}
     .tc-sizer{visibility:collapse}.tc-space td{padding:0}.tc-spark{width:100px;height:25px}
+    #tc-columns{margin:auto 0 auto auto}#tc-columns:not(.tc-sizing) .tc-size-field{display:none}
     </style><div id="tc-page"><section id="tc-results" data-tool="flip-finder" data-page="1" data-board="/board?${view}">
-    <div class="tc-title"><h2>400 matches</h2>
+    <div class="tc-title"><h2>400 matches</h2><button class="tc-pick" popovertarget="tc-columns">Columns</button>
     <button id="tc-live-flips" hidden data-world="Gilgamesh">Live prices</button><a class="tc-export-all" href="/export.csv?${view}"></a></div>
     <div id="tc-flip-status" hidden><span></span></div>
-    <div id="tc-flip-menu" popover><button value="fit">Fit</button><button value="right">Right</button></div>
+    <div id="tc-flip-menu" popover><button value="fit">Fit</button><button value="right">Right</button><button value="hide">Hide</button></div>
+    <div class="tc-column-panel"><form id="tc-columns" method="get" data-tc-browse="true" popover="auto">
+    <input type="hidden" name="world" value="Gilgamesh"><input type="hidden" name="scan" value="all"><input type="hidden" name="rank" value="best">
+    <input type="hidden" name="col-widths" value="" disabled>
+    <button type="button" id="tc-size-toggle" onclick="this.form.classList.toggle('tc-sizing')">Widths</button><input type="search" id="tc-col-find">
+    <template id="tc-col-move"><button type="button" data-move="up">Up</button><button type="button" data-move="down">Down</button></template>
+    <template id="tc-width-input"><input type="number" min="60" max="800" class="tc-size-field"></template>
+    <button type="button" id="tc-size-reset">Reset all</button><button type="button" id="tc-adjust-widths" hidden>Resize on table</button>
+    <div class="tc-col tc-size-first"><label for="tc-size-item">Item</label></div>
+    <div class="tc-col-choices">${picks.map((c,i) => '<div class="tc-col"><label><input type="checkbox" name="metrics" value="'+c.key+'"'+(i < cols.length ? ' checked' : '')+'>'+c.label+'</label></div>').join('')}</div>
+    <span role="status" id="tc-col-status"></span><button type="submit">Apply</button></form></div>
     <div id="tc-table-page"><table id="tc-trades"><thead><tr>
     <th data-width-key="item"><a href="?rank=item">Item</a></th>
-    ${pack.cols.map(c => '<th data-width-key="'+c.key+'" data-rank-label="'+c.label+'">'+(c.unit === 'none' ? c.label : '<a href="?rank='+c.key+'">'+c.label+'</a>')+'</th>').join('')}
+    ${cols.map(c => '<th data-width-key="'+c.key+'" data-rank-label="'+c.label+'">'+(c.unit === 'none' ? c.label : '<a href="?rank='+c.key+'">'+c.label+'</a>')+'</th>').join('')}
     <th>Details</th></tr></thead><tbody>
-    <tr><th><a><img><span>Example</span></a></th>${pack.cols.map(c => '<td data-field="'+c.key+'"></td>').join('')}<td><div class="tc-result-actions"><a>Verify</a></div></td></tr>
+    <tr><th><a><img><span>Example</span></a></th>${cols.map(c => '<td data-field="'+c.key+'"></td>').join('')}<td><div class="tc-result-actions"><a>Verify</a></div></td></tr>
     </tbody></table></div></section></div><script type="module">
     import {setupTables} from '/workspace-tables.js';
     const one = (s,root=document) => root.querySelector(s), all = (s,root=document) => [...root.querySelectorAll(s)];
@@ -51,8 +68,15 @@ function page(pack) {
         send(message){window.subscription=JSON.parse(message).AddSubscribe;this.onmessage({data:'{"Subscribed":{"subscription_id":1}}'})}
         close(){this.readyState=3}
     };
-    setupTables({one,all,el,signal,revision:''},()=>({lifetime:signal,source:{
-        prepare(row){row.tabIndex=0},changed(){},adopt(board){Object.assign(this,board)}
+    // As much of Topcoat's runtime as the picker uses.
+    let running;
+    const runtime = {
+        signal(value){const seen=new Set();const read=()=>{if(running)seen.add(running);return value};read.set=next=>{value=next;for(const run of [...seen])run()};return read},
+        effect(work){const run=()=>{const outer=running;running=run;try{work()}finally{running=outer}};run()},
+        send(node,name,data){node.dataset[name]=data}, mount(){}, flush(){},
+    };
+    setupTables({one,all,el,signal,revision:'',state:async()=>runtime},()=>({lifetime:signal,source:{
+        prepare(row){row.tabIndex=0},changed(){},adopt(board){Object.assign(this,board)},redraw(){window.redrawn=(window.redrawn||0)+1}
     }}));
     </script></html>`;
 }
@@ -60,18 +84,22 @@ function page(pack) {
 async function run() {
     const browser = await puppeteer.launch({headless:true,executablePath:process.env.CHROMIUM || undefined, args:['--no-sandbox']});
     try {
-        const tab = await browser.newPage(), errors = [], requests = [], batches = [];
+        const tab = await browser.newPage(), errors = [], requests = [], batches = [], boards = [];
         tab.setDefaultTimeout(10000);
         await tab.setViewport({width:1400,height:800});
         tab.on('pageerror', err => errors.push(err.message));
         await tab.setRequestInterception(true);
-        let pack = ranking(false), price = 6000;
+        let metrics = BASE, items = item, price = 6000, answer = respond => respond();
         tab.on('request', req => {
-            const {pathname} = new URL(req.url());
+            const {pathname, searchParams} = new URL(req.url());
             requests.push(pathname);
             const json = data => req.respond({contentType:'application/json',body:JSON.stringify(data)});
-            if (pathname === '/') return req.respond({contentType:'text/html',body:page(pack)});
-            if (pathname === '/board') return json(pack);
+            if (pathname === '/') return req.respond({contentType:'text/html',body:page(metrics)});
+            if (pathname === '/board') {
+                const wanted = searchParams.get('metrics').split(',');
+                boards.push(wanted);
+                return answer(() => json(ranking(wanted, items)), () => req.respond({status:503}));
+            }
             if (pathname === '/workspace-runtime.js') return req.respond({contentType:'text/javascript',body:'export const visit = path => window.visitPath = path;'});
             if (/^\/workspace-[a-z-]+\.js$/.test(pathname)) return req.respond({
                 contentType:'text/javascript', body:fs.readFileSync(join(__dirname,'../ultros/static',pathname),'utf8')
@@ -94,11 +122,40 @@ async function run() {
         assert.equal(batches.length,0);
         await tab.click('th[data-width-key="confidence"] a');
         assert.equal(await tab.$eval('tbody tr td[data-field="confidence"]', td => td.textContent),'High');
-        await tab.click('th[data-width-key="cost"] a',{button:'right'});
-        await tab.waitForSelector('#tc-flip-menu:popover-open');
-        await tab.click('#tc-flip-menu button[value=fit]');
-        await tab.waitForFunction(() => !!window.visitPath);
-        assert.match(await tab.evaluate(() => window.visitPath),/col-widths=cost\.\d+/);
+        const query = () => tab.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)));
+        const heads = () => tab.$$eval('thead tr:first-child th[data-width-key]', cells => cells.slice(1).map(th => th.dataset.widthKey));
+        const menu = async (key, action) => {
+            await tab.click('th[data-width-key="' + key + '"]',{button:'right'});
+            await tab.waitForSelector('#tc-flip-menu:popover-open');
+            await tab.click('#tc-flip-menu button[value=' + action + ']');
+        };
+        // Every line of the table has the same cells in the same places.
+        const agrees = async (keys, waiting) => {
+            await tab.waitForFunction(keys => {
+                const cells = [...document.querySelectorAll('thead tr:first-child th[data-width-key]')].slice(1);
+                return cells.map(th => th.dataset.widthKey).join() === keys;
+            }, {}, keys.join());
+            const lines = await tab.evaluate(() => ({
+                body:[...document.querySelectorAll('tbody tr')].map(tr => [...tr.cells].slice(1,-1).map(td => td.dataset.field).join()),
+                widths:[...document.querySelectorAll('thead tr:not(.tc-space),tbody tr')].map(tr => tr.cells.length),
+                labels:[...document.querySelectorAll('.tc-narrow input')].map(input => input.getAttribute('aria-label')),
+                spans:[...document.querySelectorAll('.tc-space td')].map(td => td.colSpan),
+            }));
+            assert.deepEqual([...new Set(lines.body)],[keys.join()]);
+            assert.deepEqual([...new Set([...lines.widths,...lines.spans])],[keys.length + 2]);
+            assert.deepEqual(lines.labels,keys.map(key => COLUMNS.find(col => col.key === key)).filter(col => col.unit !== 'none' && col.key !== waiting).map(col => 'Filter ' + col.label));
+            assert.equal((await query()).metrics,keys.join());
+            assert.equal(await tab.evaluate(() => window.visitPath),undefined);
+        };
+        const row = id => tab.$eval('tbody tr:has(th[data-list-item="' + id + '"])', tr => Object.fromEntries(
+            [...tr.cells].slice(1,-1).map(td => [td.dataset.field,td.textContent])));
+
+        // The header menu and dragging change the table where it stands.
+        assert.equal(boards.length,1);
+        await menu('cost','fit');
+        await tab.waitForFunction(() => document.querySelector('th[data-width-key=cost]').style.minWidth);
+        assert.match((await query())['col-widths'],/^cost\.\d+$/);
+        await agrees(BASE);
         await tab.evaluate(() => {
             const drag = new DragEvent('dragstart', {bubbles:true, dataTransfer:new DataTransfer()});
             document.querySelector('th[data-width-key="confidence"]').dispatchEvent(drag);
@@ -109,7 +166,98 @@ async function run() {
             return target.classList.contains('tc-drop');
         });
         await tab.evaluate(() => document.querySelector('.tc-drop').dispatchEvent(new DragEvent('drop',{bubbles:true})));
-        await tab.waitForFunction(() => window.visitPath.includes('metrics=confidence%2Cbest%2Ccost'));
+        await agrees(['confidence','best','cost']);
+        assert.equal(await tab.evaluate(() => document.activeElement.closest('th')?.dataset.widthKey),'confidence');
+        await tab.type('.tc-narrow input[aria-label="Filter Buy"]','<5200');
+        await tab.waitForFunction(() => document.querySelector('.tc-title h2').textContent === '200 of 400 matches');
+        await menu('cost','hide');
+        await agrees(['confidence','best']);
+        assert.equal(await tab.evaluate(() => document.activeElement.closest('th')?.dataset.widthKey),'best');
+        // A hidden column still filters, as it does on the server.
+        assert.equal(await tab.$eval('.tc-title h2', h => h.textContent),'200 of 400 matches');
+        assert.match((await query()).gf,/cost/);
+
+        // The picker follows the table, and the table follows the picker.
+        const tick = key => tab.click('#tc-columns input[value="' + key + '"]');
+        await tab.click('.tc-pick');
+        await tab.waitForSelector('#tc-columns[data-enhanced]');
+        const ticked = () => tab.$$eval('#tc-columns input:checked', boxes => boxes.map(box => box.value));
+        assert.deepEqual(await ticked(),['confidence','best']);
+        await tick('cost');
+        await agrees(['confidence','best','cost']);
+        assert.equal(await tab.$eval('.tc-narrow input[aria-label="Filter Buy"]', input => input.value),'<5200');
+        await tab.click('.tc-col:has([value=cost]) [data-move=up]');
+        await agrees(['confidence','cost','best']);
+        await tab.$eval('.tc-narrow button', button => button.click());
+        await tab.waitForFunction(() => document.querySelector('.tc-title h2').textContent === '400 matches');
+        await tab.click('#tc-size-toggle');
+        assert.match(await tab.$eval('#tc-size-cost', field => field.value),/^\d+$/);
+        await tab.$eval('#tc-size-cost', field => { field.value = 222; field.dispatchEvent(new Event('input',{bubbles:true})); });
+        await tab.waitForFunction(() => document.querySelector('th[data-width-key=cost]').style.minWidth === '222px');
+        assert.equal((await query())['col-widths'],'cost.222');
+        await tab.click('#tc-size-reset');
+        await tab.waitForFunction(() => !document.querySelector('th[data-width-key=cost]').style.minWidth);
+        assert.equal((await query())['col-widths'],undefined);
+        await tab.click('#tc-size-toggle');
+        assert.equal(boards.length,1,'Columns the ranking holds need no request');
+
+        // A column the ranking came without opens at once and fills in.
+        await tab.$eval('th[data-width-key=best] a', link => link.click());
+        await tab.waitForSelector('tbody tr:first-child th[data-list-item="1"]');
+        await tab.$eval('#tc-table-page', el => el.scrollTop=44*150);
+        await tab.waitForSelector('tbody tr th[data-list-item="150"]');
+        await tab.$eval('tbody tr:has(th[data-list-item="150"])', tr => { tr.classList.add('tc-selected'); window.selected = tr; });
+        let send;
+        answer = respond => { send = respond; };
+        await tick('sold');
+        await agrees(['confidence','cost','best','sold'],'sold');
+        assert.deepEqual(await row(150),{confidence:'High',cost:'5,150',best:'251',sold:'…'});
+        assert.equal(await tab.$eval('#tc-trades', table => table.getAttribute('aria-busy')),'true');
+        // Another choice does not wait for the first.
+        await tick('confidence');
+        await tab.waitForFunction(() => !document.querySelector('tbody td[data-field=confidence]'));
+        await tick('profit_per_day');
+        send();
+        await tab.waitForFunction(() => document.querySelector('tbody td[data-field=sold]').textContent.endsWith('h ago'));
+        while (boards.length < 3) await new Promise(done => setTimeout(done,10));
+        send();
+        await tab.waitForFunction(() => !document.querySelector('#tc-trades').hasAttribute('aria-busy'));
+        // Hidden columns stay with the ranking. The next request keeps them.
+        assert.deepEqual(boards.slice(1),[['best','cost','confidence','sold'],['best','cost','confidence','sold','profit_per_day']]);
+        // As in the form it replaces, the picker's order is the table's.
+        const chosen = ['cost','best','profit_per_day','sold'];
+        await agrees(chosen);
+        assert.deepEqual(await row(150),{cost:'5,150',best:'251',sold:'150h ago',profit_per_day:'1,500'});
+        // The browser may follow a header that grew by a pixel.
+        assert.ok(Math.abs(await tab.$eval('#tc-table-page', el => el.scrollTop) - 44*150) < 4);
+        assert.ok(await tab.evaluate(() => window.selected.isConnected && window.selected.cells[0].dataset.listItem === '150'));
+        assert.ok(await tab.evaluate(() => window.redrawn > 0));
+        // Its heading ranks and its box filters like the others.
+        await tab.keyboard.press('Escape');
+        await tab.click('th[data-width-key=profit_per_day] a');
+        await tab.waitForSelector('tbody tr:first-child th[data-list-item="400"]');
+        await tab.type('.tc-narrow input[aria-label="Filter Last sold"]','2d');
+        await tab.waitForFunction(() => document.querySelector('.tc-title h2').textContent === '48 of 400 matches');
+        await tab.$eval('.tc-narrow button', button => button.click());
+        await tab.click('th[data-width-key=best] a');
+        await tab.waitForSelector('tbody tr:first-child th[data-list-item="1"]');
+
+        // Charts load for the rows in view and need no other ranking.
+        answer = respond => respond();
+        await tab.click('.tc-pick');
+        await tick('market-trend-7');
+        await tab.waitForSelector('tbody svg.tc-spark');
+        assert.equal(batches.length,1);
+        await tick('market-floor-30');
+        await tab.waitForFunction(() => [...document.querySelectorAll('tbody tr')].slice(0,5).every(tr => tr.querySelectorAll('svg').length === 2));
+        await tick('market-trend-7');
+        await agrees([...chosen,'market-floor-30']);
+        assert.equal(boards.length,3);
+        await tab.keyboard.press('Escape');
+
+        await loaded();
+        batches.length = 0;
+        await tab.click('th[data-width-key="confidence"] a');
         await tab.focus('tbody tr');
         await tab.keyboard.press('ArrowRight');
         await tab.waitForSelector('tbody td[data-field=best]:focus');
@@ -127,7 +275,7 @@ async function run() {
         await tab.click('#tc-live-flips');
         await tab.waitForFunction(() => window.socket.readyState === 3);
         assert.equal(await tab.$('.tc-live-quote'),null);
-        pack = ranking(true);
+        metrics = [...BASE,...CHARTS];
         await loaded();
         await tab.waitForSelector('tbody svg[data-daily]');
         assert.equal(await tab.$eval('tbody td[data-field=market-drift-7]',td => td.textContent),'-20.0%');
@@ -135,8 +283,33 @@ async function run() {
         await tab.waitForSelector('tr:has(th[data-list-item="400"]) svg');
         assert.ok(batches.filter(batch => batch.charts).length >= 2);
         assert.ok(batches.every(batch => (batch.charts || batch.quotes).length < 20));
+
+        // Without the new column's data the server draws the same view.
+        metrics = BASE;
+        await loaded();
+        answer = (_, fail) => fail();
+        await tab.click('.tc-pick');
+        await tab.waitForSelector('#tc-columns[data-enhanced]');
+        await tick('sold');
+        await tab.waitForFunction(() => window.visitPath?.includes('metrics=best%2Ccost%2Cconfidence%2Csold'));
+
+        // Until the ranking arrives, header changes go through the address.
+        let late;
+        answer = respond => { late = respond; };
+        await tab.goto('http://flip.test/');
+        while (!late) await new Promise(done => setTimeout(done,10));
+        await menu('cost','hide');
+        await tab.waitForFunction(() => window.visitPath?.includes('metrics=best%2Cconfidence'));
+        // The picker holds on to a choice until the table can show it.
+        await tab.click('.tc-pick');
+        await tab.waitForSelector('#tc-columns[data-enhanced]');
+        await tick('confidence');
+        assert.deepEqual(await heads(),BASE);
+        await tab.evaluate(() => { delete window.visitPath; });
+        late();
+        await agrees(['best','cost']);
         assert.deepEqual(errors,[]);
-        console.log('Passed lazy loading, ordering, column controls, keyboard, live quotes and virtual history');
+        console.log('Passed lazy loading, ordering, local columns, keyboard, live quotes and virtual history');
     } finally { await browser.close(); }
 }
 run().catch(e => {console.error(e);process.exitCode=1;});

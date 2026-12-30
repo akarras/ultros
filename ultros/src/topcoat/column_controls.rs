@@ -229,7 +229,9 @@ async fn column_form(
     });
     let searchable = options.len() > 12;
     Ok(view! {
-        <form id="tc-columns" method="get" data-tc-browse="true" popover="auto" aria-labelledby="tc-columns-title"
+        // A live table takes the picker's word for its columns, so a browser
+        // must not bring back checks from before a reload.
+        <form id="tc-columns" method="get" data-tc-browse="true" autocomplete="off" popover="auto" aria-labelledby="tc-columns-title"
             @reset=$(|_e| sizing.set(false))
             :class=$(if sizing.get() { "tc-sizing" } else { "" })>
             for (key,value) in &query.0 {

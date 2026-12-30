@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Change columns without losing your place",
+  "blurb": "In the beta, showing, hiding, moving or resizing a column in Flip Finder and the other analyzers no longer reloads the page. Your scroll position, selected item and column filters stay put.",
+  "link": "/flip-finder",
+  "labs": true
+}
