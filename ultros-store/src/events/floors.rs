@@ -397,6 +397,50 @@ mod tests {
         Ok(())
     }
 
+    /// The board is read, then a listing changes, then the older board is
+    /// recorded. All within the second that the read is stamped with.
+    #[test]
+    fn a_resync_never_replaces_a_change_of_the_same_second() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir()?;
+        let store = UltrosStore::open(StoreConfig::new(dir.path()))?;
+        let at = 10 * DAY - 1;
+        let floor = |id, at, item, price, reason| {
+            let event = MarketEvent::Floor {
+                at,
+                world: 1,
+                item,
+                hq: false,
+                price,
+                reason,
+            };
+            EventRecord::new(id, &event).unwrap()
+        };
+        store.append_market(vec![
+            // Cheaper than what was read, and more expensive.
+            floor(1, at, 1, 20_005, 1),
+            floor(2, at, 2, 500, 2),
+            floor(3, at, 1, 21_420, 3),
+            floor(4, at, 2, 400, 3),
+            // Nothing changed here, and an earlier change was missed.
+            floor(5, at - 1, 3, 70, 1),
+            floor(6, at, 3, 80, 3),
+        ])?;
+        let check = || {
+            let snapshot = store.event_snapshot();
+            let base = store.floor_base(&snapshot, 1, 10 * DAY).unwrap().unwrap();
+            let range = (10 * DAY, 11 * DAY);
+            for base in [None, Some(&*base)] {
+                let floors = window(&snapshot, base, &[1], range);
+                let prices = floors.into_values().map(|(.., price)| price.0);
+                assert_eq!(prices.collect::<Vec<_>>(), [20_005, 500, 80]);
+            }
+        };
+        check();
+        store.seal_market()?;
+        check();
+        Ok(())
+    }
+
     /// Files from before that rule may have the wrong floor.
     #[test]
     fn a_cache_from_another_version_is_removed() -> Result<(), StoreError> {

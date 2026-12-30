@@ -183,7 +183,7 @@ ClickHouse rebuilds its board by replaying every listing event, which took about
 The price floors were compared on December 29, 2026, with the event history loaded. That history gives the same answers as ClickHouse. What the two recorded by themselves over 22 hours agreed 99.9% of the time, but about 2,600 differences lasted longer than a minute. The listing changes, which are identical in both, say which one was right: ClickHouse was wrong 886 times and the store 1,446 times. The store had two defects:
 
 - After a restart the worker compares the whole board with the recorded floors and writes what differs. Reading the board takes about 20 seconds. The result was stamped with the time it was complete, so it undid every floor that had changed meanwhile.
-- A board that sells out and gets a new listing within the same second has two floors with one timestamp. The cheaper one counted, which was the empty board. Now the last one recorded counts.
+- A board that sells out and gets a new listing within the same second has two floors with one timestamp. The cheaper one counted, which was the empty board. Now the last one recorded counts. A row from the comparison after a restart never counts more than a change of the same second.
 
 Both are fixed. The order within a second is decided when reading, so that also corrects what is already recorded. The first restart with the fix repairs the floors that are wrong at that moment. What earlier restarts undid stays wrong in the history from December 27 until then. Compare again after a day before `floors` becomes `native`.
 
