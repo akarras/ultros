@@ -24,7 +24,8 @@ pub(crate) async fn visible(
     headers: HeaderMap,
     Json(batch): Json<Batch>,
 ) -> Result<Response, Response> {
-    let request = export::request(&state, "flip-finder", &uri, &headers, false)?;
+    let query = Query::parse(&uri);
+    let request = export::request(&state, "flip-finder", query, &headers, false)?;
     let world = &request.world;
     let invalid = || StatusCode::BAD_REQUEST.into_response();
     let unavailable = || StatusCode::SERVICE_UNAVAILABLE.into_response();

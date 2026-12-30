@@ -691,7 +691,10 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
     if !world.is_empty() {
         let state = site.state.clone();
         let api = site.api.clone();
+        let live = grid::Live::new(site);
+        let shown = columns.clone();
         let report = results::Report {
+            live: live.clone(),
             locale,
             data: site.data,
             currency: item_id.0,
@@ -716,11 +719,9 @@ pub(super) async fn render(site: &Site<'_>, id: &str) -> Option<Page> {
             html.push_str("</p>");
             html
         };
-        page.deferred = Some(
-            async move { report.render(&state, &api).await.unwrap_or(fallback_error) }
-                .boxed()
-                .shared(),
-        );
+        page.deferred = Some(grid::stream(live, shown, async move {
+            report.render(&state, &api).await.unwrap_or(fallback_error)
+        }));
     }
     Some(page)
 }

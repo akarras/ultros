@@ -32,6 +32,8 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
         for (const controller of panels.values()) controller.abort();
         panels.clear();
     }, {once:true});
+    /** Whose rows the keyboard moves through. An inspector brings its own. */
+    let ready = {lifetime:pageSignal};
     let views;
     function savedViews() {
         const root = one('#tc-analysis, #tc-explorer, #tc-exchange');
@@ -112,6 +114,7 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             } else enhance();
         }
         const table = one('#tc-trades') || one('#tc-table-page table.tc-compact');
+        // Density outlives new prices. It is not tied to filters, URLs or accounts.
         const density=one('#tc-dense');
         if (density && !density.dataset.ready) {
             density.dataset.ready = 'true';
@@ -119,6 +122,8 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             if (!density.checked && read(key) === true) density.checked = true;
             density.addEventListener('change', () => storageSet(key,density.checked), {signal:pageSignal});
             if (table) rememberRow(table, pageSignal);
+            // The scroller's padding reveals a target behind the pinned column.
+            // Never move a link under a pointer press.
             table?.addEventListener('focusin',({target})=>{
                 if (density.checked && target.matches(':focus-visible') &&
                     target.closest('td,th')?.cellIndex > 0 && table.offsetWidth > table.parentElement.clientWidth) {
@@ -134,8 +139,9 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             else columns.addEventListener('beforetoggle', show, {once:true,signal:pageSignal});
         }
         if (!table) return;
-        const ready = inspect ? inspect({one,all,el,link,attach}) : {lifetime:pageSignal};
-        if (!ready) return;
+        const found = inspect ? inspect({one,all,el,link,attach}) : ready;
+        if (!found) return;
+        ready = found;
         const first = !inspect && one('tbody th', table);
         if (first) first.tabIndex = 0;
         const {lifetime:signal} = ready, live = one('#tc-live-flips');
@@ -150,37 +156,6 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
                 finally { live.disabled = false; }
             }, {signal});
         }
-        for (const th of all('thead th[data-width-key]', table)) {
-            if (th.cellIndex) th.draggable = true;
-            if (!one('a', th)) th.tabIndex = 0;
-        }
-        let handle;
-        const run = (event, th) => {
-            if (event.type === 'keydown' || event.type === 'contextmenu') event.preventDefault();
-            if (handle) return handle(event, table, ready, th);
-            import('./workspace-flip-grid.js' + revision).then(m => {
-                handle = m.handle;
-                handle(event, table, ready, th);
-            }).catch(() => {});
-        };
-        const grid = event => {
-            const {type,key,target,ctrlKey,shiftKey} = event;
-            if (type.startsWith('pointer') && (!event.isPrimary || event.pointerType === 'mouse')) return;
-            if (event.defaultPrevented || target.isContentEditable || target.matches('input,select,textarea,button')) return;
-            let th = target.closest('thead th[data-width-key]');
-            if (type === 'keydown') {
-                const cell = target.matches('tbody th,tbody td');
-                if (event.altKey || event.metaKey || !th && !cell && !target.matches('tbody tr')) return;
-                if (!shiftKey && (key === 'Home' || key === 'End')) return run(event);
-                if (!shiftKey && !ctrlKey && (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','F2'].includes(key) ||
-                    cell && (key === 'Escape' || key === 'Enter'))) return run(event);
-                if (ctrlKey || key !== 'ContextMenu' && !(key === 'F10' && shiftKey)) return;
-                th ??= table.tHead.rows[0].cells[target.cellIndex];
-            }
-            if (th?.dataset.widthKey && (type === 'dragstart' || (one('#tc-flip-menu') || columns)?.showPopover)) run(event, th);
-        };
-        for (const type of ['contextmenu','dragstart','keydown']) table.addEventListener(type, grid, {signal});
-        for (const type of ['pointerdown','pointermove','pointerup','pointercancel']) table.tHead.addEventListener(type, grid, {signal});
         const results = one('#tc-results');
         if (ready.source && results?.dataset.board) whenIdle(async () => {
             if (signal.aborted) return;
@@ -192,6 +167,47 @@ export function setupTables({one,all,el,link,revision,read,storageSet,state,dial
             }
         });
     }
+    // The page listens, so a table drawn again keeps its menu and its keys.
+    const loaded = new Map();
+    function run(load, event, table, th) {
+        if (event.type === 'keydown' || event.type === 'contextmenu') event.preventDefault();
+        if (loaded.has(load)) return loaded.get(load)(event, table, ready, th);
+        load().then(m => {
+            loaded.set(load, m.handle);
+            m.handle(event, table, ready, th);
+        }).catch(() => {});
+    }
+    const headings = () => import('./workspace-headings.js' + revision);
+    const keyboard = () => import('./workspace-flip-grid.js' + revision);
+    const grid = event => {
+        const {type,key,target,ctrlKey,shiftKey} = event;
+        if (type.startsWith('pointer') && (!event.isPrimary || event.pointerType === 'mouse')) return;
+        const table = target.closest?.('#tc-trades,#tc-table-page table.tc-compact');
+        if (!table || event.defaultPrevented || target.isContentEditable || target.matches('input,select,textarea,button')) return;
+        let th = target.closest('thead th[data-width-key]');
+        if (type === 'keydown') {
+            const cell = target.matches('tbody th,tbody td');
+            if (event.altKey || event.metaKey || !th && !cell && !target.matches('tbody tr')) return;
+            if (!shiftKey && (key === 'Home' || key === 'End')) return run(keyboard, event, table);
+            if (!shiftKey && !ctrlKey && (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','F2'].includes(key) ||
+                cell && (key === 'Escape' || key === 'Enter'))) return run(keyboard, event, table);
+            if (ctrlKey || key !== 'ContextMenu' && !(key === 'F10' && shiftKey)) return;
+            th ??= table.tHead.rows[0].cells[target.cellIndex];
+        }
+        if (th?.dataset.widthKey && (type === 'dragstart' || one('#tc-column-menu')?.showPopover)) run(headings, event, table, th);
+    };
+    for (const type of ['contextmenu','dragstart','keydown','pointerdown','pointermove','pointerup','pointercancel']) {
+        document.addEventListener(type, grid, {signal:pageSignal});
+    }
+    // A board changes its own layout. The server draws the rest.
+    document.addEventListener('ultros:layout', event => {
+        const grid = one('#tc-grid'), {detail} = event;
+        if (!grid) return;
+        event.preventDefault();
+        Promise.all([state(), import('./workspace-live-table.js' + revision)])
+            .then(([runtime, m]) => pageSignal.aborted || m.redraw(grid, detail, {one, all, el, runtime, lifetime:pageSignal}))
+            .catch(() => location.assign(detail.href));
+    }, {signal:pageSignal});
     enhanceRanking();
     savedViews();
     one('#tc-stock-results')?.addEventListener('ultros:offers', enhanceRanking, {signal:pageSignal});

@@ -731,6 +731,7 @@ pub(super) async fn item(site: &Site<'_>, scope: &str, id: &str) -> Option<Page>
     let item_site = Site {
         query: normalized,
         zone: site.zone.clone(),
+        redraw: site.redraw.clone(),
         ..*site
     };
     let site = &item_site;

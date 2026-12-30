@@ -93,7 +93,7 @@ async fn snapshot(cx: &Cx, html: Option<String>, denied: bool) -> Result<impl Vi
     })
 }
 
-fn address(raw: &str) -> Option<Uri> {
+pub(super) fn address(raw: &str) -> Option<Uri> {
     if raw.len() > 32768 || !raw.starts_with('/') || raw.starts_with("//") {
         return None;
     }
@@ -155,7 +155,7 @@ pub(super) async fn sales(cx: &Cx, market: String) -> Result<impl View> {
     Ok(view! { if !market.is_empty(){snapshot(html:html,denied:false)} })
 }
 
-fn site<'a>(cx: &'a Cx, uri: &'a Uri, headers: &'a HeaderMap) -> Site<'a> {
+pub(super) fn site<'a>(cx: &'a Cx, uri: &'a Uri, headers: &'a HeaderMap) -> Site<'a> {
     Site::from_request(
         context::<WebState>(cx),
         context::<SsrApi>(cx),

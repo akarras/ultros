@@ -78,54 +78,61 @@ function draw(td, line) {
     td.replaceChildren(a);
 }
 
-export function historyRows(table, url, signal) {
+const CHARTS = ['market-trend-7','market-drift-7','market-floor-30'];
+/** `query` returns the view with the columns it shows now. The result looks
+ *  for charts again after those change. */
+export function historyRows(table, query, signal) {
     if (signal.aborted || !window.IntersectionObserver) return;
-    const cache = new Map(), pending = new Set();
-    const columns = [...table.tHead.rows[0].cells]
-        .filter(th => ['market-trend-7','market-drift-7','market-floor-30'].includes(th.dataset.widthKey))
-        .map(th => th.cellIndex);
+    let cache = new Map(), pending = new Set(), held = [];
+    const columns = () => [...table.tHead.rows[0].cells].filter(th => CHARTS.includes(th.dataset.widthKey));
     let current = [], retry;
-    const paint = (row, [trend, floor]) => {
-        for (const i of columns) {
-            const td = row.cells[i];
-            draw(td, td.dataset.field === 'market-floor-30' ? floor : trend);
-        }
-    };
+    // Adopt server-rendered history, including empty observations.
+    const blank = (row, heads) => heads.map(th => row.cells[th.cellIndex]).filter(td => !td.firstChild);
     async function refresh(rows) {
         if (signal.aborted) return;
         current = rows;
+        const heads = columns(), keys = heads.map(th => th.dataset.widthKey);
+        if (keys.some(key => !held.includes(key))) {
+            // The server only sends the charts it was asked for.
+            cache = new Map();
+            pending = new Set();
+            held = keys;
+        }
         const missing = new Map();
         for (const row of rows) {
-            // Adopt server-rendered history, including empty observations.
-            if (row.cells[columns[0]].textContent || row.cells[columns[0]].firstChild) continue;
+            const cells = blank(row, heads);
+            if (!cells.length) continue;
             const pair = identity(row), key = pair.join();
-            if (cache.has(key)) paint(row, cache.get(key));
-            else if (!pending.has(key)) missing.set(key, pair);
+            if (cache.has(key)) {
+                const [trend, floor] = cache.get(key);
+                for (const td of cells) draw(td, td.dataset.field === 'market-floor-30' ? floor : trend);
+            } else if (!pending.has(key)) missing.set(key, pair);
         }
         if (!missing.size) return;
-        const request = [...missing.values()].slice(0, 64);
+        const request = [...missing.values()].slice(0, 64), mine = pending;
         for (const pair of request) pending.add(pair.join());
         try {
-            const records = await batch(url.searchParams, {charts:request}, signal);
-            if (signal.aborted) return;
+            const records = await batch(query(), {charts:request}, signal);
+            if (signal.aborted || mine !== pending) return;
             if (records.length !== request.length) throw Error('Incomplete history');
             for (const [id, hq, trend, floor] of records) {
                 if (cache.size >= 400) cache.delete(cache.keys().next().value);
                 cache.set([id, hq].join(), [trend, floor]);
             }
         } catch {
-            if (!signal.aborted) {
+            if (!signal.aborted && mine === pending) {
                 clearTimeout(retry);
                 retry = setTimeout(() => refresh(current), 10000);
             }
             return;
         } finally {
-            for (const pair of request) pending.delete(pair.join());
+            for (const pair of request) mine.delete(pair.join());
         }
         refresh(current);
     }
     signal.addEventListener('abort', () => clearTimeout(retry), {once:true});
     visibleRows(table, signal, refresh);
+    return () => refresh(current);
 }
 
 // Match flip_profit's integer sale tax, including break-even trades.

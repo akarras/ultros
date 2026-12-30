@@ -97,3 +97,17 @@ module.exports.landed = async function landed(tab, action, label) {
     const href = await tab.evaluate(()=>location.href);
     for (let i = 0; tab.url() !== href && i < 100; i++) await new Promise(resolve=>setTimeout(resolve,20));
 };
+
+// Item Explorer and Currency Exchange draw each choice in the column picker in
+// place. Waits for the table to show it, then closes the picker.
+module.exports.drawn = async function drawn(tab) {
+    await tab.waitForFunction(() => {
+        const form = document.querySelector('#tc-columns'), packed = form.elements['col-widths'];
+        const shown = new URLSearchParams(location.search);
+        const metrics = [...form.querySelectorAll('[name=metrics]:checked')].map(box => box.value).join();
+        return shown.get('metrics') === metrics && (shown.get('col-widths') || '') === (packed.disabled ? '' : packed.value) &&
+            !document.querySelector('#tc-grid').hasAttribute('aria-busy');
+    });
+    if (await tab.$('#tc-columns:popover-open')) await tab.keyboard.press('Escape');
+    await tab.waitForFunction(() => !document.querySelector('#tc-columns:popover-open'));
+};

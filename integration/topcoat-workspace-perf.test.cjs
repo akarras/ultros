@@ -1449,6 +1449,7 @@ test('workspace-tables avoids rule.checkVisibility forced reflows during setupTa
 
     await withGlobals({
         location: new URL('https://ultros.invalid/flip-finder/Gilgamesh'),
+        document: new EventTarget(),
         CSS: { supports: () => true },
         matchMedia: () => ({ matches: true }),
     }, () => {
@@ -1480,6 +1481,7 @@ test('workspace-tables avoids rule.checkVisibility forced reflows during setupTa
 
     await withGlobals({
         location: new URL('https://ultros.invalid/items'),
+        document: new EventTarget(),
         CSS: { supports: () => true },
         matchMedia: () => ({ matches: true }),
     }, () => {
@@ -1580,7 +1582,7 @@ test('workspace-resize avoids getBoundingClientRect after style writes on drag/k
         assert.ok(styleWriteCount > 0);
 
         const escape = {type:'keydown', key:'Escape', preventDefault() { this.defaultPrevented = true; }};
-        popover = makeFakeElement('div', {id:'tc-flip-menu'});
+        popover = makeFakeElement('div', {id:'tc-column-menu'});
         docTarget.dispatchEvent(escape);
         assert.ok(!escape.defaultPrevented, 'the first Escape must reach the native popover');
         assert.ok(grip.isConnected && wrap.classList.contains('tc-resizing'));

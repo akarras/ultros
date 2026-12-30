@@ -5,6 +5,9 @@
 //! Every cell carries the text the server would have printed. A number is
 //! sent as a number only when its column's format reproduces that text
 //! exactly, so the two renderers can never disagree about a price.
+//!
+//! A browser that holds a ranking can ask for a column it came without. While
+//! that ranking is still in memory the answer is the column alone.
 use super::*;
 use crate::web::encoded_body::EncodedBody;
 use axum::{
@@ -12,20 +15,15 @@ use axum::{
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use leptos_i18n::Locale as _;
 use serde::{Serialize, Serializer};
 use std::{collections::HashSet, sync::Arc};
 use tokio::sync::Semaphore;
 use ultros_app::i18n::{Locale, td_string};
 
-static BOARDS: LazyLock<Shelf<Arc<EncodedBody>>> = LazyLock::new(|| {
-    Shelf::new(
-        Duration::from_secs(45),
-        Duration::from_secs(300),
-        96 * 1024 * 1024,
-    )
-});
-static SCANS: Semaphore = Semaphore::const_new(3);
+static BOARDS: LazyLock<Shelf<Arc<EncodedBody>>> =
+    LazyLock::new(|| ranked::prints(48 * 1024 * 1024));
+/// Printing every cell of a market keeps a core busy for a moment.
+static PRINTS: Semaphore = Semaphore::const_new(3);
 
 // The browser gets one recipe per item, so only different payouts can
 // change the winning offer.
@@ -60,7 +58,7 @@ fn needs_rerank(q: &Query, items: impl IntoIterator<Item = i32>, alternate: &Has
 /// Values needed before the row is reduced to its visible, formatted cells.
 #[derive(Default)]
 pub(super) struct Order {
-    amounts: Vec<Option<f64>>,
+    pub(super) amounts: Vec<Option<f64>>,
     tier: u8,
     recipe_id: i32,
     tie: Option<(i32, i32, bool)>,
@@ -68,13 +66,6 @@ pub(super) struct Order {
     quest: Option<String>,
     english_quest: Option<String>,
     members: Option<Vec<String>>,
-}
-
-impl Order {
-    pub(super) fn recipe(&mut self, recipe_id: i32, unpriced: bool) {
-        self.recipe_id = recipe_id;
-        self.tier = u8::from(unpriced);
-    }
 }
 
 /// Resolve the fields needed for comparisons once, including hidden inputs.
@@ -91,22 +82,29 @@ pub(super) fn ordering<T: market::Reference>(
         .iter()
         .find(|c| matches!(c.key, "currency" | "trip_stops"))
         .and_then(|c| find(c.key));
-    move |row, amounts| Order {
-        amounts,
-        tie: row.board_key(),
-        // ScripRank::coverage and the workshop grid both put partial costs last.
-        // Gathered rewards have no comparable cost, but do have a payout.
-        tier: missing.map_or(0, |field| {
-            field
-                .number(row, locale, data)
-                .map_or(2, |n| u8::from(n > 0.))
-        }),
-        quest: quest.map(|f| f.format_in(locale, data, row)),
-        english_quest: quest
-            .filter(|_| locale != Locale::en)
-            .map(|f| f.format_in(Locale::en, xiv_gen_db::data(), row)),
-        members: members.and_then(|f| f.members(row, locale, data)),
-        ..Order::default()
+    move |row, amounts| {
+        let recipe = row.board_recipe();
+        Order {
+            amounts,
+            tie: row.board_key(),
+            // ScripRank::coverage and the workshop grid both put partial costs last.
+            // Gathered rewards have no comparable cost, but do have a payout.
+            // A recipe goes by its sale, as its costs can be partial either way.
+            tier: match (recipe, missing) {
+                (Some((_, unpriced)), _) => u8::from(unpriced),
+                (None, Some(field)) => field
+                    .number(row, locale, data)
+                    .map_or(2, |n| u8::from(n > 0.)),
+                (None, None) => 0,
+            },
+            recipe_id: recipe.map_or(0, |(id, _)| id),
+            quest: quest.map(|f| f.format_in(locale, data, row)),
+            english_quest: quest
+                .filter(|_| locale != Locale::en)
+                .map(|f| f.format_in(Locale::en, xiv_gen_db::data(), row)),
+            members: members.and_then(|f| f.members(row, locale, data)),
+            ..Order::default()
+        }
     }
 }
 
@@ -119,9 +117,11 @@ enum Format {
     Change,
     Tenth,
     Hundredth,
+    Duration,
 }
 
 impl Format {
+    /// Formats that a number can be read back from.
     const ALL: [Self; 6] = [
         Self::Whole,
         Self::Percent,
@@ -139,6 +139,7 @@ impl Format {
             Self::Change => "change",
             Self::Tenth => "dec1",
             Self::Hundredth => "dec2",
+            Self::Duration => "time",
         }
     }
 
@@ -150,6 +151,10 @@ impl Format {
             Self::Change => format!("{n:+.1}%"),
             Self::Tenth => format!("{n:.1}"),
             Self::Hundredth => format!("{n:.2}"),
+            Self::Duration => ultros_grid_core::units::format_input(
+                ultros_grid_core::units::Unit::Seconds,
+                &n.to_string(),
+            ),
         }
     }
 
@@ -253,6 +258,22 @@ struct Batches {
 
 #[derive(Serialize)]
 struct Pack {
+    /// The ranking these rows belong to. See `Ranked::id`.
+    snapshot: String,
+    /// Left out when the browser already has these rows.
+    #[serde(flatten)]
+    rows: Option<Rows>,
+    /// Depends on the columns in view.
+    warning: Coded,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ingredient: Option<Vec<Option<IngredientAction>>>,
+    cols: Vec<Cells>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace: Option<Traces>,
+}
+
+#[derive(Serialize)]
+struct Rows {
     rank: String,
     asc: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -265,8 +286,6 @@ struct Pack {
     qty: Option<Vec<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     batch: Option<Batches>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ingredient: Option<Vec<Option<IngredientAction>>>,
     name: Coded,
     #[serde(skip_serializing_if = "Option::is_none")]
     item_key: Option<Coded>,
@@ -281,14 +300,10 @@ struct Pack {
     alt: Option<Coded>,
     quality: Coded,
     meta: Coded,
-    warning: Coded,
     href: Coded,
     action: Coded,
     verb: Coded,
     note: Vec<String>,
-    cols: Vec<Cells>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    trace: Option<Traces>,
 }
 
 fn unit(column: Column) -> &'static str {
@@ -323,18 +338,40 @@ fn numbers<'a>(texts: impl Iterator<Item = &'a str> + Clone) -> Option<(Format, 
     })
 }
 
+/// Durations as whole seconds, which is as much as their text says.
+fn seconds<'a>(cells: impl Iterator<Item = (&'a str, Option<f64>)>) -> Option<(Format, Vec<Num>)> {
+    let mut known = false;
+    let n = cells
+        .map(|(text, n)| {
+            let n = n.map(|n| n.max(0.).round());
+            known |= n.is_some();
+            let same = match n {
+                Some(n) => Format::Duration.print(n) == text,
+                None => text == "—",
+            };
+            same.then_some(Num(n))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    known.then_some((Format::Duration, n))
+}
+
 fn cells(index: usize, column: Column, table: &Table, locale: Locale) -> Cells {
     let texts = table.rows.iter().map(|row| row.values[index].as_str());
     let amounts = table.order.iter().map(|row| row.amounts[index]);
     // Only collapse display and comparison into one number when no precision
     // is lost. A cost of 10.04 gil/scrip displays as 10.0 but fails a <=10 rule.
-    let numeric = (unit(column) != "text")
-        .then(|| numbers(texts.clone()))
-        .flatten()
-        .filter(|(_, values)| values.iter().map(|n| n.0).eq(amounts.clone()));
+    // Durations already print every whole second.
+    let numeric = match unit(column) {
+        "text" => None,
+        "time" => seconds(texts.clone().zip(amounts.clone())),
+        _ => numbers(texts.clone())
+            .filter(|(_, values)| values.iter().map(|n| n.0).eq(amounts.clone())),
+    };
     let (format, mut n, text) = match numeric {
         Some((format, n)) => (Some(format.key()), Some(n), None),
         None => {
+            // Dates and mixed columns print words. Keep the amount beside
+            // them so that 10 January still sorts above 9 January.
             let n = (column.key == "travel" || amounts.clone().any(|v| v.is_some()))
                 .then(|| amounts.map(Num).collect());
             (None, n, Some(Coded::new(texts.clone())))
@@ -404,12 +441,50 @@ fn tie_positions(order: &[Order]) -> Option<Vec<usize>> {
 }
 
 impl Pack {
-    #[cfg(test)]
-    fn new(table: &Table, tool: &str, world: &str, q: &Query) -> Self {
-        Self::new_in(table, tool, world, q, Locale::en)
+    /// The columns of `table`, without the rows they belong to.
+    fn columns(snapshot: &str, table: &Table, tool: &str, world: &str, locale: Locale) -> Self {
+        let rows = &table.rows;
+        Self {
+            snapshot: snapshot.to_owned(),
+            rows: None,
+            warning: Coded::new(rows.iter().map(|r| r.warning.as_str())),
+            ingredient: (tool == "scrip-sources"
+                && table.columns.iter().any(|c| c.key == "market-subject"))
+            .then(|| {
+                table
+                    .subjects
+                    .iter()
+                    .map(|s| s.map(|subject| ingredient_action(subject, world)))
+                    .collect()
+            }),
+            cols: table
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(i, column)| cells(i, *column, table, locale))
+                .collect(),
+            trace: rows.iter().any(|r| r.trace.is_some()).then(|| {
+                let (path, label, prices) = rows
+                    .iter()
+                    .map(|r| {
+                        r.trace
+                            .as_ref()
+                            .map(|t| (t.path.clone(), t.label.clone(), t.prices.clone()))
+                            .unwrap_or_default()
+                    })
+                    .collect::<(_, _, _)>();
+                Traces {
+                    path,
+                    label,
+                    prices,
+                }
+            }),
+        }
     }
+}
 
-    fn new_in(table: &Table, tool: &str, world: &str, q: &Query, locale: Locale) -> Self {
+impl Rows {
+    fn new(table: &Table, tool: &str, world: &str, q: &Query, locale: Locale) -> Self {
         let data = i18n::data_for_locale(locale);
         let default_verb = if locale == Locale::en {
             "Market"
@@ -441,15 +516,6 @@ impl Pack {
             item: rows.iter().map(|r| r.item).collect(),
             qty: (tool == "leve-analyzer" || tool == "flip-finder" && flips::full(q))
                 .then(|| rows.iter().map(|r| r.list_quantity.unwrap_or(1)).collect()),
-            ingredient: (tool == "scrip-sources"
-                && table.columns.iter().any(|c| c.key == "market-subject"))
-            .then(|| {
-                table
-                    .subjects
-                    .iter()
-                    .map(|s| s.map(|subject| ingredient_action(subject, world)))
-                    .collect()
-            }),
             batch: matches!(tool, "scrip-sources" | "fc-crafting-analyzer").then(|| Batches {
                 label: td_string!(locale, analyzer_add_ingredients),
                 title: batch_title_in(locale, tool),
@@ -489,7 +555,6 @@ impl Pack {
                 Some(source) => format!("{} · {source}", r.meta),
                 None => r.meta.clone(),
             })),
-            warning: Coded::new(rows.iter().map(|r| r.warning.as_str())),
             href: Coded::new(rows.iter().map(|r| shared(&r.market_path(world), r.item))),
             action: Coded::new(rows.iter().map(|r| match &r.action {
                 Some((href, _)) => shared(href, r.item),
@@ -500,46 +565,26 @@ impl Pack {
                     .map(|r| r.action.as_ref().map_or(default_verb, |a| a.1)),
             ),
             note: rows.iter().map(|r| r.detail.clone()).collect(),
-            cols: table
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(i, column)| cells(i, *column, table, locale))
-                .collect(),
-            trace: rows.iter().any(|r| r.trace.is_some()).then(|| {
-                let (path, label, prices) = rows
-                    .iter()
-                    .map(|r| {
-                        r.trace
-                            .as_ref()
-                            .map(|t| (t.path.clone(), t.label.clone(), t.prices.clone()))
-                            .unwrap_or_default()
-                    })
-                    .collect::<(_, _, _)>();
-                Traces {
-                    path,
-                    label,
-                    prices,
-                }
-            }),
         }
     }
+}
+
+/// Whether the browser can filter and sort a ranking by itself. Leves and
+/// ventures only publish a notice for an unavailable feed, and a rule cannot
+/// read values that never came. When sub-craft costs were capped, another
+/// filter or order would price other recipes.
+fn local(tool: &str, notice: Option<&str>, capped_costs: bool) -> bool {
+    !capped_costs && (notice.is_none() || !matches!(tool, "leve-analyzer" | "venture-analyzer"))
 }
 
 /// Where the browser can read the whole of this view. Private stock and
 /// charts that load one page at a time stay with the paged table.
 pub(super) fn address(table: &Table, tool: &str, world: &str, q: &Query) -> Option<String> {
-    // These tools only publish a notice for an unavailable feed. Keep
-    // the partial page usable without requesting a complete ranking that
-    // must fail, or enabling local predicates against unavailable values.
-    if matches!(tool, "leve-analyzer" | "venture-analyzer") && table.notice.is_some() {
-        return None;
-    }
     let narrowed = !q.get("gf").is_empty()
         || !q.get("q").is_empty()
         || (tool == "flip-finder" && flips::full(q) && !q.get("source").is_empty());
-    ((table.total > 1 || (table.total == 1 && narrowed))
-        && !table.capped_costs
+    (local(tool, table.notice.as_deref(), table.capped_costs)
+        && (table.total > 1 || (table.total == 1 && narrowed))
         && (table.subjects.is_empty()
             || tool == "flip-finder"
             || (tool == "scrip-sources" && !table.columns.iter().any(|c| traces::is_chart(c.key))))
@@ -557,13 +602,28 @@ pub(super) fn address(table: &Table, tool: &str, world: &str, q: &Query) -> Opti
         })
 }
 
+/// The named columns that this view shows. Anything else is ignored, so an
+/// address cannot fill the shelf with copies of one board.
+fn lacking(q: &Query, named: &str) -> Vec<String> {
+    let named = named.split(',').collect::<Vec<_>>();
+    q.get("metrics")
+        .split(',')
+        .filter(|key| !key.is_empty() && named.contains(key))
+        .map(str::to_owned)
+        .collect()
+}
+
 pub(crate) async fn download(
     State(state): State<WebState>,
     Path(tool): Path<String>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let request = match export::request(&state, &tool, &uri, &headers, false) {
+    let mut q = Query::parse(&uri);
+    // The ranking this browser holds, and the columns it came without.
+    let held = q.0.remove("snapshot").unwrap_or_default();
+    let missing = q.0.remove("only").unwrap_or_default();
+    let request = match export::request(&state, &tool, q, &headers, false) {
         Ok(request) => request,
         Err(response) => return response,
     };
@@ -573,37 +633,38 @@ pub(crate) async fn download(
         world,
         locale,
     } = request;
-    let key = format!(
-        "{tool}|{world}|{}|{}|{levels:?}",
-        locale.as_str(),
-        q.url(&[])
-    );
-    let board = BOARDS
-        .get(key, move || async move {
-            let _permit = SCANS.acquire().await.ok()?;
-            let table = calculate(
-                &state,
-                &q,
-                &tool,
-                &world,
-                ResultWindow::Board,
-                super::Pricing {
-                    levels,
-                    stock: None,
-                },
-                locale,
-            )
-            .await?;
-            let body = tokio::task::spawn_blocking(move || {
-                serde_json::to_vec(&Pack::new_in(&table, &tool, &world, &q, locale)).ok()
+    let board = async {
+        let ranked = ranked::shared(&state, &q, &tool, &world, levels, locale).await?;
+        // A column added to an open board can cost it one of its feeds. The
+        // browser then opens the page, which can say so.
+        if !local(&tool, ranked.notice.as_deref(), ranked.capped_costs) {
+            return None;
+        }
+        let only = if held == ranked.id {
+            lacking(&q, &missing)
+        } else {
+            Vec::new()
+        };
+        let key = format!("{}|{}|{}", ranked.id, q.url(&[]), only.join(","));
+        BOARDS
+            .get(key, move || async move {
+                let _permit = PRINTS.acquire().await.ok()?;
+                let body = tokio::task::spawn_blocking(move || {
+                    let table = ranked.board(&q, &only)?;
+                    let mut pack = Pack::columns(&ranked.id, &table, &tool, &world, locale);
+                    if only.is_empty() {
+                        pack.rows = Some(Rows::new(&table, &tool, &world, &q, locale));
+                    }
+                    serde_json::to_vec(&pack).ok()
+                })
+                .await
+                .ok()??;
+                let cost = body.len() + body.len() / 4;
+                Some((EncodedBody::new(body), cost))
             })
             .await
-            .ok()??;
-            let cost = body.len() + body.len() / 4;
-            Some((EncodedBody::new(body), cost))
-        })
-        .await;
-    let Some(board) = board else {
+    };
+    let Some(board) = board.await else {
         let unavailable_msg = if locale == Locale::en {
             "This ranking is unavailable. Try again shortly."
         } else {
@@ -635,6 +696,59 @@ pub(crate) async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    fn pack(table: &Table, tool: &str, world: &str, q: &Query) -> Value {
+        pack_in(table, tool, world, q, Locale::en)
+    }
+
+    fn pack_in(table: &Table, tool: &str, world: &str, q: &Query, locale: Locale) -> Value {
+        let mut pack = Pack::columns("a1", table, tool, world, locale);
+        pack.rows = Some(Rows::new(table, tool, world, q, locale));
+        serde_json::to_value(pack).unwrap()
+    }
+
+    #[test]
+    fn durations_are_whole_seconds_when_their_text_agrees() {
+        let read = |cells: &[(&'static str, Option<f64>)]| {
+            seconds(cells.iter().copied())
+                .map(|(format, n)| (format.key(), n.into_iter().map(|n| n.0).collect::<Vec<_>>()))
+        };
+        assert_eq!(
+            read(&[
+                ("2d 4h 5m 6s", Some(187_505.8)),
+                ("0m", Some(0.2)),
+                ("—", None)
+            ]),
+            Some(("time", vec![Some(187_506.), Some(0.), None]))
+        );
+        // Another column's own wording stays text.
+        assert_eq!(read(&[("2d 4h", Some(187_505.8))]), None);
+        assert_eq!(read(&[("—", None)]), None);
+    }
+
+    /// The same amounts as in integration/topcoat-board.test.cjs.
+    #[test]
+    fn durations_read_the_same_in_the_browser() {
+        for (seconds, text) in [
+            (0., "0m"),
+            (59., "59s"),
+            (3600., "1h"),
+            (90_061., "1d 1h 1m 1s"),
+            (187_506., "2d 4h 5m 6s"),
+            (8_640_000., "100d"),
+        ] {
+            assert_eq!(Format::Duration.print(seconds), text);
+        }
+    }
+
+    #[test]
+    fn a_browser_can_only_ask_for_columns_in_view() {
+        let q = Query([("metrics".into(), "cost,profit,roi".into())].into());
+        assert_eq!(lacking(&q, "roi,cost,tax"), ["cost", "roi"]);
+        assert!(lacking(&q, "").is_empty());
+        assert!(lacking(&Query::default(), "cost").is_empty());
+    }
 
     fn order(amounts: Vec<Option<f64>>) -> Order {
         Order {
@@ -781,18 +895,23 @@ mod tests {
             }],
             total: 1,
         };
-        let pack = serde_json::to_value(Pack::new(&table, "scrip-sources", "Siren", &q)).unwrap();
+        // The priced input belongs to its column, so a browser that adds the
+        // column later gets its links along with it.
+        let part = Pack::columns("a1", &table, "scrip-sources", "Siren", Locale::en);
+        let part = serde_json::to_value(part).unwrap();
+        let pack = pack(&table, "scrip-sources", "Siren", &q);
+        assert_eq!(part["ingredient"], pack["ingredient"]);
         assert_eq!(pack["batch"]["items"][0], r#"[[5057,3,"nq","Iron Ingot"]]"#);
         assert_eq!(pack["ingredient"][0]["id"], 5057);
         assert_eq!(pack["ingredient"][0]["quality"], "hq");
         assert_eq!(pack["ingredient"][0]["href"], "/item/Siren/5057?quality=hq");
-        assert_eq!(pack["tier"], serde_json::json!([0]));
+        assert_eq!(pack["tier"], json!([0]));
         assert_eq!(pack["cols"][0]["text"]["d"][0], "10.0");
         assert_eq!(pack["cols"][0]["n"][0], 10.04);
         assert_eq!(pack["cols"][1]["n"][0], 0);
         assert_eq!(
             pack["cols"][1]["members"][0],
-            serde_json::json!([
+            json!([
                 "Orange Crafters' Scrip",
                 "Orange crafters",
                 "OrangeCrafters"
@@ -867,24 +986,30 @@ mod tests {
             total: 2,
         };
         let q = Query([("scan".into(), "all".into())].into());
-        let pack = serde_json::to_value(Pack::new(&table, "flip-finder", "Cactuar", &q)).unwrap();
+        let pack = pack(&table, "flip-finder", "Cactuar", &q);
         assert_eq!(pack["rank"], "profit_per_day");
         assert_eq!(pack["asc"], false);
-        assert_eq!(pack["item"], serde_json::json!([5057, 5058]));
-        assert_eq!(pack["qty"], serde_json::json!([12, 1]));
+        assert_eq!(pack["item"], json!([5057, 5058]));
+        assert_eq!(pack["qty"], json!([12, 1]));
         assert_eq!(
             pack["action"]["d"],
-            serde_json::json!(["/item/Cactuar/{}?compare-buy-from=Siren&quality=nq#tc-trade"])
+            json!(["/item/Cactuar/{}?compare-buy-from=Siren&quality=nq#tc-trade"])
         );
-        assert_eq!(
-            pack["href"]["d"],
-            serde_json::json!(["/item/Cactuar/{}?quality=nq"])
-        );
-        assert_eq!(pack["cols"][0]["n"], serde_json::json!([1000, 1000]));
+        assert_eq!(pack["href"]["d"], json!(["/item/Cactuar/{}?quality=nq"]));
+        assert_eq!(pack["cols"][0]["n"], json!([1000, 1000]));
         assert_eq!(pack["cols"][0]["format"], "whole");
         assert_eq!(pack["cols"][1]["unit"], "time");
-        assert_eq!(pack["cols"][1]["n"], serde_json::json!([7200, null]));
-        assert_eq!(pack["cols"][1]["text"]["d"], serde_json::json!(["2h", "—"]));
+        assert_eq!(pack["cols"][1]["n"], json!([7200, null]));
+        assert_eq!(pack["cols"][1]["format"], "time");
+        assert!(pack["cols"][1].get("text").is_none());
+
+        // The same columns without the rows, for a browser that has them.
+        let part = Pack::columns("a1", &table, "flip-finder", "Cactuar", Locale::en);
+        let part = serde_json::to_value(part).unwrap();
+        assert_eq!(part["snapshot"], pack["snapshot"]);
+        assert_eq!(part["cols"], pack["cols"]);
+        assert_eq!(part["warning"], pack["warning"]);
+        assert!(part.get("item").is_none() && part.get("rank").is_none());
     }
 
     #[test]
@@ -909,9 +1034,7 @@ mod tests {
         let q = Query::parse(&"/?metrics=market-confidence,travel".parse().unwrap());
         let mut key = order(vec![None, None]);
         key.tier = 1;
-        key.recipe(7, false);
-        assert_eq!(key.tier, 0);
-        key.recipe(7, true);
+        key.recipe_id = 7;
         key.market_text.push(("market-confidence", "High".into()));
         let table = Table {
             revealed: None,
@@ -938,13 +1061,12 @@ mod tests {
             }],
             total: 1,
         };
-        let pack = Pack::new_in(&table, "recipe-analyzer", "Siren", &q, Locale::de);
-        let json = serde_json::to_value(pack).unwrap();
-        assert_eq!(json["recipe"], serde_json::json!([7]));
-        assert_eq!(json["tier"], serde_json::json!([1]));
+        let json = pack_in(&table, "recipe-analyzer", "Siren", &q, Locale::de);
+        assert_eq!(json["recipe"], json!([7]));
+        assert_eq!(json["tier"], json!([1]));
         assert_eq!(json["cols"][0]["tokens"]["d"][0], "High");
         assert_eq!(json["cols"][0]["text"]["d"][0], "Hoch");
-        assert_eq!(json["cols"][1]["n"], serde_json::json!([null]));
+        assert_eq!(json["cols"][1]["n"], json!([null]));
     }
 
     #[test]
@@ -1038,20 +1160,13 @@ mod tests {
             }],
             total: 1,
         };
-        let all_pack =
-            serde_json::to_value(Pack::new(&table, "flip-finder", "Gilgamesh", &q_all)).unwrap();
+        let all_pack = pack(&table, "flip-finder", "Gilgamesh", &q_all);
         assert_eq!(all_pack["source_param"], "source");
         assert!(all_pack["cols"][0].get("pair").is_none());
         assert_eq!(all_pack["cols"][1]["pair"], "dc");
         assert_eq!(all_pack["cols"][2]["pair"], "source");
 
-        let quick_pack = serde_json::to_value(Pack::new(
-            &table,
-            "flip-finder",
-            "Gilgamesh",
-            &Query::default(),
-        ))
-        .unwrap();
+        let quick_pack = pack(&table, "flip-finder", "Gilgamesh", &Query::default());
         assert!(quick_pack.get("source_param").is_none());
     }
 }

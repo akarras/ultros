@@ -97,8 +97,23 @@ pub(super) async fn column_picker_in(
     Ok(HoistView::new(view! {
         <div class="tc-column-panel">
             column_form(locale: locale, query: query, world: world, options: options, widths: widths, unavailable: unavailable)
+            column_menu(locale: locale)
         </div>
     }))
+}
+
+/// The menu on a right-clicked heading. workspace-headings.js places it and
+/// makes the change, which the picker can also make.
+#[component]
+async fn column_menu(cx: &Cx, locale: Locale) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <div id="tc-column-menu" popover="auto" role="group">
+            <button type="button" value="fit">(td_string!(locale, grid_auto_fit))</button>
+            <button type="button" value="left">(td_string!(locale, grid_move_left))</button>
+            <button type="button" value="right">(td_string!(locale, grid_move_right))</button>
+            <button type="button" value="hide">(td_string!(locale, grid_hide_column))</button>
+        </div>
+    })
 }
 
 #[component]
@@ -231,7 +246,9 @@ async fn column_form(
     });
     let searchable = options.len() > 12;
     Ok(view! {
-        <form id="tc-columns" method="get" action=(query.grid_action()) data-tc-browse="true" popover="auto" aria-labelledby="tc-columns-title"
+        // A live table takes the picker's word for its columns, so a browser
+        // must not bring back checks from before a reload.
+        <form id="tc-columns" method="get" action=(query.grid_action()) data-tc-browse="true" autocomplete="off" popover="auto" aria-labelledby="tc-columns-title"
             @reset=$(|_e| sizing.set(false))
             :class=$(if sizing.get() { "tc-sizing" } else { "" })>
             for (key,value) in &query.0 {

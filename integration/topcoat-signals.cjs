@@ -116,7 +116,7 @@ module.exports = async function signals(tab, visit, world) {
     await tab.click('#tc-size-toggle');
     await tab.type('#tc-col-find', 'nOnExIsTeNt');
     assert.equal(await tab.$$eval('.tc-col-choices .tc-col:not([hidden])', rows => rows.length), 0);
-    await tab.click('#tc-columns button[type=submit]');
+    await tab.keyboard.press('Enter');
     assert.deepEqual(await tab.evaluate(() => [
         document.activeElement.id, document.querySelector('#tc-size-toggle').getAttribute('aria-pressed'),
         document.querySelector('#tc-col-find').value,

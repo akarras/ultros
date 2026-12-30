@@ -98,6 +98,7 @@ pub(super) fn auxiliary(path: &str, tool: &str) -> bool {
         "notification-count" | "market-defaults" | "suggestions" | "account-lists" => true,
         "pricing" => matches!(tool, "item" | "recipe-analyzer" | "fc-crafting-analyzer"),
         "market-book" => tool == "item",
+        "table" => tool == "explorer",
         s if s.starts_with("list/") => tool == "lists",
         "sales" => tool == "home",
         s if s.starts_with("retainers/") && s.ends_with("/report") => tool == "retainers",

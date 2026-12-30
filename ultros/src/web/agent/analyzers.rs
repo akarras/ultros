@@ -52,10 +52,9 @@ fn clamp_limit(limit: Option<usize>) -> usize {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ResultWindow {
     Api,
-    Page(usize),
-    Reveal(i32),
+    /// Every row, for a download that cannot carry a notice.
     Export,
-    /// Every row, with the evidence shown beside an ordinary page.
+    /// Every row, with the evidence shown beside them on a page.
     Board,
 }
 
@@ -72,17 +71,16 @@ impl ResultWindow {
 
     pub(crate) fn bounds(self, requested: Option<usize>) -> (usize, usize) {
         match self {
-            Self::Api | Self::Reveal(_) => (0, clamp_limit(requested)),
-            Self::Page(offset) => (offset, clamp_limit(requested)),
+            Self::Api => (0, clamp_limit(requested)),
             Self::Export | Self::Board => (0, usize::MAX),
         }
     }
 }
 
-/// Position is a zero-based index in the filtered ranking, never a row ID.
-pub(crate) struct LocatedRows<T> {
+/// A ranking, and whether the recent sales beside it failed to load. Nothing
+/// that was asked for depends on them, or the whole request would have failed.
+pub(crate) struct SampledRows<T> {
     pub response: AgentEnvelope<Vec<T>>,
-    pub position: Option<usize>,
     pub sales_unavailable: bool,
 }
 
@@ -373,6 +371,7 @@ pub(crate) async fn snapshot_world_sales_by_item(
 
 // A failed sample can leave informational cells blank. Never turn it into
 // evidence for a filter, ranking, suspicious-price check or complete export.
+// The page shows a notice beside such a ranking, and never sorts it locally.
 fn report_sample<T>(
     result: Result<T, WebError>,
     window: ResultWindow,
@@ -383,7 +382,7 @@ fn report_sample<T>(
     match result {
         Ok(sample) => Ok(Some(sample)),
         Err(_)
-            if matches!(window, ResultWindow::Page(_) | ResultWindow::Reveal(_))
+            if matches!(window, ResultWindow::Board)
                 && !filters.model.sample_predicate
                 && filters.min_velocity.is_none()
                 && !matches!(rank, "average" | "daily_sales" | "sales")
@@ -1796,7 +1795,7 @@ pub(crate) async fn query_leves_page(
     world_arg: &str,
     q: PublicLevesQuery,
     request: TableRequest<PublicLeveRow>,
-) -> Result<LocatedRows<PublicLeveRow>, WebError> {
+) -> Result<SampledRows<PublicLeveRow>, WebError> {
     let TableRequest {
         window,
         filters,
@@ -2120,8 +2119,7 @@ pub(crate) async fn query_leves_page(
     }
 
     let view_url = tool_url("leve-analyzer", &resolved.world_name, &params);
-    Ok(LocatedRows {
-        position: None,
+    Ok(SampledRows {
         sales_unavailable,
         response: AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
             .with_filters(json!({
@@ -2191,7 +2189,7 @@ pub(crate) async fn query_ventures_page(
     world_arg: &str,
     q: PublicVenturesQuery,
     request: TableRequest<PublicVentureRow>,
-) -> Result<LocatedRows<PublicVentureRow>, WebError> {
+) -> Result<SampledRows<PublicVentureRow>, WebError> {
     let TableRequest {
         window,
         filters,
@@ -2235,7 +2233,7 @@ pub(crate) async fn query_ventures_page(
     let min_profit = q.min_profit;
     let sort_for_task = sort_mode.clone();
 
-    let (rows, total, position) = tokio::task::spawn_blocking(move || {
+    let (rows, total) = tokio::task::spawn_blocking(move || {
         let data = xiv_gen_db::data();
         let mut rows = Vec::new();
         for reward in venture_rewards(data) {
@@ -2333,10 +2331,6 @@ pub(crate) async fn query_ventures_page(
             });
         }
 
-        let target = match window {
-            ResultWindow::Reveal(id) => Some(move |row: &PublicVentureRow| row.item_id == id),
-            _ => None,
-        };
         let api = matches!(window, ResultWindow::Api);
         let extra_sort = grid.rank.is_some();
         let samples_first =
@@ -2345,7 +2339,6 @@ pub(crate) async fn query_ventures_page(
             rows,
             offset,
             limit,
-            target,
             |row| u8::from(samples_first && row.recent_sales_count.is_none_or(|n| n == 0)),
             |a, b| {
                 let order = match sort_for_task.as_str() {
@@ -2389,8 +2382,7 @@ pub(crate) async fn query_ventures_page(
     }
 
     let view_url = tool_url("venture-analyzer", &resolved.world_name, &params);
-    Ok(LocatedRows {
-        position,
+    Ok(SampledRows {
         sales_unavailable,
         response: AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
             .with_filters(json!({
@@ -2582,7 +2574,6 @@ pub(crate) async fn query_scrips(
         ScripOptions::default(),
     )
     .await
-    .map(|page| page.response)
 }
 
 pub(crate) async fn query_scrips_page(
@@ -2591,7 +2582,7 @@ pub(crate) async fn query_scrips_page(
     q: PublicScripsQuery,
     request: TableRequest<PublicScripRow>,
     options: ScripOptions,
-) -> Result<LocatedRows<PublicScripRow>, WebError> {
+) -> Result<AgentEnvelope<Vec<PublicScripRow>>, WebError> {
     let TableRequest {
         window,
         filters,
@@ -2628,7 +2619,7 @@ pub(crate) async fn query_scrips_page(
     };
     let world_name = resolved.world_name.clone();
 
-    let (rows, total, position) = tokio::task::spawn_blocking(move || {
+    let (rows, total) = tokio::task::spawn_blocking(move || {
         let data = xiv_gen_db::data();
         let recipes_map = recipes_by_output();
         let on_hand = EmptyOnHand;
@@ -2766,10 +2757,6 @@ pub(crate) async fn query_scrips_page(
             }
         }
 
-        let target = match window {
-            ResultWindow::Reveal(id) => Some(move |row: &PublicScripRow| row.item_id == id),
-            _ => None,
-        };
         if !api {
             rows = options.rank.best_per_item(rows, &filters);
             if let Some(key) = scrip_filter.and_then(ScripType::filter_key) {
@@ -2781,7 +2768,6 @@ pub(crate) async fn query_scrips_page(
             rows,
             offset,
             limit,
-            target,
             |row| if api { 0 } else { options.rank.coverage(row) },
             |a, b| {
                 if api {
@@ -2805,10 +2791,8 @@ pub(crate) async fn query_scrips_page(
         params.push(("job", code.into()));
     }
     let view_url = tool_url("scrip-sources", &resolved.world_name, &params);
-    Ok(LocatedRows {
-        position,
-        sales_unavailable: false,
-        response: AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
+    Ok(
+        AgentEnvelope::new(view_url, Some(resolved.world_name), rows)
             .with_filters(json!({
                 "scrip": scrip_filter.and_then(ScripType::filter_key),
                 "job": job_filter.map(|(c, _)| c),
@@ -2817,7 +2801,7 @@ pub(crate) async fn query_scrips_page(
                 "limit": limit,
             }))
             .with_total_matches(total),
-    })
+    )
 }
 
 // ============================================================================
@@ -2975,7 +2959,7 @@ pub(crate) async fn query_trends_page(
                 hq: t.hq,
                 current_price: t.price,
                 sales_in_window: t.sales_in_window,
-                sparkline_24h: if matches!(window, ResultWindow::Page(_) | ResultWindow::Board) {
+                sparkline_24h: if matches!(window, ResultWindow::Board) {
                     t.sparkline_24h
                 } else {
                     Vec::new()
@@ -3664,11 +3648,7 @@ mod tests {
     fn report_filters_keep_fractional_rates_until_display() {
         let rate = 13.0 / 30.0;
         assert_eq!(ResultWindow::Api.round_for_api(rate, 100.0), 0.43);
-        for window in [
-            ResultWindow::Page(0),
-            ResultWindow::Reveal(5057),
-            ResultWindow::Export,
-        ] {
+        for window in [ResultWindow::Board, ResultWindow::Export] {
             let observed = window.round_for_api(rate, 100.0);
             assert_eq!(observed, rate);
             assert!(observed >= 0.432);
@@ -3703,11 +3683,7 @@ mod tests {
     }
 
     #[test]
-    fn only_exports_can_request_all_filtered_results() {
-        assert_eq!(
-            ResultWindow::Page(3).bounds(Some(usize::MAX)),
-            (3, MAX_LIMIT)
-        );
+    fn only_the_site_can_request_all_filtered_results() {
         assert_eq!(ResultWindow::Api.bounds(None), (0, DEFAULT_LIMIT));
         assert_eq!(ResultWindow::Api.bounds(Some(usize::MAX)), (0, MAX_LIMIT));
         let (offset, limit) = ResultWindow::Export.bounds(Some(40));
@@ -3769,13 +3745,9 @@ mod tests {
             )
         };
         let mut filters = TableFilter::default();
-        let page = ResultWindow::Page(0);
+        let page = ResultWindow::Board;
         assert_eq!(failed(page, &filters, "profit", false).unwrap(), None);
-        assert_eq!(
-            failed(ResultWindow::Reveal(5057), &filters, "value", false).unwrap(),
-            None
-        );
-        for window in [ResultWindow::Api, ResultWindow::Export, ResultWindow::Board] {
+        for window in [ResultWindow::Api, ResultWindow::Export] {
             assert!(failed(window, &filters, "value", false).is_err());
         }
         for rank in ["average", "sales", "daily_sales"] {
@@ -3896,7 +3868,7 @@ mod tests {
     }
 
     #[test]
-    fn scrip_offers_collapse_before_pagination_and_reveal() {
+    fn scrip_offers_collapse_to_one_row_per_item() {
         for rank in [ScripRank::Efficiency, ScripRank::Amount] {
             for reverse in [false, true] {
                 let filters = TableFilter {
@@ -3913,19 +3885,9 @@ mod tests {
                         rows.reverse();
                     }
                     let winners = rank.best_per_item(rows, &filters);
-                    let (page, total, position) = super::super::table::GridQuery::default()
-                        .page_for(
-                            winners,
-                            0,
-                            1,
-                            Some(|r: &PublicScripRow| r.item_id == 2),
-                            |r| rank.coverage(r),
-                            |a, b| rank.browser_order(&filters, a, b),
-                        );
-                    assert_eq!(total, 3);
-                    assert!(position.is_some());
-                    assert_eq!(page[0].item_id, 2);
-                    assert_eq!(page[0].scrip_amount, if reverse { 100 } else { 200 });
+                    assert_eq!(winners.len(), 3);
+                    let offer = winners.iter().find(|r| r.item_id == 2).unwrap();
+                    assert_eq!(offer.scrip_amount, if reverse { 100 } else { 200 });
                 }
             }
         }

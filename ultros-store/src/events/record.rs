@@ -51,6 +51,10 @@ const ID_BYTES: usize = 128;
 /// files store the used identity bytes separately instead of 128 per row.
 pub(super) const HEAD: usize = 50;
 
+/// The reason of a floor that was not recorded with a board change, but found
+/// by comparing the whole board with the recorded floors.
+const RESYNC: u8 = 3;
+
 /// The fields needed to skip a row without decoding the rest of it.
 pub(super) struct Peek {
     pub stream: u8,
@@ -87,6 +91,23 @@ fn location(world: i32, item: i32, hq: bool) -> Result<(u16, PackedItemKey), Sto
 impl EventRecord {
     pub fn delivery_id(&self) -> i64 {
         self.delivery
+    }
+
+    /// Of two floors of one item and world, the greater one counts. That is the
+    /// later one, and within a second the one recorded last: PostgreSQL gave out
+    /// the ID while the board was locked.
+    ///
+    /// That is not true of a resync. It holds the board as it was read at the
+    /// start of that second and gets its ID much later, so any change recorded
+    /// in that second counts instead. Imported rows have no ID. Among those the
+    /// cheaper price counts, as in the ClickHouse queries.
+    pub fn floor_order(&self) -> (u32, i64, std::cmp::Reverse<i32>) {
+        let id = if self.kind == RESYNC {
+            0
+        } else {
+            self.delivery
+        };
+        (self.at, id, std::cmp::Reverse(self.price))
     }
 
     pub fn new(delivery: i64, payload: &MarketEvent) -> Result<Self, StoreError> {
@@ -250,7 +271,7 @@ impl EventRecord {
                 price,
                 reason,
             } => {
-                if !(1..=3).contains(&reason) {
+                if !(1..=RESYNC).contains(&reason) {
                     return Err(invalid("unknown floor reason"));
                 }
                 row.stream = FLOORS;

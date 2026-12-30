@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "low",
+  "title": "Rearrange tables by their headings",
+  "blurb": "In the beta, Item Explorer and Currency Exchange now change columns without reloading the page. On any ranking table you can drag a heading to move it, or right-click it to fit, move or hide the column.",
+  "link": "/items",
+  "labs": true
+}

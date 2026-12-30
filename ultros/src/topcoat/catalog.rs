@@ -558,6 +558,11 @@ pub(super) async fn gear(
         page.styles = grid.styles;
         let toolbar = grid.content;
         let results = grid.deferred?;
+        if site.redraw.is_some() {
+            // The browser keeps the sets and the toolbar around the table.
+            page.deferred = Some(results);
+            return Some(page);
+        }
         // Only the standalone table participates in explorer interactions.
         // The named sets can stream independently of any requested history.
         page.deferred = Some(async move {

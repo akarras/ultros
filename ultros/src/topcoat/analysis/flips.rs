@@ -51,6 +51,9 @@ pub(super) const KEYS: &[&str] = &[
     "tax",
 ];
 
+/// Columns read from a check of the listings behind each trade.
+pub(super) const CHECKED: [&str; 4] = ["best", "stack_cost", "competing", "checked"];
+
 pub(super) fn full(q: &Query) -> bool {
     q.get("scan") == "all"
 }
@@ -218,9 +221,8 @@ pub(super) async fn calculate(
     state: &WebState,
     q: &market::Scan,
     world: &str,
-    window: ResultWindow,
     filters: TableFilter,
-) -> Option<Table> {
+) -> Option<Ranked> {
     let scope = state.world_helper.lookup_world_by_name(world)?;
     let id = scope.as_world()?.id;
     let region = &state.world_helper.get_region(scope).name;
@@ -455,11 +457,7 @@ pub(super) async fn calculate(
     };
     let (mut rows, grid, q, filters, lacking_data) =
         tokio::task::spawn_blocking(candidates).await.ok()??;
-    if ["best", "stack_cost", "competing", "checked"]
-        .iter()
-        .any(|key| q.needs(key))
-        && !ranking::enrich(state, id, &mut rows).await
-    {
+    if CHECKED.iter().any(|key| q.needs(key)) && !ranking::enrich(state, id, &mut rows).await {
         notes.listings = true;
         if q.export
             || ["stack_cost", "competing", "checked"]
@@ -481,16 +479,15 @@ pub(super) async fn calculate(
                 !deal.flagged
             });
         }
-        let (offset, limit) = window.bounds(Some(SIZE));
-        let (page, total) = grid.page(rows, offset, limit, |a, b| a.order().cmp(&b.order()));
-        let explain_score = q.needs("best");
-        let mut table = render_rows(
-            page,
+        let (rows, total) = grid.page(rows, 0, usize::MAX, |a, b| a.order().cmp(&b.order()));
+        let skip_tax = filters.skip_tax;
+        let mut ranked = Ranked::new(
+            rows,
             total,
             &q,
             "flip-finder",
             columns::DEALS,
-            |r, values| {
+            move |r, values, q| {
                 let is_en = locale == Locale::en;
                 let item = r.item();
                 let hq = r.hq();
@@ -511,7 +508,7 @@ pub(super) async fn calculate(
                         ][i18n::locale_index(locale)],
                     );
                 }
-                if explain_score && (r.estimated || r.vwap.is_none()) {
+                if q.needs("best") && (r.estimated || r.vwap.is_none()) {
                     warning.push_str(" · ");
                     warning.push_str(
                         [
@@ -543,7 +540,7 @@ pub(super) async fn calculate(
                     } else {
                         "30-day data"
                     };
-                    let tax = if filters.skip_tax {
+                    let tax = if skip_tax {
                         "tax excluded".to_string()
                     } else {
                         format!("{} gil tax", gil(r.tax()))
@@ -561,7 +558,7 @@ pub(super) async fn calculate(
                         source = source.as_str(),
                         home = world.as_str()
                     );
-                    let tax = if filters.skip_tax {
+                    let tax = if skip_tax {
                         td_string!(locale, analyzer_tax_disabled).to_owned()
                     } else {
                         format!(
@@ -608,12 +605,12 @@ pub(super) async fn calculate(
                     )),
                 }
             },
-        )?;
-        table.notice = notes.message_in(locale, lacking_data);
-        table.hidden_flagged = hidden_flagged;
-        Some(table)
+        );
+        ranked.notice = notes.message_in(locale, lacking_data);
+        ranked.hidden_flagged = hidden_flagged;
+        ranked
     };
-    tokio::task::spawn_blocking(rank_trades).await.ok()?
+    tokio::task::spawn_blocking(rank_trades).await.ok()
 }
 
 /// Only a known 30-day volume under the minimum drops a trade.

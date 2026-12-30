@@ -5,6 +5,7 @@ const fmtNum = (n, opts) => i18n()?.fmtNum ? i18n().fmtNum(n, opts) : new Intl.N
 const t = (key, fallback, vars) => i18n()?.t ? i18n().t(key, vars, fallback) : fallback;
 const group = new Intl.NumberFormat('en-US');
 const fixed = (n, digits) => (Object.is(n, -0) ? '-' : '') + n.toFixed(digits);
+const SPANS = [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]];
 // Mirrors Format in topcoat/analysis/board.rs.
 export const FORMATS = {
     whole: n => n < 0 ? '−' + group.format(-n) : group.format(n),
@@ -13,6 +14,16 @@ export const FORMATS = {
     change: n => (n < 0 || Object.is(n, -0) ? '' : '+') + fixed(n, 1) + '%',
     dec1: n => fixed(n, 1),
     dec2: n => fixed(n, 2),
+    time: n => {
+        const parts = [];
+        for (const [suffix, size] of SPANS) if (n >= size) { parts.push(Math.floor(n / size) + suffix); n %= size; }
+        return parts.join(' ') || '0m';
+    },
+};
+// The widest text of any duration up to n seconds.
+const longest = n => {
+    const lead = SPANS.findIndex(([, size]) => n >= size);
+    return [FORMATS.time(n).split(' ')[0], ...['23h', '59m', '59s'].slice(lead < 0 ? 3 : lead)].join(' ');
 };
 
 const at = (coded, row) => coded.d[coded.i ? coded.i[row] : 0];
@@ -37,10 +48,10 @@ export function cell(col, row) {
     return n === null ? '—' : FORMATS[col.format](n);
 }
 
-export function records(pack, order, base) {
+export function records(pack, order, base, cols = pack.cols) {
     return order.map(i => [
         at(pack.name, i), context(pack, i),
-        ...pack.cols.map(col => col.key === 'trend' && pack.trace ? pack.trace.label[i] || '—' : cell(col, i)),
+        ...cols.map(col => col.key === 'trend' && pack.trace ? pack.trace.label[i] || '—' : cell(col, i)),
         pack.note[i], new URL(path(pack.href, i, pack.item[i]), base).href,
     ]);
 }
@@ -233,7 +244,10 @@ function load(url) {
 const places = new Map();
 const entry = () => window.navigation?.currentEntry?.key;
 
-const PAGE = 40, OVERSCAN = 8, STATE = ['q', 'gf', 'rank', 'dir'];
+const PAGE = 40, OVERSCAN = 8, STATE = ['q', 'gf', 'rank', 'dir', 'metrics', 'col-widths'];
+const revision = new URL(import.meta.url).search;
+const LAYOUT = STATE.slice(4);
+const keyboard = () => import('./workspace-flip-grid.js' + revision);
 const phone = matchMedia('(max-width: 720px)');
 
 function rankUrl(address, rank, asc) {
@@ -261,7 +275,9 @@ export function updateBoardLink(link, applied, next, sourceParam) {
     const params = new URLSearchParams(search);
     const current = link.getAttribute('aria-current');
     const mode = current && link.closest('.tc-flip-modes');
+    const picker = link.closest('#tc-columns');
     for (const key of Object.keys(next)) {
+        if (picker && LAYOUT.includes(key)) continue;
         let value = next[key];
         if (mode && current === 'false') {
             if (key === sourceParam || (!params.has('scan') && key !== 'q')) continue;
@@ -311,27 +327,6 @@ export function ingredientChoice(el, tools, item, label) {
     return choice;
 }
 
-export function parkCell(scroller, tr, source, signal) {
-    const column = document.activeElement.cellIndex;
-    scroller.focus({preventScroll:true});
-    if (column == null) return;
-    const resume = event => {
-        const {key, ctrlKey} = event;
-        if (event.target !== scroller || event.defaultPrevented || event.altKey || event.metaKey || event.shiftKey) return;
-        if (key !== 'Home' && key !== 'End' && (ctrlKey || !/^(Arrow|Page)/.test(key))) return;
-        source.reveal(tr);
-        // The cache may have rebuilt this row during a long scroll.
-        const cell = source.near(tr, 0)?.cells[column];
-        if (!cell) return;
-        cell.tabIndex = -1;
-        cell.focus({preventScroll:true});
-        cell.dispatchEvent(new KeyboardEvent('keydown', event));
-        event.preventDefault();
-    };
-    scroller.addEventListener('keydown', resume, {signal});
-    scroller.addEventListener('blur', () => scroller.removeEventListener('keydown', resume), {signal, once:true});
-}
-
 export async function openBoard({one, all, el}, source, lifetime) {
     const results = one('#tc-results');
     const url = results?.dataset.board && new URL(results.dataset.board, location.href);
@@ -357,7 +352,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         (heads.has('source') || heads.has('dc'))
     );
     if (stripSource) url.searchParams.delete('source');
-    let pack, keptSource = stripSource ? '' : initialSource, adoptedSource = null;
+    let pack, loaded = url, keptSource = stripSource ? '' : initialSource, adoptedSource = null;
     try {
         pack = await load(url.href);
         adoptedSource = stripSource ? adoptSource(pack, initialSource) : null;
@@ -372,6 +367,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             retry.searchParams.delete('gf');
             if (Object.keys(kept).length) retry.searchParams.set('gf', JSON.stringify(kept));
             if (!keptSource) retry.searchParams.delete('source');
+            loaded = retry;
             pack = await load(retry.href);
         }
     } catch { giveUp(); return; }
@@ -382,7 +378,8 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const dense = one('#tc-dense');
     const heading = one('.tc-title h2', results);
     const first = (Number(results.dataset.page) || 1) - 1;
-    const count = pack.item.length;
+    // Only workspace-board-columns.js changes the columns on show.
+    let count = pack.item.length, cols = pack.cols;
     const rules = new Map();
     for (const [id, filter] of Object.entries(filters)) {
         if (!(id in kept)) rules.set(id, adopt(filter, pack.byKey.get(id)));
@@ -392,8 +389,10 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const view = {rank:pack.rank, asc:pack.asc, rules, find:(search ? search.value : query.get('q') || '').trim()};
     const sourceParam = !keptSource && pack.source_param ? pack.source_param : '';
     const stateKeys = sourceParam ? [...STATE, sourceParam] : STATE;
-    const applied = Object.fromEntries(stateKeys.map(k => [k, query.get(k) || '']));
-    const columns = body.rows[0].cells.length;
+    const full = one('.tc-export-all', results);
+    let widths = full && new URL(full.href).searchParams.get('col-widths') || '';
+    const applied = {...Object.fromEntries(stateKeys.map(k => [k, query.get(k) || ''])), 'col-widths':widths};
+    const layoutOf = () => cols.map(col => col.key).join(','), opened = layoutOf();
 
     const pattern = body.rows[0].cloneNode(true);
     if (pack.batch) {
@@ -410,8 +409,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     pattern.removeAttribute('aria-current');
     const rows = new Map(), numbers = new WeakMap();
     let order = [], positions = new Int32Array(count).fill(-1);
-    function build(row) {
-        const tr = pattern.cloneNode(true);
+    function build(row, tr = pattern.cloneNode(true)) {
         const id = pack.item[row], label = at(pack.name, row), link = one('th a', tr), text = one('span', link);
         tr.dataset.note = pack.note[row];
         tr.cells[0].dataset.listItem = id;
@@ -430,27 +428,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
         }
         text.replaceChildren(label, small);
         text.title = label;
+        one('.tc-list-batch', tr.cells[0])?.remove();
         const add = labelActions(tr.cells[0], label), batch = pack.batch?.items[row];
-        if (batch != null && results.dataset.tool === 'scrip-sources') add.remove();
+        if (batch != null && results.dataset.tool === 'scrip-sources') add?.remove();
         if (batch) tr.cells[0].append(batchButton(el, pack.batch, row, label));
-        pack.cols.forEach((col, i) => {
-            const td = tr.cells[i + 1];
-            td.className = at(col.class, row);
-            if (col.key === 'trend' && pack.trace) td.replaceChildren(trace(row));
-            else if (col.key === 'market-subject' && pack.ingredient?.[row]) {
-                td.replaceChildren(ingredientChoice(el, one('.tc-row-tools', pattern), pack.ingredient[row], cell(col, row)));
-            }
-            else if (col.pair) {
-                const value = cell(col, row);
-                if (value && value !== '—') {
-                    const toggle = el('a', value, 'tc-filter-toggle');
-                    toggle.dataset.topcoatLink = 'never';
-                    toggle.dataset.filterCol = col.key;
-                    toggle.dataset.filterVal = value;
-                    td.replaceChildren(toggle);
-                } else td.textContent = value;
-            } else td.textContent = cell(col, row);
-        });
+        cols.forEach((col, i) => write(tr.cells[i + 1], col, row));
         const action = one('td:last-child a', tr), href = path(pack.action, row, id);
         action.setAttribute('href', href);
         if (href.startsWith('/item/')) action.dataset.topcoatLink = 'intent';
@@ -460,7 +442,21 @@ export async function openBoard({one, all, el}, source, lifetime) {
         source.prepare(tr);
         return tr;
     }
-    const chart = one('.tc-trace', body);
+    function write(td, col, row) {
+        td.className = at(col.class, row);
+        const value = cell(col, row);
+        if (col.key === 'trend' && pack.trace) td.replaceChildren(trace(row));
+        else if (col.key === 'market-subject' && pack.ingredient?.[row]) {
+            td.replaceChildren(ingredientChoice(el, one('.tc-row-tools', pattern), pack.ingredient[row], value));
+        } else if (col.pair && value && value !== '—') {
+            const toggle = el('a', value, 'tc-filter-toggle');
+            toggle.dataset.topcoatLink = 'never';
+            toggle.dataset.filterCol = col.key;
+            toggle.dataset.filterVal = value;
+            td.replaceChildren(toggle);
+        } else td.textContent = value;
+    }
+    let chart = one('.tc-trace', body);
     function trace(row) {
         const path = pack.trace.path[row];
         if (!path || !chart) return el('span', '—', 'tc-dim');
@@ -492,7 +488,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         [...body.rows].forEach((tr, i) => {
             const index = order[first * PAGE + i];
             if (index === undefined || rows.has(index)) return;
-            if (!sameOffer(tr, pack, index) || pack.cols.some((col, c) =>
+            if (!sameOffer(tr, pack, index) || cols.some((col, c) =>
                 col.key !== 'trend' && !charts.has(col.key) && tr.cells[c + 1].textContent.trim() !== cell(col, index).trim())) return;
             rows.set(index, tr);
             numbers.set(tr, index);
@@ -502,9 +498,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const narrow = el('tr', '', 'tc-narrow'), sizer = el('tr', '', 'tc-sizer'), above = el('tr', '', 'tc-space');
     const foot = el('tfoot'), below = el('tr', '', 'tc-space');
     for (const [line, tag] of [[above, 'td'], [below, 'td']]) {
-        const space = el(tag);
-        space.colSpan = columns;
-        line.append(space);
+        line.append(el(tag));
         line.setAttribute('aria-hidden', 'true');
         line.hidden = true;
     }
@@ -512,7 +506,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     const wipe = el('button', t('clear_all', 'Clear'));
     wipe.type = 'button';
     wipe.addEventListener('click', () => { reset(); update(true); });
-    for (const [id, th] of heads) {
+    function box(id) {
         const box = el('td'), col = pack.byKey.get(id);
         if (id === 'item') box.append(el('span', t('column_filters', 'Column filters')), wipe);
         else if (col && col.unit !== 'none') {
@@ -540,20 +534,25 @@ export async function openBoard({one, all, el}, source, lifetime) {
                 box.append(list);
             }
         }
-        box.className = th.cellIndex ? '' : 'tc-pinned-cell';
-        narrow.append(box);
+        if (id === 'item') box.className = 'tc-pinned-cell';
+        return box;
     }
-    narrow.append(el('td'));
+    narrow.append(...[...heads.keys()].map(box), el('td'));
     // Keep widths stable across virtual rows.
     const widest = texts => texts.reduce((a, b) => b.length > a.length ? b : a, '');
     sizer.setAttribute('aria-hidden', 'true');
-    sizer.append(el('td'), ...pack.cols.map(col => {
+    function size(col) {
         if (col.key === 'trend' && pack.trace) return el('td');
-        if (col.text) return el('td', widest(col.text.d), at(col.class, 0));
-        let low = 0, high = 0;
-        for (const n of col.n) { if (n < low) low = n; if (n > high) high = n; }
-        return el('td', widest([low, high].map(FORMATS[col.format])), at(col.class, 0));
-    }), el('td'));
+        if (!col.wide) {
+            let low = 0, high = 0;
+            for (const n of col.text ? [] : col.n) { if (n < low) low = n; if (n > high) high = n; }
+            col.wide = widest(col.text?.d || (col.format === 'time' ? [longest(high)] : [low, high].map(FORMATS[col.format])));
+        }
+        return el('td', col.wide, at(col.class, 0));
+    }
+    sizer.append(el('td'), ...cols.map(size), el('td'));
+    function span() { for (const line of [above, below]) line.firstChild.colSpan = cols.length + 2; }
+    span();
     table.tHead.append(narrow, sizer, above);
     foot.append(below);
     table.append(foot);
@@ -573,8 +572,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
 
     const bar = el('div', '', 'tc-board-bar'), sort = el('select'), flip = el('button', '', 'tc-view-button');
     sort.setAttribute('aria-label', 'Sort by');
-    for (const [id, th] of heads) if (one('a', th)) sort.append(new Option(th.dataset.rankLabel, id));
-    if (!heads.has(view.rank)) sort.prepend(new Option('Current ranking', view.rank));
+    function choices() {
+        sort.replaceChildren(...[...heads].filter(([, th]) => one('a', th)).map(([id, th]) => new Option(th.dataset.rankLabel, id)));
+        if (!heads.has(view.rank)) sort.prepend(new Option('Current ranking', view.rank));
+    }
+    choices();
     flip.type = 'button';
     bar.append(sort, flip);
     (one(':scope > .tc-title', results) || results).append(bar);
@@ -651,7 +653,11 @@ export async function openBoard({one, all, el}, source, lifetime) {
         const keep = new Set(wanted);
         for (const tr of [...body.rows]) {
             if (keep.has(tr)) continue;
-            if (tr.contains(document.activeElement)) parkCell(scroller, tr, source, lifetime);
+            if (tr.contains(document.activeElement)) {
+                const column = document.activeElement.cellIndex;
+                scroller.focus({preventScroll:true});
+                if (column != null) keyboard().then(m => m.parkCell(scroller, tr, column, source, lifetime)).catch(() => {});
+            }
             tr.remove();
         }
         let next = body.firstChild;
@@ -696,7 +702,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         for (const id of [...rules.keys()]) rules.delete(id);
         for (const box of inputs.values()) { box.value = ''; box.setAttribute('aria-invalid', 'false'); }
     }
-    const rankBy = rankSelector(pack, view, address, source.visit, update);
+    const rankBy = (rank, asc) => rankSelector(pack, view, address, source.visit, update)(rank, asc);
     function togglePlace(id, value) {
         if (id in kept) return;
         const col = pack.byKey.get(id);
@@ -770,11 +776,15 @@ export async function openBoard({one, all, el}, source, lifetime) {
             gf[id] = wire(rule);
         }
         const same = view.rank === pack.rank && view.asc === pack.asc;
+        // Widths without a column list are a Classic address.
+        const keys = layoutOf(), native = keys === opened && (query.get('metrics') || !widths);
         const next = {
             q:view.find,
             gf:Object.keys(gf).length ? JSON.stringify(gf) : '',
             rank:same ? (query.get('rank') || '') : view.rank,
             dir:same ? (query.get('dir') || '') : view.asc ? 'asc' : 'desc',
+            metrics:native ? (query.get('metrics') || '') : keys,
+            'col-widths':widths,
         };
         if (sourceParam) next[sourceParam] = sourceValue;
         return next;
@@ -782,7 +792,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
     function address(ruleMap = rules) {
         const here = new URLSearchParams(location.search), next = new URLSearchParams(query);
         if (!here.has('world')) next.delete('world');
-        for (const key of ['lang', 'col-widths']) if (here.get(key)) next.set(key, here.get(key));
+        if (here.get('lang')) next.set('lang', here.get('lang'));
         for (const [key, value] of Object.entries(state(ruleMap))) {
             if (value) next.set(key, value); else next.delete(key);
         }
@@ -804,6 +814,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
         }
         for (const form of all('form[data-tc-browse]', root)) {
             for (const key of stateKeys) {
+                if (LAYOUT.includes(key) && form.id === 'tc-columns') continue;
                 let field = form.elements.namedItem(key);
                 if (!field && next[key]) {
                     field = el('input');
@@ -848,7 +859,7 @@ export async function openBoard({one, all, el}, source, lifetime) {
             else scroller.scrollTop = Math.max(0, (place + .5) * height - scroller.clientHeight / 2);
             render(true);
         },
-        records:() => records(pack, order, location.href),
+        records:() => records(pack, order, location.href, cols),
     });
     const place = places.get(entry());
     if (!cards() && (place || first)) {
@@ -869,11 +880,31 @@ export async function openBoard({one, all, el}, source, lifetime) {
         [...body.rows].find(tr => pack.item[numbers.get(tr)] === place.item)?.querySelector('th a')?.focus({preventScroll:true});
     }
 
-    if (pack.cols.some(c => charts.has(c.key))) {
-        import('./workspace-flip-rows.js' + new URL(import.meta.url).search)
-            .then(m => m.historyRows(table, url, lifetime)).catch(() => {});
-    }
     const options = {signal:lifetime};
+    const grid = {
+        one, all, el, at, charts, source, lifetime, results, table, scroller, heads, rows, numbers, pattern,
+        narrow, sizer, load, build, write, box, size, layout, update, address, view,
+        get pack() { return pack; }, get cols() { return cols; }, get url() { return loaded; }, set chart(svg) { chart ??= svg; },
+        use(next) {
+            if (next.pack) {
+                pack = next.pack;
+                count = pack.item.length;
+                positions = new Int32Array(count).fill(-1);
+            }
+            cols = next.cols ?? cols;
+            widths = next.widths ?? widths;
+            span();
+            choices();
+        },
+    };
+    const columns = () => import('./workspace-board-columns.js' + revision);
+    if (cols.some(c => charts.has(c.key))) columns().then(m => m.history(grid)).catch(() => {});
+    results.addEventListener('ultros:layout', event => {
+        event.preventDefault();
+        // Without that code the server can still draw them.
+        columns().then(m => m.arrange(grid, event.detail)).catch(() => { if (!lifetime.aborted) location.assign(event.detail.href); });
+    }, options);
+    one('#tc-columns', results)?.dispatchEvent(new Event('ultros:live'));
     search?.addEventListener('input', () => {
         view.find = search.value.trim();
         search.defaultValue = search.value;

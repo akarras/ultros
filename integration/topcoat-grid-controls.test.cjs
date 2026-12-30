@@ -37,18 +37,20 @@ test('the filter preview distinguishes amounts, durations and relative dates by 
     ]) assert.equal(choose(...args), '', args.join(' '));
 });
 
+const TABLE = '#tc-trades,#tc-table-page table.tc-compact';
+
 test('Flip Finder opens the focused column and returns focus on keyboard dismissal', async t => {
     const {setupTables} = await import('../ultros/static/workspace-tables.js');
-    await import('../ultros/static/workspace-flip-grid.js');
+    for (const name of ['flip-grid','headings']) await import('../ultros/static/workspace-' + name + '.js');
     const controller = new AbortController(), {signal} = controller;
-    const doc = {getElementById: id => id === 'tc-flip-menu' ? menu : null};
+    const doc = Object.assign(new EventTarget(), {getElementById: id => id === 'tc-column-menu' ? menu : null});
     const focus = function () { doc.activeElement = this; };
     const fit = {value:'fit', focus};
     const menu = Object.assign(new EventTarget(), {
         children:[fit], style:{}, offsetWidth:120, offsetHeight:40,
         setAttribute(key, value) { this[key] = value; },
         matches() { return this.open; },
-        querySelector: () => fit,
+        querySelector: s => s === 'button' ? fit : null,
         contains: node => node === fit,
         showPopover() { this.open = true; },
         hidePopover() {
@@ -72,7 +74,7 @@ test('Flip Finder opens the focused column and returns focus on keyboard dismiss
         t.after(() => { delete globalThis[name]; });
     }
     t.after(() => controller.abort());
-    const nodes = {'#tc-trades':table, '#tc-results':{dataset:{}}, '#tc-live-flips':{}, '#tc-flip-menu':menu};
+    const nodes = {'#tc-trades':table, '#tc-results':{dataset:{}}, '#tc-live-flips':{}, '#tc-column-menu':menu};
     setupTables({one: s => nodes[s], all: () => head.cells.slice(0,-1), signal, revision:''},
         () => ({lifetime:signal, source:{}}));
     const target = (name, cellIndex) => ({
@@ -80,6 +82,7 @@ test('Flip Finder opens the focused column and returns focus on keyboard dismiss
         checkVisibility() { return !this.hidden; },
         matches: selector => selector.split(',').includes(name),
         closest(selector) {
+            if (selector === TABLE) return table;
             if (selector === 'tr') return row;
             if (selector === 'td,th' && cellIndex !== undefined) return this;
             if (selector === 'thead th[data-width-key]' && name === 'thead a') return head.cells[cellIndex];
@@ -92,7 +95,7 @@ test('Flip Finder opens the focused column and returns focus on keyboard dismiss
         target.focus();
         const event = Object.assign(new Event(key ? 'keydown' : 'contextmenu', {cancelable:true}), {key, ...mods});
         Object.defineProperty(event, 'target', {value:target});
-        table.dispatchEvent(event);
+        doc.dispatchEvent(event);
         return event.defaultPrevented;
     };
     assert.ok(send(row, 'ArrowRight'));
@@ -136,10 +139,10 @@ test('Flip Finder opens the focused column and returns focus on keyboard dismiss
 
 async function keyboardTable(t, {catalog = false, virtual = false, phone = false} = {}) {
     const {setupTables} = await import('../ultros/static/workspace-tables.js');
-    await import('../ultros/static/workspace-flip-grid.js');
+    for (const name of ['flip-grid','headings']) await import('../ultros/static/workspace-' + name + '.js');
     const controller = new AbortController(), {signal} = controller;
     t.after(() => controller.abort());
-    const nodes = {}, revealed = [];
+    const nodes = {}, revealed = [], packed = {value:'', disabled:true};
     const focus = function () { doc.activeElement = this; };
     const element = props => Object.assign(new EventTarget(), {
         focus, isConnected:true, scrollIntoView() {},
@@ -147,7 +150,7 @@ async function keyboardTable(t, {catalog = false, virtual = false, phone = false
         getBoundingClientRect: () => ({left:0, bottom:20}),
         setAttribute(name, value) { this[name] = value; },
     }, props);
-    const doc = {
+    const doc = Object.assign(new EventTarget(), {
         documentElement:{dataset:{locale:'fr'}},
         getElementById: id => nodes['#' + id],
         createElement: tag => element({
@@ -160,7 +163,8 @@ async function keyboardTable(t, {catalog = false, virtual = false, phone = false
             replaceChildren() { this.children = []; },
             remove() { this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1); },
             contains(child) { return this.children.some(c => child === c || c.contains(child)); },
-            querySelector() { return this.children[0]; },
+            querySelector(s) { return s === '.tc-insert' ? this.children.find(c => c.className === 'tc-insert') : this.children[0]; },
+            closest: () => null,
             querySelectorAll() {
                 return this.children.flatMap(b => b.hidden || b.disabled ? [] :
                     b.tag === 'input' || b.tag === 'button' ? [b] : b.querySelectorAll());
@@ -169,7 +173,7 @@ async function keyboardTable(t, {catalog = false, virtual = false, phone = false
             showPopover() { this.open = true; },
             hidePopover() { this.dispatchEvent(new Event('beforetoggle')); this.open = false; },
         }),
-    };
+    });
     for (const [name, value] of Object.entries({
         document:doc, window:{}, innerWidth:phone ? 320 : 1280, innerHeight:800,
         matchMedia: () => ({matches:phone}), location:new URL('https://ultros.invalid/items'),
@@ -182,12 +186,13 @@ async function keyboardTable(t, {catalog = false, virtual = false, phone = false
         const heading = index < 0;
         const row = element({sectionRowIndex:index, offsetHeight:32, getAttribute: () => String(index + 3)});
         row.cells = keys.map((key, cellIndex) => element({
-            cellIndex, parentElement:row, textContent:key + ' ↓', style:{}, dataset:heading ? {widthKey:key} : {},
+            cellIndex, parentElement:row, textContent:key + ' ↓', style:{}, dataset:heading ? {widthKey:key, rankLabel:key} : {},
             hidden:phone && !heading && ['source','dc'].includes(key),
             controls:[], querySelectorAll() { return this.controls; }, querySelector() { return null; },
             contains(target) { return this.controls.includes(target); },
             matches(s) { return s.split(',').includes(heading ? 'thead th' : cellIndex ? 'tbody td' : 'tbody th'); },
             closest(s) {
+                if (s === TABLE) return table;
                 if (s === 'tr') return row;
                 if (s === 'td,th' || heading && s === 'thead th[data-width-key]') return this;
                 if (!heading && s === 'tbody td,tbody th') return this;
@@ -199,12 +204,15 @@ async function keyboardTable(t, {catalog = false, virtual = false, phone = false
     const rows = Array.from({length:9}, (_, i) => makeRow(i));
     const table = element({
         tHead:element({rows:[head], offsetHeight:32}), tBodies:[{rows:virtual ? rows.slice(2,5) : rows}],
-        parentElement:element({clientHeight:128, before(menu) { nodes['#' + menu.id] = menu; }}),
-        contains:() => true,
+        parentElement:element({clientHeight:128}), contains:() => true, closest:() => null,
     });
     nodes['#tc-columns'] = element({
         showPopover() {}, matches:() => false, querySelectorAll:() => [], getAttribute:() => null,
+        querySelector:() => null, elements:{namedItem:() => packed},
     });
+    // The server prints the menu in the reader's language.
+    const menu = nodes['#tc-column-menu'] = doc.createElement('div');
+    menu.append(...['fit','left','right','hide'].map(value => Object.assign(doc.createElement('button'), {value})));
     nodes[catalog ? '#tc-table-page table.tc-compact' : '#tc-trades'] = table;
     nodes['tbody th'] = rows[0].cells[0];
     const source = virtual ? {
@@ -218,16 +226,16 @@ async function keyboardTable(t, {catalog = false, virtual = false, phone = false
         target.focus();
         const event = Object.assign(new Event('keydown', {cancelable:true}), {key, ...mods});
         Object.defineProperty(event, 'target', {value:target});
-        table.dispatchEvent(event);
+        doc.dispatchEvent(event);
         assert.ok(event.defaultPrevented, key);
         await setImmediate();
         return doc.activeElement;
     };
-    return {press, head, rows, doc, nodes, element, revealed, table, controller, source, makeRow};
+    return {press, head, rows, doc, nodes, menu, packed, element, revealed, table, controller, source, makeRow};
 }
 
 test('catalog grid keys work without live prices or an inspector, including the last column menu', async t => {
-    const {press, head, rows, nodes, doc} = await keyboardTable(t, {catalog:true});
+    const {press, head, rows, menu, doc} = await keyboardTable(t, {catalog:true});
     const first = rows[0].cells[0], last = rows[8].cells[5];
     assert.equal(first.tabIndex, 0);
     assert.equal(await press(head.cells[1], 'ArrowDown'), rows[0].cells[1]);
@@ -238,11 +246,10 @@ test('catalog grid keys work without live prices or an inspector, including the 
     assert.equal(await press(first, 'ArrowUp'), head.cells[0]);
     assert.equal(await press(last, 'Home', {ctrlKey:true}), head.cells[0]);
     assert.equal(await press(head.cells[0], 'End', {ctrlKey:true}), last);
-    assert.equal(nodes['#tc-flip-menu'], undefined);
+    assert.ok(!menu.open);
     await press(last, 'F10', {shiftKey:true});
-    const menu = nodes['#tc-flip-menu'];
     assert.equal(menu['aria-label'], 'profit');
-    assert.equal(doc.activeElement.textContent, 'Ajuster la largeur');
+    assert.equal(doc.activeElement.value, 'fit');
     assert.deepEqual(menu.children.map(b => b.disabled), [false,false,true,false]);
     menu.onkeydown({key:'Tab', shiftKey:true, target:doc.activeElement, preventDefault() {}});
     assert.equal(doc.activeElement.value, 'hide');
@@ -253,7 +260,7 @@ test('catalog grid keys work without live prices or an inspector, including the 
 });
 
 test('column actions replace Classic layout keys without dropping catalog filters or widths', async () => {
-    const {layout} = await import('../ultros/static/workspace-flip-grid.js');
+    const {layout} = await import('../ultros/static/workspace-headings.js');
     const query = 'world=Gilgamesh&currency_amount=350&show=all&sort=cost&hide-cols=shops&col-order=item.cost.trades&col-widths=cost.132';
     const moved = layout(query, ['item','cost','trades'], 'trades', 'left');
     assert.deepEqual(Object.fromEntries(moved), {
@@ -275,7 +282,7 @@ test('column actions replace Classic layout keys without dropping catalog filter
 });
 
 test('insertion groups hidden choices once, filters translated labels and ignores draft checkboxes', async t => {
-    const {press, head, doc, nodes} = await keyboardTable(t, {catalog:true});
+    const {press, head, doc, nodes, menu} = await keyboardTable(t, {catalog:true});
     const boxes = [
         ['cost','Coût',false], ['market-sales-7','Ventes',true], ['market-alive','Stock'],
         ['source','Origine'], ['market-sales','Ventes actuelles'], ['market-gil-7','Gils'],
@@ -285,7 +292,6 @@ test('insertion groups hidden choices once, filters translated labels and ignore
     boxes.push({value:'world', disabled:true}, {value:'world', type:'hidden'});
     nodes['#tc-columns'].querySelectorAll = () => boxes;
     await press(head.cells[2], 'ContextMenu');
-    const menu = nodes['#tc-flip-menu'];
     const [before, after, panel] = menu.lastElementChild.children;
     const [input, options] = panel.children;
     assert.equal(before.textContent, 'Insérer une colonne avant…');
@@ -329,22 +335,18 @@ test('insertion groups hidden choices once, filters translated labels and ignore
 });
 
 test('auto-fit preserves the applied position of Best world while viewing one world', async t => {
-    const {press, head, table, doc, nodes} = await keyboardTable(t, {catalog:true});
+    const {press, head, table, doc, nodes, menu} = await keyboardTable(t, {catalog:true});
     location.href = 'https://ultros.invalid/items/jobset/SAM?world=Gilgamesh&cols=ilvl,price,world&col-order=item.world.ilvl.price';
     const form = nodes['#tc-columns'];
     form.getAttribute = name => name === 'action' ? '#tc-jobset-other' : null;
     // The picker reflects col-order, including temporarily unavailable columns.
-    // Toggling a draft checkbox must not change what auto-fit submits.
     form.querySelectorAll = () => [
-        {value:'world', disabled:true, defaultChecked:true},
-        {value:'ilvl', checked:false, defaultChecked:true},
-        {value:'price', disabled:true, defaultChecked:true},
-        {value:'vendor', checked:true, defaultChecked:false},
+        {value:'world', disabled:true, checked:true}, {value:'ilvl', checked:true},
+        {value:'price', disabled:true, checked:true}, {value:'vendor', disabled:true, checked:false},
     ];
     head.cells[1].dataset.widthKey = 'ilvl';
-    table.querySelectorAll = () => head.cells.slice(0, 3);
-    table.querySelector = doc.querySelector = () => null;
-    doc.querySelectorAll = () => [{name:'world', defaultValue:'Gilgamesh'}];
+    head.cells = head.cells.slice(0, 3);
+    table.querySelector = () => null;
     const create = doc.createElement;
     doc.createElement = tag => tag === 'canvas' ? {
         getContext:() => ({measureText:() => ({width:100})}),
@@ -354,86 +356,76 @@ test('auto-fit preserves the applied position of Best world while viewing one wo
     let destination;
     location.assign = url => { destination = new URL(url); };
     await press(head.cells[1], 'ContextMenu');
-    const menu = nodes['#tc-flip-menu'];
     await menu.onclick({target:{closest:() => menu.children.find(b => b.value === 'fit')}});
     assert.deepEqual(Object.fromEntries(destination.searchParams), {
         world:'Gilgamesh', metrics:'world,ilvl,price', 'col-widths':'ilvl.124',
     });
 });
 
-test('choosing a column visits the applied job-set or analyzer layout and preserves the active filters', async t => {
-    const {press, head, table, doc, nodes} = await keyboardTable(t, {catalog:true});
+test('inserting a column keeps the applied job-set or analyzer layout and the active filters', async t => {
+    const {press, head, table, nodes, menu, packed} = await keyboardTable(t, {catalog:true});
     const form = nodes['#tc-columns'];
     form.getAttribute = name => name === 'action' ? '#tc-jobset-other' : null;
-    const world = {value:'world', disabled:true, defaultChecked:false};
+    const world = {value:'world', disabled:true, checked:false};
     form.querySelectorAll = () => [
         {value:'shops', closest:() => ({textContent:'Boutiques'})},
-        {value:'price', disabled:true, defaultChecked:true}, world, {value:'source', defaultChecked:true},
+        {value:'price', disabled:true, checked:true}, world, {value:'source', checked:true},
     ];
-    table.querySelectorAll = () => head.cells;
-    const filters = {world:'Cactuar', field:'ilvl', bound:'400', 'col-widths':'price.160'};
-    location.search = '?l=3~cost.price~price.160';
-    head.cells[2].style.minWidth = '160px';
-    doc.querySelectorAll = () => Object.entries(filters).map(([name,defaultValue]) => ({name,defaultValue}));
-    doc.querySelector = () => null;
     let destination;
     location.assign = url => { destination = new URL(url); };
     const insert = async side => {
         await press(head.cells[2], 'ContextMenu');
-        const menu = nodes['#tc-flip-menu'];
         const controls = menu.lastElementChild.children;
         controls.find(c => c.value === side).onclick({detail:0});
         const options = controls[2].children[1];
         await options.children[0].onclick();
         assert.equal(menu.open, false);
     };
+    const widths = (value = '') => Object.assign(packed, {value, disabled:!value});
+    // An older address packs its columns and widths another way.
+    location.search = '?world=Cactuar&field=ilvl&bound=400&l=3~cost.price~price.160';
+    widths('price.160');
     await insert('before');
     assert.equal(destination.hash, '#tc-jobset-other');
     assert.deepEqual(Object.fromEntries(destination.searchParams), {
-        ...filters, metrics:'cost,shops,price,source,dc,profit',
+        world:'Cactuar', field:'ilvl', bound:'400', 'col-widths':'price.160', metrics:'cost,shops,price,source,dc,profit',
     });
     // The form only reports widths for visible columns. A hidden column
     // keeps its width in the applied URL until the user resets it.
     location.search = '?metrics=cost,price,source,dc,profit&col-widths=price.160.shops.184';
     await insert('before');
     assert.equal(destination.searchParams.get('col-widths'), 'price.160.shops.184');
-    // Editing a hidden input's value changes its defaultValue as well. A
-    // dismissed width draft must not replace applied widths on insertion.
-    filters['col-widths'] = 'price.290';
+    location.search = '?metrics=cost,price,source,dc,profit';
+    widths();
     await insert('after');
-    assert.equal(destination.searchParams.get('col-widths'), 'price.160.shops.184');
-    location.search = '?l=3~price~price.160';
-    doc.querySelector = selector => selector === '#tc-columns .tc-size-field' ? {} : null;
-    await insert('after');
-    assert.equal(destination.searchParams.get('col-widths'), 'price.160');
-    location.search = '';
-    head.cells[2].style.minWidth = '';
-    await insert('before');
     assert.equal(destination.searchParams.has('col-widths'), false);
-    doc.querySelector = () => null;
     // Job sets always keep the price column, while a single-world scope
     // temporarily omits Best world even when the saved layout selected it.
     location.search = '?metrics=cost,price,world,source,dc,profit&l=3~price~price.160.world.190';
-    world.defaultChecked = true;
-    filters['col-widths'] = 'price.160.world.190';
+    world.checked = true;
+    widths('price.160.world.190');
     await insert('before');
     assert.equal(destination.searchParams.get('metrics'), 'cost,shops,price,world,source,dc,profit');
     assert.equal(destination.searchParams.get('col-widths'), 'price.160.world.190');
-    assert.ok(nodes['#tc-flip-menu'].children.find(b => b.value === 'hide').disabled);
-    head.cells[2].style.minWidth = '160px';
-    filters['col-widths'] = 'price.290.world.190';
-    doc.querySelector = selector => selector === '#tc-columns .tc-size-field' ? {} : null;
-    await insert('after');
-    assert.equal(destination.searchParams.get('col-widths'), 'price.160.world.190');
+    assert.ok(menu.children.find(b => b.value === 'hide').disabled);
     location.search = '?show-cols=world&hide-cols=world';
-    world.defaultChecked = false;
+    world.checked = false;
     await insert('before');
     assert.equal(destination.searchParams.get('metrics'), 'cost,shops,price,source,dc,profit');
+    // A live table takes the same layout where it stands.
+    destination = undefined;
+    let detail;
+    table.addEventListener('ultros:layout', event => { event.preventDefault(); ({detail} = event); }, {once:true});
+    world.checked = true;
+    await insert('after');
+    assert.equal(destination, undefined);
+    assert.deepEqual(detail.metrics, ['cost','price','shops','world','source','dc','profit']);
+    assert.equal(detail.focus, 'shops');
     location.search = '';
     form.getAttribute = () => null;
-    doc.querySelector = () => ({href:'https://ultros.invalid/export.csv?world=Cactuar&rank=best&window=30&cols=price'});
+    table.closest = () => ({querySelector:() => ({href:'https://ultros.invalid/export.csv?world=Cactuar&rank=best&window=30&cols=price'})});
     await insert('after');
-    assert.equal(nodes['#tc-flip-menu'].children.find(b => b.value === 'hide').disabled, false);
+    assert.equal(menu.children.find(b => b.value === 'hide').disabled, false);
     assert.equal(destination.hash, '#tc-results');
     assert.deepEqual(Object.fromEntries(destination.searchParams), {
         rank:'best', window:'30', metrics:'cost,price,shops,source,dc,profit',
@@ -444,8 +436,8 @@ test('dragging a metric inserts on the chosen side of the target in either direc
     const {head, table, doc} = await keyboardTable(t);
     const [item, cost, price, roi] = head.cells;
     roi.dataset.widthKey = 'roi';
-    table.querySelectorAll = () => [item, cost, price, roi];
-    doc.querySelector = () => ({href:'https://ultros.invalid/export.csv?rank=price&metrics=cost,price,roi'});
+    head.cells = [item, cost, price, roi];
+    table.closest = () => ({querySelector:() => ({href:'https://ultros.invalid/export.csv?rank=price&metrics=cost,price,roi'})});
     let destination;
     location.assign = url => { destination = new URL(url); };
     async function drag(from, to, clientX) {
@@ -454,7 +446,7 @@ test('dragging a metric inserts on the chosen side of the target in either direc
         const send = (type, target) => {
             const event = Object.assign(new Event(type, {cancelable:true}), {clientX});
             Object.defineProperty(event, 'target', {value:target});
-            table.dispatchEvent(event);
+            (type === 'drop' ? table : doc).dispatchEvent(event);
         };
         send('dragstart', from);
         await setImmediate();
@@ -473,7 +465,7 @@ test('dragging a metric inserts on the chosen side of the target in either direc
 });
 
 test('touch and pen holds tolerate 10 px, cancel on scroll or lift, and suppress only the held sort', async t => {
-    const {head, table, nodes, controller} = await keyboardTable(t, {phone:true});
+    const {head, table, doc, menu, controller} = await keyboardTable(t, {phone:true});
     t.mock.timers.enable({apis:['setTimeout']});
     t.mock.method(performance, 'now', () => 1000);
     const heading = head.cells[1];
@@ -482,7 +474,7 @@ test('touch and pen holds tolerate 10 px, cancel on scroll or lift, and suppress
             pointerId:1, pointerType:'touch', button:0, isPrimary:true, clientX:300, clientY:750, ...props,
         });
         Object.defineProperties(event, {target:{value:target}, timeStamp:{value:1000}});
-        (type.startsWith('pointer') ? table.tHead : table).dispatchEvent(event);
+        (type === 'click' ? table : doc).dispatchEvent(event);
         return event.defaultPrevented;
     };
     assert.equal(send('pointerdown'), false);
@@ -490,26 +482,25 @@ test('touch and pen holds tolerate 10 px, cancel on scroll or lift, and suppress
     await setImmediate();
     const tick = duration => t.mock.timers.tick(duration);
     tick(501);
-    assert.equal(nodes['#tc-flip-menu'], undefined);
+    assert.ok(!menu.open);
     for (const [type, props] of [['pointercancel'], ['pointermove',{clientX:289}], ['pointermove',{clientY:761}]]) {
         send('pointerdown');
         assert.equal(send(type, props), false);
         tick(501);
-        assert.equal(nodes['#tc-flip-menu'], undefined);
+        assert.ok(!menu.open);
     }
     send('pointerdown', {pointerType:'mouse'});
     tick(501);
-    assert.equal(nodes['#tc-flip-menu'], undefined);
-    const grip = {matches:() => false, closest:s => s === 'button,.tc-size-grip' ? grip : heading};
+    assert.ok(!menu.open);
+    const grip = {matches:() => false, closest:s => s === 'button,.tc-size-grip' ? grip : heading.closest(s)};
     send('pointerdown', {}, grip);
     tick(501);
-    assert.equal(nodes['#tc-flip-menu'], undefined);
+    assert.ok(!menu.open);
     send('pointerdown');
     send('pointermove', {clientX:290, clientY:760});
     tick(499);
-    assert.equal(nodes['#tc-flip-menu'], undefined);
+    assert.ok(!menu.open);
     tick(1);
-    const menu = nodes['#tc-flip-menu'];
     assert.ok(menu.open);
     assert.deepEqual(menu.style, {left:'200px', top:'720px'});
     let closes = 0;
@@ -547,7 +538,7 @@ test('analyzer jumps use the whole ranking, including when the initial rows have
 
 test('analyzer navigation resumes from a cell scrolled out of the virtual window', async t => {
     const {rows, doc, revealed, table, controller, source, makeRow} = await keyboardTable(t, {virtual:true});
-    const {parkCell} = await import('../ultros/static/workspace-board.js');
+    const {parkCell} = await import('../ultros/static/workspace-flip-grid.js');
     const scroller = table.parentElement;
     globalThis.KeyboardEvent = class extends Event {
         constructor(type, init) { super(type, init); this.key = init.key; }
@@ -560,8 +551,8 @@ test('analyzer navigation resumes from a cell scrolled out of the virtual window
         return event.defaultPrevented;
     };
     rows[3].cells[2].focus();
-    parkCell(scroller, rows[3], source, controller.signal);
-    assert.equal(doc.activeElement, scroller);
+    scroller.focus();
+    parkCell(scroller, rows[3], 2, source, controller.signal);
     // A long scroll can also evict the original node from the board's cache.
     rows[3] = makeRow(3);
     const replacement = rows[3].cells[2];
@@ -571,14 +562,15 @@ test('analyzer navigation resumes from a cell scrolled out of the virtual window
     };
     replacement.dispatchEvent = event => {
         Object.defineProperty(event, 'target', {value:replacement});
-        return table.dispatchEvent(event);
+        return doc.dispatchEvent(event);
     };
     assert.equal(await press('ArrowLeft', {altKey:true}), false);
     assert.deepEqual(revealed, []);
     assert.equal(await press('ArrowRight'), true);
     assert.deepEqual(revealed, [3]);
     assert.equal(doc.activeElement, rows[3].cells[3]);
-    parkCell(scroller, rows[3], source, controller.signal);
+    scroller.focus();
+    parkCell(scroller, rows[3], 3, source, controller.signal);
     scroller.dispatchEvent(new Event('blur'));
     scroller.focus();
     assert.equal(await press('ArrowRight'), false);
