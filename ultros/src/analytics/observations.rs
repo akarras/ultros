@@ -16,6 +16,9 @@ use ultros_store::{
 /// listing events in 90 days across a region of 32 worlds.
 const MAX_ROWS: usize = 4_000_000;
 const MAX_DRAIN_AGE: i64 = 30;
+/// Charts go on without the newest changes for as long as `native_health` does
+/// not report delivery as stalled. A slow disk must not turn them into errors.
+const MAX_CHART_DRAIN_AGE: i64 = 5 * 60;
 /// A sale is received after it is made, so receipts before a window belong to
 /// earlier sales. Allow a day for clocks that disagree. None of the first 105
 /// million receipts needed it.
@@ -60,7 +63,7 @@ fn covered(
     window: Range<i64>,
 ) -> Result<i64, ClickHouseError> {
     snapshot
-        .covered_from(streams, members, window, MAX_DRAIN_AGE)
+        .covered_from(streams, members, window, MAX_CHART_DRAIN_AGE)
         .map_err(unavailable)
 }
 
@@ -320,7 +323,7 @@ impl AnalyticsBackend {
         let snapshot = self.require_store()?.event_snapshot();
         let members = scope(worlds)?;
         let now = self.now();
-        need(&snapshot, &[ANCHORS], &members, now - 1..now)?;
+        covered(&snapshot, &[ANCHORS], &members, now - 1..now)?;
         Ok(anchors(&snapshot, &members))
     }
 
@@ -360,5 +363,39 @@ impl AnalyticsBackend {
             ))
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ultros_store::{StoreConfig, events::EventRecord};
+
+    /// A slow disk delays delivery. Charts go on, a stored window must not.
+    #[test]
+    fn charts_outlast_a_slow_disk_but_stored_windows_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UltrosStore::open(StoreConfig::new(dir.path())).unwrap();
+        let now = 1_798_503_600;
+        let anchor = MarketEvent::Anchor {
+            at: now - 7_200,
+            world: 40,
+        };
+        store
+            .append_market(vec![EventRecord::new(1, &anchor).unwrap()])
+            .unwrap();
+        let ready = |behind: i64| {
+            store.event_progress(now - 7_200, Some(now - behind));
+            let snapshot = store.event_snapshot();
+            let window = now - 3_600..now;
+            (
+                covered(&snapshot, &[ANCHORS], &[40], window.clone()).ok(),
+                need(&snapshot, &[ANCHORS], &[40], window).is_ok(),
+            )
+        };
+        assert_eq!(ready(30), (Some(now - 3_600), true));
+        assert_eq!(ready(31), (Some(now - 3_600), false));
+        assert_eq!(ready(300), (Some(now - 3_600), false));
+        assert_eq!(ready(301), (None, false));
     }
 }

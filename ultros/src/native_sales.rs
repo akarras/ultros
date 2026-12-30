@@ -11,7 +11,10 @@ use chrono::Utc;
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
-use ultros_db::{UltrosDb, native_outbox::NativeSaleRow};
+use ultros_db::{
+    UltrosDb,
+    native_outbox::{BATCH_SIZE, NativeSaleRow},
+};
 use ultros_store::{
     UltrosStore,
     records::{PackedItemKey, SaleRecord},
@@ -162,6 +165,9 @@ impl Delivery {
                 .sales_progress((!self.quarantined).then_some(poll_at));
             return Ok(IDLE);
         }
+        // Fewer rows than asked for are all that was pending at `poll_at`. On a
+        // slow disk every poll finds a few, and the queue never looks empty.
+        let complete = rows.len() < BATCH_SIZE;
         let mut ids = Vec::with_capacity(rows.len());
         let mut sales = Vec::with_capacity(rows.len());
         for row in rows {
@@ -190,6 +196,10 @@ impl Delivery {
             .await??;
             self.tail_rows += ids.len();
             self.awaiting_ack = ids;
+        }
+        if complete {
+            self.store
+                .sales_progress((!self.quarantined).then_some(poll_at));
         }
         Ok(Duration::ZERO)
     }

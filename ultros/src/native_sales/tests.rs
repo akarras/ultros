@@ -211,8 +211,13 @@ async fn native_sale_delivery_survives_restart_and_ack_failure() -> Result<()> {
     let store = open()?;
     prepare(&db, store.clone()).await?;
     let mut delivery = Delivery::new(db.clone(), store.clone());
-    for _ in 0..4 {
+    delivery.quarantined = false;
+    // A full batch may have left rows behind. The partial one after it did not.
+    for ready in [false, false, true, true] {
         delivery.step().await?;
+        // Coverage begins with the next full second. Only freshness matters here.
+        let fresh = store.sales_ready(i64::MAX, i64::from(now_seconds()));
+        assert_eq!(fresh, ready);
     }
     assert!(db.native_sale_batch().await?.is_empty());
     delivery.last_flush -= FLUSH_INTERVAL;

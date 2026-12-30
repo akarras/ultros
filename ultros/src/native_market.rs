@@ -11,7 +11,7 @@ use std::{
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
-use ultros_db::{UltrosDb, native_market::PendingEvent};
+use ultros_db::{UltrosDb, native_market::PendingEvent, native_outbox::BATCH_SIZE};
 use ultros_store::{UltrosStore, events::EventRecord};
 
 const IDLE: Duration = Duration::from_millis(500);
@@ -108,6 +108,9 @@ impl Delivery {
                 .event_progress(self.start, (!self.quarantined).then_some(poll_at));
             return Ok(IDLE);
         }
+        // Fewer rows than asked for are all that was pending at `poll_at`. On a
+        // slow disk every poll finds a few, and the queue never looks empty.
+        let complete = rows.len() < BATCH_SIZE;
         let mut records = Vec::with_capacity(rows.len());
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
@@ -131,6 +134,10 @@ impl Delivery {
             spawn_blocking(move || store.append_market(records)).await??;
             self.buffered += ids.len();
             self.waiting = ids;
+        }
+        if complete {
+            self.store
+                .event_progress(self.start, (!self.quarantined).then_some(poll_at));
         }
         Ok(Duration::ZERO)
     }
@@ -267,9 +274,12 @@ mod tests {
         .await?;
         let mut delivery = Delivery::recover(db.clone(), store.clone()).await?;
         assert_eq!(db.native_market_acknowledged().await?, 1);
+        assert_eq!(store.event_snapshot().drained_at, None);
         earlier.commit().await?;
         delivery.step().await?;
         assert_eq!(delivery.waiting.len(), 1);
+        // Everything pending is stored, although the queue was never empty.
+        assert!(store.event_snapshot().drained_at.is_some());
         db.ack_native_market(&delivery.waiting).await?;
         delivery.step().await?;
         assert_eq!(db.native_market_acknowledged().await?, 2);
@@ -284,6 +294,7 @@ mod tests {
         conn.execute_unprepared("INSERT INTO native_market_outbox(payload) VALUES ('{}')")
             .await?;
         delivery.step().await?;
+        assert_eq!(store.event_snapshot().drained_at, None);
         delivery.step().await?;
         assert_eq!(db.native_market_backlog().await?.quarantined_rows, 1);
         assert_eq!(store.event_snapshot().drained_at, None);
