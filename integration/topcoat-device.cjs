@@ -43,7 +43,7 @@ module.exports = async (browser,base,world,artifacts) => {
             if(url.pathname==='/market-beta/device-items')lookups.push(JSON.parse(req.postData()));
         });
         await tab.setViewport({width:390,height:844});
-        await tab.setCookie(...Object.entries({TOPCOAT:'1',HOME_WORLD:world,HIDE_ADS:'true',
+        await tab.setCookie(...Object.entries({TOPCOAT:'1',HOME_WORLD:world,PRICE_ZONE:world,HIDE_ADS:'true',
             theme_mode:'dark',theme_palette:'ishgard'}).map(([name,value])=>({url:origin,name,value})));
         const visit=async path=>{
             const response=await tab.goto(origin+path,{waitUntil:'domcontentloaded',timeout:60000});
@@ -246,7 +246,7 @@ module.exports = async (browser,base,world,artifacts) => {
             disconnect(offline);
             await visit(path);
             await visible('#tc-device .tc-controls a[href="/list"]');
-            assert.equal(await tab.$eval('#tc-device',node=>node.textContent.includes(title)),false);
+            assert.equal(await tab.$eval('#tc-device',(node,title)=>node.textContent.includes(title),title),false);
             assert.equal(await tab.$('#tc-device button,#tc-device a[href*="full=1"]'),null);
             await visit('/list');
             const directory=offline?'[data-offline-editor] .tc-char-list':'#tc-devices';

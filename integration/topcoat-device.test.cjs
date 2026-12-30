@@ -195,6 +195,21 @@ test('connected copies stay private in the offline shell and across sign-out and
     }
 });
 
+test('resuming an interrupted sync loads the list module before it builds the upload',async()=>{
+    const f=setup({});
+    const codec=moduleURL(`
+        let ready=false;
+        export default async function init(){ready=true;}
+        export const DeviceList=null,online_receipt=null;
+        export const online_payload=()=>{if(!ready)throw Error('The module is not loaded');return '{}';};
+    `);
+    const api=await import(moduleURL(read('device').replace('./guest-list-store.mjs',store).replace('./device_lists.js',codec)));
+    await api.openDevice(f.root);
+    const retry=f.button('Resume sync');
+    await retry.onclick({currentTarget:retry});
+    assert.ok(f.requests.some(([url])=>url==='/api/v1/list/online'),'The saved revision must be sent');
+});
+
 test('no name, backup or redirect while checking or when an earlier check completes late',async()=>{
     const check=Promise.withResolvers();
     const f=setup({live:check.promise});

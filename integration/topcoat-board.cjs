@@ -9,7 +9,11 @@ module.exports = async function board(browser, base, world, artifacts) {
     const tab = await context.newPage();
     const errors = [], requests = [];
     tab.on('pageerror', error => errors.push(error.message));
-    tab.on('request', request => requests.push(new URL(request.url()).pathname));
+    // Ads and analytics are not this page's own requests.
+    tab.on('request', request => {
+        const {origin, pathname} = new URL(request.url());
+        if (origin === base.origin) requests.push(pathname);
+    });
     tab.setDefaultTimeout(30000);
     await tab.setCookie(...Object.entries({TOPCOAT:'1', HOME_WORLD:world, theme_mode:'dark', theme_palette:'ishgard', HIDE_ADS:'true'})
         .map(([name, value]) => ({name, value, url:base.href})));

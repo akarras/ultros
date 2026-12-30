@@ -44,6 +44,8 @@ module.exports = async function labs(browser, base, artifacts) {
                 'Labs must fit a narrow screen');
         };
         const submit = async (selector, selected, keyboard=false) => {
+            // The form returns to the language the address asked for.
+            const lang = new URL(tab.url()).searchParams.get('lang');
             if (keyboard) await tab.focus(selector);
             const [res] = await Promise.all([
                 tab.waitForNavigation({waitUntil:'load',timeout:90000}),
@@ -52,7 +54,8 @@ module.exports = async function labs(browser, base, artifacts) {
             assert.equal(res.status(),200);
             const url = new URL(tab.url());
             url.searchParams.delete('lang','en');
-            assert.equal(url.pathname+url.search+url.hash,'/settings#labs');
+            assert.equal(url.pathname+url.search+url.hash,
+                '/settings' + (lang && lang !== 'en' ? '?lang=' + lang : '') + '#labs');
             const cookies = Object.fromEntries((await tab.cookies()).map(c=>[c.name,c.value]));
             assert.equal(cookies.TOPCOAT,selected?'1':'0');
             for (const [key,value] of Object.entries(preferences)) assert.equal(cookies[key],value,key);

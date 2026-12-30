@@ -331,6 +331,8 @@ async function test() {
             return rows.every(row=>[...row.querySelectorAll('[data-column=NQ],[data-column=HQ]')].some(cell=>cell.textContent==='1'));
         }));
         await require('./topcoat-explorer.cjs')(tab,visit,world);
+        // Explorer opens the list picker on purpose. Later steps must not.
+        for (let n; (n = resources.findIndex(p => p.endsWith('/workspace-picker.js'))) >= 0;) resources.splice(n, 1);
         await require('./topcoat-home.cjs')(tab,visit,world);
         await visit('/flip-finder/'+world+'?max-roi=725.5&vel=0.25&sold=Week&sales=2');
         assert.deepEqual(await tab.$eval('#tc-analysis form',form=>Object.fromEntries(new FormData(form))),{
@@ -637,7 +639,8 @@ async function test() {
                 return nodes.every((el,i)=>Number(el.nextSibling.textContent.match(/\d+/)?.[0])>=10 && (!i || costs[i]>=costs[i-1]));
             }));
             await visit('/recipe-analyzer','analysis-'+width);
-            await visit('/scrip-sources/' + world,'scrips-'+width);
+            // A bare address would bring back the columns of an earlier step.
+            await visit('/scrip-sources/' + world + '?page=1','scrips-'+width);
             const rank = '#tc-analysis select[name=rank]';
             const visible = el=>el.checkVisibility();
             await tab.waitForSelector('#tc-filters[data-live]');
@@ -942,7 +945,7 @@ async function test() {
                 assert.equal(!!await tab.$('#ultros-workspace'),value==='1');
             }
             await tab.waitForSelector('#tc-find');
-            await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('.side-nav a[href="/items"]')]);
+            await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),tab.click('.side-nav :is(a[href="/items"],a[href="/items?lang=en"])')]);
             await tab.waitForSelector('#tc-page');
             await visit('/item/' + world + '/5057');
             const fullEditor = await tab.$eval('.tc-actions .tc-button',a=>a.href);

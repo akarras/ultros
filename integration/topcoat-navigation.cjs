@@ -100,7 +100,15 @@ module.exports = async function navigation(tab, visit, world) {
         const viewport = tab.viewport();
         try {
             await tab.setViewport({width:390,height:844});
-            await follow(tab,'.mobile-bar a[href="/items"]');
+            // Like Classic, a plain link brings the last filters back.
+            const items='.mobile-bar a[href="/items"]';
+            await tab.click(items);
+            await tab.waitForFunction(()=>new URLSearchParams(location.search).get('q')==='Steel' && new URLSearchParams(location.search).get('page')==='1' &&
+                !document.querySelector('#main-content[aria-busy]'));
+            assert.equal(await tab.$eval(field,n=>n.value),'Steel');
+            // Without a last view it opens every item.
+            await tab.deleteCookie({name:'ultros_tc_last_items',url:new URL('/items',tab.url()).href,path:'/items'});
+            await follow(tab,items);
             assert.equal(new URL(tab.url()).search,'');
             assert.equal(await tab.$eval(field,n=>n.value),'');
         } finally {

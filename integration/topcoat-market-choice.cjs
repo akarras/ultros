@@ -104,7 +104,9 @@ module.exports=async function chooseMarket(browser,base,world,artifacts){
             ]);
             if(scripts)assert.equal(response,null);
             else assert.equal(response.headers()['x-ultros-renderer'],'server');
-            const params=new URL(tab.url()).searchParams;
+            // Topcoat first saves the scroll position in the old address.
+            if(scripts)await tab.waitForFunction(()=>new URLSearchParams(location.search).get('window')==='7');
+            const params=new URL(await tab.evaluate(()=>location.href)).searchParams;
             assert.deepEqual(params.getAll('lang'),['ja']);
             assert.equal(params.get('world'),world);
             assert.equal(params.get('window'),'7');

@@ -109,12 +109,10 @@ module.exports = async function itemDecisions(tab, visit, scripting) {
         const selected = await tab.evaluate(async href=>{
             const html = await (await fetch(href)).text();
             const dom = new DOMParser().parseFromString(html,'text/html');
-            return [
-                dom.querySelector('#listings [role=group] button[aria-pressed=true]')?.textContent.trim(),
-                dom.querySelector('[data-testid=chart-quality]')?.value,
-            ];
+            // Classic draws its chart, and that quality menu, in the browser.
+            return dom.querySelector('#listings [role=group] button[aria-pressed=true]')?.textContent.trim();
         },basketClassic.href);
-        assert.deepEqual(selected,['NQ','nq']);
+        assert.equal(selected,'NQ');
         // A Classic fragment can name a different section of the same item.
         await tab.waitForSelector('#tc-appearance:not([hidden])');
         await tab.evaluate(()=>{ location.hash = 'listings'; });

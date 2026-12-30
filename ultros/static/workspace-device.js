@@ -265,6 +265,8 @@ function continuation(root,record,full,offline,navHref){
             if(!retry.isConnected)return;
             if(current.revision!==record.revision){location.reload();return;}
             message.textContent=loc()==='en'?'Syncing…':t('loading','Loading…');
+            // This screen opens without the list module. The upload needs it.
+            await start();
             const url=await upload(current,viewer,payload(current,viewer,JSON.stringify(current.online.scope)));
             if(await verified())location.replace(navHref(url));
         }catch{

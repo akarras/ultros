@@ -1,6 +1,18 @@
 'use strict';
 const assert = require('node:assert/strict');
 
+async function settle(tab, selector) {
+    // Right after a page arrives Chrome can deliver a press with the scroll
+    // position from before Puppeteer moved the page, which hits whatever was
+    // there. Scroll first and let that reach the compositor.
+    const target = await tab.waitForSelector(selector);
+    if (!await target.isIntersectingViewport({threshold:1})) {
+        await target.scrollIntoView();
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await target.dispose();
+}
+
 // Topcoat saves scroll with replaceState before pushState. A Puppeteer
 // navigation event alone can therefore still describe the previous URL.
 module.exports = async function follow(tab, selector, scripting=true) {
@@ -27,21 +39,14 @@ module.exports = async function follow(tab, selector, scripting=true) {
         // Wait for enhancement when asserting an in-place transition.
         await tab.waitForSelector('#tc-appearance:not([hidden])');
         const document = await tab.evaluateHandle(()=>window.document);
+        await settle(tab, selector);
         await tab.click(selector);
         await tab.waitForFunction(target=>location.href===target,{},href);
         assert.ok(await document.evaluate(old=>old===window.document),selector);
         await document.dispose();
         return;
     }
-    // Right after a page arrives Chrome can deliver a press with the scroll
-    // position from before Puppeteer moved the page, which hits whatever was
-    // there. Scroll first and let that reach the compositor.
-    const target = await tab.waitForSelector(selector);
-    if (!await target.isIntersectingViewport({threshold:1})) {
-        await target.scrollIntoView();
-        await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    await target.dispose();
+    await settle(tab, selector);
     const [response] = await Promise.all([
         tab.isJavaScriptEnabled()
             ? tab.waitForResponse(r=>r.request().isNavigationRequest() && r.frame()===tab.mainFrame() &&

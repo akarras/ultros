@@ -285,6 +285,19 @@
 #tc-shopping #tc-shop-find { scroll-margin-top: 5rem; flex-wrap:wrap; }
 #tc-shopping #tc-shop-find label { flex:1 1 9rem; min-width:0; }
 #tc-shopping #tc-shop-find select { width:100%; max-width:100%; }
+/* Keep the first count above the phone navigation. The placeholder and the
+   chosen order already say what these two are, and assistive technology still
+   reads the captions. */
+@media (max-width: 720px) {
+    #tc-shopping #tc-shop-find label { gap:0; font-size:0; }
+    #tc-shopping #tc-shop-find :is(input,select) { font-size:1rem; }
+}
+/* The narrowest phones have no room for this row. Ten items need neither
+   control, unless one is already in use. */
+@media (max-width: 380px) {
+    #tc-shopping:not(:has(.tc-shopping-items tbody tr:nth-child(11)))
+        #tc-shop-find:has(input[name=find][value=""]):has(option[value=""][selected]) { display:none; }
+}
 #tc-shopping .tc-shop-filter { display:flex; align-items:center; gap:.4rem .85rem; flex-wrap:wrap; }
 #tc-shopping .tc-shop-filter a { font-weight:600; text-decoration:underline; text-underline-offset:.2em; }
 #tc-pending-progress { scroll-margin-top: 5rem; }
