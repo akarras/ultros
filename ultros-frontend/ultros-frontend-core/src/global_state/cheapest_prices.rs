@@ -3,7 +3,7 @@ use ultros_api_types::cheapest_listings::CheapestListingsMap;
 
 use crate::{api::get_cheapest_listings, error::AppError};
 
-use super::home_world::get_price_zone;
+use super::home_world::use_price_zone_name;
 
 pub type CheapestListingsResource = LocalResource<Result<CheapestListingsMap, AppError>>;
 
@@ -52,11 +52,25 @@ impl CheapestPrices {
         }
     }
 
-    /// Wraps a resource some scope built itself (e.g. the item explorer's
-    /// `?world=` override) so descendants' [`demand`] calls hand back that one.
+    /// Prices for a page that picks its own `zone` (e.g. the item explorer's
+    /// `?world=`). While that is also the zone these prices are for, the page
+    /// waits for this fetch instead of repeating it.
     ///
-    /// [`demand`]: CheapestPrices::demand
-    pub fn already_demanded(listings: CheapestListingsResource) -> Self {
+    /// Client-only like the shared resource: consumers gate every price read
+    /// behind hydration, so the server has nothing to fetch or serialize.
+    pub fn for_zone(self, own_zone: Signal<String>, zone: Signal<String>) -> Self {
+        let listings = LocalResource::new(move || {
+            let zone = zone.get();
+            let shared = own_zone.get() == zone;
+            async move {
+                if shared {
+                    return self.demand().await;
+                }
+                get_cheapest_listings(&zone)
+                    .await
+                    .map(CheapestListingsMap::from)
+            }
+        });
         Self {
             owner: StoredValue::new(Owner::current().unwrap_or_default()),
             listings: StoredValue::new(Some(listings)),
@@ -78,16 +92,12 @@ impl CheapestPrices {
     }
 
     fn create_resource() -> CheapestListingsResource {
-        let (zone, _) = get_price_zone();
+        let zone = use_price_zone_name();
         LocalResource::new(move || {
             // Tracked, so a zone change refetches.
             let zone = zone.get();
             async move {
-                let zone_name = zone
-                    .as_ref()
-                    .map(|w| w.get_name())
-                    .unwrap_or("North-America");
-                get_cheapest_listings(zone_name)
+                get_cheapest_listings(&zone)
                     .await
                     .map(CheapestListingsMap::from)
             }

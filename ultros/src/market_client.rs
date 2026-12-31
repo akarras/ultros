@@ -67,7 +67,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SitemapItemSaleSummary {
     pub(crate) item_id: i32,
-    pub(crate) first_sale_unix: Option<i64>,
+    pub(crate) last_sale_unix: Option<i64>,
     pub(crate) median_sale_unix: Option<i64>,
 }
 

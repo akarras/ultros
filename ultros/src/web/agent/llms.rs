@@ -186,4 +186,42 @@ mod tests {
         }
         assert!(!robots.contains("/api/v1/public/"));
     }
+
+    /// A crawler ignores `User-agent: *` once a group names it, so every group
+    /// has to repeat the private paths.
+    #[test]
+    fn every_robots_group_protects_the_private_paths() {
+        let robots = include_str!("../../../static/robots.txt");
+        let mut groups: Vec<(Vec<&str>, Vec<&str>)> = Vec::new();
+        for line in robots.lines().map(str::trim) {
+            if let Some(agent) = line.strip_prefix("User-agent: ") {
+                match groups.last_mut() {
+                    Some((agents, rules)) if rules.is_empty() => agents.push(agent),
+                    _ => groups.push((vec![agent], Vec::new())),
+                }
+            } else if let Some(path) = line.strip_prefix("Disallow: ") {
+                groups.last_mut().unwrap().1.push(path);
+            }
+        }
+        let [(everyone, private), (limited, rules)] = &groups[..] else {
+            panic!("expected two groups: {groups:?}");
+        };
+        assert_eq!(everyone, &["*"]);
+        for path in private {
+            assert!(rules.contains(path), "{path} is open to {limited:?}");
+        }
+        // The pages of single worlds stay open to search engines.
+        assert!(!private.contains(&"/item/*/"));
+        for search in [
+            "Googlebot",
+            "bingbot",
+            "OAI-SearchBot",
+            "ChatGPT-User",
+            "Claude-SearchBot",
+            "Claude-User",
+            "Mediapartners-Google",
+        ] {
+            assert!(!limited.contains(&search), "{search} must not be limited");
+        }
+    }
 }

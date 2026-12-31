@@ -250,12 +250,14 @@ pub(crate) async fn generic_pages_sitemap(
 /// ~150-300 MB `HashMap<i32, Vec<i64>>` allocation across all ~100 worlds.
 #[derive(Debug, Clone, Copy)]
 struct ItemSaleBuckets {
-    first_sale_unix: i64,
+    last_sale_unix: i64,
     total: u32,
     buckets: [u32; 6],
 }
 
 impl ItemSaleBuckets {
+    /// 2013-08-27, when A Realm Reborn opened its market boards.
+    const GAME_LAUNCH_UNIX: i64 = 1_377_561_600;
     const REPRESENTATIVE_DAYS: [i64; 6] = [0, 1, 3, 14, 90, 400];
 
     fn age_bucket(now_unix: i64, sale_unix: i64) -> usize {
@@ -270,13 +272,17 @@ impl ItemSaleBuckets {
     }
 
     fn record(&mut self, now_unix: i64, sale_unix: i64) {
-        self.first_sale_unix = self.first_sale_unix.min(sale_unix);
+        self.last_sale_unix = self.last_sale_unix.max(sale_unix);
         self.total = self.total.saturating_add(1);
         self.buckets[Self::age_bucket(now_unix, sale_unix)] += 1;
     }
 
     fn into_summary(self, item_id: i32, now_unix: i64) -> SitemapItemSaleSummary {
-        let first_sale_unix = (self.total > 0).then_some(self.first_sale_unix);
+        // Some upstream sales carry no usable date and read as 1970. Crawlers
+        // stop trusting `<lastmod>` over dates like that, so leave it out.
+        let last_sale_unix = (Self::GAME_LAUNCH_UNIX..=now_unix)
+            .contains(&self.last_sale_unix)
+            .then_some(self.last_sale_unix);
         let median_sale_unix = if self.total < 2 {
             None
         } else {
@@ -296,7 +302,7 @@ impl ItemSaleBuckets {
         };
         SitemapItemSaleSummary {
             item_id,
-            first_sale_unix,
+            last_sale_unix,
             median_sale_unix,
         }
     }
@@ -311,7 +317,7 @@ const SITEMAP_SALES_TTL: Duration = Duration::from_secs(15 * 60);
 static SITEMAP_SALES_CACHE: OnceLock<RwLock<Option<CachedSitemapSales>>> = OnceLock::new();
 static SITEMAP_SALES_REFRESH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-/// Collect compact per-item `(first_sale_unix, median_sale_unix)` summaries
+/// Collect compact per-item `(last_sale_unix, median_sale_unix)` summaries
 /// from the in-process [`AnalyzerService`] for `/sitemap/items.xml`.
 ///
 /// Folds worlds sequentially inside `read_sale_history` (zero `SaleHistory`
@@ -362,7 +368,7 @@ pub(crate) async fn collect_sitemap_item_sales(
                         item_id_map
                             .entry(item.item_id)
                             .or_insert_with(|| ItemSaleBuckets {
-                                first_sale_unix: i64::MAX,
+                                last_sale_unix: i64::MIN,
                                 total: 0,
                                 buckets: [0; 6],
                             });
@@ -404,7 +410,7 @@ pub(crate) async fn item_sitemap(
                 },
                 None => ChangeFrequency::Never,
             };
-            (summary.item_id, (summary.first_sale_unix, change))
+            (summary.item_id, (summary.last_sale_unix, change))
         })
         .collect();
     let items = UrlSet::new(
@@ -566,6 +572,26 @@ mod tests {
     }
 
     #[test]
+    fn sitemap_leaves_out_dates_no_sale_can_have() {
+        let now = 1_734_100_000i64;
+        let last_sale = |sales: &[i64]| {
+            let mut buckets = ItemSaleBuckets {
+                last_sale_unix: i64::MIN,
+                total: 0,
+                buckets: [0; 6],
+            };
+            for &sale in sales {
+                buckets.record(now, sale);
+            }
+            buckets.into_summary(42, now).last_sale_unix
+        };
+        assert_eq!(last_sale(&[]), None);
+        assert_eq!(last_sale(&[0]), None);
+        assert_eq!(last_sale(&[now + 86_400]), None);
+        assert_eq!(last_sale(&[0, now - 60]), Some(now - 60));
+    }
+
+    #[test]
     fn sitemap_age_buckets_match_change_frequency_bands() {
         let now = 1_734_100_000i64;
         let cases: &[(&[i64], Option<ChangeFrequency>)] = &[
@@ -601,7 +627,7 @@ mod tests {
         ];
         for (timestamps, expected_freq) in cases {
             let mut b = ItemSaleBuckets {
-                first_sale_unix: i64::MAX,
+                last_sale_unix: i64::MIN,
                 total: 0,
                 buckets: [0; 6],
             };
@@ -609,7 +635,7 @@ mod tests {
                 b.record(now, ts);
             }
             let summary = b.into_summary(42, now);
-            assert_eq!(summary.first_sale_unix, timestamps.iter().copied().min());
+            assert_eq!(summary.last_sale_unix, timestamps.iter().copied().max());
             let freq = summary
                 .median_sale_unix
                 .map(|m| match ((now - m) / 86_400).abs() {

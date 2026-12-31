@@ -109,7 +109,8 @@ use i18n::*;
 use crate::components::icon::Icon;
 use crate::components::recently_viewed::RecentItems;
 pub use crate::global_state::{
-    BootstrapUser, ListsReadonly, LocalWorldData, home_world::GuessedRegion,
+    BootstrapUser, ListsReadonly, LocalWorldData,
+    home_world::{GuessedRegion, provide_unpicked_region},
     xiv_data::LoadedGameDataLocale,
 };
 use crate::global_state::{
@@ -807,6 +808,7 @@ pub fn AppInner(cookies: Cookies) -> impl IntoView {
     ultros_ui::components::hover_card::provide_hover_card_context();
     provide_context(cookies);
     ultros_frontend_core::plugin_browser::provide_availability();
+    provide_unpicked_region();
     provide_context(CheapestPrices::new());
     provide_context(GlobalLastCopiedText(RwSignal::new(None)));
     provide_context(RecentItems::new());

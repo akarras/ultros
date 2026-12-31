@@ -24,6 +24,7 @@ use crate::components::virtual_grid::metrics::{GridMetric, GridValue};
 use crate::components::virtual_grid::{ColumnFilter, GridColumn};
 use crate::components::world_name::WorldName;
 use crate::components::{add_to_list::*, item_icon::*, meta::*};
+use crate::global_state::home_world::{use_item_link, use_price_zone_name};
 use crate::global_state::local_world_data::use_world_helper;
 use crate::global_state::xiv_data::tracked_data;
 use crate::i18n::*;
@@ -1198,7 +1199,8 @@ fn ItemList(
         picker_options_from(&columns)
     });
 
-    let item_href = move |item_id: i32| format!("/item/{}/{item_id}", scope_name.get());
+    let item_link = use_item_link();
+    let item_href = move |item_id: i32| item_link(&scope_name.get(), item_id);
 
     view! {
         <Suspense fallback=move || view! { <div class="flex justify-center p-10"><Loading /></div> }>
@@ -1441,34 +1443,12 @@ pub fn ItemExplorer() -> impl IntoView {
     // `JobSetDetail`) picks the scoped resource up via `use_context`
     // without signature changes.
     let scope = use_explorer_price_scope();
-    let scope_name = scope.name;
     // The root-level `CheapestPrices` (lib.rs) already loads the cookie
     // zone's listings on every page. Grab its handle *before* shadowing
     // so the common no-`?world=` case reuses that fetch instead of
     // issuing a duplicate request for the same zone.
-    let global_prices = use_context::<CheapestPrices>();
-    let (cookie_zone, _) = crate::global_state::home_world::get_price_zone();
-    let cookie_zone_name = Signal::derive(move || {
-        cookie_zone
-            .get()
-            .map(|z| z.get_name().to_string())
-            .unwrap_or_else(|| "North-America".to_string())
-    });
-    // Client-only like the root resource: the explorer gates every price read
-    // behind hydration, so the server has nothing to fetch or serialize.
-    let read_listings = LocalResource::new(move || {
-        let world = scope_name.get();
-        let cookie_world = cookie_zone_name.get();
-        async move {
-            if let Some(global) = global_prices.filter(|_| world == cookie_world) {
-                return global.demand().await;
-            }
-            crate::api::get_cheapest_listings(&world)
-                .await
-                .map(ultros_api_types::cheapest_listings::CheapestListingsMap::from)
-        }
-    });
-    provide_context(CheapestPrices::already_demanded(read_listings));
+    let global_prices = use_context::<CheapestPrices>().unwrap_or_default();
+    provide_context(global_prices.for_zone(use_price_zone_name(), scope.name));
     provide_context(scope);
     view! {
         <div class="flex flex-col min-h-screen">

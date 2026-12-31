@@ -22,7 +22,7 @@ use crate::global_state::craft_options::MAX_HOP_GIL;
 use crate::global_state::{
     cookies::Cookies,
     craft_options::{self, CraftOptions},
-    home_world::use_home_world,
+    home_world::{provide_page_region, use_home_world, use_item_link, use_price_zone_name},
     use_world_helper,
     xiv_data::tracked_data,
 };
@@ -212,6 +212,11 @@ fn RecipePage(recipe: &'static xiv_gen::Recipe) -> impl IntoView {
     let exclude_crystals =
         Memo::new(move |_| shards.get().unwrap_or_else(|| options.get().exclude_shards));
     let (home, _) = use_home_world();
+    // Nobody named a world: `/recipe/ID` then plans for the same region
+    // `/item/ID` shows, so the two pages agree.
+    provide_page_region();
+    let default_zone = use_price_zone_name();
+    let item_link = use_item_link();
     let helper = StoredValue::new(use_world_helper().ok());
     let worlds = helper.with_value(|h| {
         h.as_ref()
@@ -233,7 +238,8 @@ fn RecipePage(recipe: &'static xiv_gen::Recipe) -> impl IntoView {
         let requested = world
             .get()
             .filter(|w| !w.is_empty())
-            .or_else(|| home.get().map(|w| w.name));
+            .or_else(|| home.get().map(|w| w.name))
+            .or_else(|| Some(default_zone.get()));
         helper
             .with_value(|h| {
                 h.as_ref()
@@ -243,6 +249,15 @@ fn RecipePage(recipe: &'static xiv_gen::Recipe) -> impl IntoView {
             })
             .unwrap_or_else(|| fallback_world.clone())
     });
+    let item_href = move |id: i32| {
+        let picked = world.with(|w| w.as_ref().is_some_and(|w| !w.is_empty()))
+            || home.with(|home| home.is_some());
+        if picked {
+            item_link(&selected_world.get(), id)
+        } else {
+            item_link(&default_zone.get(), id)
+        }
+    };
     let home_id = Memo::new(move |_| {
         helper.with_value(|h| {
             h.as_ref()
@@ -693,7 +708,7 @@ fn RecipePage(recipe: &'static xiv_gen::Recipe) -> impl IntoView {
             <header class="panel rounded-xl p-4 sm:p-5 flex flex-wrap items-center gap-4">
                 <ItemIcon item_id=recipe.item_result icon_size=IconSize::Medium />
                 <div class="flex-1 min-w-[12rem]"><h1 class="text-xl sm:text-2xl font-bold">{item_name(recipe.item_result)}</h1><p class="text-sm text-[color:var(--color-text-muted)]">{job(recipe)}</p></div>
-                <a class="btn-secondary text-sm" href=move ||format!("/item/{}/{}",selected_world.get(),recipe.item_result)>"View item market"</a>
+                <a class="btn-secondary text-sm" href=move ||item_href(recipe.item_result)>"View item market"</a>
                 <div class="flex items-center gap-2 text-sm"><span>"Share plan"</span><Clipboard clipboard_text=share_url /></div>
             </header>
             <section aria-label="Main item" class="panel rounded-xl p-4 flex flex-wrap items-center gap-4">
@@ -792,7 +807,7 @@ fn RecipePage(recipe: &'static xiv_gen::Recipe) -> impl IntoView {
                             let alternatives=catalog.with_value(|c|c.values().filter(|r|r.output==id).map(|r|r.id).collect::<Vec<_>>());
                             view!{
                                 <div class="p-4 space-y-3" data-testid=format!("material-{id}")>
-                                    <div class="flex items-center gap-3"><ItemIcon item_id=id icon_size=IconSize::Small /><a class="font-medium hover:text-brand-300 flex-1" href=move ||format!("/item/{}/{id}",selected_world.get())>{item_name(id)}</a><span class="text-sm tabular-nums">{move ||format!("{} needed",current.get().needed)}</span></div>
+                                    <div class="flex items-center gap-3"><ItemIcon item_id=id icon_size=IconSize::Small /><a class="font-medium hover:text-brand-300 flex-1" href=move ||item_href(id)>{item_name(id)}</a><span class="text-sm tabular-nums">{move ||format!("{} needed",current.get().needed)}</span></div>
                                     <div class="flex flex-wrap items-center gap-3">
                                         <label class="text-sm"><span class="sr-only">{format!("Source for {}",item_name(id))}</span><select class="input text-sm max-w-full" aria-label=format!("Source for {}",item_name(id)) prop:value=move ||current.get().recipe.unwrap_or(0).to_string() on:change=move |e|set_craft.set(write_pair(craft.get_untracked(),id,event_target_value(&e).parse().unwrap_or(0)))><option value="0" selected=move ||current.get().recipe.is_none()>"Buy"</option>{alternatives.into_iter().map(|rid|view!{<option value=rid.to_string() selected=move ||current.get().recipe==Some(rid)>{tracked_data().recipes.get(&RecipeId(rid)).map(|r|format!("Craft · {}",job(r))).unwrap_or_default()}</option>}).collect_view()}</select></label>
                                         <label class="flex gap-2 items-center text-sm text-[color:var(--color-text-muted)]">"Already have"<input class="input w-24" aria-label=format!("Already have {}",item_name(id)) type="number" min="0" max="1000000000" value=move ||pairs(owned.get()).get(&id).copied().unwrap_or(0) prop:value=move ||pairs(owned.get()).get(&id).copied().unwrap_or(0) on:change=move |e|set_owned.set(write_pair(owned.get_untracked(),id,event_target_value(&e).parse::<i64>().unwrap_or(0).clamp(0,1_000_000_000))) /></label>
@@ -864,7 +879,7 @@ fn RecipePage(recipe: &'static xiv_gen::Recipe) -> impl IntoView {
                             view!{<div class="panel rounded-xl p-4 space-y-2 text-sm" data-testid=format!("vendor-{id}")>
                                 <strong>{item_name(id)}</strong>
                                 <p class="tabular-nums">{vendor_summary(p)}</p>
-                                <a class="text-brand-300 hover:underline" href=move ||format!("/item/{}/{id}#vendor-sources",selected_world.get())>{format!("View vendors and locations for {}",item_name(id))}</a>
+                                <a class="text-brand-300 hover:underline" href=move ||format!("{}#vendor-sources",item_href(id))>{format!("View vendors and locations for {}",item_name(id))}</a>
                             </div>}
                         }).collect_view()))}
                     </div>

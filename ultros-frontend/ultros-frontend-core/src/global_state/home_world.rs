@@ -5,7 +5,7 @@ use leptos::{
 };
 use ultros_api_types::{
     world::World,
-    world_helper::{AnySelector, OwnedResult},
+    world_helper::{AnyResult, AnySelector, OwnedResult},
 };
 
 use super::{
@@ -33,8 +33,81 @@ pub fn locale_preferred_region(locale: crate::i18n::Locale) -> Option<&'static s
     }
 }
 
+/// The region `/item/ID` and `/recipe/ID` show somebody who has not picked one.
+///
+/// Search engines keep one address per page, so everybody who asks for it in the
+/// same language has to see the same place. Following the visitor's connection
+/// instead ([`GuessedRegion`]) put seven different pages behind one address.
+pub fn language_region(locale: crate::i18n::Locale) -> &'static str {
+    use crate::i18n::Locale;
+    match locale {
+        Locale::en => "North-America",
+        Locale::tc => "繁中服",
+        Locale::ja | Locale::de | Locale::fr | Locale::cn | Locale::ko => {
+            locale_preferred_region(locale).unwrap_or("North-America")
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GuessedRegion(pub String);
+
+/// `Some(region)` while the visitor has picked neither a price zone nor a home
+/// world: the region `/item/ID` then shows them, see [`language_region`].
+/// Provided once at the app root, because every item link on the site reads it.
+#[derive(Clone, Copy)]
+pub struct UnpickedRegion(pub Memo<Option<&'static str>>);
+
+pub fn provide_unpicked_region() {
+    let i18n = crate::i18n::use_i18n();
+    let cookies = use_context::<Cookies>().unwrap();
+    let (zone, _) = cookies.get_cookie(DEFAULT_PRICE_ZONE);
+    let (home, _) = cookies.get_cookie(HOMEWORLD_COOKIE_NAME);
+    provide_context(UnpickedRegion(Memo::new(move |_| {
+        (zone.get().is_none() && home.get().is_none()).then(|| language_region(i18n.get_locale()))
+    })));
+}
+
+/// Builds item links: `/item/ID` where that page already shows `zone` to this
+/// visitor, `/item/zone/ID` everywhere else. Visitors who picked a zone keep the
+/// zone in their links, so what they copy from the address bar is what they see.
+pub fn use_item_link() -> impl Fn(&str, i32) -> String + Copy + Send + Sync + 'static {
+    let unpicked = use_context::<UnpickedRegion>();
+    move |zone, item_id| {
+        // `try_get`: links render inside streamed fragments that can outlive the
+        // app root's owner (see `create_slice_non_copy`).
+        let plain = unpicked.and_then(|unpicked| unpicked.0.try_get().flatten());
+        item_link(zone, item_id, plain)
+    }
+}
+
+fn item_link(zone: &str, item_id: i32, plain_region: Option<&str>) -> String {
+    if plain_region == Some(zone) {
+        format!("/item/{item_id}")
+    } else {
+        format!("/item/{zone}/{item_id}")
+    }
+}
+
+/// What a page falls back to instead of [`GuessedRegion`].
+#[derive(Clone, Copy)]
+struct PageRegion(Memo<String>);
+
+/// Make [`get_price_zone`] below this page ignore where the visitor connects
+/// from. Without a saved zone, prices come from the region of their home world,
+/// or else from the region of the page's language.
+pub fn provide_page_region() {
+    let i18n = crate::i18n::use_i18n();
+    let (home, _) = use_home_world();
+    let worlds = use_world_helper().ok();
+    provide_context(PageRegion(Memo::new(move |_| {
+        home.with(|home| {
+            let home = AnyResult::from(home.as_ref()?);
+            Some(worlds.as_ref()?.get_region(home).name.clone())
+        })
+        .unwrap_or_else(|| language_region(i18n.get_locale()).to_string())
+    })));
+}
 
 pub fn use_home_world() -> (Signal<Option<World>>, SignalSetter<Option<World>>) {
     let cookies = use_context::<Cookies>().unwrap();
@@ -98,11 +171,13 @@ pub fn get_price_zone() -> (
     let cookies = use_context::<Cookies>().unwrap();
     let (cookie, set_cookie) = cookies.get_cookie(DEFAULT_PRICE_ZONE);
     let worlds = use_world_helper().ok();
+    let page_region = use_context::<PageRegion>().map(|r| r.0);
     let guessed_region = use_context::<GuessedRegion>().map(|r| r.0);
     let world = Memo::new(move |_| {
         worlds.clone().and_then(|w| {
             cookie()
                 .map(|cookie| cookie.value().to_string())
+                .or_else(|| page_region.map(|region| region.get()))
                 .or_else(|| guessed_region.clone())
                 .and_then(move |cookie| w.lookup_world_by_name(&cookie).map(|w| w.into()))
         })
@@ -125,9 +200,55 @@ pub fn get_price_zone() -> (
     (world.into(), set_world.into_signal_setter())
 }
 
+/// [`get_price_zone`] by name, for the requests and links that need one.
+pub fn use_price_zone_name() -> Signal<String> {
+    let (zone, _) = get_price_zone();
+    Memo::new(move |_| {
+        zone.with(|zone| {
+            zone.as_ref()
+                .map_or("North-America", |zone| zone.get_name())
+                .to_string()
+        })
+    })
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_has_one_region_for_plain_pages() {
+        use crate::i18n::Locale;
+        for (locale, region) in [
+            (Locale::en, "North-America"),
+            (Locale::ja, "Japan"),
+            (Locale::de, "Europe"),
+            (Locale::fr, "Europe"),
+            (Locale::cn, "中国"),
+            (Locale::ko, "한국"),
+            (Locale::tc, "繁中服"),
+        ] {
+            assert_eq!(language_region(locale), region, "{locale:?}");
+        }
+    }
+
+    #[test]
+    fn item_links_name_a_zone_only_when_the_plain_page_would_differ() {
+        assert_eq!(
+            item_link("North-America", 5057, Some("North-America")),
+            "/item/5057"
+        );
+        assert_eq!(
+            item_link("Europe", 5057, Some("North-America")),
+            "/item/Europe/5057"
+        );
+        // Picked a zone: keep it in the address.
+        assert_eq!(
+            item_link("North-America", 5057, None),
+            "/item/North-America/5057"
+        );
+    }
 
     #[test]
     fn test_locale_preferred_region_mappings() {

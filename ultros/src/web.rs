@@ -5220,9 +5220,7 @@ pub(crate) async fn start_web(
             HeaderValue::from_static("frame-ancestors 'none'"),
         ))
         // beta./www. reach this same container; keep them out of indexes.
-        .layer(axum::middleware::from_fn(
-            robots_host::noindex_non_canonical_host,
-        ))
+        .layer(axum::middleware::from_fn(robots_host::canonicalize_host))
         .layer(app_commit_header_layer());
 
     // run our app with hyper

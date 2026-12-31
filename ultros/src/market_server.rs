@@ -1101,7 +1101,7 @@ mod tests {
                 self.record("sitemap_sales".into());
                 Ok(vec![SitemapItemSaleSummary {
                     item_id: 42,
-                    first_sale_unix: Some(1_700_000_000),
+                    last_sale_unix: Some(1_700_000_000),
                     median_sale_unix: Some(1_700_000_500),
                 }])
             })
@@ -1782,7 +1782,7 @@ mod tests {
             summaries,
             vec![SitemapItemSaleSummary {
                 item_id: 42,
-                first_sale_unix: Some(1_700_000_000),
+                last_sale_unix: Some(1_700_000_000),
                 median_sale_unix: Some(1_700_000_500),
             }]
         );

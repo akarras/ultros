@@ -24,7 +24,10 @@ use crate::{
         skeleton::SingleLineSkeleton,
     },
     global_state::{
-        cheapest_prices::CheapestPrices, home_world::get_price_zone, xiv_data::tracked_data,
+        cheapest_prices::CheapestPrices,
+        craft_options::CraftOptions,
+        home_world::{use_item_link, use_price_zone_name},
+        xiv_data::tracked_data,
     },
     i18n::*,
 };
@@ -439,20 +442,28 @@ fn Recipe(recipe: &'static Recipe, item_id: ItemId) -> impl IntoView {
         );
     let on_hand_map = use_context::<OnHandMap>();
     let analyzer_href = move || {
-        let o = opts_cookie.get().unwrap_or_default();
         let world = params
             .get()
             .get("world")
-            .or_else(|| home.get().map(|w| w.name))
-            .unwrap_or_default();
-        let mut url = crate::links::recipe_href(recipe.key_id.0, &world, &query.get());
-        if query.get().get("require-hq").is_none() {
-            url.push_str(&format!("&require-hq={}", o.require_hq));
+            .or_else(|| home.get().map(|w| w.name));
+        let mut query = query.get();
+        // Only what differs from the planner's own defaults, so visitors who
+        // changed nothing (crawlers) see one address per recipe.
+        let defaults = CraftOptions::default();
+        let options = opts_cookie.get().unwrap_or_default();
+        for (key, value, default) in [
+            ("require-hq", options.require_hq, defaults.require_hq),
+            (
+                "shards-exclude",
+                options.exclude_shards,
+                defaults.exclude_shards,
+            ),
+        ] {
+            if value != default && query.get(key).is_none() {
+                query.insert(key, value.to_string());
+            }
         }
-        if query.get().get("shards-exclude").is_none() {
-            url.push_str(&format!("&shards-exclude={}", o.exclude_shards));
-        }
-        url
+        crate::links::recipe_href(recipe.key_id.0, world.as_deref(), &query)
     };
     let items = &tracked_data().items;
     let ingredients = IngredientsIter::new(recipe)
@@ -1230,7 +1241,8 @@ fn LeveSources(#[prop(into)] item_id: Signal<i32>) -> impl IntoView {
 #[component]
 pub fn RelatedItems(#[prop(into)] item_id: Signal<i32>) -> impl IntoView {
     let i18n = use_i18n();
-    let (price_zone, _) = get_price_zone();
+    let price_zone = use_price_zone_name();
+    let item_link = use_item_link();
     // The grid below is chosen by matching item *names*, and SSR renders game
     // data in English while the client has already swapped to the visitor's
     // locale by the time `hydrate()` runs — so the two sides disagree about how
@@ -1261,16 +1273,7 @@ pub fn RelatedItems(#[prop(into)] item_id: Signal<i32>) -> impl IntoView {
                     <AppLink
                         attr:class="group flex flex-col gap-2 rounded-lg p-3 transition-all hover:scale-[1.02] hover:shadow-lg border border-[color:var(--color-outline)] hover:border-brand-300/60"
                         exact=true
-                        href=move || {
-                            format!(
-                                "/item/{}/{}",
-                                price_zone()
-                                    .as_ref()
-                                    .map(|z| z.get_name())
-                                    .unwrap_or("North-America"),
-                                item.key_id.0,
-                            )
-                        }
+                        href=move || item_link(&price_zone(), item.key_id.0)
                     >
 
                         <div class="flex items-center gap-2 text-sm">
@@ -1337,16 +1340,7 @@ pub fn RelatedItems(#[prop(into)] item_id: Signal<i32>) -> impl IntoView {
                                         <AppLink
                                             attr:class="group flex flex-col gap-2 rounded-lg p-3 transition-all hover:scale-[1.02] hover:shadow-lg border border-[color:var(--color-outline)] hover:border-brand-300/60"
                                             exact=true
-                                            href=move || {
-                                                format!(
-                                                    "/item/{}/{}",
-                                                    price_zone()
-                                                        .as_ref()
-                                                        .map(|z| z.get_name())
-                                                        .unwrap_or("North-America"),
-                                                    item.key_id.0,
-                                                )
-                                            }
+                                            href=move || item_link(&price_zone(), item.key_id.0)
                                         >
 
                                             <div class="flex items-center gap-2 text-sm">
