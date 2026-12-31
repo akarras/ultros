@@ -37,6 +37,21 @@ use crate::components::app_link::use_location_or_default;
 use leptos::html::Div;
 use leptos::prelude::*;
 
+/// Close a popover, touching its signal only if it is open.
+///
+/// `set` notifies whether or not the value changed. On a route change that
+/// wakes the outgoing page's render closures after the router has disposed
+/// the signals they read, and that read panics: the client dies and the next
+/// page never appears. A closed popover has nothing to say, so say nothing.
+///
+/// Every popover that belongs to a page (rather than to the app shell, which
+/// outlives navigation) should be dismissed through this.
+pub fn close_if_open(open: RwSignal<bool>) {
+    if open.try_get_untracked() == Some(true) {
+        open.set(false);
+    }
+}
+
 /// Close on route change, and nothing else.
 ///
 /// Split out of [`use_dismissable`] so an overlay that owns the rest of its
@@ -159,7 +174,8 @@ pub fn provide_popover_group() -> PopoverGroup {
 
 /// Wires route-change, outside-click, and Escape dismissal onto the
 /// popover container behind `container`. `dismiss` must close every
-/// popover anchored inside that container.
+/// popover anchored inside that container, and should leave closed ones alone
+/// (see [`close_if_open`]).
 ///
 /// Returns this popover's [`PopoverToken`]: if an enclosing component
 /// provided a [`PopoverGroup`], the caller must call
@@ -237,6 +253,44 @@ mod tests {
             assert!(bar.get());
             assert!(!views.get());
         });
+    }
+
+    /// Dismissal runs on every navigation, including the one that is tearing
+    /// the page down. Waking a closed popover's readers there makes them read
+    /// disposed signals.
+    #[test]
+    fn closing_a_closed_popover_does_not_notify_its_readers() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let open = RwSignal::new(false);
+            let runs = StoredValue::new(0);
+            let label = Memo::new_with_compare(
+                move |_| {
+                    runs.update_value(|n| *n += 1);
+                    open.get()
+                },
+                |_, _| true,
+            );
+            assert!(!label.get());
+
+            close_if_open(open);
+            assert!(!label.get());
+            assert_eq!(runs.get_value(), 1, "nothing changed");
+
+            open.set(true);
+            assert!(label.get());
+            close_if_open(open);
+            assert!(!label.get());
+            assert_eq!(runs.get_value(), 3, "an open popover still closes");
+        });
+    }
+
+    #[test]
+    fn closing_a_disposed_popover_is_a_no_op() {
+        let owner = Owner::new();
+        let open = owner.with(|| RwSignal::new(true));
+        owner.cleanup();
+        close_if_open(open);
     }
 
     /// A popover rendered outside any control bar still gets a token, and

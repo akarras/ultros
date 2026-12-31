@@ -42,7 +42,7 @@ use ultros_ui_grid::components::virtual_grid::registry::{
 
 use leptos::prelude::*;
 
-use crate::components::dismissable::{provide_popover_group, use_dismissable};
+use crate::components::dismissable::{close_if_open, provide_popover_group, use_dismissable};
 use crate::components::icon::Icon;
 use crate::i18n::*;
 use icondata as i;
@@ -291,8 +291,8 @@ impl ControlBarPopovers {
     }
 
     pub fn close(&self) {
-        self.filter_menu.set(false);
-        self.columns_picker.set(false);
+        close_if_open(self.filter_menu);
+        close_if_open(self.columns_picker);
     }
 }
 
@@ -714,7 +714,10 @@ pub fn ControlBar(
     let bar_ref = NodeRef::<leptos::html::Div>::new();
     let popover_token = use_dismissable(bar_ref, move || {
         popovers.close();
-        if let Some(r) = registry {
+        // Same rule as `close_if_open`: never wake readers over nothing.
+        if let Some(r) = registry
+            && r.editing.try_with_untracked(Option::is_some) == Some(true)
+        {
             r.editing.set(None);
         }
     });

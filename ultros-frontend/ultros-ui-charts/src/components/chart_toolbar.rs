@@ -13,7 +13,7 @@ use leptos::prelude::*;
 use ultros_charts::charts::ChartMode;
 use ultros_charts::data::grouping::GroupLevel;
 
-use crate::components::dismissable::use_dismissable;
+use crate::components::dismissable::{close_if_open, use_dismissable};
 use crate::components::icon::Icon;
 use crate::i18n::{t_string, use_i18n};
 
@@ -112,8 +112,8 @@ pub fn ChartToolbar(
     percent_disabled: Signal<bool>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let (group_open, set_group_open) = signal(false);
-    let (overlays_open, set_overlays_open) = signal(false);
+    let group_open = RwSignal::new(false);
+    let overlays_open = RwSignal::new(false);
     let (filter_query, set_filter_query) = signal(String::new());
 
     // Route change, click outside, Escape. Each chip owns its own anchor,
@@ -122,9 +122,9 @@ pub fn ChartToolbar(
     let group_ref = NodeRef::<Div>::new();
     let filter_ref = NodeRef::<Div>::new();
     let overlays_ref = NodeRef::<Div>::new();
-    use_dismissable(group_ref, move || set_group_open.set(false));
-    use_dismissable(filter_ref, move || filter_open.set(false));
-    use_dismissable(overlays_ref, move || set_overlays_open.set(false));
+    use_dismissable(group_ref, move || close_if_open(group_open));
+    use_dismissable(filter_ref, move || close_if_open(filter_open));
+    use_dismissable(overlays_ref, move || close_if_open(overlays_open));
 
     let mode_name = move |m: ChartMode| match m {
         ChartMode::Price => t_string!(i18n, chart_mode_price).to_string(),
@@ -254,7 +254,7 @@ pub fn ChartToolbar(
                         class=CHIP
                         aria-haspopup="menu"
                         aria-expanded=move || group_open.get().to_string()
-                        on:click=move |_| set_group_open.update(|open| *open = !*open)
+                        on:click=move |_| group_open.update(|open| *open = !*open)
                     >
                         {move || {
                             view! {
@@ -291,7 +291,7 @@ pub fn ChartToolbar(
                                                 }
                                                 on:click=move |_| {
                                                     set_group.set(level);
-                                                    set_group_open.set(false);
+                                                    group_open.set(false);
                                                 }
                                             >
                                                 <Icon height="1.0em" width="1.0em" icon=group_icon(level) />
@@ -462,7 +462,7 @@ pub fn ChartToolbar(
                     class=CHIP
                     aria-haspopup="menu"
                     aria-expanded=move || overlays_open.get().to_string()
-                    on:click=move |_| set_overlays_open.update(|open| *open = !*open)
+                    on:click=move |_| overlays_open.update(|open| *open = !*open)
                 >
                     <Icon height="1.0em" width="1.0em" icon=i::TbAdjustmentsHorizontalOutline />
                     {move || t_string!(i18n, chart_toolbar_overlays).to_string()}

@@ -13,7 +13,7 @@ use leptos_use::storage::{UseStorageOptions, use_local_storage_with_options};
 use serde::{Deserialize, Serialize};
 
 use crate::components::app_link::use_query_map_or_default;
-use crate::components::dismissable::use_dismissable;
+use crate::components::dismissable::{close_if_open, use_dismissable};
 use crate::components::icon::Icon;
 use crate::i18n::*;
 use ultros_ui_grid::components::virtual_grid::saved_views::{RecommendedViews, ViewDefaultActions};
@@ -207,8 +207,8 @@ pub fn SavedViewsMenu(#[prop(into)] current_world: Signal<String>) -> impl IntoV
     // this container but the buttons that open them are not.
     let container = NodeRef::<Div>::new();
     let popover_token = use_dismissable(container, move || {
-        list_open.set(false);
-        save_open.set(false);
+        close_if_open(list_open);
+        close_if_open(save_open);
     });
 
     let save_current_view = move |_| {

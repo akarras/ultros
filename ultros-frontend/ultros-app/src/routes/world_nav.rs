@@ -36,18 +36,33 @@ fn legacy_analyzer_url(path: &str, search: &str, hash: &str) -> String {
 pub(crate) fn LegacyAnalyzerRedirect() -> impl IntoView {
     let location = use_location();
     let navigate = use_navigate();
+    let mounted = StoredValue::new(());
     Effect::new(move |_| {
         let target = legacy_analyzer_url(
             &location.pathname.get_untracked(),
             &location.search.get_untracked(),
             &location.hash.get_untracked(),
         );
-        navigate(
-            &target,
-            NavigateOptions {
-                replace: true,
-                ..Default::default()
+        let navigate = navigate.clone();
+        // Navigating straight from the effect replaces this route before its
+        // view has replaced the previous page's. The router has disposed that
+        // page's signals by then but not unmounted it, so its render closures
+        // panic and the destination never appears. A task later the swap is
+        // done. Not an animation frame: those do not run in a hidden tab.
+        set_timeout(
+            move || {
+                // Gone if the user went somewhere else in the meantime.
+                if mounted.try_get_value().is_some() {
+                    navigate(
+                        &target,
+                        NavigateOptions {
+                            replace: true,
+                            ..Default::default()
+                        },
+                    );
+                }
             },
+            std::time::Duration::ZERO,
         );
     });
     view! { <div /> }
