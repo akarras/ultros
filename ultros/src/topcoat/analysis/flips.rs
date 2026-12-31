@@ -51,8 +51,16 @@ pub(super) const KEYS: &[&str] = &[
     "tax",
 ];
 
-/// Columns read from a check of the listings behind each trade.
-pub(super) const CHECKED: [&str; 4] = ["best", "stack_cost", "competing", "checked"];
+/// Columns read from a check of the listings behind each trade. Score comes
+/// first. Unlike the others, it has a fallback when that check fails.
+pub(super) const CHECKED: [&str; 6] = [
+    "best",
+    "stack_cost",
+    "market-alive",
+    "at_list",
+    "competing",
+    "checked",
+];
 
 pub(super) fn full(q: &Query) -> bool {
     q.get("scan") == "all"
@@ -170,6 +178,66 @@ impl Deal {
     }
     fn order(&self) -> (i32, i32, bool) {
         (self.item(), self.data.inner.cheapest_world_id, self.hq())
+    }
+}
+
+impl ranking::ListingCounts {
+    /// Keep both cutoffs visible in Inspect even if the player's saved view
+    /// only shows Score. The estimate follows the selected pricing model.
+    fn detail_in(
+        self,
+        locale: Locale,
+        world: &str,
+        hq: bool,
+        list_price: i32,
+        capped_price: i32,
+    ) -> String {
+        let quality = quality_in(locale, hq);
+        let total = i18n::gil_in(locale, self.total);
+        let at_list = i18n::gil_in(locale, self.at_list);
+        let at_cap = i18n::gil_in(locale, self.at_cap);
+        let price = i18n::gil_in(locale, list_price);
+        let cap = i18n::gil_in(locale, capped_price);
+        match locale {
+            Locale::en => {
+                let noun = if self.total == 1 {
+                    "listing"
+                } else {
+                    "listings"
+                };
+                format!(
+                    "{total} {quality} {noun} on {world} · {at_list} at or below the {price} gil list price · {at_cap} at or below the {cap} gil score cap"
+                )
+            }
+            Locale::ja => format!(
+                "{world}の{quality}出品は{total}件 · 出品予定価格（{price}ギル）以下は{at_list}件 · スコア用上限（{cap}ギル）以下は{at_cap}件"
+            ),
+            Locale::de => {
+                let noun = if self.total == 1 {
+                    "Angebot"
+                } else {
+                    "Angebote"
+                };
+                format!(
+                    "{total} {quality}-{noun} auf {world} · {at_list} bis zum Verkaufspreis von {price} Gil · {at_cap} bis zur Preisgrenze von {cap} Gil"
+                )
+            }
+            Locale::fr => {
+                let noun = if self.total == 1 { "offre" } else { "offres" };
+                format!(
+                    "{total} {noun} {quality} sur {world} · {at_list} au prix de vente de {price} gils ou moins · {at_cap} au plafond du score de {cap} gils ou moins"
+                )
+            }
+            Locale::ko => format!(
+                "{world} {quality} 매물 {total}건 · 판매 예정가({price}길) 이하 {at_list}건 · 점수 산정 상한가({cap}길) 이하 {at_cap}건"
+            ),
+            Locale::cn => format!(
+                "{world} 的 {quality} 挂单共 {total} 份 · 不高于售价（{price} 金币）的有 {at_list} 份 · 不高于评分上限（{cap} 金币）的有 {at_cap} 份"
+            ),
+            Locale::tc => format!(
+                "{world} 的 {quality} 掛單共 {total} 份 · 不高於售價（{price} 金幣）的有 {at_list} 份 · 不高於評分上限（{cap} 金幣）的有 {at_cap} 份"
+            ),
+        }
     }
 }
 
@@ -460,7 +528,7 @@ pub(super) async fn calculate(
     if CHECKED.iter().any(|key| q.needs(key)) && !ranking::enrich(state, id, &mut rows).await {
         notes.listings = true;
         if q.export
-            || ["stack_cost", "competing", "checked"]
+            || CHECKED[1..]
                 .iter()
                 .any(|key| q.rules.contains_key(*key) || q.get("rank") == *key)
         {
@@ -494,7 +562,7 @@ pub(super) async fn calculate(
                 let source = &r.source.0;
                 let meta = format!("{} · {source}", quality_in(locale, hq));
                 let mut warning = String::new();
-                if r.recommendation.competing.is_some() && r.recommendation.quantity.is_none() {
+                if r.recommendation.listings.is_some() && r.recommendation.quantity.is_none() {
                     warning.push_str(" · ");
                     warning.push_str(
                         [
@@ -534,7 +602,7 @@ pub(super) async fn calculate(
                     warning.push_str(" · ");
                     warning.push_str(flag_label(locale));
                 }
-                let detail = if is_en {
+                let mut detail = if is_en {
                     let evidence = if r.estimated {
                         "estimated from recent sales"
                     } else {
@@ -579,6 +647,16 @@ pub(super) async fn calculate(
                         td_string!(locale, roi)
                     )
                 };
+                if let Some(listings) = r.recommendation.listings {
+                    detail.push_str(" · ");
+                    detail.push_str(&listings.detail_in(
+                        locale,
+                        &world,
+                        hq,
+                        r.data.inner.estimated_sale_price,
+                        r.recommendation.safe,
+                    ));
+                }
                 Row {
                     item,
                     hq: Some(hq),

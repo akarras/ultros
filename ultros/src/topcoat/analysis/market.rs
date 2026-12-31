@@ -10,13 +10,18 @@ use ultros_grid_core::metrics::{GridValue, MetricFilters, ValueExtractor};
 /// Only expose the full research menu when requested or when a URL uses it.
 pub(super) fn expanded(q: &Query) -> bool {
     q.get("research") == "1"
-        || q.get("metrics").split(',').any(is_market)
-        || is_market(q.get("rank"))
-        || is_market(q.get("field"))
+        || q.get("metrics").split(',').any(|key| shared(q, key))
+        || shared(q, q.get("rank"))
+        || shared(q, q.get("field"))
         || q.get("gf").contains("market-")
+            && serde_json::from_str::<MetricFilters>(q.get("gf"))
+                .is_ok_and(|rules| rules.keys().any(|key| shared(q, key)))
 }
-pub(super) fn is_market(id: &str) -> bool {
-    id.starts_with("market-")
+
+/// All trades owns the existing Listings key so totals, price comparisons
+/// and their filters cannot mix a periodic market report with a newer quote.
+pub(super) fn shared(q: &Query, id: &str) -> bool {
+    id.starts_with("market-") && !(id == "market-alive" && flips::full(q))
 }
 
 pub(super) fn days(q: &Query, tool: &str) -> u16 {
@@ -82,7 +87,7 @@ impl Scan {
             .split(',')
             .chain([q.get("rank")])
             .chain(rules.keys().map(String::as_str))
-            .filter(|key| is_market(key) && !(export && traces::is_chart(key)))
+            .filter(|key| shared(q, key) && !(export && traces::is_chart(key)))
             .collect::<Vec<_>>();
         // Acquire and release the feed permit before entering the analyzer's
         // own work queue. This also lets the recipe scan reuse these windows.
@@ -95,8 +100,9 @@ impl Scan {
                 .with_locale(locale);
             // Never treat an unavailable feed as a matching predicate, an
             // empty ranking, or a complete export.
-            if market.unavailable(q.get("rank"))
-                || rules.keys().any(|k| market.unavailable(k))
+            let unavailable = |key: &str| shared(q, key) && market.unavailable(key);
+            if unavailable(q.get("rank"))
+                || rules.keys().any(|key| unavailable(key))
                 || export && !market.warnings().is_empty()
             {
                 return None;
@@ -172,16 +178,16 @@ pub(super) fn toggle(q: &Query, selected: &[Column]) -> String {
     let mut keys = selected
         .iter()
         .map(|c| c.key)
-        .filter(|k| !is_market(k))
+        .filter(|k| !shared(q, k))
         .collect::<Vec<_>>();
     if expanded(q) {
         query.0.remove("research");
-        if is_market(q.get("rank")) {
+        if shared(q, q.get("rank")) {
             query.0.remove("rank");
             query.0.remove("dir");
         }
         if let Ok(mut rules) = serde_json::from_str::<MetricFilters>(q.get("gf")) {
-            rules.retain(|k, _| !is_market(k));
+            rules.retain(|k, _| !shared(q, k));
             if rules.is_empty() {
                 query.0.remove("gf");
             } else if let Ok(raw) = serde_json::to_string(&rules) {
@@ -342,6 +348,54 @@ mod tests {
 
     fn query(raw: &str) -> Query {
         Query::parse(&format!("/?{raw}").parse().unwrap())
+    }
+
+    #[test]
+    fn full_flips_use_one_set_of_counts_even_with_market_data_enabled() {
+        let tool = "flip-finder";
+        let mut q = query("scan=all&metrics=market-alive,at_list,competing,safe&rank=competing");
+        q.0.insert(
+            "gf".into(),
+            r#"{"market-alive":{"op":"range","value":"1,"}}"#.into(),
+        );
+        assert!(supports(tool, &q));
+        assert!(!expanded(&q));
+        assert!(!shared(&q, "market-alive"));
+        assert!(shared(&query(""), "market-alive"));
+        assert!(shared(&q, "market-alive-units"));
+        assert!(!supports(tool, &query("metrics=at_list")));
+        assert!(ascending("at_list", &q));
+        assert!(ascending("competing", &q));
+
+        // A filter on the total and ranking by the original key work
+        // together even when no shared market report was requested.
+        let scan = Scan {
+            rules: serde_json::from_str(q.get("gf")).unwrap(),
+            board: true,
+            ..Scan::plain(q.clone())
+        };
+        let grid = columns::grid(columns::DEALS, &scan, tool, flips::Deal::item).unwrap();
+        assert_eq!(grid.predicates.len(), 1);
+        assert!(grid.rank.is_some());
+
+        let selected = columns::select(columns::DEALS, &q).unwrap();
+        let url = toggle(&q, &selected);
+        let open = query(url.trim_start_matches('?').trim_end_matches("#tc-results"));
+        let menu = columns::menu(tool, &open);
+        for (key, label) in [
+            ("market-alive", "Total listings"),
+            ("at_list", "Listings ≤ list price"),
+            ("competing", "Listings ≤ score cap"),
+        ] {
+            let mut matches = menu.iter().filter(|c| c.key == key);
+            assert_eq!(matches.next().unwrap().label, label);
+            assert!(matches.next().is_none());
+        }
+        let selected = columns::select(columns::DEALS, &open).unwrap();
+        let url = toggle(&open, &selected);
+        let closed = query(url.trim_start_matches('?').trim_end_matches("#tc-results"));
+        assert_eq!(closed.url(&[]), q.url(&[]));
+        assert!(!expanded(&closed));
     }
 
     #[test]

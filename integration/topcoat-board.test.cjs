@@ -555,6 +555,10 @@ test('changed columns keep a phone headline and leave the market link its own fi
     assert.deepEqual(marketColumns(['sold','cost'], ['cost','market-sale-median','market-trend-7']),
         ['sold','cost','market-sale-median','market-trend-7']);
     assert.deepEqual(marketColumns(['sold','market-world'], ['cost']), ['sold']);
+    // All trades keeps its own listing total, and does not bring back a hidden one.
+    assert.deepEqual(marketColumns(['market-alive','market-world'], ['cost'], true), ['market-alive']);
+    assert.deepEqual(marketColumns(['cost'], ['market-alive','market-world'], true), ['cost','market-world']);
+    assert.deepEqual(marketColumns(['cost','market-alive'], ['market-world']), ['cost','market-world']);
 });
 
 test('English signed-out board scripts stay within 62 KiB gzip including the idle board', () => {

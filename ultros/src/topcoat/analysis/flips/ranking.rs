@@ -2,7 +2,7 @@
 //! basis, tax switch, or profit filters to calculate the recommendation.
 use super::*;
 use ultros_calc::analysis::{flip_estimated_sale_price, flip_profit};
-use ultros_db::listings::FlipQuote;
+use ultros_db::listings::{FlipOffer, FlipQuote};
 
 const COLUMNS: &str = "best,cost,stack_cost,price,profit,roi,daily_sales,confidence,source,dc";
 pub(super) const DEFAULT: &[(&str, &str)] = &[
@@ -125,8 +125,17 @@ pub(in crate::topcoat::analysis) struct Recommendation {
     pub best: Option<i32>,
     pub stack_cost: Option<i64>,
     pub quantity: Option<u32>,
-    pub competing: Option<i64>,
+    pub listings: Option<ListingCounts>,
     pub age: Option<i64>,
+}
+
+/// Always compare the two prices against the same selling-world board.
+/// An unavailable quote is distinct from an empty board.
+#[derive(Clone, Copy)]
+pub(in crate::topcoat::analysis) struct ListingCounts {
+    pub total: i64,
+    pub at_list: i64,
+    pub at_cap: i64,
 }
 
 pub(super) fn capped_price(estimate: i32, vwap: Option<u32>) -> i32 {
@@ -147,7 +156,11 @@ impl Recommendation {
     ) {
         if let Some(q) = quote {
             self.age = q.age_seconds.map(|age| age.max(0));
-            self.competing = Some(q.competing);
+            self.listings = Some(ListingCounts {
+                total: q.home_listings,
+                at_list: q.at_list,
+                at_cap: q.competing,
+            });
             if q.price != Some(cost) {
                 // A cached cross-world floor that has moved is no longer a
                 // verified opportunity. Leave the snapshot visible for review.
@@ -174,8 +187,8 @@ impl Recommendation {
         // Count listings ahead in days of demand. Halve the score for
         // each of one day's queue, six hours of age, or a 25% drop.
         let queue = self
-            .competing
-            .map_or(0.5, |n| 1. / (1. + n as f64 / demand.max(0.01)));
+            .listings
+            .map_or(0.5, |n| 1. / (1. + n.at_cap as f64 / demand.max(0.01)));
         let freshness = self.age.map_or(0.5, |age| 1. / (1. + age as f64 / 21600.));
         let stability = drift.map_or(0.8, |pct| 1. / (1. + f64::from(-pct).max(0.) / 25.));
         // A player must buy the whole stack. Discount capital tied up
@@ -196,13 +209,12 @@ impl Recommendation {
 pub(super) async fn enrich(state: &WebState, home: i32, rows: &mut [Deal]) -> bool {
     let offers = rows
         .iter()
-        .map(|r| {
-            (
-                r.item(),
-                r.hq(),
-                r.data.inner.cheapest_world_id,
-                r.recommendation.safe,
-            )
+        .map(|r| FlipOffer {
+            item_id: r.item(),
+            hq: r.hq(),
+            world_id: r.data.inner.cheapest_world_id,
+            list_price: r.data.inner.estimated_sale_price,
+            capped_price: r.recommendation.safe,
         })
         .collect::<Vec<_>>();
     let quotes = state
@@ -234,6 +246,39 @@ pub(super) async fn enrich(state: &WebState, home: i32, rows: &mut [Deal]) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_board_can_have_no_listings_at_the_score_cap() {
+        let quote = FlipQuote {
+            item_id: 50337,
+            hq: false,
+            world_id: 2,
+            price: Some(300_000),
+            quantity: Some(1),
+            age_seconds: Some(0),
+            home_floor: Some(497_978),
+            home_listings: 6,
+            at_list: 2,
+            competing: 0,
+        };
+        let mut r = Recommendation {
+            safe: capped_price(497_978, Some(495_737)),
+            ..Default::default()
+        };
+        r.apply(Some(&quote), 300_000, 1., 3, false, Some(0.));
+        assert_eq!(r.best, Some(flip_profit(495_737, 300_000, true)));
+        let counts = r.listings.unwrap();
+        assert_eq!((counts.total, counts.at_list, counts.at_cap), (6, 2, 0));
+        let detail = counts.detail_in(Locale::en, "Gilgamesh", false, 497_978, r.safe);
+        assert!(detail.contains("6 NQ listings on Gilgamesh"));
+        assert!(detail.contains("2 at or below the 497,978 gil list price"));
+        assert!(detail.contains("0 at or below the 495,737 gil score cap"));
+
+        let mut unavailable = Recommendation::default();
+        unavailable.apply(None, 300_000, 1., 3, false, Some(0.));
+        assert!(unavailable.listings.is_none());
+    }
+
     #[test]
     fn score_limits_velocity_and_discounts_weaker_signals() {
         assert_eq!(capped_price(20000, Some(15000)), 15000);
@@ -249,6 +294,8 @@ mod tests {
                 quantity: Some(25),
                 age_seconds,
                 home_floor: None,
+                home_listings: competing,
+                at_list: competing,
                 competing,
             };
             let mut r = Recommendation {
@@ -287,6 +334,8 @@ mod tests {
             quantity: Some(20),
             age_seconds: Some(0),
             home_floor: None,
+            home_listings: 0,
+            at_list: 0,
             competing: 0,
         };
         large.apply(Some(&quote), 5000, 1., 3, false, Some(0.));
@@ -311,6 +360,8 @@ mod tests {
                 quantity: Some(2),
                 age_seconds: Some(0),
                 home_floor: Some(home_floor),
+                home_listings: 1,
+                at_list: i64::from(home_floor <= 20000),
                 competing: i64::from(home_floor <= 20000),
             };
             let mut r = Recommendation {

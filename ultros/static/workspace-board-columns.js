@@ -16,9 +16,10 @@ export function headline(cols, charts) {
     return ['profit_per_day', 'profit', 'value', 'efficiency', 'pct_change'].find(key => keys.includes(key))
         ?? keys.findLast(key => key !== 'trend' && !charts.has(key));
 }
-/** The "Market data" link keeps the reader's own columns and adds or drops the rest. */
-export function marketColumns(keys, linked) {
-    const market = key => key.startsWith('market-');
+/** The "Market data" link keeps the reader's own columns and adds or drops the rest.
+ *  All trades counts its own listings. Mirrors `shared` in topcoat/analysis/market.rs. */
+export function marketColumns(keys, linked, trades = false) {
+    const market = key => key.startsWith('market-') && !(trades && key === 'market-alive');
     return [...keys.filter(key => !market(key)), ...linked.filter(market)];
 }
 
@@ -201,7 +202,8 @@ function settle(grid) {
     const link = grid.one('.tc-market-fields', grid.results);
     if (link) {
         const [query, hash] = link.getAttribute('href').slice(1).split('#'), params = new URLSearchParams(query);
-        const keys = marketColumns(grid.cols.map(col => col.key), (params.get('metrics') || '').split(','));
+        const trades = grid.results.dataset.tool === 'flip-finder' && params.get('scan') === 'all';
+        const keys = marketColumns(grid.cols.map(col => col.key), (params.get('metrics') || '').split(','), trades);
         if (keys.length) params.set('metrics', keys.join(',')); else params.delete('metrics');
         link.setAttribute('href', '?' + params + (hash ? '#' + hash : ''));
     }
