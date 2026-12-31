@@ -2,7 +2,7 @@ use std::ops::Deref;
 
 use crate::Cookies;
 use crate::components::app_link::use_location_or_default;
-use crate::components::dismissable::use_dismissable;
+use crate::components::dismissable::{close_if_open, use_dismissable};
 use crate::components::icon::Icon;
 use crate::i18n::{t, t_string, use_i18n};
 use icondata as i;
@@ -640,7 +640,7 @@ fn AdBadge(#[prop(optional)] initial_open: bool) -> impl IntoView {
     let open = RwSignal::new(initial_open);
     let root_ref = NodeRef::<html::Div>::new();
     let trigger_ref = NodeRef::<html::Button>::new();
-    let token = use_dismissable(root_ref, move || open.set(false));
+    let token = use_dismissable(root_ref, move || close_if_open(open));
 
     let focus_trigger = move || {
         #[cfg(feature = "hydrate")]

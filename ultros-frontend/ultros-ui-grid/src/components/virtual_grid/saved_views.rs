@@ -7,7 +7,9 @@ use leptos_use::storage::{UseStorageOptions, use_local_storage_with_options};
 use serde::{Deserialize, Serialize};
 
 use crate::components::{
-    app_link::use_location_or_default, dismissable::use_dismissable, icon::Icon,
+    app_link::use_location_or_default,
+    dismissable::{close_if_open, use_dismissable},
+    icon::Icon,
 };
 use crate::i18n::*;
 use crate::view_policy::view_href;
@@ -238,7 +240,7 @@ pub fn GridSavedViews(
     let open = RwSignal::new(false);
     let name = RwSignal::new(String::new());
     let container = NodeRef::<Div>::new();
-    let popover = use_dismissable(container, move || open.set(false));
+    let popover = use_dismissable(container, move || close_if_open(open));
 
     view! {
         <div class="relative" node_ref=container data-grid-saved-views>
