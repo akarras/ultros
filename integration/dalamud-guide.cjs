@@ -12,6 +12,8 @@ async function main(){
     page=await browser.newPage();page.setDefaultTimeout(45000);page.setDefaultNavigationTimeout(120000);
     page.on("pageerror",error=>errors.push(error.message));
     await page.evaluateOnNewDocument(()=>{window.__guideHydrated=false;addEventListener("ultros:hydrated",()=>window.__guideHydrated=true);});
+    // Blocked ads bring up a notice that covers the Labs switch on a phone.
+    await page.setCookie({name:"HIDE_ADS",value:"true",url:new URL("/",base).href,path:"/"});
     await page.setRequestInterception(true);
     page.on("request",request=>{
       const url=new URL(request.url());
@@ -89,12 +91,23 @@ async function main(){
     await page.waitForFunction(()=>window.__guideHydrated);
     await page.click('[data-testid="dalamud-labs-setting"] label');
     await page.waitForFunction(()=>document.cookie.split("; ").includes("LABS_DALAMUD=false"));
-    await page.goto(new URL("/plugin/verify",base).href,{waitUntil:"networkidle0"});
+    await page.goto(new URL("/plugin/",base).href,{waitUntil:"networkidle0"});
     await page.waitForFunction(()=>window.__guideHydrated);
     assert(await page.$('[data-testid="plugin-labs-required"]'));
-    assert.equal(await page.$('input[name="user_code"]'),null);
     assert.equal(await page.$('.side-nav-info a[href="/plugin"]'),null);
-    console.log("PASS: default-off Labs settings, persisted opt-in/out, gated setup/approval, available/local guides, desktop/mobile layout and sensitive-page policy.");
+    // The game opens these for someone who already has the plugin, so neither asks for Labs.
+    for(const connection of ["verify","devices"]){
+      stage=connection+" without Labs";
+      const opened=await page.goto(new URL("/plugin/"+connection,base).href,{waitUntil:"networkidle0"});
+      assert(!(await opened.text()).includes("plugin-labs-required"),"Connecting must not ask for Labs");
+      await page.waitForFunction(()=>window.__guideHydrated);
+      assert.equal(await page.$('[data-testid="plugin-labs-required"]'),null);
+      if(info.enabled)await page.waitForSelector(`.plugin-page a[href="/login?next=/plugin/${connection}"]`);
+      assert((await page.$eval('.plugin-page',element=>element.textContent)).includes("Experimental plugin"));
+      assert.equal(await page.$('.plugin-tabs,.side-nav-info a[href="/plugin"]'),null,"Setup is only offered with Labs");
+    }
+    assert.deepEqual(errors,[]);
+    console.log("PASS: default-off Labs settings, persisted opt-in/out, gated setup, connecting without Labs, available/local guides, desktop/mobile layout and sensitive-page policy.");
   }catch(error){
     console.error("Guide stage:",stage,"; page errors:",errors);
     if(page&&!page.isClosed())await page.screenshot({path:path.join(__dirname,"artifacts","dalamud","setup-failure.png"),fullPage:true});

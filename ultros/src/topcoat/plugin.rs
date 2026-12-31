@@ -44,8 +44,10 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
     let verify = site.path == "/plugin/verify";
     let devices = site.path == "/plugin/devices";
     let labs = cookie(site.headers, DALAMUD_COOKIE).as_deref() == Some("true");
-    // Opting out hides setup and pairing, but existing clients can still be revoked.
-    let info = if labs || devices {
+    // The game opens these two for someone who already has the plugin, and this
+    // browser may never have seen the setting. Labs only decides who is offered it.
+    let connection = verify || devices;
+    let info = if labs || connection {
         info(site).await
     } else {
         None
@@ -72,7 +74,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                     }
                 </nav>
             }
-            if labs {
+            if labs || connection {
                 <aside class="tc-plugin-note" role="note">
                     <p>(label!(locale, plugin_labs_warning))</p>
                     if let Some(config) = info.as_ref().filter(|c|c.localhost) {
@@ -82,7 +84,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
             }
             if !guide_path && !verify && !devices {
                 <p>(label!(locale, plugin_not_found_body))" "<a href="/plugin">(label!(locale, plugin_not_found_link))</a></p>
-            } else if !labs && !devices {
+            } else if !labs && !connection {
                 <div class="tc-plugin-card" data-testid="plugin-labs-required">
                     <p>(label!(locale, plugin_labs_required))</p>
                     <a href=(site.query.nav("/settings#labs"))>(label!(locale, plugin_labs_settings))" →"</a>
@@ -110,7 +112,7 @@ pub(super) async fn render(site: &Site<'_>, user: Option<&UserData>) -> Option<P
                         <div data-plugin-controls=(if devices {"devices"} else if user.is_some() {"verify"} else {"signin"})>
                             <p role="status" id="tc-plugin-status">(label!(locale, plugin_preparing_connection))</p>
                             <p role="alert" id="tc-plugin-error"></p>
-                            <noscript><p>"Enable JavaScript to review or manage a game connection."</p></noscript>
+                            <noscript><p>(label!(locale, plugin_needs_javascript))</p></noscript>
                             if user.is_none() {
                                 <template id="tc-plugin-signin">
                                     <div data-testid="plugin-link-ready">
@@ -252,59 +254,109 @@ async fn guide(
     })
 }
 
+/// The four things a player decides about, each with the permissions behind it.
+/// The game shows the same groups.
 #[component]
 async fn permissions(cx: &Cx, verify: bool, locale: Locale) -> ::topcoat::Result<impl View> {
-    let scopes = [
+    let groups = [
         (
-            "notifications",
-            label!(locale, plugin_scope_notifications_label),
-            label!(locale, plugin_scope_notifications_desc),
+            "lists",
+            label!(locale, plugin_group_lists),
+            label!(locale, plugin_group_lists_desc),
+            vec![
+                (
+                    "lists:read",
+                    label!(locale, plugin_scope_lists_read_label),
+                    label!(locale, plugin_scope_lists_read_desc),
+                ),
+                (
+                    "lists:write",
+                    label!(locale, plugin_scope_lists_write_label),
+                    label!(locale, plugin_scope_lists_write_desc),
+                ),
+            ],
         ),
         (
-            "lists:read",
-            label!(locale, plugin_scope_lists_read_label),
-            label!(locale, plugin_scope_lists_read_desc),
+            "retainers",
+            label!(locale, plugin_group_retainers),
+            label!(locale, plugin_group_retainers_desc),
+            vec![
+                (
+                    "retainers:read",
+                    label!(locale, plugin_scope_retainers_read_label),
+                    label!(locale, plugin_scope_retainers_read_desc),
+                ),
+                (
+                    "retainers:register",
+                    label!(locale, plugin_scope_retainers_register_label),
+                    label!(locale, plugin_scope_retainers_register_desc),
+                ),
+                (
+                    "retainers:upload",
+                    label!(locale, plugin_scope_retainers_upload_label),
+                    label!(locale, plugin_scope_retainers_upload_desc),
+                ),
+            ],
         ),
         (
-            "lists:write",
-            label!(locale, plugin_scope_lists_write_label),
-            label!(locale, plugin_scope_lists_write_desc),
-        ),
-        (
-            "retainers:read",
-            label!(locale, plugin_scope_retainers_read_label),
-            label!(locale, plugin_scope_retainers_read_desc),
-        ),
-        (
-            "retainers:register",
-            label!(locale, plugin_scope_retainers_register_label),
-            label!(locale, plugin_scope_retainers_register_desc),
-        ),
-        (
-            "retainers:upload",
-            label!(locale, plugin_scope_retainers_upload_label),
-            label!(locale, plugin_scope_retainers_upload_desc),
-        ),
-        (
-            "gil:read",
-            label!(locale, plugin_scope_gil_read_label),
-            label!(locale, plugin_scope_gil_read_desc),
-        ),
-        (
-            "gil:write",
-            label!(locale, plugin_scope_gil_write_label),
-            label!(locale, plugin_scope_gil_write_desc),
+            "gil",
+            label!(locale, plugin_group_gil),
+            label!(locale, plugin_group_gil_desc),
+            vec![
+                (
+                    "gil:read",
+                    label!(locale, plugin_scope_gil_read_label),
+                    label!(locale, plugin_scope_gil_read_desc),
+                ),
+                (
+                    "gil:write",
+                    label!(locale, plugin_scope_gil_write_label),
+                    label!(locale, plugin_scope_gil_write_desc),
+                ),
+            ],
         ),
     ];
     Ok(view! {
         <template id="tc-plugin-scopes">
-            for (value,name,description) in scopes {
-                <label data-scope=(value)>
-                    if verify {<input type="checkbox" name="scope" value=(value)>}
-                    <span><strong>(name)</strong> if verify {<span>(description)</span>} </span>
-                </label>
+            for (group,name,description,scopes) in groups {
+                <div class="tc-plugin-group" data-group=(group)>
+                    <label>
+                        if verify {<input type="checkbox" data-all="">}
+                        <span><strong>(name)</strong> if verify {<span>(description)</span>} </span>
+                    </label>
+                    <details>
+                        <summary>(label!(locale, plugin_choose_separately))</summary>
+                        for (value,name,description) in scopes {
+                            scope(value: value, name: name, description: description, verify: verify)
+                        }
+                    </details>
+                </div>
             }
+            <div class="tc-plugin-group" data-group="alerts">
+                scope(
+                    value: "notifications",
+                    name: label!(locale, plugin_group_alerts),
+                    description: label!(locale, plugin_scope_notifications_desc),
+                    verify: verify
+                )
+            </div>
         </template>
+    })
+}
+
+#[component]
+async fn scope(
+    cx: &Cx,
+    value: &'static str,
+    name: &'static str,
+    description: &'static str,
+    verify: bool,
+) -> ::topcoat::Result<impl View> {
+    Ok(view! {
+        <label data-scope=(value)>
+            if verify {<input type="checkbox" name="scope" value=(value)>}
+            <span><strong>(name)</strong> if verify {<span>(description)</span>} </span>
+        </label>
     })
 }
 
@@ -421,5 +473,7 @@ mod tests {
         assert!(ja_html.contains(td_string!(Locale::ja, plugin_approve_button)));
         assert!(ja_html.contains(td_string!(Locale::ja, plugin_devices_disconnect)));
         assert_ne!(ja_html, en_html);
+        assert_eq!(en_html.matches("name=\"scope\"").count(), 8);
+        assert_eq!(en_html.matches("data-group=").count(), 4);
     }
 }

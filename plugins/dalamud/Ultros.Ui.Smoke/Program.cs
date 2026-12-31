@@ -55,10 +55,10 @@ var lists = new[]
     new ListAccess(new(1, 123, "Raid Prep Cart", default), "Owner", null),
     new ListAccess(new(2, 123, "Raid Gear Craft Plan", default), "Owner", null),
 };
-var view = new ClientView(true, "Connected.", "Credentials protected by Windows.", null, "https://ultros.app/plugin/verify", session,
+var view = new ClientView(true, "Connected.", "Sign-in saved, protected by your Windows account.", null, "https://ultros.app/plugin/verify", session,
     lists, 1, cartView, true, [], deliveries, marketView, sales, estimate, scopes,
     PriceRegion: "Aether", NotificationTransport: "Live alerts", ReadNotificationIds: ["1"],
-    CartInstance: Guid.NewGuid(), ListTransport: "Live updates", NotificationReceivedAt: receivedTimes);
+    CartInstance: Guid.NewGuid(), ListTransport: "Live updates", NotificationReceivedAt: receivedTimes, State: ConnectionState.Connected);
 
 var craftCartView = new CartView("Raid Gear Craft Plan", "peer-craft", true, false,
 [
@@ -105,6 +105,11 @@ var retainerView = view with
     Characters = [new("1", "Mira Example", 63, true, false, true, 1, now, [new("1", "Copper Finch", 1, true, 1, now, false, 1)])],
     RetainerSnapshots = [new("1", 1, now, now, [new(0, 8, false, 99, 45), new(1, 5056, true, 1, 188330)])],
     RetainerPreferences = true,
+    RetainerPrices = new Dictionary<string, RetainerPriceLookup>
+    {
+        ["1"] = new("1", "Copper Finch", 63, "Gilgamesh", "plugin", now, now,
+            [new(0, 8, false, 99, 45, 40, now.AddMinutes(-4), 39, "fresh"), new(1, 5056, true, 1, 188330, 191000, now.AddMinutes(-4), 190999, "fresh")]),
+    },
 };
 var disabledView = retainerView with
 {
@@ -122,6 +127,17 @@ var gilView = view with
     GilSummary = gilSummary,
     GilTrackingSupported = true,
     GilStatus = "Gil synced.",
+    GilLedgerSupported = true,
+    PendingGilUploads = 1,
+    PendingGilEventIds = ["ev-1"],
+    GilLedger = new(new(),
+    [
+        new("9", "1", "Mira Example", 63, now.AddMinutes(-20), GilCategory.RetainerSale, 0, 1_425_000, 1_425_000, "Copper Finch", 5056, true, 1, now.AddHours(-3), "history"),
+        new("8", "2", "Alt Example", 73, now.AddMinutes(-41), GilCategory.MarketPurchase, -250_000, 0, -250_000, null, 8, false, 99),
+        new("7", "1", "Mira Example", 63, now.AddMinutes(-55), GilCategory.Teleport, -999, 0, -999),
+        new("6", "1", "Mira Example", 63, now.AddDays(-1), GilCategory.QuestDuty, 20_000, 0, 20_000),
+        new("5", "1", "Mira Example", 63, now.AddDays(-4), GilCategory.Repair, -4_210, 0, -4_210),
+    ], true, false, now),
 };
 var gilLocalChar = new GilLocalCharacter("char-1", "Mira Example", 63, 8_450_000, 42_000_000, 49_200_000,
     now.UtcDateTime.ToString("yyyy-MM-dd"), now, [new("ret-1", "Copper Finch", 42_000_000)]);
@@ -130,9 +146,10 @@ var gilLocalView = new GilLocalView(gilLocalChar, [gilLocalChar], 50_450_000, 1_
     new("ev-1", now.AddMinutes(-5), "char-1", "Mira Example", 63, GilCategory.RetainerSale, 0, 1_500_000, "Copper Finch"),
     new("ev-2", now.AddMinutes(-12), "char-1", "Mira Example", 63, GilCategory.MarketPurchase, -250_000, 0, null, 5056, true, 1),
 ]);
+var bellSales = new BellSummary(now.AddHours(-9), [new("Copper Finch", 1_500_000), new("Silver Wren", 82_400)]);
 foreach (var width in new[] { 960, 650 })
 {
-    Render("account", width, Page.Account, view);
+    Render("account", width, Page.Settings, view);
     Render("market", width, Page.Market, view);
     Render("lists", width, Page.Lists, view);
     Render("lists-route", width, Page.Lists, view);
@@ -145,15 +162,24 @@ foreach (var width in new[] { 960, 650 })
     Render("retainers-with-disabled", width, Page.Retainers, disabledView);
     Render("retainer-management", width, Page.Retainers, disabledView);
     Render("gil", width, Page.Gil, gilView);
+    Render("gil-local", width, Page.Gil, view with { Connected = false, Session = null, Scopes = [], State = ConnectionState.NotConnected });
+    Render("bell-sales", width, Page.Retainers, retainerView);
+    Render("game-update", width, Page.Market, view);
     Render("bell-missing", width, Page.Retainers, retainerView);
     Render("bell-menu", width, Page.Retainers, retainerView);
     Render("bell-refreshing", width, Page.Retainers, retainerView with { Registering = true });
 }
-Render("connect", 960, Page.Account, view with { Connected = false, Status = "Disconnected.", Session = null, Inbox = [] });
-Render("approval", 650, Page.Account, view with { Connected = false, Status = "Waiting for browser approval.", Session = null, Inbox = [], HumanCode = "ABCD-EFGH", ApprovalUrl = "https://ultros.app/plugin/verify#pair=fixture" });
+var signedOut = view with { Connected = false, Status = "Disconnected", Inbox = [] };
+Render("connect", 960, Page.Settings, signedOut with { Session = null, Scopes = [], State = ConnectionState.NotConnected });
+Render("connect-unprotected", 650, Page.Settings, signedOut with { Session = null, Scopes = [], State = ConnectionState.NotConnected, CanStaySignedIn = true });
+Render("approval", 650, Page.Settings, signedOut with { Session = null, Scopes = [], State = ConnectionState.Approving, HumanCode = "ABCD-EFGH", ApprovalUrl = "https://ultros.app/plugin/verify#pair=fixture" });
+Render("reconnect", 650, Page.Settings, signedOut with { State = ConnectionState.NeedsReconnect, CanStaySignedIn = true });
+Render("retrying", 650, Page.Settings, signedOut with { State = ConnectionState.Retrying });
+Render("in-use", 650, Page.Settings, signedOut with { Session = null, Scopes = [], State = ConnectionState.InUse });
 Render("empty-history", 650, Page.Notifications, view with { Inbox = [] });
-Render("lists-banner", 960, Page.Lists, view);
-Render("account-large-font", 650, Page.Account, view, 22);
+Render("account-large-font", 650, Page.Settings, view, 22);
+Render("reconnect-large-font", 650, Page.Settings, signedOut with { State = ConnectionState.NeedsReconnect, CanStaySignedIn = true }, 22);
+Render("game-update-large-font", 650, Page.Market, view, 22);
 Render("market-large-font", 650, Page.Market, view, 22);
 Render("lists-large-font", 650, Page.Lists, view, 22);
 Render("lists-route-large-font", 650, Page.Lists, view, 22);
@@ -205,7 +231,7 @@ unsafe void Render(string name, int width, Page selected, ClientView state, floa
         Marshal.Copy((IntPtr)atlas, pixels, 0, pixels.Length);
 
         var recipes = new FixtureRecipeCatalog();
-        var account = new AccountPanel();
+        var connection = new ConnectionPanel();
         var marketPanel = new MarketPanel { ItemName = FixtureItemName, WorldName = FixtureWorldName, Marketable = _ => true };
         var listsPanel = new ListsPanel
         {
@@ -243,28 +269,31 @@ unsafe void Render(string name, int width, Page selected, ClientView state, floa
             if (frame == 2) ImGui.LogToFile(0, log);
             UiKit.BeginStyle();
             ImGui.Begin("Ultros · native preview", ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoCollapse);
-            selected = UiKit.Navigation(selected, state.Connected, unread);
-            UiKit.BeginContent();
-            account.Track(state, selected == Page.Account);
-            if (selected == Page.Account) account.Draw(state);
+            connection.StatusLine(state);
+            selected = UiKit.Navigation(selected, unread, frame == 0);
+            UiKit.BeginContent(ConnectionPanel.Footer(state));
+            connection.Track(state, selected == Page.Settings);
+            if (name.StartsWith("game-update", StringComparison.Ordinal))
+                UiKit.Banner("game-data", "FFXIV was updated", "Listing uploads, gil tracking and list progress are paused in case the update moved something. If you are not sure, wait until other players report that Ultros works on this version.", "Resume", () => { });
+            if (selected == Page.Settings) connection.Draw(state);
             else if (selected == Page.Market) marketPanel.Draw(state);
             else if (selected == Page.Lists)
             {
                 if (name is "lists-craft-by-job" or "lists-craft-subcrafts" && frame > 0) ImGui.SetScrollY(340 * UiKit.Scale);
-                listsPanel.Draw(state, name == "lists-banner" ? ("Inventory tracking paused after a game update", "FFXIV updated to build 2026.11.03. Confirm to resume.", "Resume inventory tracking for this build", () => { }) : null);
+                listsPanel.Draw(state);
             }
             else if (name.StartsWith("bell-", StringComparison.Ordinal))
             {
                 UiKit.Heading("Summoning-bell shortcut", "Component fixture; the in-game control is anchored to the bell window's header.");
                 var observed = new ObservedCharacter("fixture-character", "Mira Example", 63, [new("fixture-retainer", "Copper Finch", 1, 0, true)]);
                 if (name == "bell-missing") observed = observed with { Retainers = [.. observed.Retainers, new("new-fixture-retainer", "New Finch", 1, 1, true)] };
-                if (name == "bell-menu" && frame > 0) ImGui.OpenPopup("Ultros retainers");
-                bell.Draw(state, observed);
+                if (name is "bell-menu" or "bell-sales" && frame > 0) ImGui.OpenPopup("Ultros retainers");
+                bell.Draw(state, observed, name == "bell-sales" ? bellSales : null);
             }
             else if (name.StartsWith("retainer-management", StringComparison.Ordinal))
             {
-                UiKit.Heading("Manage retainers", "Keep saved data when a retainer's contract ends.");
-                foreach (var character in state.Characters) retainers.Manage(character, true);
+                UiKit.Heading("Retainers");
+                retainers.Uploads(state, true, true, "Open a retainer's selling list.");
             }
             else if (selected == Page.Retainers)
             {
@@ -273,10 +302,10 @@ unsafe void Render(string name, int width, Page selected, ClientView state, floa
             }
             else if (selected == Page.Gil)
             {
-                gilPanel.Draw(state, gilLocalView, "Tracking pocket and retainer gil (syncing to Ultros).", null);
+                gilPanel.Draw(state, gilLocalView, "Tracking gil and syncing it to Ultros.");
             }
             else history.Draw(state);
-            UiKit.EndContent(state.Status);
+            UiKit.EndContent(ConnectionPanel.Footer(state));
             ImGui.End();
             UiKit.EndStyle();
             if (frame == 2) ImGui.LogFinish();
@@ -285,10 +314,27 @@ unsafe void Render(string name, int width, Page selected, ClientView state, floa
         var drawn = File.ReadAllText(log);
         foreach (var secret in new[] { session.AccountName, session.AccountId, "ABCD-EFGH" })
             if (drawn.Contains(secret, StringComparison.Ordinal)) throw new Exception($"Private identity or pairing code visible in {name}.");
-        if (state.Connected && selected == Page.Account && drawn.Contains("Connect to Ultros", StringComparison.Ordinal))
+        void Shows(string preview, params string[] texts)
+        {
+            if (name != preview) return;
+            foreach (var text in texts)
+                if (!drawn.Contains(text, StringComparison.Ordinal)) throw new Exception($"The {preview} preview does not show “{text}”.");
+        }
+        if (state.Connected && selected == Page.Settings && drawn.Contains("Connect to Ultros", StringComparison.Ordinal))
             throw new Exception("A connected account still shows setup instructions.");
-        if (name == "gil" && (!drawn.Contains("62,450,000", StringComparison.Ordinal) || !drawn.Contains("Mira Example", StringComparison.Ordinal) || !drawn.Contains("Retainer Sale", StringComparison.Ordinal)))
-            throw new Exception("Gil view did not render synced totals, character breakdown, or categorized events.");
+        Shows("account", "Connected", "View and edit", "Sync and view", "Receive in game", "Change permissions");
+        Shows("connect", "Not connected", "Connect to Ultros");
+        Shows("connect-unprotected", "Stay signed in after restarting the game", "Other programs running as your user can read it");
+        Shows("approval", "ABCD-", "Open approval page");
+        Shows("reconnect", "Signed out", "Reconnect", "alert rules");
+        Shows("retrying", "Retry now");
+        Shows("in-use", "Use a separate connection");
+        Shows("gil", "62,450,000", "Mira Example", "Retainer Sale", "Waiting to sync", "+1,250,000", "Load more");
+        Shows("gil-local", "50,450,000", "Retainer Sale", "latest 200 changes");
+        Shows("bell-sales", "+1,582,400 gil", "Since your last visit", "+82,400", "Open ledger");
+        Shows("retainers", "heapest other", "191,000");
+        Shows("retainer-management", "This game client", "Silver Wren", "Off · saved listings kept");
+        Shows("game-update", "FFXIV was updated", "Resume");
         if (name == "market" && (!drawn.Contains("Gilgamesh", StringComparison.Ordinal) || !drawn.Contains("Adamantoise", StringComparison.Ordinal) || drawn.Contains("World ID", StringComparison.Ordinal)))
             throw new Exception("Market view did not resolve world names.");
         if (name == "lists" && (!drawn.Contains("Shopping Route (2)", StringComparison.Ordinal) || !drawn.Contains("377,260 gil", StringComparison.Ordinal)))

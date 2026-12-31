@@ -45,7 +45,7 @@ internal sealed class NotificationPanel
         var unread = v.Inbox.Count(d => v.ReadNotificationIds?.Contains(d.Id) != true);
         UiKit.Hint($"{v.Inbox.Length} saved · {unread} unread · {v.NotificationTransport}");
         if (v.Inbox.Length == 0)
-            UiKit.Empty("You're all caught up", v.Connected ? "New alerts will appear here and in game chat (when enabled in Settings). Send a test alert to try it." : "Connect your account to receive alerts here.");
+            UiKit.Empty("You're all caught up", v.Connected ? "New alerts will appear here and in game chat (when enabled in Settings). Send a test alert to try it." : "Use Connect at the top of this window to receive alerts here.");
         foreach (var entry in v.Inbox.Reverse())
         {
             ImGui.PushID(entry.Id);

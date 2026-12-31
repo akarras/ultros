@@ -1,0 +1,8 @@
+{
+  "category": "features",
+  "importance": "high",
+  "title": "Your gil ledger, in game",
+  "blurb": "The plugin’s Gil tab now lists every sale, purchase and fee across your characters, with filters by character and type. Summoning bells show what each retainer sold since your last visit. Gil changes made while disconnected now sync later, and the 24-hour, 7-day and 30-day totals no longer show 0.",
+  "link": "/profile/gil",
+  "labs": true
+}

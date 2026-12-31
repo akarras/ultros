@@ -32,7 +32,7 @@ async function documents(base) {
         assert.ok(html.includes('__ULTROS_CAPTURE_PLUGIN_LINK__'));
         assert.ok(!/adsbygoogle|googlesyndication|googletagmanager|<script [^>]*src="https?:/i.test(html), path);
         if (path !== '/plugin/missing') {
-            assert.equal(html.includes('plugin-labs-required'), path !== '/plugin/devices', renderer + ' ' + path);
+            assert.equal(html.includes('plugin-labs-required'), /^\/plugin\/?(\?|$)/.test(path), renderer + ' ' + path);
         }
         if (renderer === 'server') {
             assert.ok(html.includes('id="tc-plugin"'));
@@ -45,11 +45,12 @@ async function documents(base) {
                 assert.equal(settings?.[1], lang === 'en' ? '/settings#labs' : '/settings?lang=ja#labs', path);
             }
             assert.ok(!/__ULTROS_BOOTSTRAP__|\.wasm\b|\.rkyv\b|\?full=1|name="csrf"|name="nonce"/.test(html), path);
-            assert.ok(!/data-plugin-controls=|href="\/plugin\/verify"|plugin-install-guide/.test(html), path);
-            if (path === '/plugin/devices') {
-                assert.equal(html.includes('href="/login?next=/plugin/devices"'), enabled);
-                if (!enabled) assert.ok(html.includes('Game connections are not available'));
-            }
+            // Without Labs nothing offers setup, but the two pages the game opens work.
+            assert.ok(!/<nav class="tc-tabs"|plugin-install-guide/.test(html), path);
+            const connection = path.match(/^\/plugin\/(verify|devices)$/)?.[1];
+            if (!connection) assert.ok(!/data-plugin-controls=|href="\/plugin\/verify"/.test(html), path);
+            else if (!enabled) assert.ok(html.includes('Game connections are not available'), path);
+            else assert.ok(html.includes('href="/login?next=/plugin/' + connection + '"'), path);
         }
     }
 }
@@ -117,6 +118,8 @@ async function connect(browser, base) {
         await visit('/plugin');
         assert.ok(await tab.$('[data-testid=plugin-install-guide]'));
         assert.equal(await tab.$eval('[data-testid=plugin-repository-url]', el => el.textContent), info.repository_url);
+        // A player may approve in a browser where Labs was never turned on.
+        await tab.deleteCookie({url: base.href, name: 'LABS_DALAMUD'});
         await tab.setJavaScriptEnabled(true);
         await visit('/plugin/verify#pair=bad');
         await shown('#tc-plugin-error:not(:empty)');
@@ -136,6 +139,20 @@ async function connect(browser, base) {
         await review(challenge);
         assert.equal(await count(), 8);
         assert.ok(!calls.includes('/api/v1/plugin/pairings/approve'));
+        // Four groups cover everything. The eight permissions stay folded away until wanted.
+        const group = name => '[data-group="' + name + '"]';
+        const whole = name => tab.$eval(group(name) + ' [data-all]', x => x.indeterminate ? 'some' : x.checked ? 'all' : 'none');
+        assert.equal(await tab.$$eval('[data-testid=plugin-review] [data-group]', all => all.filter(x => x.offsetHeight).length), 4);
+        assert.equal(await tab.$eval(scope('lists:write'), x => x.checkVisibility()), false);
+        assert.equal(await whole('gil'), 'all');
+        await click(group('gil') + ' [data-all]');
+        assert.deepEqual([await checked('gil:read'), await checked('gil:write')], [false, false]);
+        await click(group('gil') + ' [data-all]');
+        assert.deepEqual([await checked('gil:read'), await checked('gil:write')], [true, true]);
+        for (const name of ['lists', 'retainers', 'gil']) await click(group(name) + ' summary');
+        await toggle('gil:write');
+        assert.equal(await whole('gil'), 'some');
+        await toggle('gil:write');
         for (const [read, write] of [['lists:read','lists:write'], ['gil:read','gil:write'], ['retainers:read','retainers:upload']]) {
             await toggle(read);
             assert.equal(await checked(write), false);
@@ -163,13 +180,13 @@ async function connect(browser, base) {
         assert.equal((await session()).status, 200);
         await setLabs(false);
         await visit('/plugin/verify');
-        await shown('[data-testid=plugin-labs-required]');
-        assert.equal(await tab.$('[data-plugin-controls]'), null);
+        await shown('[data-testid=plugin-select]:enabled');
+        assert.equal(await tab.$('[data-testid=plugin-labs-required], #tc-plugin .tc-tabs'), null);
         await visit('/plugin/devices');
         await shown('[data-testid=plugin-revoke]');
         assert.equal(await tab.$('#tc-plugin a[href="/plugin"], #tc-plugin a[href="/plugin/verify"], #plugin-code'), null);
         assert.match(await tab.$eval('.tc-plugin-device h3', h => h.textContent), /Market beta QA/);
-        assert.equal(await tab.$eval('.tc-plugin-access', p => p.textContent), 'Read shopping lists · Edit shopping list rows');
+        assert.equal(await tab.$eval('.tc-plugin-access', p => p.textContent), 'Shopping lists');
         await click('[data-testid=plugin-revoke]');
         await shown('#tc-plugin-empty');
         assert.equal(await tab.$('[data-testid=plugin-revoke]'), null);
@@ -192,6 +209,8 @@ async function connect(browser, base) {
         await shown('[data-testid=plugin-decision]');
         assert.match(await tab.$eval('[data-testid=plugin-decision] h3', h => h.textContent), /declined/i);
         assert.equal(calls.filter(p => p === '/api/v1/plugin/pairings/approve').length, 2);
+        await visit('/plugin/verify?lang=ja');
+        await tab.waitForFunction(() => document.querySelector('#tc-plugin-account')?.textContent === 'BetaConsent として連携します。');
         assert.ok(!calls.some(path => /workspace-inbox|workspace-device|\.wasm$|\.rkyv$/.test(path)));
         assert.deepEqual(errors, []);
         console.log('Plugin sign-in, link capture, approval, permission dependencies, disconnect and code decline verified');

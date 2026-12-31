@@ -1,8 +1,8 @@
 <Project>
   <PropertyGroup>
     <!-- One checked-in version for every managed assembly and release package. -->
-    <UltrosPluginVersion>1.9.0.3</UltrosPluginVersion>
-    <UltrosPluginReleaseNotes>Maintenance release: the shared list library was rebuilt against updated dependencies and a newer Rust toolchain. Nothing changes in how the plugin behaves, and your existing lists and plugin connection keep working.</UltrosPluginReleaseNotes>
+    <UltrosPluginVersion>1.10.0.0</UltrosPluginVersion>
+    <UltrosPluginReleaseNotes>The Gil tab is now a full ledger: every sale, purchase and fee across your characters, with filters. Summoning bells show what sold since your last visit. Connecting takes one click and an approval in your browser, a lost connection comes back on its own or with Reconnect, and your alert rules stay. Linux, Steam Deck and Mac players can choose to stay signed in after restarting the game. Retainers show the cheapest other listing next to your price. After a game update, one Resume button covers everything. New: /ultros gil and /ultros followed by an item name. Fixed: gil totals for 24 hours, 7 days and 30 days always showed 0, and gil changes made while disconnected were not synced.</UltrosPluginReleaseNotes>
     <Version>$(UltrosPluginVersion)</Version>
     <AssemblyVersion>$(UltrosPluginVersion)</AssemblyVersion>
     <FileVersion>$(UltrosPluginVersion)</FileVersion>

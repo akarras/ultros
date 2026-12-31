@@ -1,5 +1,7 @@
 use super::crypto::{TokenProof, digest, equal, human_code, random};
-use super::{PluginError, PluginKeys, Result, bounded_text, exec, lock_account, one, query};
+use super::{
+    PluginError, PluginKeys, Result, bounded_text, exec, lock_account, one, operation_id, query,
+};
 use crate::UltrosDb;
 use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseTransaction, QueryResult, TransactionTrait};
@@ -58,7 +60,7 @@ fn session(row: &QueryResult) -> Result<DeviceSession> {
         endpoint_id: row.try_get("", "endpoint_id")?,
     })
 }
-const SESSION_QUERY: &str = "SELECT g.*,u.username,t.secret_hash FROM plugin_token t JOIN plugin_grant g ON g.id=t.grant_id JOIN discord_user u ON u.id=g.owner WHERE t.id=$1 AND t.kind='access' AND t.used_at IS NULL AND t.expires_at>now() AND g.revoked_at IS NULL AND g.expires_at>now() AND g.refresh_expires_at>now() AND (g.used_at IS NOT NULL OR g.created_at>now()-interval '10 minutes')";
+const SESSION_QUERY: &str = "SELECT g.*,u.username,t.secret_hash,t.seen_at AS token_seen_at FROM plugin_token t JOIN plugin_grant g ON g.id=t.grant_id JOIN discord_user u ON u.id=g.owner WHERE t.id=$1 AND t.kind='access' AND t.used_at IS NULL AND t.expires_at>now() AND g.revoked_at IS NULL AND g.expires_at>now() AND g.refresh_expires_at>now() AND (g.used_at IS NOT NULL OR g.created_at>now()-interval '10 minutes')";
 
 pub(crate) async fn authorize(
     txn: &DatabaseTransaction,
@@ -89,11 +91,12 @@ pub(crate) async fn authorize(
     Ok(current)
 }
 
-async fn issue(txn: &DatabaseTransaction, device: &str) -> Result<TokenPair> {
+/// `parent` is the refresh token this pair replaces, if any.
+async fn issue(txn: &DatabaseTransaction, device: &str, parent: Option<&str>) -> Result<TokenPair> {
     let (access_token, access) = TokenProof::mint(false)?;
     let (refresh_token, refresh) = TokenProof::mint(true)?;
-    exec(txn,"INSERT INTO plugin_token(id,grant_id,kind,secret_hash,expires_at) SELECT $1,id,'access',$2,least(expires_at,now()+interval '15 minutes') FROM plugin_grant WHERE id=$3",vec![access.id.into(),access.hash.into(),device.into()]).await?;
-    exec(txn,"INSERT INTO plugin_token(id,grant_id,kind,secret_hash,expires_at) SELECT $1,id,'refresh',$2,least(expires_at,now()+interval '30 days') FROM plugin_grant WHERE id=$3",vec![refresh.id.into(),refresh.hash.into(),device.into()]).await?;
+    exec(txn,"INSERT INTO plugin_token(id,grant_id,kind,secret_hash,expires_at,parent_id) SELECT $1,id,'access',$2,least(expires_at,now()+interval '15 minutes'),$4 FROM plugin_grant WHERE id=$3",vec![access.id.into(),access.hash.into(),device.into(),parent.into()]).await?;
+    exec(txn,"INSERT INTO plugin_token(id,grant_id,kind,secret_hash,expires_at,parent_id) SELECT $1,id,'refresh',$2,least(expires_at,now()+interval '30 days'),$4 FROM plugin_grant WHERE id=$3",vec![refresh.id.into(),refresh.hash.into(),device.into(),parent.into()]).await?;
     let row = one(txn,"SELECT g.*,u.username FROM plugin_grant g JOIN discord_user u ON u.id=g.owner WHERE g.id=$1",vec![device.into()]).await?;
     let current = session(&row)?;
     Ok(TokenPair {
@@ -131,6 +134,44 @@ pub(super) async fn revoke(
     Ok(())
 }
 
+struct PreviousDevice {
+    id: String,
+    active: bool,
+    endpoint: Option<i32>,
+}
+
+/// The grant may already be gone, so the destination is found by the device ID
+/// it was created for. An endpoint the player deleted stays deleted.
+async fn previous_device(
+    txn: &DatabaseTransaction,
+    owner: i64,
+    id: &str,
+) -> Result<Option<PreviousDevice>> {
+    let active = !query(txn,"SELECT id FROM plugin_grant WHERE id=$1 AND owner=$2 AND revoked_at IS NULL AND expires_at>now() AND refresh_expires_at>now() AND (used_at IS NOT NULL OR created_at>now()-interval '10 minutes') FOR UPDATE",vec![id.into(),owner.into()]).await?.is_empty();
+    let endpoint = query(txn,"SELECT id FROM notification_endpoint WHERE user_id=$1 AND method='InGame' AND config->>'device_id'=$2 ORDER BY id DESC LIMIT 1 FOR UPDATE",vec![owner.into(),id.into()])
+        .await?
+        .first()
+        .map(|row| row.try_get::<i32>("", "id"))
+        .transpose()?;
+    Ok((active || endpoint.is_some()).then(|| PreviousDevice {
+        id: id.into(),
+        active,
+        endpoint,
+    }))
+}
+
+/// Alert rules point at the endpoint, so moving it keeps them attached.
+async fn move_endpoint(
+    txn: &DatabaseTransaction,
+    endpoint: i32,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    exec(txn,"UPDATE notification_endpoint SET config=jsonb_build_object('device_id',$1::text),disabled_at=NULL,last_error=NULL WHERE id=$2",vec![to.into(),endpoint.into()]).await?;
+    exec(txn,"UPDATE plugin_delivery SET device_id=$1,cancelled_at=NULL WHERE device_id=$2 AND acknowledged_at IS NULL AND expires_at>now()",vec![to.into(),from.into()]).await?;
+    Ok(())
+}
+
 impl UltrosDb {
     /// Shared Postgres counters deliberately ignore untrusted forwarding headers.
     pub async fn plugin_rate_limit(&self, key: &str, limit: i32, seconds: i32) -> Result<()> {
@@ -149,6 +190,19 @@ impl UltrosDb {
         let row = one(&self.db, SESSION_QUERY, vec![proof.id.clone().into()]).await?;
         if !equal(&row.try_get::<Vec<u8>>("", "secret_hash")?, &proof.hash) {
             return Err(PluginError::Unauthorized);
+        }
+        // The first use proves the client received this pair, which ends the
+        // retry allowance of the refresh token it replaced.
+        if row
+            .try_get::<Option<DateTime<Utc>>>("", "token_seen_at")?
+            .is_none()
+        {
+            exec(
+                &self.db,
+                "UPDATE plugin_token SET seen_at=now() WHERE id=$1 AND seen_at IS NULL AND used_at IS NULL",
+                vec![proof.id.clone().into()],
+            )
+            .await?;
         }
         Ok(PluginPrincipal {
             owner: row.try_get("", "owner")?,
@@ -171,7 +225,13 @@ impl UltrosDb {
         ip: &str,
         replacement: Option<&PluginPrincipal>,
     ) -> Result<(String, String, String)> {
-        if !bounded_text(&request.label, 64) || !valid_scopes(&request.scopes) {
+        if !bounded_text(&request.label, 64)
+            || !valid_scopes(&request.scopes)
+            || request
+                .previous_device
+                .as_ref()
+                .is_some_and(|id| !operation_id(id))
+        {
             return Err(PluginError::Invalid("invalid_pairing_request"));
         }
         let ip_hash = keys.ip_hash(ip);
@@ -204,7 +264,7 @@ impl UltrosDb {
             let code = human_code(&verification);
             let device = random(32)?;
             let id = random(16)?;
-            let inserted=query(&txn,"INSERT INTO plugin_pairing(id,device_hash,human_hash,label,requested_scopes,ip_hash,replacement_id,verification_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id",vec![id.into(),digest(device.as_bytes()).into(),keys.human_hash(&code)?.into(),request.label.clone().into(),json!(request.scopes).into(),ip_hash.clone().into(),replacement.as_ref().map(|r| r.id.clone()).into(),keys.verification_hash(&verification)?.into()]).await?;
+            let inserted=query(&txn,"INSERT INTO plugin_pairing(id,device_hash,human_hash,label,requested_scopes,ip_hash,replacement_id,verification_hash,previous_device) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id",vec![id.into(),digest(device.as_bytes()).into(),keys.human_hash(&code)?.into(),request.label.clone().into(),json!(request.scopes).into(),ip_hash.clone().into(),replacement.as_ref().map(|r| r.id.clone()).into(),keys.verification_hash(&verification)?.into(),request.previous_device.clone().into()]).await?;
             if !inserted.is_empty() {
                 txn.commit().await?;
                 return Ok((
@@ -474,7 +534,14 @@ impl UltrosDb {
         }
         let old = pair.try_get::<Option<String>>("", "replacement_id")?;
         let count=one(&txn,"SELECT count(*)::bigint AS n FROM plugin_grant WHERE owner=$1 AND revoked_at IS NULL AND expires_at>now() AND refresh_expires_at>now() AND (used_at IS NOT NULL OR created_at>now()-interval '10 minutes')",vec![owner.into()]).await?.try_get::<i64>("","n")?;
-        if count >= 10 && old.is_none() {
+        // A client that lost its session names the device it used to be. The
+        // approving account must own it, otherwise this is a new device.
+        let previous = match pair.try_get::<Option<String>>("", "previous_device")? {
+            Some(previous) if old.is_none() => previous_device(&txn, owner, &previous).await?,
+            _ => None,
+        };
+        let replaces_active = old.is_some() || previous.as_ref().is_some_and(|p| p.active);
+        if count >= 10 && !replaces_active {
             return Err(PluginError::Conflict("device_limit_reached"));
         }
         let device = random(16)?;
@@ -489,21 +556,27 @@ impl UltrosDb {
             ],
         )
         .await?;
+        let keeps_alerts = approved.iter().any(|s| s == "notifications:read");
         let mut endpoint = None;
         if let Some(old) = old {
             let old_row=one(&txn,"SELECT endpoint_id FROM plugin_grant WHERE id=$1 AND owner=$2 AND revoked_at IS NULL AND expires_at>now() AND refresh_expires_at>now() AND (used_at IS NOT NULL OR created_at>now()-interval '10 minutes') FOR UPDATE",vec![old.clone().into(),owner.into()]).await?;
-            endpoint = old_row.try_get::<Option<i32>>("", "endpoint_id")?;
+            endpoint = old_row
+                .try_get::<Option<i32>>("", "endpoint_id")?
+                .filter(|_| keeps_alerts);
             revoke(&txn, &old, owner, "reauthorized").await?;
-            if approved.iter().any(|s| s == "notifications:read")
-                && let Some(endpoint) = endpoint
-            {
-                exec(&txn,"UPDATE notification_endpoint SET config=jsonb_build_object('device_id',$1::text),disabled_at=NULL,last_error=NULL WHERE id=$2",vec![device.clone().into(),endpoint.into()]).await?;
-                exec(&txn,"UPDATE plugin_delivery SET device_id=$1,cancelled_at=NULL WHERE device_id=$2 AND acknowledged_at IS NULL AND expires_at>now()",vec![device.clone().into(),old.into()]).await?;
-            } else {
-                endpoint = None;
+            if let Some(endpoint) = endpoint {
+                move_endpoint(&txn, endpoint, &old, &device).await?;
+            }
+        } else if let Some(previous) = previous {
+            if previous.active {
+                revoke(&txn, &previous.id, owner, "reconnected").await?;
+            }
+            endpoint = previous.endpoint.filter(|_| keeps_alerts);
+            if let Some(endpoint) = endpoint {
+                move_endpoint(&txn, endpoint, &previous.id, &device).await?;
             }
         }
-        if approved.iter().any(|s| s == "notifications:read") && endpoint.is_none() {
+        if keeps_alerts && endpoint.is_none() {
             endpoint=Some(one(&txn,"INSERT INTO notification_endpoint(user_id,name,method,config) VALUES($1,$2,'InGame',jsonb_build_object('device_id',$3::text)) RETURNING id",vec![owner.into(),pair.try_get::<String>("","label")?.into(),device.clone().into()]).await?.try_get::<i32>("","id")?);
         }
         exec(
@@ -524,11 +597,14 @@ impl UltrosDb {
             vec![owner.into(), device.clone().into()],
         )
         .await?;
-        let result = issue(&txn, &device).await?;
+        let result = issue(&txn, &device, None).await?;
         txn.commit().await?;
         Ok(result)
     }
 
+    /// Rotates a refresh token. A token may be presented again only while the
+    /// pair it produced has never been used, which means the response was lost.
+    /// Anything else is reuse and ends the session.
     pub async fn refresh_plugin_session(&self, token: &str) -> Result<TokenPair> {
         let proof = TokenProof::parse(token)?;
         if !proof.refresh {
@@ -537,18 +613,33 @@ impl UltrosDb {
         let owner=one(&self.db,"SELECT g.owner FROM plugin_token t JOIN plugin_grant g ON g.id=t.grant_id WHERE t.id=$1 AND t.kind='refresh'",vec![proof.id.clone().into()]).await?.try_get::<i64>("","owner")?;
         let txn = self.db.begin().await?;
         lock_account(&txn, owner).await?;
-        let row=one(&txn,"SELECT t.*,g.revoked_at,g.expires_at>now() AND g.refresh_expires_at>now() AND t.expires_at>now() AND (g.used_at IS NOT NULL OR g.created_at>now()-interval '10 minutes') AS active FROM plugin_token t JOIN plugin_grant g ON g.id=t.grant_id WHERE t.id=$1 AND t.kind='refresh' FOR UPDATE OF t,g",vec![proof.id.into()]).await?;
+        let row=one(&txn,"SELECT t.*,t.used_at>now()-interval '1 hour' AS retryable,g.revoked_at,g.expires_at>now() AND g.refresh_expires_at>now() AND t.expires_at>now() AND (g.used_at IS NOT NULL OR g.created_at>now()-interval '10 minutes') AS active FROM plugin_token t JOIN plugin_grant g ON g.id=t.grant_id WHERE t.id=$1 AND t.kind='refresh' FOR UPDATE OF t,g",vec![proof.id.into()]).await?;
         if !equal(&row.try_get::<Vec<u8>>("", "secret_hash")?, &proof.hash) {
             return Err(PluginError::Unauthorized);
         }
         let device = row.try_get::<String>("", "grant_id")?;
+        let token = row.try_get::<String>("", "id")?;
         if row
             .try_get::<Option<DateTime<Utc>>>("", "used_at")?
             .is_some()
         {
-            revoke(&txn, &device, owner, "refresh_reuse").await?;
-            txn.commit().await?;
-            return Err(PluginError::Unauthorized);
+            let issued = one(&txn,"SELECT count(*)::bigint AS n,count(seen_at)::bigint AS seen FROM plugin_token WHERE parent_id=$1",vec![token.clone().into()]).await?;
+            let lost = row.try_get::<Option<bool>>("", "retryable")? == Some(true)
+                && issued.try_get::<i64>("", "n")? > 0
+                && issued.try_get::<i64>("", "seen")? == 0;
+            if !lost {
+                revoke(&txn, &device, owner, "refresh_reuse").await?;
+                txn.commit().await?;
+                return Err(PluginError::Unauthorized);
+            }
+            // Spent, not deleted: if someone did receive that pair, using it
+            // now is detected as reuse.
+            exec(
+                &txn,
+                "UPDATE plugin_token SET used_at=now() WHERE parent_id=$1 AND used_at IS NULL",
+                vec![token.clone().into()],
+            )
+            .await?;
         }
         if row
             .try_get::<Option<DateTime<Utc>>>("", "revoked_at")?
@@ -559,12 +650,12 @@ impl UltrosDb {
         }
         exec(
             &txn,
-            "UPDATE plugin_token SET used_at=now() WHERE id=$1",
-            vec![row.try_get::<String>("", "id")?.into()],
+            "UPDATE plugin_token SET used_at=coalesce(used_at,now()),seen_at=coalesce(seen_at,now()) WHERE id=$1",
+            vec![token.clone().into()],
         )
         .await?;
         exec(&txn,"UPDATE plugin_grant SET used_at=coalesce(used_at,now()),last_seen_at=now(),refresh_expires_at=least(expires_at,now()+interval '30 days') WHERE id=$1",vec![device.clone().into()]).await?;
-        let result = issue(&txn, &device).await?;
+        let result = issue(&txn, &device, Some(&token)).await?;
         txn.commit().await?;
         Ok(result)
     }

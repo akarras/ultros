@@ -1,0 +1,8 @@
+{
+  "category": "improvements",
+  "importance": "medium",
+  "title": "Connect the game in one click",
+  "blurb": "Choose Connect in the plugin, then approve in your browser. A dropped connection recovers on its own or with Reconnect, and your alert rules stay. Permissions are now four simple choices, and Linux, Steam Deck and Mac players can choose to stay signed in.",
+  "link": "/plugin",
+  "labs": true
+}

@@ -5,13 +5,16 @@ namespace Ultros.Client;
 
 /// <summary>
 /// Account-partitioned durable outbox for gil balance snapshots and categorized
-/// transaction events. Only populated while authorized with gil:write, ensuring
-/// pre-authorization local tracking is never silently uploaded.
+/// transaction events. Only populated for an account that approved gil:write, ensuring
+/// pre-authorization local tracking is never silently uploaded. While that account is
+/// offline, only characters it already syncs are queued, under the consent epoch last
+/// seen, so the server still rejects anything recorded before a pause.
 /// </summary>
 public sealed class GilOutbox
 {
     private const int MaxPendingSnapshots = 200;
     private const int MaxPendingEvents = 500;
+    private const int MaxSyncedCharacters = 128;
     private const int MaxFileBytes = 2 * 1024 * 1024;
     private const int BatchSnapshotCap = 64;
     private const int BatchEventCap = 200;
@@ -25,10 +28,14 @@ public sealed class GilOutbox
         GilSnapshotUpload[] Snapshots,
         GilEventUpload[] Events);
 
-    private sealed record Saved(QueuedCharacter[] Characters);
+    /// <summary>A character the server last reported as syncing, and its consent epoch.</summary>
+    public sealed record SyncedCharacter(string Name, int HomeWorld, long GilEpoch);
+
+    private sealed record Saved(QueuedCharacter[] Characters, SyncedCharacter[]? Synced = null);
 
     private readonly string path;
     private Saved saved;
+    private string[] pendingEventIds = [];
 
     public GilOutbox(string path)
     {
@@ -40,9 +47,29 @@ public sealed class GilOutbox
             : new([]);
         if (saved.Characters is null)
             throw new JsonException("Incomplete gil sync queue.");
+        pendingEventIds = EventIds(saved);
     }
 
     public int PendingCount => Volatile.Read(ref saved).Characters.Sum(c => c.Snapshots.Length + c.Events.Length);
+    public string[] PendingEventIds => Volatile.Read(ref pendingEventIds);
+    private static string[] EventIds(Saved state) => [.. state.Characters.SelectMany(c => c.Events).Select(e => e.EventId)];
+
+    public SyncedCharacter? Synced(string name, int homeWorld) =>
+        saved.Synced?.FirstOrDefault(c => c.Name == name && c.HomeWorld == homeWorld);
+
+    /// <summary>Replace the remembered characters with the server's current, enabled ones.</summary>
+    public void Remember(IEnumerable<SyncedCharacter> characters)
+    {
+        var next = characters.Take(MaxSyncedCharacters).ToArray();
+        if (!next.SequenceEqual(saved.Synced ?? [])) Save(saved with { Synced = next });
+    }
+
+    /// <summary>Stop queuing this character until the server reports it as syncing again.</summary>
+    public void Forget(string name, int homeWorld)
+    {
+        if (Synced(name, homeWorld) is not null)
+            Save(saved with { Synced = [.. saved.Synced!.Where(c => !(c.Name == name && c.HomeWorld == homeWorld))] });
+    }
 
     public void Enqueue(GilObservationOutput output, long? knownEpoch)
     {
@@ -51,6 +78,10 @@ public sealed class GilOutbox
         if (idx >= 0)
         {
             var cur = list[idx];
+            // Consent changed since these were queued. The server would reject the whole
+            // batch, including the new observation that current consent does cover.
+            if (knownEpoch is { } epoch && cur.GilEpoch is { } queued && epoch != queued)
+                cur = cur with { Snapshots = [], Events = [] };
             var snaps = cur.Snapshots.Append(output.Snapshot).TakeLast(MaxPendingSnapshots).ToArray();
             var events = cur.Events.Concat(output.Events).TakeLast(MaxPendingEvents).ToArray();
             list[idx] = cur with
@@ -74,7 +105,7 @@ public sealed class GilOutbox
                 [output.Snapshot],
                 output.Events.TakeLast(MaxPendingEvents).ToArray()));
         }
-        Save(new([.. list]));
+        Save(saved with { Characters = [.. list] });
     }
 
     /// <summary>Build the next bounded idempotent sync batch without removing items until acknowledged.</summary>
@@ -88,7 +119,7 @@ public sealed class GilOutbox
         if (entry.PendingOperationId is null)
         {
             list[idx] = entry with { PendingOperationId = opId };
-            Save(new([.. list]));
+            Save(saved with { Characters = [.. list] });
             entry = list[idx];
         }
         // A history window can contain 20 sale receipts. Bound the additional
@@ -125,7 +156,9 @@ public sealed class GilOutbox
                 });
             }
         }
-        Save(new([.. next]));
+        var synced = new SyncedCharacter(batch.CharacterName, batch.HomeWorld, confirmedEpoch);
+        var others = (saved.Synced ?? []).Where(c => !(c.Name == synced.Name && c.HomeWorld == synced.HomeWorld));
+        Save(new([.. next], [.. others.TakeLast(MaxSyncedCharacters - 1), synced]));
     }
 
     /// <summary>Drop queued entries for a character after pause, delete, or epoch conflict.</summary>
@@ -133,19 +166,19 @@ public sealed class GilOutbox
     {
         var next = saved.Characters.Where(c => c.CharacterContentId != characterContentId).ToArray();
         if (next.Length != saved.Characters.Length)
-            Save(new(next));
+            Save(saved with { Characters = next });
     }
 
     public void DropByNameAndWorld(string characterName, int homeWorld)
     {
         var next = saved.Characters.Where(c => !(c.CharacterName == characterName && c.HomeWorld == homeWorld)).ToArray();
         if (next.Length != saved.Characters.Length)
-            Save(new(next));
+            Save(saved with { Characters = next });
     }
 
     public void ClearAll()
     {
-        if (saved.Characters.Length > 0)
+        if (saved.Characters.Length > 0 || saved.Synced is { Length: > 0 })
             Save(new([]));
     }
 
@@ -156,5 +189,6 @@ public sealed class GilOutbox
             throw new IOException("Local gil sync queue is full.");
         AtomicFile.Write(path, bytes);
         Volatile.Write(ref saved, next);
+        Volatile.Write(ref pendingEventIds, EventIds(next));
     }
 }

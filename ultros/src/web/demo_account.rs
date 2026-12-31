@@ -265,6 +265,7 @@ impl Demo<'_> {
         let request = CreatePairing {
             label: label.into(),
             scopes,
+            previous_device: None,
         };
         let (device, code, _) = self
             .db

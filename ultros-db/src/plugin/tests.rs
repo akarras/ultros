@@ -71,12 +71,24 @@ pub(super) async fn pair(
     requested: Vec<String>,
     ip: &str,
 ) -> TokenPair {
+    pair_as(db, keys, owner, requested, ip, None).await
+}
+
+async fn pair_as(
+    db: &UltrosDb,
+    keys: &PluginKeys,
+    owner: i64,
+    requested: Vec<String>,
+    ip: &str,
+    previous_device: Option<String>,
+) -> TokenPair {
     let (device, code, _link) = db
         .create_plugin_pairing(
             keys,
             &CreatePairing {
                 label: "Local integration client".into(),
                 scopes: requested.clone(),
+                previous_device,
             },
             ip,
             None,
@@ -154,6 +166,7 @@ async fn plugin_pairing_links_postgres() {
     let request = CreatePairing {
         label: "Direct link fixture".into(),
         scopes: vec!["lists:read".into()],
+        previous_device: None,
     };
     let (device, code, link) = db
         .create_plugin_pairing(&keys, &request, &ip, None)
@@ -1540,6 +1553,244 @@ async fn plugin_connected_flows_postgres() {
     );
 }
 
+/// A lost response must not end a session, and a reconnect must not detach the
+/// player's alert rules. Neither may help anyone holding a stolen token.
+#[tokio::test]
+#[ignore = "requires ULTROS_PLUGIN_TEST_DATABASE_URL pointing at a disposable loopback database"]
+async fn plugin_reconnect_postgres() {
+    let url = std::env::var("ULTROS_PLUGIN_TEST_DATABASE_URL")
+        .expect("explicit disposable PostgreSQL URL required");
+    assert!(
+        disposable_plugin_database(&url),
+        "refusing a non-test database"
+    );
+    let mut options = ConnectOptions::new(url);
+    options
+        .max_connections(5)
+        .min_connections(1)
+        .sqlx_logging(false);
+    let connection = Database::connect(options).await.unwrap();
+    Migrator::up(&connection, None).await.unwrap();
+    let db = UltrosDb::from_connection(connection);
+    let keys = PluginKeys::new(&[11; 32], &[29; 32], "http://localhost:8080").unwrap();
+    let owner = 900_000_000_000_000_117_i64;
+    let other = owner + 1;
+    exec(
+        &db.db,
+        "DELETE FROM discord_user WHERE id IN ($1,$2)",
+        vec![owner.into(), other.into()],
+    )
+    .await
+    .unwrap();
+    for id in [owner, other] {
+        db.get_or_create_discord_user(id as u64, "Reconnect fixture".into())
+            .await
+            .unwrap();
+    }
+    let suffix = crypto::random(8).unwrap();
+    let ip = |name: &str| format!("reconnect/{suffix}/{name}");
+    let lists = vec!["lists:read".to_string()];
+
+    // The pair was issued but never arrived: the same token works again, as
+    // often as needed, and each retry spends the pair nobody received.
+    let first = pair(&db, &keys, owner, lists.clone(), &ip("lost")).await;
+    let lost = db
+        .refresh_plugin_session(&first.refresh_token)
+        .await
+        .unwrap();
+    let lost_again = db
+        .refresh_plugin_session(&first.refresh_token)
+        .await
+        .unwrap();
+    let received = db
+        .refresh_plugin_session(&first.refresh_token)
+        .await
+        .unwrap();
+    assert!(db.authenticate_plugin(&lost.access_token).await.is_err());
+    assert!(
+        db.authenticate_plugin(&lost_again.access_token)
+            .await
+            .is_err()
+    );
+    db.authenticate_plugin(&received.access_token)
+        .await
+        .unwrap();
+    // Once a pair has been used, replaying its parent is reuse.
+    assert!(
+        db.refresh_plugin_session(&first.refresh_token)
+            .await
+            .is_err()
+    );
+    assert!(
+        db.authenticate_plugin(&received.access_token)
+            .await
+            .is_err()
+    );
+    assert!(
+        db.refresh_plugin_session(&received.refresh_token)
+            .await
+            .is_err()
+    );
+
+    // Using the next refresh token counts as receiving the pair too.
+    let idle = pair(&db, &keys, owner, lists.clone(), &ip("idle")).await;
+    let next = db
+        .refresh_plugin_session(&idle.refresh_token)
+        .await
+        .unwrap();
+    let after = db
+        .refresh_plugin_session(&next.refresh_token)
+        .await
+        .unwrap();
+    assert!(
+        db.refresh_plugin_session(&idle.refresh_token)
+            .await
+            .is_err()
+    );
+    assert!(db.authenticate_plugin(&after.access_token).await.is_err());
+
+    // A thief who replays the parent first is caught when the client uses the
+    // pair it did receive.
+    let stolen = pair(&db, &keys, owner, lists.clone(), &ip("stolen")).await;
+    let client = db
+        .refresh_plugin_session(&stolen.refresh_token)
+        .await
+        .unwrap();
+    let thief = db
+        .refresh_plugin_session(&stolen.refresh_token)
+        .await
+        .unwrap();
+    db.authenticate_plugin(&thief.access_token).await.unwrap();
+    assert!(
+        db.refresh_plugin_session(&client.refresh_token)
+            .await
+            .is_err()
+    );
+    assert!(db.authenticate_plugin(&thief.access_token).await.is_err());
+
+    // The allowance ends after an hour.
+    let late = pair(&db, &keys, owner, lists.clone(), &ip("late")).await;
+    db.refresh_plugin_session(&late.refresh_token)
+        .await
+        .unwrap();
+    exec(
+        &db.db,
+        "UPDATE plugin_token SET used_at=now()-interval '61 minutes' WHERE grant_id=$1 AND used_at IS NOT NULL",
+        vec![late.device_id.clone().into()],
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.refresh_plugin_session(&late.refresh_token)
+            .await
+            .is_err()
+    );
+
+    // Reconnecting keeps the alert destination, even when the old grant was
+    // revoked and then deleted by cleanup.
+    let alerts = [
+        "notifications:read",
+        "notifications:ack",
+        "notifications:mark-read",
+    ]
+    .map(String::from)
+    .to_vec();
+    let endpoint = async |tokens: &TokenPair| {
+        let principal = db.authenticate_plugin(&tokens.access_token).await.unwrap();
+        db.plugin_session(&principal).await.unwrap().endpoint_id
+    };
+    let original = pair(&db, &keys, owner, alerts.clone(), &ip("alerts")).await;
+    let destination = endpoint(&original).await.unwrap();
+    let active = pair_as(
+        &db,
+        &keys,
+        owner,
+        alerts.clone(),
+        &ip("active"),
+        Some(original.device_id.clone()),
+    )
+    .await;
+    assert_eq!(endpoint(&active).await, Some(destination));
+    assert!(
+        db.authenticate_plugin(&original.access_token)
+            .await
+            .is_err(),
+        "the client it replaces is signed out"
+    );
+    db.revoke_plugin_credential(&active.refresh_token)
+        .await
+        .unwrap();
+    exec(
+        &db.db,
+        "DELETE FROM plugin_grant WHERE id=$1",
+        vec![active.device_id.clone().into()],
+    )
+    .await
+    .unwrap();
+    let returned = pair_as(
+        &db,
+        &keys,
+        owner,
+        alerts.clone(),
+        &ip("returned"),
+        Some(active.device_id.clone()),
+    )
+    .await;
+    assert_eq!(endpoint(&returned).await, Some(destination));
+    db.test_plugin_delivery(
+        &db.authenticate_plugin(&returned.access_token)
+            .await
+            .unwrap(),
+        "reconnected-endpoint-test",
+    )
+    .await
+    .unwrap();
+
+    // Naming someone else's device changes nothing for either account.
+    let foreign = pair_as(
+        &db,
+        &keys,
+        other,
+        alerts.clone(),
+        &ip("foreign"),
+        Some(returned.device_id.clone()),
+    )
+    .await;
+    assert_ne!(endpoint(&foreign).await, Some(destination));
+    assert_eq!(endpoint(&returned).await, Some(destination));
+
+    // Without the alerts permission the destination stays disabled.
+    let silent = pair_as(
+        &db,
+        &keys,
+        owner,
+        lists,
+        &ip("silent"),
+        Some(returned.device_id.clone()),
+    )
+    .await;
+    assert_eq!(endpoint(&silent).await, None);
+    assert!(
+        db.authenticate_plugin(&returned.access_token)
+            .await
+            .is_err()
+    );
+    assert!(
+        db.create_plugin_pairing(
+            &keys,
+            &CreatePairing {
+                label: "Invalid".into(),
+                scopes: alerts,
+                previous_device: Some("not a device id".into()),
+            },
+            &ip("invalid"),
+            None,
+        )
+        .await
+        .is_err()
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires an idle disposable ULTROS_PLUGIN_TEST_DATABASE_URL"]
 async fn discordless_workers_preserve_discord_attempts_postgres() {
@@ -1855,6 +2106,74 @@ async fn plugin_gil_sync_consent_fencing_and_rollups() {
     assert!(page.has_more_events);
     assert_eq!(page.events[0].id, view.events[0].id);
     assert_eq!(page.events[0].net_delta, 600_000);
+
+    // The game reads the same rows the website shows, one page at a time.
+    use ultros_api_types::gil::{GilCategory, GilLedgerRequest};
+    let first = db
+        .plugin_gil_ledger(
+            &ro_principal,
+            &GilLedgerRequest {
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(first.has_more);
+    assert_eq!(first.events, view.events[..2]);
+    let second = db
+        .plugin_gil_ledger(
+            &ro_principal,
+            &GilLedgerRequest {
+                limit: Some(2),
+                offset: 2,
+                character_id: Some(receipt.character_id.clone()),
+                categories: vec![GilCategory::RetainerSale, GilCategory::VendorBuy],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!second.has_more);
+    assert_eq!(second.events, view.events[2..]);
+    let purchases = GilLedgerRequest {
+        categories: vec![GilCategory::MarketPurchase],
+        ..Default::default()
+    };
+    assert!(
+        db.plugin_gil_ledger(&ro_principal, &purchases)
+            .await
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    for invalid in [
+        GilLedgerRequest {
+            limit: Some(0),
+            ..Default::default()
+        },
+        GilLedgerRequest {
+            limit: Some(1000),
+            ..Default::default()
+        },
+        GilLedgerRequest {
+            offset: -1,
+            ..Default::default()
+        },
+        GilLedgerRequest {
+            character_id: Some("someone".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(db.plugin_gil_ledger(&ro_principal, &invalid).await.is_err());
+    }
+    let no_gil = pair(&db, &keys, owner, vec!["lists:read".into()], "127.0.0.2").await;
+    let no_gil = db.authenticate_plugin(&no_gil.access_token).await.unwrap();
+    assert!(matches!(
+        db.plugin_gil_ledger(&no_gil, &GilLedgerRequest::default())
+            .await,
+        Err(PluginError::Forbidden)
+    ));
 
     // Pause and delete history fences stale batches.
     let char_id: i64 = receipt.character_id.parse().unwrap();

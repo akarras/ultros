@@ -41,6 +41,9 @@ internal sealed unsafe class RetainerCapture : IDisposable
         }
     }
     internal string? GameBuild { get; }
+    /// <summary>Game data may be read: matching client structs, on a game build the player confirmed.</summary>
+    internal bool Confirmed=>Compatible&&GameBuild is not null&&config.ConfirmedGameBuild==GameBuild;
+    internal const string ConfirmHint="FFXIV was updated. Choose Resume in the Ultros window.";
     internal string? ClientStructsHash { get; }
     internal bool Compatible { get; }
     internal string CompatibilityStatus { get; } = "Package verification files could not be read. Keep capture-compatibility.json beside the plugin DLL and reload.";
@@ -75,13 +78,7 @@ internal sealed unsafe class RetainerCapture : IDisposable
         }
         catch(JsonException){CompatibilityStatus="capture-compatibility.json is invalid. Rebuild or extract the complete plugin package and reload.";}
         catch {Compatible=false;}
-        // No build pin means the uploader has never been configured, including
-        // old default-off settings. Explicit pauses always save their build pin.
-        if(Compatible&&GameBuild is not null&&config.CaptureGameBuild is null) {
-            config.CaptureEnabled=true;
-            config.CaptureGameBuild=GameBuild;
-            Plugin.Interface.SavePluginConfig(config);
-        }
+        if(Compatible&&GameBuild is not null)config.Confirm(GameBuild);
         Plugin.Log.Information("Ultros retainer reader: {Compatibility}; game {Game}; plugin {Path}",CompatibilityStatus,GameBuild??"unknown",Plugin.Interface.AssemblyLocation.FullName);
         Plugin.GameGui.AgentUpdate+=OnAgentUpdate;
         Plugin.AddonLifecycle.RegisterListener(AddonEvent.PostSetup,"RetainerSellList",OnSellingListUpdate);
@@ -126,7 +123,7 @@ internal sealed unsafe class RetainerCapture : IDisposable
         nextRead=DateTimeOffset.UtcNow.AddMilliseconds(250);
         if(!Compatible){Character=null;Reset($"Capture disabled: {CompatibilityStatus}");return;}
         if(GameBuild is null){Character=null;Reset("Capture disabled: ffxivgame.ver could not be read beside the game executable. Check the game installation and reload the plugin.");return;}
-        if(config.CaptureGameBuild!=GameBuild){Character=null;Reset("Game build changed. Enable the uploader for the current build in Settings.");return;}
+        if(!Confirmed){Character=null;Reset(ConfirmHint);return;}
         if(!Plugin.Player.IsLoaded||Plugin.Player.ContentId==0||Plugin.Condition[ConditionFlag.BetweenAreas])
         {Character=null;Reset("Log in and visit a summoning bell.");return;}
         try
@@ -162,11 +159,10 @@ internal sealed unsafe class RetainerCapture : IDisposable
                     :view.RetainerPreferences&&RetainerRoster.Changed(view.Characters,Character)&&worker.Observe(Character);
                 if(offered)nextRegistration=DateTimeOffset.UtcNow.AddSeconds(15);
             }
-            if(!config.CaptureEnabled){Reset("Listing capture is off on this game client. Click Enable listing uploader to send listings from Markets.");return;}
-            if(config.CaptureGameBuild!=GameBuild){Reset("Game build changed. Enable the uploader for the current build in Settings.");return;}
-            if(!view.Connected||!view.Scopes.Contains("retainers:upload")){Reset("Connect and approve retainer uploads first.");return;}
+            if(!config.CaptureEnabled){Reset("Listing uploads are off on this game client.");return;}
+            if(!view.Connected||!view.Scopes.Contains("retainers:upload")){Reset("Connect and allow retainers to upload listings.");return;}
             var matches=view.Characters.Where(c=>c.Name==Character.Name&&c.HomeWorld==Character.HomeWorld&&c.Registered&&c.UploadEnabled).ToArray();
-            if(matches.Length!=1){Reset(view.Registering?"Saving this character's retainers…":"Check this character's registration and paused uploads in Retainers.",true);return;}
+            if(matches.Length!=1){Reset(view.Registering?"Saving this character's retainers…":"Uploads are paused for this character, or it is not saved yet. Check Uploads in Retainers.",true);return;}
             if(!Plugin.Condition[ConditionFlag.OccupiedSummoningBell]){Reset("Visit a summoning bell and open a retainer's selling list.");return;}
             var addon=Plugin.GameGui.GetAddonByName("RetainerSellList",1);
             if(addon.IsNull||!addon.IsReady||!addon.IsVisible){Reset("Open a retainer's selling list.",true);return;}
@@ -176,7 +172,7 @@ internal sealed unsafe class RetainerCapture : IDisposable
             var privateMatches=matches[0].Retainers.Where(r=>r.Registered&&!r.GroupingConflict&&r.Name==active->NameString).ToArray();
             if(privateMatches.Length!=1){Reset("Register the active retainer to this character first.");return;}
             var privateRetainer=privateMatches[0];
-            if(privateRetainer.Disabled){Reset("This retainer is disabled. Enable it in Manage uploads when you want to use it again.");return;}
+            if(privateRetainer.Disabled){Reset("This retainer is turned off in Uploads.");return;}
             var inventory=InventoryManager.Instance();
             if(inventory==null){Reset("Retainer inventory unavailable.");return;}
             var container=inventory->GetInventoryContainer(InventoryType.RetainerMarket);
@@ -216,7 +212,7 @@ internal sealed unsafe class RetainerCapture : IDisposable
     private void UpdateBell()
     {
         Bell=null;
-        if(!Compatible||GameBuild is null||config.CaptureGameBuild!=GameBuild||!Plugin.Player.IsLoaded
+        if(!Confirmed||!Plugin.Player.IsLoaded
             ||!Plugin.Condition[ConditionFlag.OccupiedSummoningBell]||Character is not { } current
             ||current.ContentId!=Plugin.Player.ContentId.ToString())return;
         var addon=Plugin.GameGui.GetAddonByName("RetainerList",1);

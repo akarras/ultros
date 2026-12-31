@@ -78,7 +78,8 @@ async function main() {
     await page.click(`${row(stale.endpoint_id)} [data-action="remove-endpoint"]`);
     await page.click(`${row(stale.endpoint_id)} [role=group] button:first-child`);
     await page.waitForSelector(row(stale.endpoint_id),{hidden:true});
-    assert(await page.$(row(active.endpoint_id)),"removing a duplicate label removed the wrong client");
+    // The list redraws after a removal. The other client with this label must come back.
+    await page.waitForSelector(row(active.endpoint_id));
     assert.equal((await api("POST","/api/v1/plugin/notifications/test",{operation_id:crypto.randomUUID().replaceAll("-","")},active.access_token)).status,202);
     await page.click(`${row(active.endpoint_id)} [data-action="remove-endpoint"]`);
     await page.click(`${row(active.endpoint_id)} [role=group] button:first-child`);

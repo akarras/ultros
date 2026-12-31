@@ -41,6 +41,7 @@ internal sealed unsafe class GilCapture : IDisposable
     private readonly Queue<GilSaleReceipt[]> pendingSales = new();
     private string? saleContext;
     private DateTimeOffset historySince;
+    private readonly BellVisit bell = new();
     private bool bellObserved;
     private DateTimeOffset nextRead;
     private DateTimeOffset lastBellOpen;
@@ -69,6 +70,10 @@ internal sealed unsafe class GilCapture : IDisposable
     }
 
     internal GilLocalView LocalView => tracker.Snapshot();
+    /// <summary>What retainers sold since the previous visit, while a summoning bell is open.</summary>
+    internal BellSummary? BellSales => bell.Current;
+    /// <summary>Raised on the framework thread after a visit that found new sales.</summary>
+    internal event Action<BellSummary> BellClosed = _ => { };
 
     internal GilCapture(ClientWorker worker, RetainerCapture reader, Configuration config)
     {
@@ -77,31 +82,27 @@ internal sealed unsafe class GilCapture : IDisposable
         this.config = config;
         var localPath = Path.Combine(Plugin.Interface.GetPluginConfigDirectory(), "gil-local.json");
         tracker = new GilTracker(localPath);
-        if (reader.Compatible && reader.GameBuild is not null && config.GilTrackingGameBuild is null)
-        {
-            config.GilTrackingEnabled = true;
-            config.GilTrackingGameBuild = reader.GameBuild;
-            Plugin.Interface.SavePluginConfig(config);
-        }
         history = new RetainerHistoryCapture(reader, () => SaleContext() is not null, OnHistory);
         Plugin.Chat.ChatMessage += OnChat;
         Plugin.Inventory.InventoryChanged += OnInventoryChanged;
         Plugin.Framework.Update += Update;
     }
 
-    // Receipts belong to one authorized device, character and consent epoch.
+    // Receipts belong to one approved account, character and consent epoch. They keep
+    // while that account is offline, because the queue does too.
     // Never retain the message, buyer, or a game pointer in the upload queue.
     private string? SaleContext()
     {
-        if (!config.GilTrackingEnabled || !reader.Compatible || reader.GameBuild is null
-            || config.GilTrackingGameBuild != reader.GameBuild || !Plugin.Player.IsLoaded
+        if (!config.GilTrackingEnabled || !reader.Confirmed || !Plugin.Player.IsLoaded
             || Plugin.Player.ContentId == 0) return null;
         var view = worker.View;
-        if (!view.Connected || view.Session is not { } session || !view.Scopes.Contains("gil:write")) return null;
-        var character = view.GilSummary?.Characters.FirstOrDefault(c =>
-            c.Name == Plugin.Player.CharacterName && c.HomeWorld == Plugin.Player.HomeWorld.RowId);
+        if (view.Session is not { } session || !view.Scopes.Contains("gil:write")) return null;
+        var (name, world) = (Plugin.Player.CharacterName, (int)Plugin.Player.HomeWorld.RowId);
+        var character = view.GilSummary?.Characters.FirstOrDefault(c => c.Name == name && c.HomeWorld == world);
         if (character is { GilEnabled: false }) return null;
-        return $"{session.Id}/{Plugin.Player.ContentId}/{character?.GilEpoch}";
+        var epoch = character?.GilEpoch ?? worker.SyncedGilEpoch(name, world);
+        if (!view.Connected && epoch is null) return null;
+        return $"{session.AccountId}/{Plugin.Player.ContentId}/{epoch}";
     }
 
     private void OnChat(IHandleableChatMessage message)
@@ -187,6 +188,7 @@ internal sealed unsafe class GilCapture : IDisposable
             pendingSales.Clear();
             saleContext = null;
             bellObserved = false;
+            bell.End(now);
         }
         if (!config.GilTrackingEnabled)
         {
@@ -206,10 +208,10 @@ internal sealed unsafe class GilCapture : IDisposable
             Status = "Gil tracking disabled: ffxivgame.ver could not be read.";
             return;
         }
-        if (config.GilTrackingGameBuild != reader.GameBuild)
+        if (!reader.Confirmed)
         {
             lastAuthorizedContext = null;
-            Status = "Game build changed. Confirm Gil tracking for this build in Gil or Settings.";
+            Status = RetainerCapture.ConfirmHint;
             return;
         }
         if (!Plugin.Player.IsLoaded || Plugin.Player.ContentId == 0 || Plugin.Condition[ConditionFlag.BetweenAreas])
@@ -236,7 +238,8 @@ internal sealed unsafe class GilCapture : IDisposable
             }
 
             ObservedRetainerGil[]? retainers = null;
-            if (Plugin.Condition[ConditionFlag.OccupiedSummoningBell] && TryReadRetainerGil(out var observedRetainers))
+            var atBell = Plugin.Condition[ConditionFlag.OccupiedSummoningBell];
+            if (atBell && TryReadRetainerGil(out var observedRetainers))
                 retainers = observedRetainers;
 
             if (Plugin.Player.ContentId != playerContentId)
@@ -250,6 +253,12 @@ internal sealed unsafe class GilCapture : IDisposable
 
             if (output is not null && output.Events.Length > 0)
                 recentItemDeltas.Clear();
+            if (retainers is not null)
+            {
+                if (!bell.Open) bell.Begin(contentIdStr, tracker.MarkBell(contentIdStr, now), now);
+                if (output is not null) bell.Observe(output.Events);
+            }
+            else if (!atBell && bell.End(now) is { } sales) BellClosed(sales);
 
             var view = worker.View;
             var context = SaleContext();
@@ -264,41 +273,40 @@ internal sealed unsafe class GilCapture : IDisposable
             }
             var firstBell = retainers is not null && !bellObserved;
             bellObserved = retainers is not null;
-            var canSync = view.Connected && view.Scopes.Contains("gil:write");
-            if (canSync && view.Session is { } session)
+            // Without a connection the worker queues changes for the remembered account.
+            if (view.Session is { } session && view.Scopes.Contains("gil:write"))
             {
-                var authKey = $"{session.Id}/{contentIdStr}";
-                pendingSales.TryPeek(out var sales);
-                if (sales is not null && (sales.Any(s => s.SoldAt > now || s.SoldAt < now.AddDays(-30))
-                    || (sales[0].RetainerName is { } seller
+                // Coming back online also sends the current balance once.
+                var authKey = $"{session.Id}/{contentIdStr}/{view.Connected}";
+                pendingSales.TryPeek(out var receipts);
+                if (receipts is not null && (receipts.Any(s => s.SoldAt > now || s.SoldAt < now.AddDays(-30))
+                    || (receipts[0].RetainerName is { } seller
                         && (retainers is null || !retainers.Any(r => r.Name == seller)))))
                 {
                     pendingSales.Dequeue();
-                    sales = null;
+                    receipts = null;
                 }
-                if (output is not null || firstBell || lastAuthorizedContext != authKey || sales is not null)
+                if (output is not null || firstBell || lastAuthorizedContext != authKey || receipts is not null)
                 {
                     // Even an unchanged visit closes the previous sales window.
                     output ??= new GilObservationOutput(contentIdStr, characterName, homeWorld,
                         new GilSnapshotUpload(Guid.NewGuid().ToString("N"), now, pocketGil, retainers), []);
-                    if (sales is not null)
-                        output = output with { Snapshot = output.Snapshot with { Sales = sales } };
+                    if (receipts is not null)
+                        output = output with { Snapshot = output.Snapshot with { Sales = receipts } };
                     if (worker.EnqueueGilObservation(output))
                     {
-                        if (sales is not null) pendingSales.Dequeue();
+                        if (receipts is not null) pendingSales.Dequeue();
                         lastAuthorizedContext = authKey;
                     }
                 }
-                Status = retainers is not null
-                    ? "Tracking pocket and retainer gil (syncing to Ultros)."
-                    : "Tracking pocket gil (visit a summoning bell for retainer gil; syncing to Ultros).";
+                Status = !view.Connected ? "Tracking gil. Changes sync when Ultros reconnects."
+                    : retainers is not null ? "Tracking gil and syncing it to Ultros."
+                    : "Tracking gil and syncing it to Ultros. Visit a summoning bell to update retainers.";
             }
             else
             {
                 lastAuthorizedContext = null;
-                Status = view.Connected
-                    ? "Tracking locally. Authorize gil sync in browser to share with your Ultros profile."
-                    : "Tracking locally (offline). Connect to Ultros to sync across characters.";
+                Status = "Tracking gil on this PC only.";
             }
         }
         catch

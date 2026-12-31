@@ -31,6 +31,12 @@ pub fn PluginLayout() -> impl IntoView {
     );
     provide_context(PluginContext { info, account });
     let location = use_location();
+    // The game opens these two for someone who already has the plugin, and this
+    // browser may never have seen the setting. Labs only decides who is offered it.
+    let path = location.pathname;
+    let in_use = move || {
+        dalamud_labs.get() || matches!(path.get().as_str(), "/plugin/verify" | "/plugin/devices")
+    };
     // Entering this section from an existing SPA document must first acquire
     // its CSP and omit third-party scripts. Never mount consent controls there.
     let ready = RwSignal::new(true);
@@ -63,12 +69,12 @@ pub fn PluginLayout() -> impl IntoView {
                         }
                     }}
                 </Suspense>
-                <Show when=move || dalamud_labs.get()>
+                <Show when=in_use>
                     <p class="plugin-notice" role="note">{t!(i18n, plugin_labs_warning)}</p>
                 </Show>
                 <Suspense fallback=move || view! { <p role="status">{t!(i18n, plugin_loading)}</p> }>
                     {move || match info.get().flatten() {
-                        Some(config) if config.localhost && dalamud_labs.get() => Some(view! {
+                        Some(config) if config.localhost && in_use() => Some(view! {
                             <div class="plugin-notice" role="note">
                                 <strong>{t!(i18n, plugin_guide_development)}</strong>
                                 <p>{t!(i18n, plugin_local_body, origin=config.origin.clone())}</p>
@@ -110,20 +116,9 @@ fn SignInNotice(#[prop(default = "/plugin/verify")] next: &'static str) -> impl 
 #[component]
 pub fn PluginVerify() -> impl IntoView {
     let i18n = use_i18n();
-    let (dalamud_labs, _) = use_dalamud_labs();
-    view! {
-        <Title text=move || t_string!(i18n, plugin_verify_title) />
-        <Show when=move || dalamud_labs.get() fallback=|| view! { <PluginLabsNotice /> }>
-            <PluginVerifyFlow />
-        </Show>
-    }
-}
-
-#[component]
-fn PluginVerifyFlow() -> impl IntoView {
-    let i18n = use_i18n();
     let PluginContext { info, account } = expect_context::<PluginContext>();
     view! {
+        <Title text=move || t_string!(i18n, plugin_verify_title) />
         <section class="panel p-5 sm:p-7 space-y-5">
             <h2 class="text-2xl font-bold">{t!(i18n, plugin_verify_heading)}</h2>
             <Suspense fallback=move || view! { <p role="status">{t!(i18n, plugin_checking_account)}</p> }>

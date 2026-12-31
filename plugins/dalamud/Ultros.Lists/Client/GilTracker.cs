@@ -46,7 +46,8 @@ public sealed record GilLocalCharacter(
     long TodayBaselineGil,
     string TodayDateUtc,
     DateTimeOffset LastObservedAt,
-    ObservedRetainerGil[] Retainers)
+    ObservedRetainerGil[] Retainers,
+    DateTimeOffset? LastBellAt = null)
 {
     public long TotalGil => PocketGil + RetainerGil;
     public long TodayNet => TotalGil - TodayBaselineGil;
@@ -87,36 +88,78 @@ public sealed class GilTracker
     private string? activeContentId;
     private DateTimeOffset lastPeriodicSnapshot = DateTimeOffset.MinValue;
     private bool storageCorrupt;
+    private DateTime? storedAt;
 
     public GilTracker(string? storagePath = null)
     {
         this.storagePath = storagePath;
-        if (storagePath is not null && File.Exists(storagePath))
+        if (storagePath is not null) MergeStoredLocked();
+    }
+
+    /// <summary>
+    /// Load what another game client on this PC saved since our last read or write. Both
+    /// share this file, and each only observes its own character. Returns false when the file
+    /// must not be replaced now.
+    /// </summary>
+    private bool MergeStoredLocked()
+    {
+        try
         {
-            try
+            var file = new FileInfo(storagePath!);
+            if (!file.Exists || file.LastWriteTimeUtc == storedAt) return true;
+            if (file.Length > MaxLocalFileBytes)
             {
-                if (new FileInfo(storagePath).Length > MaxLocalFileBytes)
-                {
-                    storageCorrupt = true;
-                    return;
-                }
-                var loaded = JsonSerializer.Deserialize<PersistedState>(File.ReadAllBytes(storagePath), Protocol.Json);
-                if (loaded?.Characters is not null)
-                {
-                    foreach (var ch in loaded.Characters)
-                    {
-                        if (!string.IsNullOrWhiteSpace(ch.ContentId) && ch.PocketGil >= 0 && ch.RetainerGil >= 0)
-                            characters[ch.ContentId] = ch;
-                    }
-                }
-                if (loaded?.Events is not null)
-                    recentEvents.AddRange(loaded.Events.Take(MaxLocalEvents));
-            }
-            catch
-            {
-                // Preserve existing file on disk rather than overwriting corrupt data.
                 storageCorrupt = true;
+                return false;
             }
+            var loaded = JsonSerializer.Deserialize<PersistedState>(File.ReadAllBytes(storagePath!), Protocol.Json);
+            foreach (var ch in loaded?.Characters ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(ch.ContentId) || ch.PocketGil < 0 || ch.RetainerGil < 0) continue;
+                if (!characters.TryGetValue(ch.ContentId, out var known)
+                    || ch.ContentId != activeContentId && ch.LastObservedAt > known.LastObservedAt)
+                    characters[ch.ContentId] = ch;
+            }
+            var mine = recentEvents.Select(e => e.EventId).ToHashSet(StringComparer.Ordinal);
+            var others = (loaded?.Events ?? []).Where(e => mine.Add(e.EventId)).ToArray();
+            if (others.Length > 0)
+            {
+                // A stable sort keeps events recorded at the same instant in their saved order.
+                var merged = recentEvents.Concat(others).OrderByDescending(e => e.ObservedAt).Take(MaxLocalEvents).ToArray();
+                recentEvents.Clear();
+                recentEvents.AddRange(merged);
+            }
+            Remember(file.LastWriteTimeUtc);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // The other client may be replacing it. The next change tries again.
+            return false;
+        }
+        catch
+        {
+            // Preserve existing file on disk rather than overwriting corrupt data.
+            storageCorrupt = true;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// File times are coarse, so the other client can save again within the same tick. A
+    /// time only proves that nothing changed once that tick is well past.
+    /// </summary>
+    private void Remember(DateTime written) => storedAt = DateTime.UtcNow - written > TimeSpan.FromSeconds(2) ? written : null;
+
+    /// <summary>Record a summoning-bell visit and return the time of the one before it.</summary>
+    public DateTimeOffset? MarkBell(string contentId, DateTimeOffset now)
+    {
+        lock (gate)
+        {
+            if (!characters.TryGetValue(contentId, out var character)) return null;
+            characters[contentId] = character with { LastBellAt = now };
+            PersistLocked();
+            return character.LastBellAt;
         }
     }
 
@@ -347,7 +390,8 @@ public sealed class GilTracker
                 todayBaseline,
                 today,
                 now,
-                nextRetainers);
+                nextRetainers,
+                prev.LastBellAt);
             characters[contentId] = updated;
             lastPeriodicSnapshot = now;
 
@@ -436,13 +480,16 @@ public sealed class GilTracker
 
     private void PersistLocked()
     {
-        if (storagePath is null || storageCorrupt) return;
+        if (storagePath is null || storageCorrupt || !MergeStoredLocked()) return;
         try
         {
             var payload = new PersistedState([.. characters.Values], [.. recentEvents]);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, Protocol.Json);
             if (bytes.Length <= MaxLocalFileBytes)
+            {
                 AtomicFile.Write(storagePath, bytes);
+                Remember(File.GetLastWriteTimeUtc(storagePath));
+            }
         }
         catch { }
     }
