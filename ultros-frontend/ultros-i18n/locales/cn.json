@@ -1651,6 +1651,8 @@
     "nq": "NQ",
     "median_label": "中位数",
     "chart_range_90d": "90天",
+    "item_region_showing": "当前显示 {{region}} 的价格。",
+    "item_region_switch": "显示 {{region}} 的价格",
     "item_view_meta_description": "{{name}} 在 {{world}} 当前的市场板挂单。寻找您所在大区的最低价格。",
     "item_view_meta_title": "{{name}} - 🌍{{world}} - 市场板 - Ultros",
     "open_universalis_aria_label": "在新标签页打开 Universalis 市场页面",

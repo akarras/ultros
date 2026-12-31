@@ -1647,6 +1647,8 @@
     "nq": "NQ",
     "median_label": "Median",
     "chart_range_90d": "90d",
+    "item_region_showing": "Showing {{region}} prices.",
+    "item_region_switch": "Show {{region}} prices",
     "item_view_meta_description": "Current market board listings for {{name}} within {{world}}. Find the lowest prices in your region.",
     "item_view_meta_title": "{{name}} - 🌍{{world}} - Market board - Ultros",
     "open_universalis_aria_label": "Open Universalis market page in a new tab",

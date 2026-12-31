@@ -300,6 +300,54 @@ opt-level = 3
 [profile.release.package.zstd-sys]
 opt-level = 3
 
+# Share images (link previews) are drawn on request, about 40,000 a day. Text,
+# scaling and PNG compression are pixel loops, several times faster than at "z".
+# Set on the server profile only, so the browser bundle keeps its size.
+[profile.server-release.package.ultros-item-card]
+opt-level = 3
+[profile.server-release.package.fontdue]
+opt-level = 3
+[profile.server-release.package.ttf-parser]
+opt-level = 3
+[profile.server-release.package.image]
+opt-level = 3
+[profile.server-release.package.image-webp]
+opt-level = 3
+[profile.server-release.package.png]
+opt-level = 3
+[profile.server-release.package.fdeflate]
+opt-level = 3
+[profile.server-release.package.flate2]
+opt-level = 3
+[profile.server-release.package.miniz_oxide]
+opt-level = 3
+[profile.server-release.package.simd-adler32]
+opt-level = 3
+[profile.server-release.package.zune-core]
+opt-level = 3
+[profile.server-release.package.zune-jpeg]
+opt-level = 3
+[profile.server-release.package.resvg]
+opt-level = 3
+[profile.server-release.package.usvg]
+opt-level = 3
+[profile.server-release.package.tiny-skia]
+opt-level = 3
+[profile.server-release.package.tiny-skia-path]
+opt-level = 3
+[profile.server-release.package.kurbo]
+opt-level = 3
+[profile.server-release.package.filtra]
+opt-level = 3
+[profile.server-release.package.filtra_core]
+opt-level = 3
+[profile.server-release.package.filtra_kernels]
+opt-level = 3
+[profile.server-release.package.filtra_types]
+opt-level = 3
+[profile.server-release.package.fearless_simd]
+opt-level = 3
+
 [profile.dev]
 # opt-level = 1
 # codegen-units = 256

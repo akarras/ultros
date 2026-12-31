@@ -17,4 +17,42 @@ Disallow: /redirect
 Disallow: /*?*sort=
 Disallow: /*?*per_page=
 
+# Crawlers that collect training data or link statistics, not search results.
+# They followed every world of every item, hundreds of thousands of pages a day.
+# Each item and recipe has one page without a world or settings in its address;
+# these crawlers get that one. A crawler reads only the group that names it, so
+# the private paths above are repeated here.
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: CCBot
+User-agent: Bytespider
+User-agent: meta-externalagent
+User-agent: Reflectionbot
+User-agent: ElevenlabsCrawler
+User-agent: ExaSearchBot
+User-agent: ExaSearchBot-Images
+User-agent: SemrushBot
+User-agent: AhrefsBot
+User-agent: SERankingBacklinksBot
+User-agent: MJ12bot
+User-agent: DotBot
+Disallow: /alerts
+Disallow: /list/invite/
+Disallow: /profile
+Disallow: /settings
+Disallow: /history
+Disallow: /retainers/
+Disallow: /login
+Disallow: /logout
+Disallow: /api/
+Disallow: /invitebot
+Disallow: /redirect
+Disallow: /*?*sort=
+Disallow: /*?*per_page=
+Disallow: /item/*/
+Disallow: /*?
+# Share images are drawn on request, for link previews.
+Disallow: /social/
+Disallow: /itemcard/
+
 Sitemap: https://ultros.app/sitemap.xml

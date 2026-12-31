@@ -16,7 +16,7 @@ use crate::components::disposal_safe::resolved;
 use crate::{
     api::get_movers,
     components::{gil::Gil, item_icon::ItemIcon, sparkline::Sparkline},
-    global_state::xiv_data::tracked_data,
+    global_state::{home_world::use_item_link, xiv_data::tracked_data},
     i18n::*,
 };
 
@@ -98,6 +98,7 @@ fn format_gil_compact(v: u64) -> String {
 #[component]
 fn MoverRow(item: MoverItem, world_name: String, tab: MoverTab) -> impl IntoView {
     let i18n = use_i18n();
+    let item_link = use_item_link();
     let item_id = item.item_id;
     let name = tracked_data()
         .items
@@ -151,7 +152,7 @@ fn MoverRow(item: MoverItem, world_name: String, tab: MoverTab) -> impl IntoView
 
     view! {
         <a
-            href=format!("/item/{}/{}", world_name, item_id)
+            href=move || item_link(&world_name, item_id)
             class=format!("{ROW_GRID} group px-1 py-2 border-b border-[color:var(--line)] hover:bg-[color:color-mix(in_srgb,var(--brand-ring)_8%,transparent)] transition-colors")
         >
             <ItemIcon item_id icon_size=IconSize::Small />

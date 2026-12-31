@@ -2,7 +2,7 @@ use crate::components::app_link::AppLink;
 use leptos::{either::Either, prelude::*};
 use xiv_gen::Item;
 
-use crate::global_state::home_world::get_price_zone;
+use crate::global_state::home_world::{use_item_link, use_price_zone_name};
 
 use super::item_icon::*;
 use super::item_tooltip::ItemTooltip;
@@ -23,7 +23,8 @@ fn ItemDetails(item: &'static Item) -> impl IntoView {
 
 #[component]
 pub fn SmallItemDisplay(item: &'static Item) -> impl IntoView {
-    let (price_zone, _) = get_price_zone();
+    let price_zone = use_price_zone_name();
+    let item_link = use_item_link();
     view! {
         <ItemTooltip
             item_id=item.key_id.0
@@ -38,16 +39,7 @@ pub fn SmallItemDisplay(item: &'static Item) -> impl IntoView {
                         <AppLink
                             attr:class="flex flex-row items-center gap-2 min-w-0"
                             exact=true
-                            href=move || {
-                                format!(
-                                    "/item/{}/{}",
-                                    price_zone()
-                                        .as_ref()
-                                        .map(|z| z.get_name())
-                                        .unwrap_or("North-America"),
-                                    item.key_id.0,
-                                )
-                            }
+                            href=move || item_link(&price_zone(), item.key_id.0)
                         >
                             <ItemDetails item />
                         </AppLink>

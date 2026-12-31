@@ -39,7 +39,10 @@ use crate::components::{
 };
 use crate::error::AppError;
 use crate::global_state::cheapest_prices::CheapestPrices;
-use crate::global_state::home_world::{get_price_zone, locale_preferred_region, use_home_world};
+use crate::global_state::home_world::{
+    GuessedRegion, UnpickedRegion, get_price_zone, locale_preferred_region, provide_page_region,
+    use_home_world, use_price_zone_name,
+};
 use crate::global_state::xiv_data::{resolve_item_id, tracked_data};
 use crate::global_state::{LocalWorldData, use_world_helper};
 use crate::i18n::{t, t_string};
@@ -1710,9 +1713,9 @@ fn ListingsContent(
 /// `/items/category/:category` to an id precisely because the name differs per
 /// locale, so a name-keyed URL here would hand Google a link that doesn't
 /// resolve. This must keep matching the visible category link in the view below.
+/// The item itself is named by its canonical address, whatever world is shown.
 fn build_breadcrumb_json_ld(
     item_name: &str,
-    world_val: &str,
     item_id_val: i32,
     category: Option<(&str, i32)>,
 ) -> String {
@@ -1742,14 +1745,14 @@ fn build_breadcrumb_json_ld(
             "@type": "ListItem",
             "position": 4,
             "name": item_name,
-            "item": format!("https://ultros.app/item/{world_val}/{item_id_val}")
+            "item": format!("https://ultros.app/item/{item_id_val}")
         }));
     } else {
         items.push(serde_json::json!({
             "@type": "ListItem",
             "position": 3,
             "name": item_name,
-            "item": format!("https://ultros.app/item/{world_val}/{item_id_val}")
+            "item": format!("https://ultros.app/item/{item_id_val}")
         }));
     }
 
@@ -1799,6 +1802,58 @@ pub fn ItemView() -> impl IntoView {
     }
 }
 
+/// The plain page follows its language rather than the visitor's connection, and
+/// so do the prices of everything it links to.
+fn provide_plain_page_zone() {
+    let shared_zone = use_price_zone_name();
+    let shared_prices = use_context::<CheapestPrices>();
+    provide_page_region();
+    if let Some(prices) = shared_prices {
+        provide_context(prices.for_zone(shared_zone, use_price_zone_name()));
+    }
+}
+
+/// Offers first-time visitors the region they connect from when the plain page
+/// shows another one. It saves their price zone, so it asks only once.
+#[component]
+fn GuessedRegionOffer(shown: Memo<String>) -> impl IntoView {
+    let i18n = crate::i18n::use_i18n();
+    let (_, set_price_zone) = get_price_zone();
+    let unpicked = use_context::<UnpickedRegion>();
+    let guessed = use_context::<GuessedRegion>().and_then(|guessed| {
+        let worlds = use_world_helper().ok()?;
+        worlds
+            .lookup_world_by_name(&guessed.0)
+            .map(OwnedResult::from)
+    });
+    let offer = Memo::new(move |_| {
+        unpicked.and_then(|unpicked| unpicked.0.get())?;
+        guessed
+            .clone()
+            .filter(|guessed| guessed.get_name() != shown.get())
+    });
+
+    move || {
+        offer.get().map(|zone| {
+            let region = zone.get_name().to_string();
+            view! {
+                <div
+                    class="flex flex-wrap items-center gap-3 px-3 sm:px-4 pb-3 text-sm text-[color:var(--color-text-muted)]"
+                    data-testid="item-region-offer"
+                >
+                    <span>{move || t_string!(i18n, item_region_showing, region = shown.get()).to_string()}</span>
+                    <button
+                        class="btn-secondary text-sm"
+                        on:click=move |_| set_price_zone.set(Some(zone.clone()))
+                    >
+                        {move || t_string!(i18n, item_region_switch, region = region.as_str()).to_string()}
+                    </button>
+                </div>
+            }
+        })
+    }
+}
+
 #[component]
 fn ItemViewContent() -> impl IntoView {
     let i18n = crate::i18n::use_i18n();
@@ -1818,20 +1873,19 @@ fn ItemViewContent() -> impl IntoView {
         recently_viewed.add_item(item_id());
     });
 
-    let (price_zone, _) = get_price_zone();
+    // `/item/ID` and `/item/:world/ID` are separate routes, so this holds for as
+    // long as the page is mounted.
+    let names_no_world = params.with_untracked(|p| p.get_str("world").is_none());
+    if names_no_world {
+        provide_plain_page_zone();
+    }
+    let price_zone = use_price_zone_name();
     let excluded_worlds = Memo::new(move |_| {
         query.with(|query| parse_excluded_world_ids(excluded_worlds_query(query).as_deref()))
     });
 
     let world = Memo::new(move |_| {
-        params.with(|p| {
-            p.get("world").clone().unwrap_or_else(move || {
-                price_zone
-                    .get()
-                    .map(|zone| zone.get_name().to_string())
-                    .unwrap_or_else(|| "North-America".to_string())
-            })
-        })
+        params.with(|p| p.get("world").unwrap_or_else(move || price_zone.get()))
     });
 
     // Each closure calls `tracked_data()` inside its own reactive scope so it
@@ -1897,13 +1951,12 @@ fn ItemViewContent() -> impl IntoView {
     // 3. Placing fictional virtual currency values in Product / AggregateOffer markup can trigger structured data spam manual actions.
     let json_ld = move || {
         let name_val = item_name();
-        let world_val = world();
         let item_id_val = item_id();
         let category = item_category()
             .and_then(|c| item_search_category().map(|s| (c, s)))
             .map(|(c, s)| (c.name.as_str(), s.key_id.0));
 
-        build_breadcrumb_json_ld(&name_val, &world_val, item_id_val, category)
+        build_breadcrumb_json_ld(&name_val, item_id_val, category)
     };
 
     view! {
@@ -2017,6 +2070,7 @@ fn ItemViewContent() -> impl IntoView {
                 </div>
             </div>
 
+            {names_no_world.then(|| view! { <GuessedRegionOffer shown=world /> })}
             <WorldMenu world_name=world item_id />
 
             <SectionNav item_id>
@@ -2381,12 +2435,7 @@ mod tests {
 
     #[test]
     fn test_build_breadcrumb_json_ld_with_category() {
-        let json_str = build_breadcrumb_json_ld(
-            "Excalibur",
-            "Gilgamesh",
-            12345,
-            Some(("Two-Handed Sword", 2)),
-        );
+        let json_str = build_breadcrumb_json_ld("Excalibur", 12345, Some(("Two-Handed Sword", 2)));
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
 
         assert_eq!(parsed["@context"], "https://schema.org");
@@ -2408,15 +2457,12 @@ mod tests {
         assert_eq!(elements[2]["item"], "https://ultros.app/items/category/2");
 
         assert_eq!(elements[3]["name"], "Excalibur");
-        assert_eq!(
-            elements[3]["item"],
-            "https://ultros.app/item/Gilgamesh/12345"
-        );
+        assert_eq!(elements[3]["item"], "https://ultros.app/item/12345");
     }
 
     #[test]
     fn test_build_breadcrumb_json_ld_without_category() {
-        let json_str = build_breadcrumb_json_ld("Excalibur", "Gilgamesh", 12345, None);
+        let json_str = build_breadcrumb_json_ld("Excalibur", 12345, None);
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
 
         assert_eq!(parsed["@context"], "https://schema.org");
@@ -2432,10 +2478,7 @@ mod tests {
         assert_eq!(elements[1]["item"], "https://ultros.app/items");
 
         assert_eq!(elements[2]["name"], "Excalibur");
-        assert_eq!(
-            elements[2]["item"],
-            "https://ultros.app/item/Gilgamesh/12345"
-        );
+        assert_eq!(elements[2]["item"], "https://ultros.app/item/12345");
     }
 
     /// Reproduces GlitchTip #7294. `RealPriceSummary` renders inside

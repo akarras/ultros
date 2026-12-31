@@ -13,7 +13,7 @@ use xiv_gen::ItemId;
 
 use crate::components::realtime_status::RealtimeStatus;
 use crate::components::skeleton::BoxSkeleton;
-use crate::global_state::home_world::use_home_world;
+use crate::global_state::home_world::{use_home_world, use_item_link};
 use crate::global_state::local_world_data::use_world_helper;
 use crate::i18n::*;
 use crate::ws::realtime::{RealtimeSubscription, use_realtime};
@@ -52,6 +52,7 @@ pub fn LiveSaleTicker(
     let (done_loading, set_done_loading) = signal(false);
     let sales = RwSignal::<VecDeque<SaleView>>::new(VecDeque::new());
     let (homeworld, _) = use_home_world();
+    let item_link = use_item_link();
     let scope: Signal<Option<String>> = scope.unwrap_or_else(|| {
         Signal::derive(move || homeworld.with(|w| w.as_ref().map(|w| w.name.clone())))
     });
@@ -234,11 +235,7 @@ pub fn LiveSaleTicker(
                     >
                         <For each=sales key=|sale| sale.sold_date let:sale>
                             <AppLink href=move || {
-                                format!(
-                                    "/item/{}/{}",
-                                    scope.get().unwrap_or_default(),
-                                    sale.item_id,
-                                )
+                                item_link(&scope.get().unwrap_or_default(), sale.item_id)
                             }>
                                 <div class="relative pl-4 py-2 group rounded-r hover:bg-[color:color-mix(in_srgb,var(--accent)_6%,transparent)] transition-colors">
                                     // Glowing timeline dot

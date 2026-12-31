@@ -107,11 +107,15 @@ pub fn canonical_tool_href(base_path: &str, world: Option<&str>) -> String {
 /// ever emitting the value captured at first render.
 #[component]
 pub fn MetaCanonical(#[prop(into)] href: TextProp) -> impl IntoView {
-    let query = crate::components::app_link::use_query_map_or_default();
+    // The language the page was asked for, not the current one: `ShareLocale` adds
+    // `?lang=` to the address bar right after hydration. Following it would tell
+    // crawlers that run JavaScript a different address than the HTML did.
+    let language = crate::components::app_link::use_query_map_or_default()
+        .with_untracked(|params| params.get("lang"));
     view! {
         {move || {
             let base = href.get().to_string();
-            let canonical = query.with(|params| canonical_for_language(&base, params.get_str("lang")));
+            let canonical = canonical_for_language(&base, language.as_deref());
             let alternates = HREFLANG_LOCALES
                 .iter()
                 .map(|&(bcp47, code)| {

@@ -190,6 +190,9 @@ log "running projected game-data startup and deferred detail E2E"
 log "checking ad preferences changed while classic is loading"
 ( cd integration && BASE_URL="$BASE_URL" npm run test:ad-preference-hydration ) || test_exit=$?
 
+log "checking which region the plain item page shows"
+( cd integration && BASE_URL="$BASE_URL" npm run test:item-region ) || test_exit=$?
+
 log "running NPC map-preview geometry and keyboard E2E"
 ( cd integration && BASE_URL="$BASE_URL" npm run test:npc-map-preview ) || test_exit=$?
 

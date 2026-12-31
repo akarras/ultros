@@ -1,11 +1,10 @@
-use std::{fmt::Display, iter};
+use std::{convert::Infallible, fmt::Display};
 
 use axum::{
     extract::OptionalFromRequestParts,
-    http::{HeaderName, HeaderValue, request::Parts},
+    http::{HeaderMap, HeaderName, request::Parts},
     response::IntoResponse,
 };
-use axum_extra::{TypedHeader, headers::Header, typed_header::TypedHeaderRejection};
 use isocountry::CountryCode;
 
 #[derive(Debug, Copy, Clone)]
@@ -24,57 +23,24 @@ impl IntoResponse for Region {
     }
 }
 
-struct CloudflareCountryCode(CountryCode);
-
+/// "CF-IPCountry"
 static CFCOUNTRY_CODE: HeaderName = HeaderName::from_static("cf-ipcountry");
 
-impl Header for CloudflareCountryCode {
-    fn name() -> &'static axum::http::HeaderName {
-        // "CF-IPCountry"
-        &CFCOUNTRY_CODE
-    }
-
-    fn decode<'i, I>(values: &mut I) -> Result<Self, axum_extra::headers::Error>
-    where
-        Self: Sized,
-        I: Iterator<Item = &'i axum::http::HeaderValue>,
-    {
-        let value = values
-            .next()
-            .and_then(|value| {
-                value
-                    .to_str()
-                    .ok()
-                    .and_then(|value| CountryCode::for_alpha2_caseless(value).ok())
-            })
-            .map(CloudflareCountryCode);
-        value.ok_or(axum_extra::headers::Error::invalid())
-    }
-
-    fn encode<E: Extend<axum::http::HeaderValue>>(&self, values: &mut E) {
-        values.extend(iter::once(HeaderValue::from_static(self.0.alpha2())));
-    }
-}
-
-// #[async_trait]
-impl<S: Sized + Send + Sync> OptionalFromRequestParts<S> for Region {
-    type Rejection = TypedHeaderRejection;
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &S,
-    ) -> Result<Option<Self>, Self::Rejection> {
-        let result = TypedHeader::<CloudflareCountryCode>::from_request_parts(parts, state)
-            .await?
-            .map(|typed_header| typed_header.0.0.into());
-        Ok(result)
+impl<S: Send + Sync> OptionalFromRequestParts<S> for Region {
+    type Rejection = Infallible;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
+        Ok(Self::from_headers(&parts.headers))
     }
 }
 
 impl Region {
-    pub(crate) fn from_headers(headers: &axum::http::HeaderMap) -> Option<Self> {
-        CloudflareCountryCode::decode(&mut headers.get_all(&CFCOUNTRY_CODE).iter())
+    /// `None` without a country. Cloudflare also sends codes that name none: `XX`
+    /// for an unknown address, `T1` for Tor and `EU` for unspecified Europe.
+    pub(crate) fn from_headers(headers: &HeaderMap) -> Option<Self> {
+        let country = headers.get(&CFCOUNTRY_CODE)?.to_str().ok()?;
+        CountryCode::for_alpha2_caseless(country)
             .ok()
-            .map(|c| c.0.into())
+            .map(Self::from)
     }
 
     fn as_str(&self) -> &'static str {
@@ -131,6 +97,31 @@ mod tests {
     fn assert_region(country: CountryCode, expected: &str) {
         let r: Region = country.into();
         assert_eq!(r.as_str(), expected, "country {country:?}");
+    }
+
+    /// These codes used to answer every page with a 400.
+    #[tokio::test]
+    async fn codes_without_a_country_are_not_an_error() {
+        for (country, expected) in [
+            (Some("XX"), None),
+            (Some("T1"), None),
+            (Some("EU"), None),
+            (None, None),
+            (Some("jp"), Some("Japan")),
+        ] {
+            let mut request = axum::http::Request::builder();
+            if let Some(country) = country {
+                request = request.header(&CFCOUNTRY_CODE, country);
+            }
+            let (mut parts, ()) = request.body(()).unwrap().into_parts();
+            let Ok(region) =
+                <Region as OptionalFromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+            assert_eq!(
+                region.map(|r| r.to_string()).as_deref(),
+                expected,
+                "{country:?}"
+            );
+        }
     }
 
     #[test]

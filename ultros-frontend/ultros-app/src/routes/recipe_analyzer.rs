@@ -4045,7 +4045,7 @@ fn RecipeAnalyzerTable(
                         <div class="flex flex-row items-center gap-1 w-full min-w-0">
                          <a
                             class="flex flex-row items-center gap-2 hover:text-brand-300 transition-colors truncate overflow-x-clip min-w-0"
-                            href=crate::routes::recipe_view::recipe_href(data.recipe.key_id.0, &world(), &recipe_query.get())
+                            href=crate::routes::recipe_view::recipe_href(data.recipe.key_id.0, Some(&world()), &recipe_query.get())
                         >
                             <div class="shrink-0">
                                 <ItemIcon item_id=item_id.0 icon_size=IconSize::Small />
