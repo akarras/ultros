@@ -489,9 +489,16 @@ pub(crate) async fn create_leptos_app(
     // Legacy `/analyzer` redirects are served directly as HTTP 308s in `web.rs`
     // without booting WASM; exclude them here so Axum's `Router::merge` does not
     // panic on duplicate method routes.
+    // The catch-all 404 route is left to the router's fallback, which serves
+    // static files first.
     let (in_order_routes, streaming_routes): (Vec<_>, Vec<_>) = routes
         .into_iter()
-        .filter(|route| !matches!(route.path(), "/analyzer" | "/analyzer/{world}"))
+        .filter(|route| {
+            !matches!(
+                route.path(),
+                "/analyzer" | "/analyzer/{world}" | CATCH_ALL_ROUTE
+            )
+        })
         .partition(|route| matches!(route.mode(), SsrMode::InOrder));
     tracing::info!(
         "leptos routes: {} in-order, {} out-of-order",

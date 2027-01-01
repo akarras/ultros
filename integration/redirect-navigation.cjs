@@ -16,6 +16,7 @@ const TRIPS = [
   { from: '/item/Gilgamesh/5057', to: '/analyzer/Gilgamesh?profit=5', path: '/flip-finder/Gilgamesh', ready: '[data-grid-saved-views], .sticky-bar-button' },
   { from: '/flip-finder/Gilgamesh', to: '/analyzer/Cactuar', path: '/flip-finder/Cactuar', ready: '[data-grid-saved-views], .sticky-bar-button' },
   { from: '/item/Gilgamesh/5057', to: '/no-such-page/here', path: '/no-such-page/here', ready: 'h1' },
+  { from: '/flip-finder/Gilgamesh', to: '/no-such-page/here', path: '/no-such-page/here', ready: 'h1' },
 ];
 
 const clickLink = (page, href) => page.evaluate((target) => {
