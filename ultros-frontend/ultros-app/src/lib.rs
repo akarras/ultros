@@ -175,6 +175,11 @@ use leptos_router::components::{ParentRoute, Route, Router, Routes};
 use leptos_router::{SsrMode, path};
 use log::info;
 
+/// Axum's spelling of the app's catch-all 404 route. The server must not
+/// register it: it would take every request meant for the static file fallback.
+/// That fallback already renders the app, and so this route, for unknown paths.
+pub const CATCH_ALL_ROUTE: &str = "/{*any}";
+
 /// Id of the sentinel element `shell()` renders as the final child of `<body>`.
 ///
 /// Its presence in the parsed document is the client's proof that the SSR
@@ -972,6 +977,14 @@ pub fn AppInner(cookies: Cookies) -> impl IntoView {
                             <Route path=path!(":id") view=ExchangeItem />
                             <Route path=path!("") view=CurrencySelection />
                         </ParentRoute>
+                        // Unknown addresses are a route, not only the `fallback`.
+                        // For a `fallback` the router disposes the page being left
+                        // right away, before that page's pending effects have run,
+                        // and they panic on the disposed signals: the 404 shows but
+                        // the client is dead. Between routes it swaps in a safe
+                        // order. Must stay last. The server leaves this pattern out
+                        // of its own route table (see `CATCH_ALL_ROUTE`).
+                        <Route path=path!("*any") view=NotFound />
                     </Routes>
                 </AppShell>
             </Router>

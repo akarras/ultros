@@ -31,6 +31,7 @@ These counts describe the default path through the application. They say nothing
 | Topcoat | `/list/invite/:invite_id` | The signed-in account confirms before consuming a limited-use link. List owners can grant, change and revoke individual, group, role and invitation access from `?share=1`. |
 | Topcoat | `/settings`, `/welcome` | World and price zone, language (all seven supported locales stay in Topcoat), all theme palettes, crafter levels, ad opt-out and Labs. |
 | Topcoat | `/api-docs` | Searchable operations and data models, deep links, cURL and WebSocket examples, and bounded previews for public GET and batch POST reads. |
+| Not found | `/*any` | HTTP 404 for every address not listed here, after static files. Each renderer has its own page, served by the fallback handler and not by the Topcoat router. |
 | Redirect | `/analyzer`, `/analyzer/:world` | HTTP 308 compatibility redirects to Flip Finder preserving query parameters. |
 
 ## Design rules for the next page

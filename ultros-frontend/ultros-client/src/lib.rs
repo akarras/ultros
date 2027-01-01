@@ -296,6 +296,32 @@ fn delete_legacy_game_data_db() {
     }
 }
 
+/// Move nodes that something else put at the top of `<body>` to its end.
+///
+/// Browser extensions insert their own elements there before the bundle runs.
+/// Hydration starts at the first child of `<body>` and expects the comment the
+/// server rendered first, so one foreign `<svg>` panics the client and leaves a
+/// page that ignores every click. The end of `<body>` is never walked. The nodes
+/// are moved rather than removed so the extension keeps working.
+fn move_foreign_nodes_after_app() {
+    let Some(body) = document().body() else {
+        return;
+    };
+    let mut foreign = Vec::new();
+    let mut next = body.first_child();
+    while let Some(node) = next {
+        if node.node_type() == web_sys::Node::COMMENT_NODE {
+            for node in foreign {
+                let _ = body.append_child(&node);
+            }
+            return;
+        }
+        next = node.next_sibling();
+        foreign.push(node);
+    }
+    // No server-rendered comment at all: not a page this can repair.
+}
+
 #[wasm_bindgen]
 pub fn hydrate() {
     set_panic_hook();
@@ -425,6 +451,7 @@ pub fn hydrate() {
             }
             leptos::mount::mount_to_body(app);
         } else {
+            move_foreign_nodes_after_app();
             hydrate_body(app);
         }
         dispatch_boot_event("ultros:hydrated");

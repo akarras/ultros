@@ -49,13 +49,13 @@ test('the beta inventory covers each declared Ultros page exactly once', () => {
     const spec = read('docs/architecture/topcoat-routes.md');
     const table = [];
     const totals = {};
-    for (const [, mode, patterns] of spec.matchAll(/^\| (Topcoat|Shared SSR|Leptos|Redirect) \| ([^|]+) \|/gm)) {
+    for (const [, mode, patterns] of spec.matchAll(/^\| (Topcoat|Shared SSR|Leptos|Not found|Redirect) \| ([^|]+) \|/gm)) {
         const names = patterns.split(', ').map(v => v.slice(1, -1));
         table.push(...names);
         totals[mode] = (totals[mode] ?? 0) + names.length;
     }
     assert.equal(new Set(table).size, table.length, 'Duplicate route in the beta inventory');
     assert.deepEqual(table.sort(), routes(read('ultros-frontend/ultros-app/src/lib.rs')));
-    assert.deepEqual(totals, {Topcoat: 54, Redirect: 2},
+    assert.deepEqual(totals, {Topcoat: 54, 'Not found': 1, Redirect: 2},
         'Update the inventory summary when a route changes renderers');
 });

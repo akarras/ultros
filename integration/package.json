@@ -42,6 +42,7 @@
     "test:item-region": "node ./item-region.cjs",
     "test:item-source-nav": "node ./item-source-nav.cjs",
     "test:redirect-navigation": "node ./redirect-navigation.cjs",
+    "test:injected-body-nodes": "node ./injected-body-nodes.cjs",
     "test:recipe-planner": "node ./recipe-planner.cjs",
     "test:hover-card-navigation": "node ./hover-card-navigation.cjs",
     "test:hover-card-stability": "node ./hover-card-stability.cjs",
