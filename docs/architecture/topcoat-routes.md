@@ -1,6 +1,6 @@
 # Beta route inventory
 
-Every leaf pattern in the Ultros site router appears once below. The opt-in beta renders 54 patterns through Topcoat (plus native HTTP 404 pages). Two are HTTP 308 compatibility redirects to Flip Finder. One optional world parameter counts as one pattern. This inventory excludes JSON endpoints, assets, OAuth handlers and test fixtures.
+Every leaf pattern in the Ultros site router appears once below. The opt-in beta renders 55 patterns through Topcoat, including the HTTP 404 page. Two are HTTP 308 compatibility redirects to Flip Finder. One optional world parameter counts as one pattern. This inventory excludes JSON endpoints, assets, OAuth handlers and test fixtures.
 
 These counts describe the default path through the application. They say nothing about the fraction of a tool’s controls that have been ported. All seven supported languages (`en`, `ja`, `de`, `fr`, `ko`, `cn`, `tc`) render natively in Topcoat; supported parameters, successful reads, account permissions and the absence of pending local work still matter. Ordinary pages can request the original client using `?full=1`. On plug-in pages only a language query is allowed. Switch back through Settings before opening those pages. See the [feature audit](topcoat-parity.md) for current differences, the [validation report](topcoat-validation.md) for historical measurements and the [beta runbook](topcoat-beta.md) for routing and rollback.
 
@@ -31,6 +31,7 @@ These counts describe the default path through the application. They say nothing
 | Topcoat | `/list/invite/:invite_id` | The signed-in account confirms before consuming a limited-use link. List owners can grant, change and revoke individual, group, role and invitation access from `?share=1`. |
 | Topcoat | `/settings`, `/welcome` | World and price zone, language (all seven supported locales stay in Topcoat), all theme palettes, crafter levels, ad opt-out and Labs. |
 | Topcoat | `/api-docs` | Searchable operations and data models, deep links, cURL and WebSocket examples, and bounded previews for public GET and batch POST reads. |
+| Topcoat | `/*any` | Native HTTP 404 page for every address not listed here. Static files are served first. |
 | Redirect | `/analyzer`, `/analyzer/:world` | HTTP 308 compatibility redirects to Flip Finder preserving query parameters. |
 
 ## Design rules for the next page
