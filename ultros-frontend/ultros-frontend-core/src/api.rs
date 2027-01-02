@@ -196,6 +196,7 @@ pub async fn get_price_series(
     group: SeriesGroup,
     hq: HqFilter,
     range: Option<(i64, i64)>,
+    still_wanted: impl Fn() -> bool + 'static,
 ) -> AppResult<PriceSeries> {
     if item_id == 0 {
         return Err(AppError::NoItem);
@@ -208,7 +209,7 @@ pub async fn get_price_series(
     if let Some((from, to)) = range {
         url.push_str(&format!("&from={from}&to={to}"));
     }
-    fetch_market_api(&url).await
+    fetch_market_api(&url, still_wanted).await
 }
 
 /// Listing-floor history uses the same scope, quality and time bounds as sales.
@@ -217,12 +218,13 @@ pub async fn get_floor_history(
     world: &str,
     hq: HqFilter,
     range: Option<(i64, i64)>,
+    still_wanted: impl Fn() -> bool + 'static,
 ) -> AppResult<ultros_api_types::floor_history::FloorHistory> {
     let mut url = format!("/api/v1/floor_history/{world}/{item_id}?hq={}", hq.as_str());
     if let Some((from, to)) = range {
         url.push_str(&format!("&from={from}&to={to}"));
     }
-    fetch_market_api(&url).await
+    fetch_market_api(&url, still_wanted).await
 }
 
 /// Undercut pressure for one item on one world, bucketed like the price
@@ -233,6 +235,7 @@ pub async fn get_undercut_pressure(
     hq: HqFilter,
     range: Option<(i64, i64)>,
     bucket_seconds: i64,
+    still_wanted: impl Fn() -> bool + 'static,
 ) -> AppResult<ultros_api_types::undercut_pressure::UndercutPressure> {
     let mut url = format!(
         "/api/v1/undercut_pressure/{world}/{item_id}?hq={}&bucket={bucket_seconds}",
@@ -241,7 +244,7 @@ pub async fn get_undercut_pressure(
     if let Some((from, to)) = range {
         url.push_str(&format!("&from={from}&to={to}"));
     }
-    fetch_market_api(&url).await
+    fetch_market_api(&url, still_wanted).await
 }
 
 /// Time × price sale-count grid for the chart's density mode. Fetched only
@@ -252,6 +255,7 @@ pub async fn get_price_density(
     hq: HqFilter,
     range: Option<(i64, i64)>,
     price_bins: u16,
+    still_wanted: impl Fn() -> bool + 'static,
 ) -> AppResult<PriceDensity> {
     if item_id == 0 {
         return Err(AppError::NoItem);
@@ -263,7 +267,7 @@ pub async fn get_price_density(
     if let Some((from, to)) = range {
         url.push_str(&format!("&from={from}&to={to}"));
     }
-    fetch_market_api(&url).await
+    fetch_market_api(&url, still_wanted).await
 }
 
 /// This is okay because the client will send our login cookie.
@@ -299,9 +303,10 @@ pub async fn delete_user(viewer: u64) -> AppResult<()> {
 /// columnar wire shape (roughly half the bytes of the row shape after
 /// compression) and converts at the boundary so callers keep the row type.
 pub async fn get_cheapest_listings(world_name: &str) -> AppResult<CheapestListings> {
-    fetch_market_api::<CheapestListingsColumnar>(&format!(
-        "/api/v1/cheapest/{world_name}?format=columnar"
-    ))
+    fetch_market_api::<CheapestListingsColumnar>(
+        &format!("/api/v1/cheapest/{world_name}?format=columnar"),
+        || true,
+    )
     .await
     .map(CheapestListings::from)
 }
@@ -313,9 +318,10 @@ pub async fn get_cheapest_listings_live(
     if refresh_version == 0 {
         get_cheapest_listings(world_name).await
     } else {
-        fetch_market_api::<CheapestListingsColumnar>(&format!(
-            "/api/v1/cheapest/{world_name}?format=columnar&rt={refresh_version}"
-        ))
+        fetch_market_api::<CheapestListingsColumnar>(
+            &format!("/api/v1/cheapest/{world_name}?format=columnar&rt={refresh_version}"),
+            || true,
+        )
         .await
         .map(CheapestListings::from)
     }
@@ -519,8 +525,16 @@ pub async fn get_market_heat(world_name: &str) -> AppResult<MarketHeatResponse> 
     fetch_api(&format!("/api/v1/market_heat/{}", world_name)).await
 }
 
-pub async fn get_item_stats(world_name: &str, item_id: i32) -> AppResult<ItemStatsResponse> {
-    fetch_market_api(&format!("/api/v1/item_stats/{}/{}", world_name, item_id)).await
+pub async fn get_item_stats(
+    world_name: &str,
+    item_id: i32,
+    still_wanted: impl Fn() -> bool + 'static,
+) -> AppResult<ItemStatsResponse> {
+    fetch_market_api(
+        &format!("/api/v1/item_stats/{}/{}", world_name, item_id),
+        still_wanted,
+    )
+    .await
 }
 
 /// `direction` is one of `rising` / `falling` / `volume`.
@@ -1297,9 +1311,19 @@ async fn delete_api_with_viewer<T: DeserializeOwned>(
 
 /// Waits between attempts at a market read, about 67 s in total. A deploy
 /// restarts the market service: it refuses connections for about 40 s, then
-/// answers 503 for up to 30 s more while the analyzer loads.
+/// answers 503 for up to 30 s more while the analyzer loads. Each wait is short
+/// because a resource whose inputs change cannot start its next request until
+/// this one ends.
 #[cfg(any(not(feature = "ssr"), test))]
-const MARKET_RETRY_MS: [u32; 5] = [2_000, 5_000, 10_000, 20_000, 30_000];
+const MARKET_RETRY_MS: [u32; 14] = {
+    let mut delays = [5_000; 14];
+    delays[0] = 2_000;
+    delays
+};
+
+/// How often a waiting retry checks that its answer is still wanted.
+#[cfg(not(feature = "ssr"))]
+const RETRY_CHECK_MS: u32 = 250;
 
 /// How long to wait before asking again, or `None` when this answer is final.
 /// Only a gateway or "not ready" status is worth repeating; any other error
@@ -1311,9 +1335,25 @@ fn retry_delay(delays: &[u32], status: u16, attempt: usize) -> Option<u32> {
         .flatten()
 }
 
+/// A `still_wanted` check for a market read: true while `inputs` returns what
+/// it returned here. `inputs` must read untracked and give `None` once its
+/// signals are disposed. Call it where the request is made, not in its future.
+///
+/// A resource awaits its current future to the end, even when its inputs
+/// change or its page closes, so nothing else would stop the retries.
+pub fn while_unchanged<T: PartialEq + 'static>(
+    inputs: impl Fn() -> Option<T> + 'static,
+) -> impl Fn() -> bool + 'static {
+    let asked = inputs();
+    move || {
+        let now = inputs();
+        now.is_some() && now == asked
+    }
+}
+
 #[cfg(not(feature = "ssr"))]
 pub async fn fetch_api<T: DeserializeOwned>(path: &str) -> AppResult<T> {
-    fetch_api_with_retry(path, &[]).await
+    fetch_api_with_retry(path, &[], || true).await
 }
 
 /// [`fetch_api`] for reads answered by the market service. Pages ask for these
@@ -1321,19 +1361,29 @@ pub async fn fetch_api<T: DeserializeOwned>(path: &str) -> AppResult<T> {
 /// or every price blank until a reload. Endpoints whose callers already retry
 /// (`listing_stats`) stay on [`fetch_api`].
 #[cfg(not(feature = "ssr"))]
-async fn fetch_market_api<T: DeserializeOwned>(path: &str) -> AppResult<T> {
-    fetch_api_with_retry(path, &MARKET_RETRY_MS).await
+async fn fetch_market_api<T: DeserializeOwned>(
+    path: &str,
+    still_wanted: impl Fn() -> bool + 'static,
+) -> AppResult<T> {
+    fetch_api_with_retry(path, &MARKET_RETRY_MS, still_wanted).await
 }
 
 /// The server never waits: a page render must not hang on a restart.
 #[cfg(feature = "ssr")]
-async fn fetch_market_api<T: DeserializeOwned>(path: &str) -> AppResult<T> {
+async fn fetch_market_api<T: DeserializeOwned>(
+    path: &str,
+    _still_wanted: impl Fn() -> bool + 'static,
+) -> AppResult<T> {
     fetch_api(path).await
 }
 
 #[cfg(not(feature = "ssr"))]
-#[instrument(skip(delays))]
-async fn fetch_api_with_retry<T>(path: &str, delays: &'static [u32]) -> AppResult<T>
+#[instrument(skip(delays, still_wanted))]
+async fn fetch_api_with_retry<T>(
+    path: &str,
+    delays: &'static [u32],
+    still_wanted: impl Fn() -> bool + 'static,
+) -> AppResult<T>
 where
     T: DeserializeOwned,
 {
@@ -1355,7 +1405,7 @@ where
                 Ok((status, response.text().await?))
             };
             let mut attempt = 0;
-            let result = loop {
+            let result = 'attempts: loop {
                 let result = request().await;
                 let Some(delay) = result
                     .as_ref()
@@ -1366,10 +1416,15 @@ where
                 };
                 // Up to a quarter longer, so open tabs do not return together.
                 let jitter = (f64::from(delay / 4) * js_sys::Math::random()) as u32;
-                gloo_timers::future::TimeoutFuture::new(delay + jitter).await;
-                // The page that asked is gone, or asked for something else.
-                if tx.is_disconnected() {
-                    return;
+                let mut left = delay + jitter;
+                while left > 0 {
+                    let step = left.min(RETRY_CHECK_MS);
+                    gloo_timers::future::TimeoutFuture::new(step).await;
+                    left -= step;
+                    // The page that asked is gone, or asks for something else.
+                    if tx.is_disconnected() || !still_wanted() {
+                        break 'attempts result;
+                    }
                 }
                 attempt += 1;
             };
@@ -1721,6 +1776,25 @@ mod ssr_response_tests {
             assert_eq!(super::retry_delay(delays, status, 0), None, "{status}");
         }
         assert!(delays.iter().sum::<u32>() >= 60_000);
+        // A changed page waits this long at most for a request it cannot stop.
+        assert!(delays.iter().all(|delay| *delay <= 5_000));
+    }
+
+    /// Retries end when the inputs change, and when the page is disposed.
+    #[test]
+    fn a_read_is_wanted_only_while_its_inputs_stay_the_same() {
+        use std::{cell::Cell, rc::Rc};
+        let item = Rc::new(Cell::new(Some(1)));
+        let wanted = super::while_unchanged({
+            let item = item.clone();
+            move || item.get()
+        });
+        assert!(wanted());
+        item.set(Some(2));
+        assert!(!wanted());
+        item.set(None);
+        assert!(!wanted());
+        assert!(!super::while_unchanged(|| None::<i32>)());
     }
 
     /// A structured error body (the API's `JsonErrorWrapper`) on a non-success
