@@ -30,7 +30,9 @@ use ultros_api_types::{
 };
 use xiv_gen::{Item, ItemId};
 
-use crate::api::{create_alert, delete_alert, get_alerts, get_item_stats, list_endpoints};
+use crate::api::{
+    create_alert, delete_alert, get_alerts, get_item_stats, list_endpoints, while_unchanged,
+};
 use crate::components::{
     endpoint_picker::EndpointPicker, icon::Icon, item_icon::ItemIcon, modal::Modal,
     world_picker::WorldPicker,
@@ -305,11 +307,18 @@ pub fn AlertDrawer(
         let scope = world
             .get()
             .and_then(|w| world_display_name_from_context(world_data.clone(), w));
+        let still_wanted = while_unchanged(move || {
+            Some((
+                kind.try_get_untracked()?,
+                selected_item.try_get_untracked()?.map(|(id, _)| id),
+                world.try_get_untracked()?,
+            ))
+        });
         async move {
             let (true, Some(item_id), Some(scope)) = (wanted, item_id, scope) else {
                 return None;
             };
-            let stats = get_item_stats(&scope, item_id).await.ok()?;
+            let stats = get_item_stats(&scope, item_id, still_wanted).await.ok()?;
             Some((scope, QualityBaselines::from_variants(stats.variants)))
         }
     });

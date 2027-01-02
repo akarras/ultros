@@ -1,6 +1,6 @@
 use crate::api::{
     get_floor_history, get_item_stats, get_listings, get_price_density, get_price_series,
-    get_undercut_pressure,
+    get_undercut_pressure, while_unchanged,
 };
 use crate::components::app_link::AppLink;
 use crate::components::app_link::use_query_map_or_default;
@@ -925,7 +925,10 @@ pub fn ChartWrapper(
     let item_stats_resource = LocalResource::new(move || {
         let id = item_id();
         let w = world();
-        async move { get_item_stats(&w, id).await }
+        let still_wanted = while_unchanged(move || {
+            Some((item_id.try_get_untracked()?, world.try_get_untracked()?))
+        });
+        async move { get_item_stats(&w, id, still_wanted).await }
     });
 
     // Chart data now comes pre-bucketed from ClickHouse rather than a raw
@@ -1124,12 +1127,28 @@ pub fn ChartWrapper(
         let series_group = SeriesGroup::from(group.get());
         let hq_filter = hq.get();
         let decision = debounced_decision.get();
+        let still_wanted = while_unchanged(move || {
+            Some((
+                item_id.try_get_untracked()?,
+                world.try_get_untracked()?,
+                group.try_get_untracked()?,
+                hq.try_get_untracked()?,
+                debounced_decision.try_get_untracked()?,
+            ))
+        });
         async move {
             match decision {
                 RangeDecision::Pending => None,
                 RangeDecision::Resolved(range) => {
-                    let result =
-                        get_price_series(id, &world_name, series_group, hq_filter, range).await;
+                    let result = get_price_series(
+                        id,
+                        &world_name,
+                        series_group,
+                        hq_filter,
+                        range,
+                        still_wanted,
+                    )
+                    .await;
                     Some(((id, world_name, hq_filter, range), result))
                 }
             }
@@ -1141,11 +1160,19 @@ pub fn ChartWrapper(
         let world_name = world.get();
         let quality = hq.get();
         let decision = debounced_decision.get();
+        let still_wanted = while_unchanged(move || {
+            Some((
+                item_id.try_get_untracked()?,
+                world.try_get_untracked()?,
+                hq.try_get_untracked()?,
+                debounced_decision.try_get_untracked()?,
+            ))
+        });
         async move {
             match decision {
                 RangeDecision::Pending => None,
                 RangeDecision::Resolved(range) => {
-                    Some(get_floor_history(id, &world_name, quality, range).await)
+                    Some(get_floor_history(id, &world_name, quality, range, still_wanted).await)
                 }
             }
         }
@@ -1186,12 +1213,14 @@ pub fn ChartWrapper(
     let pressure_resource = LocalResource::new(move || {
         let active = is_world_scope.get() && mode.get() != ChartMode::Density;
         let fetch = pressure_fetch.get();
+        let still_wanted = while_unchanged(move || pressure_fetch.try_get_untracked());
         async move {
             let (true, Some((key, bucket))) = (active, fetch) else {
                 return None;
             };
             let (id, world_name, quality, range) = key.clone();
-            let result = get_undercut_pressure(id, &world_name, quality, range, bucket).await;
+            let result =
+                get_undercut_pressure(id, &world_name, quality, range, bucket, still_wanted).await;
             Some((key, result))
         }
     });
@@ -1247,11 +1276,20 @@ pub fn ChartWrapper(
             // Still waiting on the sale probe — don't fetch (guard below).
             RangeDecision::Pending => None,
         };
+        let still_wanted = while_unchanged(move || {
+            Some((
+                item_id.try_get_untracked()?,
+                world.try_get_untracked()?,
+                mode.try_get_untracked()?,
+                hq.try_get_untracked()?,
+                debounced_decision.try_get_untracked()?,
+            ))
+        });
         async move {
             if !active || decision == RangeDecision::Pending {
                 return None;
             }
-            get_price_density(id, &world_name, hq_filter, range, 32)
+            get_price_density(id, &world_name, hq_filter, range, 32, still_wanted)
                 .await
                 .ok()
         }
