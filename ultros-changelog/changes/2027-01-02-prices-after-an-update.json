@@ -1,0 +1,7 @@
+{
+  "category": "bug_fixes",
+  "importance": "low",
+  "title": "Prices and charts come back after an update",
+  "blurb": "If you opened a page while Ultros was updating, prices and the item chart could stay blank until you reloaded. They now load by themselves as soon as market data is back.",
+  "link": "/items"
+}
